@@ -117,6 +117,7 @@ class Series:
         self.driver.win = CheckedInput(self.driver.win, self.check, self.focus)
         self.started = self.chosen = self.dismissed = False
         self.matched = self.standard = False
+        self.room_transition = False
         self.next_poll = 0.0
         self.previous_match = None
 
@@ -219,20 +220,33 @@ class Series:
                 return
         if ui.top_view == matching:
             self.matched = True
+            self.room_transition = False
         elif ui.top_view == "DuelStartViewController":
             # A private room pops the matching controller, briefly shows
-            # the empty parent, then pushes the turn selector. Its parent
-            # is still the room. Do not transfer that permission to ranked.
+            # its table, then pushes the turn selector. If the table has
+            # already reappeared, require the Room as the actual parent.
             parents = ui.content_stack[:-1]
             if (self.mode == RANKED and "RoomViewController" in parents
-                    or self.mode == ROOM and "ColosseumInfoViewController" in parents):
+                    or self.mode == ROOM and "ColosseumInfoViewController" in parents
+                    or getattr(self, "room_transition", False)
+                    and (not parents or parents[-1] != "RoomViewController")):
                 self.matched = self.standard = False
                 return
             if not self.matched and matching not in ui.content_stack:
                 return
         else:
             parent = "RoomViewController" if self.mode == ROOM else "ColosseumInfoViewController"
-            if ui.top_view not in ("", "Unknown") and (ui.top_view != parent or ui.buttons):
+            if self.mode == ROOM and self.matched and ui.top_view == parent and ui.buttons:
+                # The seated table (both Entry and Leave) can render
+                # before the rest of the lobby. A complete lobby offers
+                # the deck and navigation controls again.
+                paths = {b.go_path for b in ui.buttons}
+                self.room_transition = (
+                    {"EntryButtonGroup/ButtonEntry", "EntryButtonGroup/ButtonLeave"} <= paths
+                    and not paths & {"ButtonExit/Button", "ButtonDeck/ButtonDeck", "SafeArea/BackButton"}
+                )
+                self.matched = self.room_transition
+            elif ui.top_view not in ("", "Unknown") and (ui.top_view != parent or ui.buttons):
                 self.matched = False
             return
         button = turn_button(ui, self.mode, self.second, standard=getattr(self, "standard", False))

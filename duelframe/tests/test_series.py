@@ -215,6 +215,32 @@ class Rematch(unittest.TestCase):
             s.toss()
         s.click.assert_not_called()
 
+    def test_room_toss_after_table_reappears_requires_the_same_room_parent(self):
+        first = button("DuelEntry", "RootCanChoice/ButtonFirst", "Going First")
+        second = button("DuelEntry", "RootCanChoice/ButtonSecond", "Going Second")
+        leave = button("Room", "EntryButtonGroup/ButtonLeave", "Leave")
+        deck = button("Room", "ButtonDeck/ButtonDeck", "Deck")
+        for parent, lobby, allowed in (("RoomViewController", [self.entry, leave], True),
+                                       ("RoomViewController", [self.entry, leave, deck], False),
+                                       ("ColosseumInfoViewController", [self.entry, leave], False),
+                                       ("HomeViewController", [self.entry, leave], False)):
+            s = Series.__new__(Series)
+            s.mode, s.second, s.started = ROOM, True, False
+            s.chosen = s.matched = False
+            s.click = Mock(return_value=True)
+            toss = screen("DuelStartViewController", first, second)
+            toss.content_stack = ["HomeViewController", parent, toss.top_view]
+            steps = [screen("PvpMenuMatchingViewController_Room"), screen("RoomViewController"),
+                     screen("RoomViewController", *lobby), screen("Unknown"), toss, toss]
+            s.read = Mock(side_effect=steps)
+            for _ in steps:
+                s.next_poll = 0
+                s.toss()
+            if allowed:
+                s.click.assert_called_once_with(second, "后攻")
+            else:
+                s.click.assert_not_called()
+
     @patch("duelframe.live.series.time.sleep")
     def test_user_starts_first_game_and_repeated_results_never_double_click(self, sleep):
         s = Series.__new__(Series)
