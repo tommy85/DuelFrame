@@ -6,6 +6,7 @@ import ctypes
 from dataclasses import dataclass
 import time
 
+from ..shadow.engine import ASKING
 from .focus import Suspended
 
 
@@ -33,6 +34,34 @@ def address(item):
     return getattr(item, "a", None)
 
 
+def list_control(actor, worker, panel, button):
+    """Return (present, waiting) for the same Close control as the prompt.
+
+    Extra Hand recognizes two layouts. The live RunList view can still
+    have a usable Cancel button with both m_Open and m_IsWaitInput clear.
+    A stale currentListData alone never proves an active prompt.
+    """
+    if (not panel or not address(panel) or not button or not address(button)
+            or address(panel.try_get("m_CloseButton")) != address(button)
+            or panel.try_get("m_Closing", False) or worker.try_get("duelOver", False)):
+        return False, False
+    reader = actor.reader
+    engine = actor._ctx().get_class("YgomGame.Duel.Engine").try_get("s_instance")
+    work, _ = reader._get_engine_work(engine)
+    data = work and work.try_get("currentListData")
+    if (getattr(reader, "list_source", None) != (address(panel), address(data))
+            or not reader._component_is_active(button) or not reader._btn_visible_on_screen(button)):
+        return False, False
+    visible = reader._is_csl_visible(panel)
+    if visible and panel.try_get("m_IsWaitInput", False):
+        return True, True
+    if (ASKING.get(worker.try_get("currentViewType", 0)) != "RunList"
+            or not panel.try_get("m_Cancable", False) or not data or not address(data)
+            or data.try_get("listType", 0) <= 0 or data.try_get("itemMax", 0) <= 0):
+        return visible, False
+    return True, True
+
+
 def state(actor, button, panel=None):
     ctx = actor._ctx()
     ctx.begin_snapshot()
@@ -48,12 +77,18 @@ def state(actor, button, panel=None):
                 or not button.try_get("_interactable", True))
     closed = False
     if panel is not None:
-        worker, listed = panel
-        closed = bool(listed.try_get("m_Closing") or not actor.reader._is_csl_visible(listed)
-                      or address(listed.try_get("m_CloseButton")) != target)
-        busy |= bool(listed.try_get("m_Opening") or not listed.try_get("m_IsWaitInput")
-                     or listed.try_get("m_InputBlockCounter", 0) or worker.try_get("inputBlockActivated")
-                     or worker.try_get("screenEffectBlockForScreenInput"))
+        # Hovering can take several frames. Read the current HUD again
+        # at the actual button boundary, including when Unity reuses the
+        # original Close button for another list.
+        _, worker, hud, _ = actor._get_live_roots()
+        listed = hud.try_get("cardSelectionList")
+        closed = address(listed) != address(panel)
+        if not closed:
+            present, waiting = list_control(actor, worker, listed, button)
+            closed = not present
+            busy |= bool(listed.try_get("m_Opening") or not waiting
+                         or listed.try_get("m_InputBlockCounter", 0) or worker.try_get("inputBlockActivated")
+                         or worker.try_get("screenEffectBlockForScreenInput"))
     return State(pointed, captured, busy, previous, closed, bool(manager.try_get("currentOnReleaseMouseType")))
 
 

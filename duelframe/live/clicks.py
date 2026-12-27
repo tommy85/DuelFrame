@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from ..shadow import engine as d
 from .events import ONLINE, ROOM, SOLO, RoomEnded, local_mode
 from .focus import Focus, Suspended, active, now as active_time
-from .press import press
+from .press import address, list_control, press
 
 BITS = {
     n: k
@@ -134,6 +134,7 @@ class Clicks:
         class Reader(MasterDuelReader):
             def _build_list_prompt(self, snap, act, act_name, csl, lst_data, my_team, all_cards):
                 p = super()._build_list_prompt(snap, act, act_name, csl, lst_data, my_team, all_cards)
+                self.list_source = address(csl), address(lst_data)
                 bind_list(p, csl)
                 return p
 
@@ -155,14 +156,22 @@ class Clicks:
                     return super()._click_button(hwnd, btn, label, *args, **kwargs)
                 _, worker, hud, _ = self._get_live_roots()
                 panel = hud.try_get("cardSelectionList")
-                if not panel or not self.reader._is_csl_visible(panel):
-                    return False, "selection list is no longer active"
+                present, waiting = list_control(self, worker, panel, btn)
+                fields = dict(view=worker.try_get("currentViewType", 0), present=present, waiting=waiting,
+                              open=bool(panel and panel.try_get("m_Open")),
+                              waiting_flag=bool(panel and panel.try_get("m_IsWaitInput")),
+                              closing=bool(panel and panel.try_get("m_Closing")))
+                if fields != getattr(self, "previous_control", None):
+                    hand.say("list control", fields)
+                    self.previous_control = fields
+                if not present or not waiting:
+                    return False, "selection list has no active close control"
                 # Hold the same Close button until the game's selector
                 # acknowledges the down event. Hover is insufficient.
                 def advanced():
                     return hand.responding and hand.advanced()
 
-                self.win.delivery = lambda: press(self, btn, self.win.before_button, advanced, hand.say, (worker, panel))
+                self.win.delivery = lambda: press(self, btn, self.win.before_button, advanced, hand.say, panel)
                 try:
                     return super()._click_button(hwnd, btn, label, *args, **kwargs)
                 finally:
@@ -423,9 +432,13 @@ class Clicks:
     def end_button(self, prompt, *, empty=False):
         """Resolve the panel's actual visible control. On a display-only
         list the single End control can be exposed as the close button."""
-        _, _, hud, _ = self.a._get_live_roots()
+        _, worker, hud, _ = self.a._get_live_roots()
         panel = hud.try_get("cardSelectionList")
-        if not panel or not self.reader._is_csl_visible(panel):
+        if not panel:
+            return None
+        if not self.reader._is_csl_visible(panel) and not (
+            empty and list_control(self.a, worker, panel, panel.try_get("m_CloseButton"))[1]
+        ):
             return None
         candidates = []
         state = {}
