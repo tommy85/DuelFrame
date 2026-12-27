@@ -1376,9 +1376,25 @@ class Rules:
             return False
         moves = list(itertools.takewhile(lambda r: r[0] == "CardMove" and r[1] >> 16 & 255 == 0
                                          and place(r[3])[1] == OUT, rows))
-        if len(moves) <= len(taken) or len(moves) == len(rows) or rows[len(moves)][0] != "ChainEnd":
+        if len(moves) < len(taken) or len(moves) == len(rows) or rows[len(moves)][0] != "ChainEnd":
             return False
         costs, rest = moves[:len(taken)], moves[len(taken):]
+        if not rest:
+            _, owner, zone, number, card = rows[len(moves)]
+            links = [x for x in self.public.chain if x["number"] == number]
+            if (not number or number != self.public.resolving or len(links) != 1 or not card
+                    or links[0]["state"] != 1 or links[0]["card"] != card
+                    or links[0]["player"] != owner & 1 or links[0]["zone"] != zone
+                    or len(set(taken)) != len(taken) or any(row[1] for row in costs)):
+                return False
+            sizes = {p: len(self.pile(p, GRAVE)) for p, _, _ in taken}
+            if any(not 1 <= i <= sizes[p] for p, _, i in taken):
+                return False
+            for row in costs:
+                player, _, index = place(row[2])
+                if player not in sizes or index >= sizes[player]:
+                    return False
+                sizes[player] -= 1
         if (not all(place(r[2])[1] == GRAVE and r[4] for r in costs)
                 or not all(place(r[2])[:2] == (self.me, EXTRA) for r in rest)):
             return False
@@ -1681,6 +1697,26 @@ class Rules:
                 return None
         return bound, occupants
 
+    def latest_source_locations(self, player, zone, pile, shown, now, number):
+        """A newly declared link must follow the same earlier links
+        in both observations. Nothing but the target order has changed.
+        """
+        active = self.public.activating
+        sources = list(self.public.chain)
+        if (not active or not active.get("uid") or number != len(now) or number != len(sources) + 1
+                or set(now) != set(range(1, number + 1))
+                or {x["number"] for x in sources} != set(now) - {number}):
+            return None
+        sources.append(dict(active, number=number))
+        for source in sources:
+            item = now[source["number"]]
+            if any(k in source and source[k] != item.get(k) for k in ("card", "player", "zone")):
+                return None
+            spot = item.get("now")
+            if source["uid"] in pile and (not isinstance(spot, (tuple, list)) or tuple(spot[:2]) != (player, zone)):
+                return None
+        return self.source_locations(player, zone, pile, shown, now, sources)
+
     def remaining_locks(self, offered):
         """Bind a group of promoted targets to public locations. A higher
         activation can promote one of them again. Once the group returns
@@ -1709,6 +1745,7 @@ class Rules:
                 or not all(shown.get(i) for i in range(len(pile)))
                 or sorted(shown.values()) != sorted(map(self.card, pile))):
             return None
+        single = len(events) == n + 1 and self.cursor + n - start == 1
         if len(events) == n + 1:
             # No other activation has reordered the pile. The whole
             # selection is its visible suffix, even if a later link
@@ -1716,7 +1753,8 @@ class Rules:
             link = events[n]
             now = {item["number"]: item for item in question["said"][0]["facts"].get("chain", ())}
             active = now.get(link[3], {})
-            if (self.cursor + n - start < 2 or not link[4] or active.get("card") != link[4]
+            if (single and (zone != GRAVE or sum(self.card(u) == shown[target] for u in pile) != 1)
+                    or not link[4] or active.get("card") != link[4]
                     or active.get("player") != (link[1] & 1) or active.get("zone") != link[2]
                     or max(now) != link[3]
                     or [player, zone, location >> 8] not in active.get("targets", ())):
@@ -1730,7 +1768,10 @@ class Rules:
                 target = resolved[1][self.cursor - start]
         if len(now) != len(question["said"][0]["facts"]["chain"]):
             return None
-        locations = self.source_locations(player, zone, pile, shown, now, self.public.chain)
+        if single:
+            locations = self.latest_source_locations(player, zone, pile, shown, now, link[3])
+        else:
+            locations = self.source_locations(player, zone, pile, shown, now, self.public.chain)
         if locations is None:
             return None
         bound, occupants = locations
@@ -1756,6 +1797,53 @@ class Rules:
                 return None
         return matches[0]
 
+    def surviving_target(self, cards, rows):
+        """An earlier targeting link resolved without moving its target.
+        Subsequent summon materials left the pile, but neither the old
+        top nor the new top left. Only the locked card was promoted.
+        """
+        if (self.next >= len(self.asked) or not rows or rows[0][0] != "CardLockon"
+                or rows[0][3] or rows[0][2] & 255 != GRAVE or not self.public.activating):
+            return None
+        p, z = rows[0][1] & 1, GRAVE
+        q = self.asked[self.next]
+        after = self.want[self.cursor + 1:q["end"]]
+        if (len(after) < 5 or [r[0] for r in after[:4]] != ["ChainSet", "ChainRun", "ChainStep", "ChainEnd"]
+                or after[0][1:] != after[1][1:] or after[0][1:] != after[3][1:]
+                or after[0][1:3] != after[2][1:3] or after[0][4] != after[2][4]
+                or after[0][3:] != [1, self.public.activating["card"]]
+                or after[0][1] & 1 != self.public.activating["player"]
+                or after[0][2] != self.public.activating["zone"]):
+            return None
+        pile = self.pile(p, z)
+        if not pile or rows[0][2] >> 8 != len(pile) - 1:
+            return None
+        old = [self.card(u) for u in pile]
+        left = []
+        for view, a, b, c, name in after[4:]:
+            if view in ("RunSpSummon", "CutinSuccess", "PhaseChange", "TurnChange"):
+                continue
+            if (view != "CardMove" or place(b)[:2] != (p, z) or place(c)[1] == z or not name
+                    or a >> 16 & 255 not in (0, 3) or place(b)[2] >= len(pile) - len(left)):
+                return None
+            left.append(name)
+        shown = sorted((x["index"], x["card_id"]) for x in q["said"][0]["frame"]["board"]["cards"]
+                       if (x["player"], x["locate"]) == (p, z))
+        if (not left or not shown or any(i != index or not name for i, (index, name) in enumerate(shown))
+                or not all(old) or old[-1] == shown[-1][1] or old[-1] in left or shown[-1][1] in left):
+            return None
+        now = [name for _, name in shown]
+        target = now[-1]
+        at = old.index(target) if target in old else None
+        if at is None or old[at:at + old.count(target)] != [target] * old.count(target):
+            return None
+        prior = iter(old[:at] + old[at + 1:])
+        if collections.Counter(old) != collections.Counter(now + left) or not all(name in prior for name in now[:-1]):
+            return None
+        # Only the name is known. The ordinary copy check still applies.
+        return next((i for i, (name, uid, zone) in enumerate(cards)
+                     if zone == z and uid in pile and name == self.card(uid) == target), None)
+
     def promoted_target(self, xs, rows, uid):
         """One target in a public pile was promoted before a ChainSet.
         A later activation can promote it again, or it can leave before
@@ -1771,6 +1859,9 @@ class Rules:
         events = self.want[self.cursor+1:upto["end"]]
         if not events or next((r[0] for r in events if r[0] != "CardLockon"), None) != "ChainSet":
             return None
+        if (target := self.surviving_target(xs, rows)) is not None:
+            self.stats["target named by surviving pile top"] += 1
+            return target
         if any(x[1] == uid for x in xs):
             # If a complete chain leaves the targeted pile untouched,
             # a later cost from that pile is not an exit of this link.
@@ -1847,18 +1938,7 @@ class Rules:
         survivors = [u for u in pile if u in remaining]
         if [old[u] for u in survivors] != prefix:
             return
-        sources = list(self.public.chain)
-        if {x["number"] for x in sources} != set(now) - {number}:
-            return
-        if self.public.activating:
-            sources.append(dict(self.public.activating, number=number))
-        # All target events in the interval concern this one pile.
-        # A known source in it must still be visible at the next prompt.
-        for source in sources:
-            spot = now[source["number"]].get("now")
-            if source["uid"] in old and (not isinstance(spot, (tuple, list)) or tuple(spot[:2]) != (player, zone)):
-                return
-        locations = self.source_locations(player, zone, pile, dict(shown), now, sources)
+        locations = self.latest_source_locations(player, zone, pile, dict(shown), now, number)
         if locations is None:
             return
         bound, occupants = locations
@@ -2448,6 +2528,15 @@ class Rules:
                             prompt = d.after(e, say(1))
                             if prompt and prompt[:2] == ("WaitInput", 4) and self.maintenance(rows):
                                 return [say(1)]
+                if (c & 2 and act and not act[3] and self.public.chain and not self.public.resolving
+                        and rows[0][0] == "CardFlipTurn"
+                        and all(link.get("state") == 0 for link in self.public.chain)
+                        and (source := self.activation_at(self.cursor)) is not None
+                        and (source not in self.battle_steps or self.battle_steps[source] == d.battle_step(e))
+                        and self.visible_activation(self.cursor, self.public.chain[-1]["number"] + 1, same_zone=True)):
+                    # The opponent's set card has already opened the
+                    # next link in this response window.
+                    return [say(1)]
                 if (c == 3 and act and not act[3] and self.public.chain and not self.public.resolving
                         and rows[0][0] == "CardHappen"
                         and self.visible_activation(self.cursor, self.public.chain[-1]["number"] + 1)):
