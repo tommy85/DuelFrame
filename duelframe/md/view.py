@@ -113,6 +113,7 @@ def tables():
     effects["ordered"] = order["ordered"]
     effects["single"] = order.get("single", {})
     effects["system"] = order.get("system", {})
+    effects["contextual"] = order.get("contextual", {})
     return effects, set(json.loads(ORDINARY.read_text())["codes"])
 
 

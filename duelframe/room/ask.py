@@ -198,22 +198,24 @@ class Question:
             return [(SYSTEM[x[2] - FIRST], ())]
         if self.convert.window:
             asking = self.facts.get("asking") or {}
-            system = self.tell.system_description(asking.get("card", 0), asking.get("effect", 0))
+            at = asking.get("at")
+            system = self.tell.system_description(asking.get("card", 0), asking.get("effect", 0), at)
         else:
             entry = self.actions[k]
             word = (self.facts["texts"][k][0] if entry["api"] == "command" else entry.get("text_id", 0))
-            system = self.tell.system_description(word & 0xffff, (word >> 16) + 1)
+            at = self.now.semantic[k][3]
+            system = self.tell.system_description(word & 0xffff, (word >> 16) + 1, at)
         if system:
             return [(system, ())]
-        out = [(self.opened(code, text), (Step("option", text),)) for text in (self.facts.get("opens") or {}).get(str(self.now.seen[k]), ())
+        out = [(self.opened(code, text, at), (Step("option", text),)) for text in (self.facts.get("opens") or {}).get(str(self.now.seen[k]), ())
                if text != UNUSED]
         return out if len(out) > 1 and all(text is not None for text, _ in out) else [(0, ())]
 
-    def opened(self, code, text):
+    def opened(self, code, text, at=None):
         """YGOPro's text of an effect that Master Duel offers in a dialog, None for what is a line of one effect."""
         convert, number, card = self.convert, text >> 16, self.tell.cards.md.get(text & 0xffff, 0)
         if card and (number >= NUMBERED or str(card) in convert.branches):
-            return (self.tell.system_description(text & 0xffff, number + 1)
+            return (self.tell.system_description(text & 0xffff, number + 1, at)
                     or self.tell.text(convert.line(card, number) or convert.text(text & 0xffff, number + 1)))
         return self.tell.text(convert.effect(code, SPOKEN[code][text])) if text in SPOKEN.get(code, ()) else None
 

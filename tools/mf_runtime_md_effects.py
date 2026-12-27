@@ -108,6 +108,8 @@ order is as good as certain, a number is not: where a request offers several eff
 numbers, the converter goes by the order alone (md/view.py rank()). "forced" has the numbers of a card's effects that have to be activated.
 "single" records a sole unambiguous script description where no other activation can supply a different one. "system" holds
 literal descriptions used by shared Lua procedures. These are raw YGOPro values and must never be packed as a card's string index.
+"contextual" stores two raw descriptions for one printed number when the source's zone or a public Special Summon
+identifies the actual registration.
 
 "purposes" says what the player chooses cards for, as the scripts say it (HINT_SELECTMSG, HINTMSG_*), where Master Duel
 often says no more than "target": for each string of the card's effects ("-" for one without) the hints of the choices in
@@ -150,10 +152,25 @@ EVENT = [("SUMMON_SUCCESS", "召唤"), ("TO_GRAVE", "墓地"), ("EVENT_REMOVE", 
 CLEAR = 2  # by so much the matching of the texts has to be better than any that has another row for the effect
 DRAGON_RULERS = dict.fromkeys((26400609, 53804307, 89399912, 90411554), {11: 2, 12: 0, 13: 1, 14: 3})
 HAND = {
+    # Explicitly unlabelled activations, including the shared Ritual
+    # procedure, cloned activation windows and operations added on equip.
+    6351147: {12: None}, 10805153: {11: None}, 14624296: {11: None, 12: None},
+    19508728: {11: None}, 21082832: {11: None}, 25244515: {13: None},
+    29401950: {11: None}, 38745520: {12: None}, 41410651: {11: None},
+    52472775: {11: None}, 53582587: {11: None}, 56727340: {11: 0, 12: None},
+    67972302: {11: None}, 73881652: {11: None}, 75361204: {11: None, 12: None},
+    95500396: {11: None, 13: None},
+    # A printed number is not a registration index. The two can differ
+    # after an equip procedure, a delayed trigger or a cloned effect.
+    8487449: {13: 0}, 11224103: {12: 0}, 18678554: {11: 0}, 18789533: {12: 0},
+    22061412: {12: 0}, 27541563: {12: 1}, 28601770: {12: 1}, 33911264: {13: 0},
+    35419032: {11: 0}, 40854197: {12: 0}, 58551308: {11: 0}, 67159705: {12: 2},
+    76442347: {11: 0}, 76986005: {11: 0}, 80604091: {11: 0}, 80744121: {11: 0},
+    92773018: {11: 0},
     # Descriptions installed by an operation after the initial registration.
     # The events are the attack announcement, the next End Phase, or the Summon trigger.
     77075360: {12: 1}, 71039903: {11: 1}, 41463181: {12: 1},
-    65247798: {13: 2}, 28630501: {13: 2}, 92246806: {13: 1},
+    65247798: {13: 2}, 28630501: {13: 2}, 92246806: {11: 0, 13: 1},
     **DRAGON_RULERS, 2061963: {11: 1, 12: 0}, 4993187: {11: 0, 12: 1}, 5088741: {11: 0, 12: 1, 13: 2}, 6195332: {12: 1},
     6560411: {12: 1, 13: 2}, 11317977: {12: None}, 13203964: {11: 0}, 18326736: {12: 2}, 22110647: {11: 0, 13: 1}, 22850702: {11: 2}, 27572350: {11: None, 12: 0, 13: 1}, 29280200: {11: 0},
     29302858: {11: 0}, 32909498: {12: 1, 13: 2}, 37474917: {11: 0}, 38007649: {11: None, 12: 1}, 41373230: {13: 0},
@@ -439,6 +456,35 @@ def system_descriptions(script, desc, helpers):
         values = set(re.findall(r":SetDescription\(\s*(\d+)\s*\)", helpers[procedure]))
         if len(candidates) == len(values) == 1:
             out[candidates[0]] = int(values.pop())
+    return out
+
+
+def contextual_descriptions(code, script, desc, helpers):
+    """Two registrations can share a single printed number. Keep both
+    wire descriptions and the public event that tells them apart."""
+    out = {}
+    if re.search(r"\b(?:aux|Auxiliary)\.EnableUnionAttribute\(", script):
+        literal = {e["Range"]: int(e["Description"]) for e in created(helpers["EnableUnionAttribute"])
+                   if "TYPE_IGNITION" in e["Type"] and e["Description"].isdigit()}
+        choices = [n for _, group in printed(desc) for n, text in group
+                   if text.count("●") == 2 and "装备" in text and "特殊召唤" in text]
+        if len(choices) == 1 and set(literal) == {"LOCATION_MZONE", "LOCATION_SZONE"}:
+            out[choices[0]] = {"zone": [literal["LOCATION_MZONE"], literal["LOCATION_SZONE"]]}
+    # A mandatory summon trigger and its clone use distinct descriptions.
+    # The custom event excludes the source and checks the opposing player.
+    if "EVENT_CUSTOM" in script and "EVENT_SPSUMMON_SUCCESS" in script:
+        acts = [e for e in effects(script) if ACTIVATABLE.search(e["Type"])]
+        use = re.search(r"eg:IsExists\(\w+\.(\w+),1,nil,1-tp\)", script)
+        condition = functions(script).get(use[1], "") if use else ""
+        check = re.search(r"return c:IsFaceup\(\) and c:IsLevelAbove\((\d+)\) and c:IsControler\(tp\)", condition)
+        if (len(acts) == 2 and "TRIGGER_F" in acts[0]["Type"] and acts[1]["clone"]
+                and acts[0]["Code"] == "EVENT_SPSUMMON_SUCCESS"
+                and acts[1]["Code"] == "EVENT_CUSTOM+" + str(code)
+                and all(e["string"] is not None and 0 <= e["string"] < 16 for e in acts)
+                and "not eg:IsContains(e:GetHandler())" in script
+                and check
+                and f"Duel.RaiseSingleEvent(e:GetHandler(),EVENT_CUSTOM+{code}," in script):
+            out[11] = {"summon": [code * 16 + e["string"] for e in acts], "opposing_face_up_level": int(check[1])}
     return out
 
 
@@ -950,7 +996,7 @@ def main():
         helpers = {k: v for name in ("utility", "procedure") for k, v in functions((a.project / f"script/{name}.lua").read_text("utf8")).items()}
         texts = {c: (name, desc) for c, name, desc in db.execute("select id, name, desc from texts order by id")}
         named = {c: words for c, *words in db.execute("select id, " + ", ".join(f"str{k}" for k in range(1, 17)) + " from texts")}
-    order, forced, single, system = {}, {}, {}, {}
+    order, forced, single, system, contextual = {}, {}, {}, {}, {}
     table, open_, options, branches, several, gives, own, aims, uses, applies = {}, {}, {}, [], {}, {}, {}, {}, {}, {}
     pairs, raises, stars, tops, closing, asks, negates, fewest, grouped, twice, wholes, bare, tells = {}, {}, {}, {}, {}, {}, [], {}, [], {}, {}, [], {}
     costs, holders = {}, collections.defaultdict(list)  # the costs another card lets pay from the deck; the cards with an effect of a numbered code
@@ -1012,6 +1058,8 @@ def main():
         found = numbered(text) if text else {}
         if text and (raw := system_descriptions(text, desc, helpers)):
             system[code] = raw
+        if text and (raw := contextual_descriptions(code, text, desc, helpers)):
+            contextual[code] = raw
         if text and code not in table and code not in options and code not in system:
             if only := single_description(text, found):
                 single[code] = only
@@ -1048,7 +1096,7 @@ def main():
                      % (*lines[:2], *last, lines[2]))
     if a.order:
         a.order.write_text(json.dumps(dict(schema="duelframe.md.order/1", source=source, ordered=order, forced=forced,
-                                           single=single, system=system), separators=(",", ":")) + "\n")
+                                           single=single, system=system, contextual=contextual), separators=(",", ":")) + "\n")
     print(len(table), "cards", sum(map(len, table.values())), "effects,", sum(map(bool, open_.values())), "cards with an open one,",
           len(options), "with a choice,", len(branches), "of them by activations,", len(several), "with several effects in one place,",
           len(gives), "that give one,", len(aims), "with choices of cards,", len(pairs), "between two things to do,", len(raises), "with a way to summon,", len(tops), "for the top or the bottom of a deck,",

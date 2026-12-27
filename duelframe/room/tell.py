@@ -46,6 +46,7 @@ class Teller:
         self.lp, self.turn, self.phase = [0, 0], None, 0  # turn: whose
         self.resolving = self.acting = 0  # the link that resolves; the card of the last one
         self.summoned = 0  # the message that ends the summon under way
+        self.arriving, self.summon_source = {}, {}
         self.closing = self.struck = False  # the chain has resolved, and its end is not told; in the damage step
         self.fight = ()  # the monsters that battle
         self.attached = set()  # the zones of materials told to be under the Xyz monster before Master Duel moves them
@@ -158,10 +159,16 @@ class Teller:
     def calm(self):
         """Nothing goes on into another phase."""
         self.stop()
+        self.arriving.clear()
+        self.summon_source.clear()
         self.summoned, self.fight, self.resolving = 0, (), 0
 
     def CardMove(self, k, a, b, c, card):
         why, old, new, code = a >> 16, place(b), place(c), self.code(card)
+        if old[1] < 7 and not old[2] and (new[1] >= 7 or new[2]):
+            leaving = self.field.on(*old[:2])
+            self.arriving.pop(leaving, None)
+            self.summon_source.pop(leaving, None)
         if why == DRAWN:
             return self.draw(k, old[0])
         if new[1] < 7 and new[2]:
@@ -334,6 +341,9 @@ class Teller:
         x.code, was, now = self.code(card) or x.code, x.position, self.lies(at[1], a >> 14 & 1, a >> 15 & 1, x.code)
         if was != now:
             x.position = now
+            if not now & OPEN:
+                self.arriving.pop(x, None)
+                self.summon_source.pop(x, None)
             self.say(wire.POS_CHANGE, "I5B", x.code, *self.field.place(x)[:3], was, now)
 
     def RunSummon(self, k, a, b, c, card):
@@ -353,11 +363,44 @@ class Teller:
         self.say(msg, "I4B", x.code, *self.field.place(x))
         x.reason = 0x10 if msg == wire.SUMMONING else x.reason
         self.summoned = end
+        if msg == wire.SPSUMMONING:
+            self.arriving[x] = self.player(at[0]), self.public_level(at, code, position)
+
+    def public_level(self, at, code, position):
+        """Use the current public Level where disclosed. An unnamed or
+        face-down summon supplies no eligibility evidence for this trigger."""
+        if not code or not position & OPEN or self.kind(code) & (XYZ | LINK):
+            return 0
+        for item in getattr(self, "board", {}).get("cards", ()):
+            if (item["player"], item["locate"], item["index"]) != at:
+                continue
+            if not item.get("face_up") or self.code(item["card_id"]) != code:
+                return 0
+            if item.get("level") is not None:
+                return item["level"]
+        return self.cards.stats[code][3] & 255
 
     def CutinSuccess(self, k, a, b, c, card):
         """A summon has succeeded, or a monster was Set."""
         if self.summoned:
             self.say(self.summoned)
+        if self.summoned == wire.SPSUMMONED:
+            # Keep object identity across requests and zone changes.
+            # A simultaneous summon of the source itself takes priority
+            # over a field trigger on another newly summoned monster.
+            contextual = lookup()[0].get("contextual", {})
+            for (side, location, _), monster in self.field.zones.items():
+                if location != wire.MZONE or not (monster.position & OPEN):
+                    continue
+                for number, variant in contextual.get(str(monster.code), {}).items():
+                    if "summon" not in variant:
+                        continue
+                    if monster in self.arriving:
+                        self.summon_source.setdefault(monster, {})[number] = 0
+                    elif any(side != p and level >= variant["opposing_face_up_level"]
+                             for p, level in self.arriving.values()):
+                        self.summon_source.setdefault(monster, {}).setdefault(number, 1)
+        self.arriving.clear()
         self.summoned = 0
 
     def CardSet(self, k, a, b, c, card):
@@ -367,13 +410,30 @@ class Teller:
     def CardHappen(self, k, a, b, c, card):
         """An effect is activated; or a lasting one applies, which makes no link."""
         if link := self.made[k]:
-            self.chaining(link, *place(a), self.code(card), self.system_description(b or card, c >> 16))
+            at = place(a)
+            description = self.system_description(b or card, c >> 16, at)
+            self.chaining(link, *at, self.code(card), description)
+            if description and at[1] < 7 and not at[2]:
+                source = self.field.on(*at[:2])
+                if source in self.summon_source and source.code == self.code(b or card):
+                    self.summon_source[source].pop(str(c >> 16), None)
 
     Begins = CardHappen
 
-    def system_description(self, mid, number):
-        """Literal effect descriptions from a registered Lua helper."""
-        return lookup()[0].get("system", {}).get(str(self.code(mid)), {}).get(str(number), 0)
+    def system_description(self, mid, number, at=None):
+        """Native wire descriptions supplied by a helper or a trigger clone."""
+        tables, code = lookup()[0], self.code(mid)
+        variant = tables.get("contextual", {}).get(str(code), {}).get(str(number))
+        if variant and at is not None and len(at) == 3 and not at[2] and 0 <= at[1] < HAND:
+            if "zone" in variant:
+                return variant["zone"][int(at[1] >= 7)]
+            if "summon" in variant and at[1] < 7:
+                card = self.field.on(*at[:2])
+                if card is not None and card.code == code and card.position & OPEN:
+                    source = self.summon_source.get(card, {}).get(str(number))
+                    if source is not None:
+                        return variant["summon"][source]
+        return tables.get("system", {}).get(str(code), {}).get(str(number), 0)
 
     def chaining(self, link, p, z, i, code, system=0):
         x = self.field.find(p, z, i, code)
