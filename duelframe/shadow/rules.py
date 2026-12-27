@@ -1653,6 +1653,49 @@ class Rules:
         options = [i for i, x in enumerate(xs) if x[1] in here and x[0] and (x[0] == top or x[0] in moved or x[0] in later)]
         return min(options, key=lambda i: (xs[i][0] != top, xs[i][0] not in later), default=None)
 
+    def bind_promoted_copies(self, cards, moves, about):
+        """Keep the physical copies available at targeting time.
+
+        A higher link can add a same-name card to the pile. If exactly one
+        later UID is absent, the other targets reserve their own copies.
+        Bind only the one remaining offered instance in this list.
+        """
+        locked = about[:len(moves)]
+        if (len(moves) < 2 or not all(moves) or len(set(moves)) != len(moves)
+                or not all(locked) or len(set(locked)) != len(moves)):
+            return
+        player, zone = self.want[self.cursor][1] & 1, self.want[self.cursor][2] & 255
+        if zone not in (GRAVE, OUT):
+            return
+        groups = collections.defaultdict(list)
+        for j, move in enumerate(moves):
+            row = self.want[move]
+            if (row[0] != "CardMove" or place(row[2])[:2] != (player, zone)
+                    or place(row[3])[:2] == (player, zone) or not row[4]):
+                return
+            groups[row[4]].append(j)
+        for name, indices in groups.items():
+            if len(indices) < 2:
+                continue
+            eligible = {u for c, u, z in cards if c == name and u and z == zone}
+            if len(eligible) < len(indices) or all(about[j] in eligible for j in indices):
+                continue
+            pile = set(self.pile(player, zone))
+            eligible &= pile
+            missing = [j for j in indices if about[j] not in eligible]
+            unused = eligible.difference(locked)
+            if len(eligible) != len(indices) or len(missing) != 1 or len(unused) != 1:
+                continue
+            later = about[missing[0]]
+            if later in pile:
+                continue
+            start = self.cursor + len(moves)
+            if any(r[0] == "CardMove" and r[4] == name and place(r[3])[:2] == (player, zone)
+                   and place(r[2])[:2] != (player, zone) and self.whose(i) == later
+                   for i, r in enumerate(self.want[start:min(moves)], start)):
+                about[missing[0]] = unused.pop()
+                self.stats["targets bound before a later copy arrived"] += 1
+
     def chosen(self, xs, rows, about, why=None, taken=(), through=False):
         """Which of some cards, (card, unique id, place) each, the log is about next, in that order, as long as it says one kind of thing of them.
         why: the only reason of a move that counts. taken: the unique ids of those he has picked for the same question already. through: also what
@@ -2496,6 +2539,8 @@ class Rules:
                 for j, n in enumerate(sorted(resolved, reverse=True)):
                     self.pairs[self.cursor + j] = n
                     about[j] = self.whose(self.cursor + j)
+            elif self.cursor in self.ordered_locks:
+                self.bind_promoted_copies(cards, resolved, about)
         near = self.chosen(cards, rows, about, None, taken)
         if (not multi and b == 6 and rows and (not near or self.cursor not in self.ordered_locks)
                 and (target := self.promoted_target(cards, rows, about[0])) is not None):
