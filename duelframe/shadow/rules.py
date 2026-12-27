@@ -623,6 +623,76 @@ class Rules:
         if revived and len(names) == size and names[-1] == card:
             return names[:-1]
 
+    @staticmethod
+    def revived_before_clear(player, card, pile, events):
+        """Identify a revived copy by a later public, top-to-bottom
+        transfer of the complete Graveyard. Keep its position unknown
+        until the order of every survivor has been verified.
+        """
+        grave = player, GRAVE
+        top = (*grave, len(pile) - 1)
+        if (len(events) < 5 or not all(pile) or pile.count(card) < 2
+                or place(events[0][1]) != top or events[0][4] != card
+                or [r[0] for r in events[:4]] != ["CardHappen", "ChainSet", "ChainRun", "ChainStep"]
+                or events[1][1:] != events[2][1:] or events[1][3:] != [1, card]
+                or (events[1][1] & 1, events[1][2]) != grave
+                or events[3][1:3] != events[1][1:3] or events[3][4] != card):
+            return None
+        order = list(enumerate(pile))
+        revived = closed = locked = False
+        for n, (view, a, b, c, name) in enumerate(events[4:], 4):
+            if view in ("PhaseChange", "TurnChange", "DuelEnd"):
+                return None
+            if not closed and view == "ChainEnd":
+                if not revived or events[n][1:] != events[1][1:]:
+                    return None
+                closed = True
+            if view == "CardHappen" and place(a)[:2] == grave:
+                return None
+            if view == "CardLockon" and (a & 1, b & 255) == grave:
+                if not closed or locked or c != 1 or b >> 8 != len(order) - 2:
+                    return None
+                locked = True
+            if view != "CardMove":
+                continue
+            src, dst = place(b), place(c)
+            if dst[:2] == grave:
+                if (not closed or locked or src[:2] == grave or not name or name == card
+                        or dst[2] != len(order) - 1):
+                    return None
+                order.append((None, name))
+                continue
+            if src[:2] != grave:
+                continue
+            if not closed:
+                if (revived or src != top or dst[1] >= 7 or a >> 16 & 255 != 3 or name != card
+                        or n + 1 >= len(events) or events[n + 1] != ["RunSpSummon", c, 0, 0, card]):
+                    return None
+                revived = True
+                continue
+            if locked:
+                # A subsequent material selection promoted one uniquely
+                # named monster to the top. It cannot be either copy.
+                options = [entry for entry in order if entry[1] == name]
+                if len(options) != 1 or src[2] != len(order) - 2 or name == card:
+                    return None
+                order.remove(options[0])
+                locked = False
+                continue
+            # One entry still represents the unknown revived copy.
+            size = len(order) - 1
+            moved = events[n:n + size]
+            if (size < 2 or len(moved) != size or dst[:2] != (player, OUT)
+                    or any(v != "CardMove" or why or not cid or place(frm) != (*grave, size - 1 - k)
+                           or place(to) != (player, OUT, dst[2] + k)
+                           for k, (v, why, frm, to, cid) in enumerate(moved))):
+                return None
+            names = [v for _, v in order]
+            actual = [r[4] for r in reversed(moved)]
+            match = [i for j, (i, name) in enumerate(order) if name == card and names[:j] + names[j + 1:] == actual]
+            return match[0] if len(match) == 1 else None
+        return None
+
     def activated_copy(self, p, z, card, n, prior):
         """A graveyard activation moves the card to the top before the
         recorded cost. The remaining ordered public cards can identify
@@ -643,6 +713,9 @@ class Rules:
                     if names[i] == card and names[:i] + names[i + 1:] == remaining]
             if len(same) == 1:
                 return same[0]
+        if z == GRAVE and (i := self.revived_before_clear(p, card, names, rows)) is not None:
+            self.stats["revival identified by a public pile transfer"] += 1
+            return pile[i]
         if (z == GRAVE and card in EXTRA_MONSTERS and names.count(card) == 2 and len(rows) > 2
                 and rows[1][0] == "CardMove" and rows[1][4] == card and rows[1][1] >> 24 & 1
                 and place(rows[1][2]) == place(rows[0][1]) and place(rows[1][3])[:2] == (p, OUT)):
@@ -949,6 +1022,64 @@ class Rules:
         if tuple(target["slot"]) == slot and self.uid(*slot) == target["uid"]:
             return target["uid"]
 
+    def ritual_copy(self, player, card, pile):
+        """Two disclosed revivals from the same Graveyard. The first
+        is a Ritual Summon and the second is an ordinary revival. Keep
+        the previously summoned copy available for the second one.
+        """
+        if card not in RITUAL_MONSTERS or self.cursor >= len(self.want):
+            return None
+        first = self.want[self.cursor]
+        if first[:4] != ["CardLockon", player, (len(pile) - 1) << 8 | GRAVE, 1]:
+            return None
+        copies = {uid for uid in pile if self.card(uid) == card}
+        if len(copies) != 2 or not all(copies):
+            return None
+        stamps = []
+        for n in range(self.cursor + 1, len(self.want)):
+            view, a, b, c, name = self.want[n]
+            if view in ("TurnChange", "DuelEnd"):
+                return None
+            if view != "CardMove" or name not in (0, card):
+                continue
+            if place(c)[:2] == (player, GRAVE):
+                return None
+            if place(b)[:2] != (player, GRAVE):
+                continue
+            if (name != card or a >> 16 & 255 != 3 or place(c)[0] != player or place(c)[1] >= 7 or n + 2 >= len(self.want)
+                    or self.want[n + 1] != ["RunSpSummon", c, 0, 0, card]):
+                return None
+            if not stamps and (place(b)[2] != len(pile) - 1 or n != self.paired(self.cursor)):
+                return None
+            success = self.want[n + 2]
+            if success[0] != "CutinSuccess" or success[1] & 1 != player or success[4] != card:
+                return None
+            stamps.append(success[3])
+            if len(stamps) == 2:
+                break
+        if stamps != [5, 4]:  # Ritual Summon, then ordinary Special Summon
+            return None
+        origins = {}
+        properly = set()
+        for i in range(self.cursor):
+            uid = self.uids[i]
+            if uid not in copies:
+                continue
+            view, a, b, c, name = self.want[i]
+            if view == "CardMove" and place(c)[:2] == (player, GRAVE):
+                origins[uid] = place(b)[1] if name == card else None
+            if view == "CardMove" and place(c)[1] in (HAND, DECK, EXTRA):
+                properly.discard(uid)
+            if (view == "RunSpSummon" and name == card and place(a)[0] == player
+                    and i + 1 < self.cursor and self.uids[i + 1] == uid):
+                stamp = self.want[i + 1]
+                if stamp[0] == "CutinSuccess" and stamp[1] & 1 == player and stamp[3:] == [5, card]:
+                    properly.add(uid)
+        direct = [u for u in copies if origins.get(u) == DECK and u not in properly]
+        if (len(direct) == len(properly) == 1
+                and any(origins.get(u) in range(7) for u in properly)):
+            return direct[0]
+
     def copies(self, xs, picks):
         """Of several copies of a card in a pile those are picked whose going leaves the others where the rows after that find them: the log names the
         place of the one that goes only after it has been put on the pile's end."""
@@ -992,6 +1123,12 @@ class Rules:
                 if hit is not None:
                     out[n] = hit
                     self.stats["copies identified by interrupted target"] += 1
+                    continue
+            if z == GRAVE and len(picks) == 1 and (direct := self.ritual_copy(p, card, pile)) is not None:
+                hit = next((i for i in same if xs[i][1] == direct), None)
+                if hit is not None:
+                    out[n] = hit
+                    self.stats["ritual copies identified by successive summons"] += 1
                     continue
             score = {k: self.misplaced(p, z, card, names, pile.index(xs[k][1])) for k in same}
             # A pile does not reveal which identical copy left it. For a
