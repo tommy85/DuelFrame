@@ -44,6 +44,14 @@ python -m duelframe.room.samples records/GAME.jsonl.gz --out input.json.gz --lab
 
 Match a client journal and a service record from the same seat. Export creates independent files for the recorded messages and action labels. Each label points to the zero-based message index of its question. Use only the prefix ending at that question for the corresponding training example. A game can include an entire final turn without an input prompt. For current recordings the final public interval and WIN must both be verified. Check `sdk_through_end` when auditing earlier recordings.
 
+For a two-player duel recorded in Room format, you can check a detailed Windows trace alongside the two logs from the same seat. Solo uses a different format and cannot be checked with this command.
+
+```sh
+python -m duelframe.room.verify client/GAME.jsonl.gz records/GAME.jsonl.gz --steps client/GAME.steps.jsonl
+```
+
+Check `through_end` for the shadow and `sdk_through_end` for the SDK. The `steps` totals cover frame inputs, outputs, SDK messages and replies. A `matched` receipt confirms that the client observed the expected input. An `advanced` entry means the game progressed before the client captured a receipt. One model reply can take several UI actions. Older logs may omit receipt arguments, so `payloads_checked` can be zero even when commands matched.
+
 The local shadow follows public events while representing unseen cards by uncertain identities. Later evidence can resolve an earlier ambiguity. Client controls, prompts and animations may differ in number. A successful recording verifies that particular path and provides no guarantee for different decks, engine builds or undisclosed choices.
 
 Game files, card databases, accounts, model weights and match recordings are excluded. See the [MIT license](../LICENSE) and [third-party notices](../THIRD_PARTY_NOTICES.md).

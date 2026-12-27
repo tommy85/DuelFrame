@@ -27,7 +27,7 @@ class Bundle(unittest.TestCase):
             with zipfile.ZipFile(server, "w") as z:
                 z.writestr("duelframe/__init__.py", b"")
                 z.writestr("duelframe/live/press.py", b"new")
-            args = [SCRIPT, str(app), str(msi), "1.9.7"]
+            args = [SCRIPT, str(app), str(msi), "1.9.8"]
             api = mock.Mock(Win64=True)
             api.init_database.side_effect = RuntimeError("reached installer creation")
             with mock.patch.dict(sys.modules, msilib=api):

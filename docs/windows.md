@@ -43,7 +43,7 @@ The desktop build can use an installed Python and a separate Extra Hand checkout
 python .\md-steam\desktop\package.py . .\out\WithPlugin\DuelFrame.exe .\out\WithPlugin\Mods\DuelFrame.Desktop.dll $PythonZip $ExtraHandZip $ReaderExe .\out\DuelFrame-Windows-x64.zip
 git archive --format=zip --prefix=DuelFrame-Server/ -o .\out\DuelFrame-Server.zip HEAD
 python .\md-steam\desktop-tests\test_bundle.py
-py -3.12-64 .\md-steam\desktop\make_msi.py .\out\DuelFrame-Windows-x64.zip .\out\DuelFrame-x64.msi 1.9.7 --server .\out\DuelFrame-Server.zip
+py -3.12-64 .\md-steam\desktop\make_msi.py .\out\DuelFrame-Windows-x64.zip .\out\DuelFrame-x64.msi 1.9.8 --server .\out\DuelFrame-Server.zip
 ```
 
 The optional `--server` check compares every shared runtime module and numeric table with the server ZIP before creating an installer. A mismatch stops the build. Use only trusted build inputs. Check all redistribution permissions before sharing any bundle. The installer is per-user. Its Python runtime runs only the client. The server remains a separate deployment with the standard SDK dependency.

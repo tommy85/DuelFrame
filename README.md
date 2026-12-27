@@ -57,6 +57,14 @@ python -m duelframe.room.samples records/GAME.jsonl.gz --out input.json.gz --lab
 
 `room.record` 重算服务记录，`room.verify` 对照同一席的客户端和服务端文件，`room.samples` 分开写出 SDK 单席输入与回答标签。训练读取器应在每个问题处截断输入，只取已发生的消息，后续动作和终局属于未来信息。新版记录要求校验最后一次提问到终局的公开事件，即使这段时间没有可选操作。旧版记录可能缺少这段证据，核验结果中的 `sdk_through_end` 会标明是否核到终局。
 
+双人对局使用 Room 格式。若 Windows 端同时导出了详细记录，可以把同一席的三份文件一起核对。Solo 记录格式不同，不能用这条命令。
+
+```sh
+python -m duelframe.room.verify client/GAME.jsonl.gz records/GAME.jsonl.gz --steps client/GAME.steps.jsonl
+```
+
+查看 `through_end` 和 `sdk_through_end`，分别确认影子和 SDK 都核到了终局。`steps` 汇总逐帧输入、输出、SDK 消息及回答。`matched` 表示观察到匹配的本地回执，`advanced` 表示游戏已经推进，客户端没有捕获到该次回执。一个模型回答可能需要多步界面操作。旧版记录若缺少回执参数，即使有匹配的操作，`payloads_checked` 也可能为零。
+
 ## 验证与边界
 
 ```sh
