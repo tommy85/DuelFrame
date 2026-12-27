@@ -196,15 +196,34 @@ class Mend:
                 continue
             # An in-flight effect still uses the original identifier in
             # its callbacks. Replay that link with the resolved identities.
-            if any(link["uid"] in (one, two) for link in self.public.chain):
+            active = {(link["number"], link["uid"]) for link in self.public.chain if link["uid"] in (one, two)}
+            if active:
                 start = self.begin(self.cursor)
-                if row < start:
+                if row < start or self.activated_after_shuffle(row, active):
                     self.book.changed = start if self.book.changed is None else min(self.book.changed, start)
             for p in self.stack:
                 if p.cursor > row:
                     self.exchange_history(p, one, two, row + 1, self.want[row][0] == "MonstShuffle")
             self.stats["cards that lay the other way round"] += 1
         return bool(some)
+
+    def activated_after_shuffle(self, row, active):
+        """A hand can shuffle after ChainEnd but before the next link.
+        Require its source and ChainSet together. CardHappen alone can
+        also report a continuous effect without creating a link.
+        """
+        recorded = self.stack[-1].came
+        sources = set()
+        for n in range(row + 1, min(self.cursor, len(recorded))):
+            view, a, b, c, _ = self.want[n]
+            uid = recorded[n]
+            if view == "CardHappen":
+                sources.add((uid, *place(a)[:2]))
+            elif view == "ChainSet":
+                if (c, uid) in active and (uid, a & 1, b) in sources:
+                    return True
+                sources.clear()
+        return False
 
     def crossing_owner(self, row, way):
         """Use the updated history. If identical copies changed slots in
