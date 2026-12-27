@@ -1508,32 +1508,75 @@ class Rules:
         if zone not in (GRAVE, OUT):
             return None
         n = sum(1 for _ in itertools.takewhile(lambda row: row[:4] == events[0][:4], events))
-        if len(events) != n + 3:
+        if len(events) not in (n + 1, n + 3) or events[n][0] != "ChainSet":
             return None
         start = self.cursor
         while start and self.want[start - 1][:4] == events[0][:4]:
             start -= 1
         shown = {c["index"]: c["card_id"] for c in question["said"][0]["frame"]["board"]["cards"]
                  if (c["player"], c["locate"]) == (player, zone)}
-        now = self.targeted_activation(start, self.cursor + n, shown, question)
-        if not now:
-            return None
         pile = self.pile(player, zone)
         target = len(pile)-n
-        if target < 0 or sorted(shown.values()) != sorted(map(self.card, pile)):
+        if (target < self.cursor - start or len(pile) != (location >> 8) + 1
+                or not all(shown.get(i) for i in range(len(pile)))
+                or sorted(shown.values()) != sorted(map(self.card, pile))):
             return None
-        resolved = self.reactivated_targets(start, self.cursor + n, shown)
-        if resolved:
-            target = resolved[1][self.cursor - start]
-        bound = {}
+        if len(events) == n + 1:
+            # No other activation has reordered the pile. The whole
+            # selection is its visible suffix, even if a later link
+            # negates the effect so no selected cards ever move again.
+            link = events[n]
+            now = {item["number"]: item for item in question["said"][0]["facts"].get("chain", ())}
+            active = now.get(link[3], {})
+            if (self.cursor + n - start < 2 or not link[4] or active.get("card") != link[4]
+                    or active.get("player") != (link[1] & 1) or active.get("zone") != link[2]
+                    or max(now) != link[3]
+                    or [player, zone, location >> 8] not in active.get("targets", ())):
+                return None
+        else:
+            now = self.targeted_activation(start, self.cursor + n, shown, question)
+            if not now:
+                return None
+            resolved = self.reactivated_targets(start, self.cursor + n, shown)
+            if resolved:
+                target = resolved[1][self.cursor - start]
+        if len(now) != len(question["said"][0]["facts"]["chain"]):
+            return None
+        bound, occupants = {}, {}
         for lower in self.public.chain:
             item = now.get(lower["number"])
-            if item and item["card"] == lower["card"] and (item.get("now") or [])[:2] == [player, zone]:
-                bound[lower["uid"]] = item["now"][2]
+            if not item or not (spot := item.get("now")):
+                continue
+            if not isinstance(spot, (tuple, list)) or len(spot) != 3 or any(type(x) is not int for x in spot):
+                return None
+            if tuple(spot[:2]) != (player, zone):
+                continue
+            uid, index = lower["uid"], spot[2]
+            if (not uid or pile.count(uid) != 1 or item.get("card") != lower["card"]
+                    or shown.get(index) != lower["card"] or self.card(uid) != lower["card"]
+                    or bound.setdefault(uid, index) != index or occupants.setdefault(index, uid) != uid):
+                return None
         matches = [(player, zone, i) for i, uid in enumerate(pile)
                    if self.card(uid) == shown[target] and bound.get(uid, target) == target
+                   and occupants.get(target, uid) == uid
                    and (player, zone, i) in offered]
-        return matches[0] if len(matches) == 1 else None
+        if len(matches) != 1:
+            return None
+        if len(events) == n + 1:
+            # Promoting the remaining targets never reorders survivors.
+            # Check the entire prefix as a subsequence, respecting the
+            # exposed positions of all earlier links, including duplicates.
+            picked = matches[0][2]
+            pos = 0
+            for i, uid in enumerate(pile):
+                if pos == target:
+                    break
+                if (i != picked and self.card(uid) == shown[pos] and bound.get(uid, pos) == pos
+                        and occupants.get(pos, uid) == uid):
+                    pos += 1
+            if pos != target:
+                return None
+        return matches[0]
 
     def promoted_target(self, xs, rows, uid):
         """One target in a public pile was promoted before a ChainSet.
