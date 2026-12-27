@@ -284,7 +284,7 @@ class Mend:
     def twin(self, act):
         """The chosen hand slot is known after a shuffle. For an unnamed
         Set, only a copy which can be Set qualifies for that slot."""
-        (p, z, i), ks, cid, _ = act
+        (p, z, i), ks, cid, offset = act
         one, x = self.uid(p, z, i), self.way(self.uid(p, z, i))
         if z != HAND or not x or not cid and ks not in ((6,), (7,)):
             return False
@@ -297,6 +297,15 @@ class Mend:
                 if not cid and not all(self.book.sound(self.book.ways[w]) for w in (x, y)):
                     self.book.trade(m, x, y)
                     continue
+                # The Set moved to this anonymous hand slot at the
+                # shuffle. Its Tribute requirement moves with it. Apply
+                # that evidence before submitting the Set in the shadow.
+                if not cid and ks == (6,) and self.free(two) and self.card(two) == MONSTER:
+                    stay = self.book.about[self.cursor + offset]
+                    kind = self.book.kind[stay]
+                    if self.book.of[stay] == y and kind in ("m1", "m2"):
+                        self.name(two, FILLER[kind])
+                        self.stats["tribute class transferred at a hand shuffle"] += 1
                 self.stats["copies the other way round"] += 1
                 self.exchange(p, z, i, j)
                 return True
