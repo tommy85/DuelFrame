@@ -1122,6 +1122,39 @@ class Rules:
                 self.missing = source, (3,), active["card"], 0
                 return []
 
+    def detached_materials(self, items, count):
+        """Map sequential Xyz costs back to the original selection list.
+
+        A material's public depth is its position after prior detachments.
+        The selectable rows still refer to the UIDs at the start of the
+        payment. Entry zero in the engine pile is the host monster.
+        """
+        if count < 2 or count > len(items) or self.next >= len(self.asked):
+            return None
+        end = self.cursor + count
+        if end > self.asked[self.next]["end"] or end > len(self.want):
+            return None
+        host, chosen = None, []
+        for view, flags, src, dest, name in self.want[self.cursor:end]:
+            player, zone, depth = place(src)
+            if (view != "CardMove" or not name or not flags >> 24 & 1 or flags >> 16 & 255
+                    or zone >= 7 or not depth or place(dest)[1] not in (GRAVE, OUT)):
+                return None
+            if host is None:
+                host = player, zone
+                remaining = list(self.pile(*host))
+            if host != (player, zone) or depth >= len(remaining):
+                return None
+            uid = remaining.pop(depth)
+            matches = [i for i, item in enumerate(items) if item[1] == uid]
+            if not uid or len(matches) != 1 or matches[0] in chosen:
+                return None
+            row = matches[0]
+            if items[row][0] != name or items[row][2] != zone:
+                return None
+            chosen.append(row)
+        return chosen
+
     def overlay_member(self, subject, rows, left, taken):
         """The public material moves identify the whole group, in field
         order. A source that applies an effect during the procedure must
@@ -2122,6 +2155,9 @@ class Rules:
                     # Any later activation must arise in a later window
                     # or requires the hidden eligibility to be corrected.
                     return [say(0)]
+                if c & 1 and self.immediate_response(self.cursor):
+                    self.stats["public response before priority"] += 1
+                    return [say(1)]
                 if act and self.battle_steps and self.later_battle_window(self.cursor + act[3]):
                     self.stats["early battle responses excluded"] += 1
                     return [say(0)]
@@ -2390,6 +2426,10 @@ class Rules:
                 p.offer[call[1]] for call in p.ways[p.n - 1] if call[0] == "DuelListSetCardExData" and call[2] == 1 and call[1] < len(p.offer)
             ] + taken
         cards = [x[:3] for x in xs]
+        if b == 9 and multi and low == high and not taken:
+            if (indices := self.detached_materials(cards, low)) is not None:
+                self.stats["materials bound by current overlay depth"] += 1
+                return [d.submit(e, view, b, dict(api="multi", args=indices))]
         if b == 6 and not multi and (promoted := self.promoted_instance(cards, rows)) is not None:
             return [d.submit(e, view, b, dict(api="list", args=[promoted]))]
         if b == 39 and not multi and (revealed := self.revealed_material(cards, taken, rows, about)) is not None:

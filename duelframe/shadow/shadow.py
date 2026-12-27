@@ -904,7 +904,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 u = self.uid(*act[0])
             first = first or max(0, u)
             out += [u] * (u > 0 and u != able)
-        source = self.first_link_source(now)
+        source = self.first_link_source(now) or self.paid_response_source(now)
         if source and source != able and source not in out:
             out.append(source)
         if not first and (source := self.disclosed_activation(now)) and source != able and source not in out:
@@ -945,7 +945,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             row = self.want[at]
         return at if row[0] == "CardHappen" and row[1] & 1 == self.him else None
 
-    def visible_activation(self, at, number=None):
+    def visible_activation(self, at, number=None, *, same_zone=False):
         """A link already announced before our next question proves
         that a hidden eligibility check for this activation succeeded.
         Nothing about a later link or its resolution follows from it.
@@ -957,12 +957,50 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         if not row[3] >> 16 or not row[4]:
             return False
         for i in range(at + 1, min(len(self.want), end)):
-            view, player, _, link, card = self.want[i]
+            view, player, zone, link, card = self.want[i]
             if view == "ChainSet":
-                return player & 1 == self.him and card == row[4] and (number is None or link == number)
+                return (player & 1 == self.him and card == row[4] and (number is None or link == number)
+                        and (not same_zone or zone == place(row[1])[1]))
             if view in ("CardHappen", "TurnChange", "PhaseChange", "ChainRun", "ChainEnd"):
                 break
         return False
+
+    def immediate_response(self, at):
+        """An opponent opens link one before the turn player acts again.
+
+        On our Draw or Main Phase the opponent has no free command.
+        A new command, draw or phase transition would be visible before
+        their activation. Standby, End and battle have additional timing
+        windows with no intervening public event.
+        """
+        source = self.activation_at(at)
+        return (source is not None and source not in self.battle_steps and not self.public.chain
+                and self.visible_activation(source, 1, same_zone=True)
+                and self.e("DuelGetCurrentPhase") in (0, 2, 4)
+                and self.e("DuelWhichTurnNow") == self.me and not self.public.resolving)
+
+    def paid_response_source(self, at):
+        """A public payment confirms eligibility of this face-up instance.
+        Stop at the link itself. A later cost is not evidence about it."""
+        if at >= len(self.want) or self.want[at][0] != "CardHappen":
+            return 0
+        _, place_id, effect, _, card = self.want[at]
+        slot = place(place_id)
+        if (slot[1] >= 7 or slot[2] or not place_id >> 14 & 1 or effect != card
+                or not self.immediate_response(at)):
+            return 0
+        paid = False
+        for i in range(at + 1, self.asked[self.next]["end"]):
+            view, a, b, c, _ = self.want[i]
+            if view == "ChainSet":
+                if not paid or b != slot[1]:
+                    return 0
+                uid = self.uid(*slot)
+                return uid if uid and self.card(uid) == card else 0
+            if ((view == "LifeDamage" and a == self.him and b < 0 and c == 513)
+                    or (view == "CardMove" and a >> 24 & 1 and place(b)[0] == self.him)):
+                paid = True
+        return 0
 
     def visible_cost(self, at):
         """A publicly paid cost can require a second eligibility
