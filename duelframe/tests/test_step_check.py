@@ -1,0 +1,138 @@
+"""Each submitted frame, SDK batch and Windows receipt has one place in the trace."""
+import importlib.util
+import unittest
+
+from duelframe.live.activity import decision
+from duelframe.live.packets import LIST, RESULT
+from duelframe.room.step_check import check_receipt, compare
+
+
+@unittest.skipUnless(importlib.util.find_spec("ladder_sdk"), "requires Agent Ladder SDK 1.9")
+class Trace(unittest.TestCase):
+    def setUp(self):
+        self.questions = []
+        self.entries = []
+        self.receipts = []
+        for seq in (1, 2):
+            frame = dict(window="RunDialog", subtype=4, choices=[dict(api="dialog", args=[0])])
+            request = dict(duel="local", seq=seq, armed=True, frame=frame)
+            question, answer = "0d0008000000", "00000000"
+            steps = [dict(news=[question]), dict(response=answer), dict(row=0)]
+            self.questions.append((request, steps))
+            self.entries.append(dict(event="input", seq=seq, request=dict(request), options=[decision(request, 0, 0)]))
+            self.entries.append(dict(event="output", seq=seq, index=0,
+                                     sdk=dict(answers=1, batches=[dict(messages=[question], response=answer)])))
+        for seq in (2, 1):
+            matched = seq == 2
+            self.receipts.append(dict(frame=seq, frames=[seq], observed=matched, advanced=not matched,
+                                      command=RESULT if matched else None, matched=True if matched else None))
+            data = dict(seq=seq, frames=[seq], actual=[RESULT, [0]] if matched else [], expected=[RESULT, [0]],
+                        status="matched" if matched else "advanced")
+            self.entries.append(dict(event="receipt", seq=seq, frames=[seq], data=data))
+        self.end = dict(end=True, frames=2, sdk=2, outcome=[1, 1])
+        self.entries.append(dict(event="complete", seq=2, pending=[],
+                                 data=dict(frames=2, sdk=2, outcome=dict(result="Win", finish=1))))
+
+    def compare(self):
+        return compare(self.entries, iter(self.questions), iter(self.receipts), self.end, None)
+
+    def test_confirmation_order_can_differ_from_request_order(self):
+        self.assertEqual(self.compare(), dict(inputs=2, outputs=2, messages=2, answers=2, matched=1,
+                                             advanced=1, payloads_checked=0))
+        self.receipts[0].update(expected=[RESULT, [0]], actual=[RESULT, [0]])
+        self.receipts[1].update(expected=[RESULT, [0]], actual=[])
+        self.assertEqual(self.compare()["payloads_checked"], 1)
+
+    def test_legacy_groups_flush_all_pending_frames_in_request_order(self):
+        for r, entry in zip(self.receipts, self.entries[4:6]):
+            del r["frames"], entry["data"]["frames"]
+            r["frame"] = entry["seq"] = entry["data"]["seq"] = 2
+        self.entries[4]["frames"], self.entries[5]["frames"] = [1, 2], []
+        self.assertEqual(self.compare()["payloads_checked"], 0)
+        for first, second in (([2], [1]), ([1], [2]), ([2, 1], [])):
+            self.entries[4]["frames"], self.entries[5]["frames"] = first, second
+            with self.assertRaisesRegex(ValueError, "legacy submission group"):
+                self.compare()
+        self.entries[4]["data"]["frames"] = [2, 1]
+        with self.assertRaisesRegex(ValueError, "wrong submission group"):
+            self.compare()
+
+    def test_rematch_result_buttons_are_allowed_after_the_final_frame(self):
+        for action in ("window paused", "window resumed", "button pressed"):
+            self.entries.append(dict(event="control", action=action, seq=2, frames=[]))
+        for step in ("确认本局结果", "确认结算页面"):
+            self.entries.append(dict(event="control", action="对局操作", data=step, seq=2, frames=[]))
+        self.assertEqual(self.compare()["result_controls"], 5)
+        for extra in (self.entries[0], self.entries[3], self.entries[4], self.entries[6],
+                      dict(event="control", action="engine issued", frames=[], seq=2),
+                      dict(event="control", action="对局操作", data="开始下一局", frames=[], seq=2),
+                      dict(event="control", action="对局操作", data="先攻", frames=[], seq=2),
+                      dict(event="control", action="对局操作", data="后攻", frames=[], seq=2),
+                      dict(event="control", action="button pressed", frames=[1], seq=2)):
+            with self.subTest(kind=extra["event"]), self.assertRaisesRegex(ValueError, "after completion"):
+                compare(self.entries + [extra], iter(self.questions), iter(self.receipts), self.end, None)
+
+    def test_incomplete_inputs_outputs_and_receipts_are_rejected(self):
+        for i in range(len(self.entries)):
+            with self.subTest(missing=i), self.assertRaises(ValueError):
+                compare(self.entries[:i] + self.entries[i+1:], iter(self.questions), iter(self.receipts), self.end, None)
+
+    def test_unknown_legacy_command_must_be_a_verified_pass_or_empty_selection(self):
+        for api, kind in (("pass", 39), ("multi", 137)):
+            ask = ["RunList", 1, kind, 0]
+            old = dict(frame=7, command=RESULT, ask=ask, matched=True, advanced=False, observed=True)
+            data = dict(seq=7, expected=[None, None], actual=[RESULT, [0]], status="matched")
+            entry = dict(seq=7, data=data, frames=[7])
+            row = dict(api=api, args=[])
+            request = dict(facts=dict(ask=ask), frame=dict(window="RunList", subtype=kind, choices=[row]))
+            self.assertFalse(check_receipt(entry, old, {7: (request, 0)}))
+            data["actual"] = [RESULT, [1]]
+            with self.assertRaisesRegex(ValueError, "unconfirmed"):
+                check_receipt(entry, old, {7: (request, 0)})
+            data["actual"] = [LIST, dict(multi=True, res=[2])]
+            with self.assertRaisesRegex(ValueError, "unconfirmed"):
+                check_receipt(entry, dict(old, command=LIST), {7: (request, 0)})
+            data["actual"] = [RESULT, [0]]
+            row["args"] = [1]
+            with self.assertRaisesRegex(ValueError, "invalid legacy"):
+                check_receipt(entry, old, {7: (request, 0)})
+
+    def test_changed_input_or_index_cannot_pass(self):
+        self.entries[0]["request"]["duel"] = "different"
+        with self.assertRaisesRegex(ValueError, "input mismatch"):
+            self.compare()
+        self.entries[0]["request"]["duel"] = "local"
+        self.entries[1]["index"] = 1
+        with self.assertRaisesRegex(ValueError, "choice mismatch"):
+            self.compare()
+
+    def test_changed_batch_response_or_menu_cannot_pass(self):
+        self.entries[1]["sdk"]["batches"][0]["response"] = "01000000"
+        with self.assertRaisesRegex(ValueError, "SDK exchange"):
+            self.compare()
+        self.entries[0]["options"][0]["value"] = 1
+        with self.assertRaisesRegex(ValueError, "wrong option"):
+            self.compare()
+
+    def test_changed_submission_and_advanced_as_matched_are_rejected(self):
+        self.entries[4]["frames"] = [1, 2]
+        with self.assertRaisesRegex(ValueError, "submission group"):
+            self.compare()
+        self.entries[4]["frames"] = [2]
+        self.entries[5]["data"]["status"] = "matched"
+        with self.assertRaisesRegex(ValueError, "unconfirmed"):
+            self.compare()
+
+    def test_corrupt_receipt_fields_must_match_the_journal_even_when_they_agree(self):
+        self.receipts[0].update(expected=[RESULT, [0]], actual=[RESULT, [0]])
+        self.entries[4]["data"].update(expected=[RESULT, [1]], actual=[RESULT, [1]])
+        with self.assertRaisesRegex(ValueError, "receipt payload"):
+            self.compare()
+
+    def test_mismatched_or_interrupted_terminal_cannot_pass(self):
+        self.entries[-1]["data"]["outcome"]["result"] = "Lose"
+        with self.assertRaisesRegex(ValueError, "final client"):
+            self.compare()
+        self.entries[-1]["event"] = "interrupted"
+        with self.assertRaisesRegex(ValueError, "interrupted"):
+            self.compare()

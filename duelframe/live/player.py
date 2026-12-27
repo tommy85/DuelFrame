@@ -399,6 +399,7 @@ class Player:
             self.follower.journal(receipt=dict(
                 frame=seq, frames=submitted, ask=list(ask), observed=bool(got),
                 command=got[0] if got else None, advanced=got == (),
+                expected=want, actual=got,
                 matched=fits(want, got) if got and want is not None else None,
             ))
         if want is None:

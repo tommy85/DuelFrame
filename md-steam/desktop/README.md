@@ -83,13 +83,15 @@ python -m duelframe.room --cards cards.cdb --record records --most 0 --agent my_
 
 「已核对终局」表示影子引擎执行了最后一次选择，并通过其后的公开事件走到决斗结束，回合数、双方 LP、胜负和结束原因均一致。旧版录像缺少这段事件时，复验页面会明确标注只核对到最后一问。请将桌面插件和程序一起更新。
 
-在服务端用同一席位的两份记录检查牌表、动作、结果和消息转换。客户端文件名中带有对局编号，可与服务端记录首行的 `duel` 核对。最后一条命令适用于 Room。
+在服务端用同一席位的记录检查牌表、动作、结果和消息转换。客户端文件名中带有对局编号，可与服务端记录首行的 `duel` 核对。Room 可加 `--steps` 核对逐帧输入、候选、选择、SDK 消息与回答、操作回执组以及终局。核对需要安装 SDK 1.9，旧记录没有逐帧文件时请省略该参数。`matched` 是有本地匹配回执的次数，`advanced` 是游戏已推进但未读到本地回执的次数。
 
 ```sh
 python -m duelframe.room.record records/GAME.jsonl.gz
 python -m duelframe.room.record records/GAME.jsonl.gz --show 57
-python -m duelframe.room.verify client/GAME.jsonl.gz records/GAME.jsonl.gz --deck mine.ydk
+python -m duelframe.room.verify client/GAME.jsonl.gz records/GAME.jsonl.gz --deck mine.ydk --steps client/GAME.steps.jsonl
 ```
+
+`payloads_checked` 是逐帧文件与客户端录像中均保存实际操作参数、且逐项核对通过的次数。旧录像只记下命令号和当时的匹配状态，这一项会是 0。
 
 复验报告会单独显示影子内部的改选。影子在处理尚未公开的选择时会保存检查点。本次复验实际用过的检查点数记在 `decision_points`。从同一检查点使用了不同回答的位置数记在 `branched_points`，第一次之后新增的不同回答总数记在 `alternate_responses`。重复同一个回答不计入改选。独立预测使用单独的检查点。以上数字只衡量影子内部的处理，游戏中的操作和模型的回答分别以客户端和 SDK 记录为准。旧录像缺少原始计数时，服务端核对结果显示 `null`，重新复验可以测量当前版本。
 

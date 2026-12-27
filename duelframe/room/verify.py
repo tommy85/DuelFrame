@@ -182,7 +182,7 @@ def journal(path, cards, observations=None):
     return me, head["first"], duel, key, posted, end
 
 
-def verify(client, server, deck=None, cards=None):
+def verify(client, server, deck=None, cards=None, *, step_log=None):
     """Replay the SDK messages and compare all submitted MD rows with the client side."""
     cards = cards or Cards.load()
     observations = Observations()
@@ -234,6 +234,10 @@ def verify(client, server, deck=None, cards=None):
                                 and tail["log"] == full[tail["log_at"]:], "wrong terminal interval")
                 done = True
     require(done and closed and not posted, "missing result or unconfirmed decisions")
+    details = {}
+    if step_log is not None:
+        from .step_check import verify_steps
+        details["steps"] = verify_steps(step_log, client, server, end, cards)
     return dict(
         seat=me,
         first=first == (me == 0),
@@ -257,6 +261,7 @@ def verify(client, server, deck=None, cards=None):
         terminal_rows=len(observations.terminal["log"]) if observations.terminal else 0,
         observed=end["client"].get("answered", 0),
         advanced=end["client"].get("answered unseen", 0),
+        **details,
     )
 
 
@@ -265,5 +270,6 @@ if __name__ == "__main__":
     parser.add_argument("client", type=Path)
     parser.add_argument("server", type=Path)
     parser.add_argument("--deck", type=Path)
+    parser.add_argument("--steps", type=Path, help="also compare the local .steps.jsonl with the journal and SDK")
     args = parser.parse_args()
-    print(json.dumps(verify(args.client, args.server, args.deck), indent=2))
+    print(json.dumps(verify(args.client, args.server, args.deck, step_log=args.steps), indent=2))
