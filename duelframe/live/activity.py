@@ -32,6 +32,24 @@ def labels(lang):
         return {}
 
 
+def clean_label(name, lang):
+    """Keep punctuation used in English titles, including the middle dot."""
+    if not isinstance(name, str):
+        return ""
+    name = "".join(c for c in name if not unicodedata.category(c).startswith("C")).strip()[:100]
+    # Normalize the language check only. Half-width kana are still
+    # kana, and an isolated combining mark cannot label a log entry.
+    check = unicodedata.normalize("NFKC", name)
+    if not any(unicodedata.category(c)[0] in "LNPS" for c in check):
+        return ""
+    excluded = ("HIRAGANA", "KATAKANA", "HANGUL")
+    if lang == "en":
+        excluded += ("CJK ", "BOPOMOFO ", "IDEOGRAPHIC ")
+    if lang in ("zh", "en") and any(c.isalpha() and unicodedata.name(c, "").startswith(excluded) for c in check):
+        return ""
+    return name
+
+
 def card_name(database, mid, lang):
     """Prefer the requested local language. Never let a missing name affect input."""
     if not mid:
@@ -40,14 +58,7 @@ def card_name(database, mid, lang):
         name = database.name_in(lang, mid) if database else ""
     except Exception:
         name = ""
-    if not isinstance(name, str) or not name:
-        name = labels(lang).get(str(mid), "")
-    if not isinstance(name, str):
-        return ""
-    name = "".join(c for c in name if not unicodedata.category(c).startswith("C")).strip()[:100]
-    if lang == "en" and any("\u3000" <= c <= "\u9fff" or "\uac00" <= c <= "\ud7af" for c in name):
-        return ""
-    return name
+    return clean_label(name, lang) or clean_label(labels(lang).get(str(mid)), lang)
 
 
 def prompt(said):

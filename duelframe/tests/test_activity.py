@@ -108,6 +108,30 @@ class Activity(unittest.TestCase):
             self.assertEqual(card_name(None, 0, "en"), "")
             self.assertEqual(card_name(None, 3, "en"), "")
 
+    def test_english_names_allow_punctuation_and_use_the_local_translation_when_needed(self):
+        db = Mock()
+        with patch("duelframe.live.activity.labels", return_value={"1": "Agent ・A", "2": "名称"}):
+            for invalid in (None, "   ", "\n", "中文", "あ", "カード", "한글", "𠀀"):
+                db.name_in.return_value = invalid
+                self.assertEqual(card_name(db, 1, "en"), "Agent ・A")
+                self.assertEqual(card_name(db, 2, "en"), "")
+            db.name_in.return_value = "First ・Name"
+            self.assertEqual(card_name(db, 1, "en"), "First ・Name")
+            db.name_in.return_value = "甲・乙"
+            self.assertEqual(card_name(db, 1, "zh"), "甲・乙")
+
+    def test_normalization_only_affects_label_validation(self):
+        db = Mock()
+        for lang, translated in (("zh", "甲・乙"), ("en", "Agent ・A")):
+            with patch("duelframe.live.activity.labels", return_value={"1": translated}):
+                for value in ("ｶｰﾄﾞ", "カード", "ひらがな", "한글", "\ufe0f", " \u0301 "):
+                    with self.subTest(lang=lang, value=value):
+                        db.name_in.return_value = value
+                        self.assertEqual(card_name(db, 1, lang), translated)
+                        self.assertEqual(card_name(db, 2, lang), "")
+                db.name_in.return_value = "Ａ・Ｂ"
+                self.assertEqual(card_name(db, 1, lang), "Ａ・Ｂ")
+
     def test_reporting_is_optional_and_not_in_the_sdk_frame(self):
         q = self.request(dict(api="phase", args=[5]))
         service = Service("http://127.0.0.1:19441")
