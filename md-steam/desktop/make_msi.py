@@ -1,6 +1,6 @@
 """Build a per-user Windows Installer from a verified DuelFrame portable bundle.
 
-    py -3.12-64 make_msi.py DuelFrame-Windows-x64.zip DuelFrame-x64.msi 1.9.0
+    py -3.12-64 make_msi.py DuelFrame-Windows-x64.zip DuelFrame-x64.msi 1.9.7 --server DuelFrame-Server.zip
 
 No custom actions, services, credentials, game files, or administrator login.
 Only the build machine needs Python 3.12 x64 and its msilib module.
@@ -49,7 +49,32 @@ def unpack(bundle, folder):
     return sorted((*expected, "SHA256SUMS"))
 
 
-def build(bundle, output, version):
+def check_server(folder, path):
+    """Verify all shared runtime modules and numeric tables before packaging."""
+    def shared(name):
+        p = PurePosixPath(name)
+        return (p.parent.as_posix() in {"duelframe", "duelframe/live", "duelframe/room",
+                                       "duelframe/md", "duelframe/shadow"}
+                and p.suffix in (".py", ".json") and name not in (
+                    "duelframe/shadow/learn.py", "duelframe/live/names.zh.json", "duelframe/live/names.en.json"))
+
+    local = {p.relative_to(folder).as_posix() for p in (folder / "duelframe").rglob("*") if p.is_file()}
+    with zipfile.ZipFile(path) as server:
+        marker = "duelframe/__init__.py"
+        roots = [n[:-len(marker)] for n in server.namelist() if n == marker or n.endswith("/" + marker)]
+        if len(roots) != 1:
+            raise ValueError("expected one server package")
+        root = roots[0]
+        files = [n[len(root):] for n in server.namelist() if n.startswith(root) and shared(n[len(root):])]
+        if len(files) != len(set(files)) or set(files) != {name for name in local if shared(name)}:
+            raise ValueError("client and server have different runtime files")
+        for name in files:
+            if server.read(root + name) != (folder / name).read_bytes():
+                raise ValueError(f"client and server differ in {name}")
+    return len(files)
+
+
+def build(bundle, output, version, server=None):
     import msilib as msi
     from msilib import schema, sequence
 
@@ -58,6 +83,8 @@ def build(bundle, output, version):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         names = unpack(bundle, folder)
+        if server is not None:
+            print("Verified shared client and server files", check_server(folder, server))
         db = msi.init_database(str(output), schema, "DuelFrame", guid("product/" + version), version, "DuelFrame")
         # Word count 2 (compressed files) + 8 (per-user, no elevation).
         summary = db.GetSummaryInformation(1)
@@ -135,6 +162,7 @@ if __name__ == "__main__":
     parser.add_argument("archive", type=Path)
     parser.add_argument("msi", type=Path)
     parser.add_argument("version")
+    parser.add_argument("--server", type=Path, help="compare shared runtime files with this server source ZIP")
     args = parser.parse_args()
-    build(args.archive, args.msi, args.version)
+    build(args.archive, args.msi, args.version, server=args.server)
     print(args.msi.name, hashlib.sha256(args.msi.read_bytes()).hexdigest())
