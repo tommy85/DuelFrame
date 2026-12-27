@@ -1368,6 +1368,77 @@ class Rules:
             if slot in left and self.card(self.uid(*slot)) == tuners[0][4]:
                 return slot
 
+    def synchro_pair(self, subject, rows, left, taken, ends):
+        """Exactly two face-up materials left before this Synchro Summon.
+        A third monster cannot be paid to reconcile the same two exits.
+        """
+        if (not subject or subject not in SYNCHROS or not 1 <= len(taken) <= 2 or len(rows) < 5
+                or self.next >= len(self.asked) or self.asked[self.next]["end"] < self.cursor + 5):
+            return None
+        one, two, move, summon, success = rows[:5]
+        target, zone, depth = place(move[3])
+        if (move[0] != "CardMove" or move[1] >> 16 & 255 != 3 or move[4] != subject
+                or place(move[2])[:2] != (self.him, EXTRA) or target != self.him or zone >= 7 or depth
+                or summon != ["RunSpSummon", move[3], 0, 0, subject]
+                or success[0] != "CutinSuccess" or success[1] & 1 != self.him or success[3:] != [0x805, subject]):
+            return None
+        slots = set()
+        for r in (one, two):
+            slot = place(r[2])
+            p, z, i = slot
+            if (r[0] != "CardMove" or r[1] or not r[4] or not r[2] >> 14 & 1
+                    or p != self.him or z >= 7 or i or place(r[3])[1] not in (GRAVE, OUT)
+                    or self.card(self.uid(*slot)) != r[4]):
+                return None
+            slots.add(slot)
+        if (len(slots) != 2 or len(set(taken)) != len(taken) or not set(taken) <= slots
+                or (one[4] in TUNERS) == (two[4] in TUNERS)):
+            return None
+        if len(taken) == 2:
+            return ends
+        slot = (slots - set(taken)).pop()
+        if slot in left:
+            return [[("DuelComDoCommand", *slot, 12)]]
+
+    def ritual_pile(self, subject, rows, left, taken):
+        """An Equip leaves with the Tributed monster. The remaining
+        payment comes from the Graveyard. Open the pile, leaving the
+        choice among same-name copies to the actual list.
+        """
+        pile = self.him, GRAVE
+        header = (*pile, -1)
+        if (not subject or header not in left or len(taken) != 1 or len(rows) < 7 or self.next >= len(self.asked)
+                or self.asked[self.next]["end"] < self.cursor + 7 or not self.public.resolving):
+            return None
+        release, equip, banish, move, summon, success, end = rows[:7]
+        target, zone, depth = place(move[3])
+        if (any(r[0] != "CardMove" or not r[4] for r in rows[:4])
+                or [r[1] for r in rows[:4]] != [8 << 16, 6 << 16, 0, 3 << 16]
+                or move[4] not in RITUAL_MONSTERS or place(move[2])[:2] != (self.him, HAND)
+                or banish[4] in (release[4], equip[4])
+                or target != self.him or zone >= 7 or depth
+                or summon != ["RunSpSummon", move[3], 0, 0, move[4]]
+                or success[0] != "CutinSuccess" or success[1] & 1 != self.him or success[3:] != [5, move[4]]
+                or end[0] != "ChainEnd" or end[1] & 1 != self.him or end[3:] != [self.public.resolving, subject]):
+            return None
+        links = [x for x in self.public.chain if x["number"] == end[3]]
+        if (len(links) != 1 or links[0]["state"] != 1 or links[0]["card"] != subject
+                or links[0]["player"] != self.him or links[0]["zone"] != end[2]):
+            return None
+        host, attached = place(release[2]), place(equip[2])
+        size = len(self.pile(*pile))
+        if (taken[0] != host or host[0] != self.him or host[1] >= 7 or host[2]
+                or attached[0] != self.him or not 7 <= attached[1] < HAND or attached[2]
+                or place(release[3]) != (*pile, size) or place(equip[3]) != (*pile, size + 1)
+                or place(banish[2]) != (*pile, size + 1) or place(banish[3])[:2] != (self.him, OUT)):
+            return None
+        monster, item = self.uid(*host), self.uid(*attached)
+        if (not monster or not item or self.public.equips.get(item) != monster
+                or self.card(monster) != release[4] or self.card(item) != equip[4]):
+            return None
+        if any(s[:2] == pile and 0 <= s[2] < size and self.card(self.uid(*s)) == banish[4] for s in left):
+            return header
+
     def paid_grave_group(self, rows, taken):
         """A group banished from the Graveyards can be followed by an
         independent Extra Deck payment. The slots already accepted in
@@ -2330,6 +2401,10 @@ class Rules:
                 return ends
             if a == 8 and not taken and (tuner := self.synchro_tuner(b, rows, left)):
                 return [do(*there[tuner], 12)]
+            if a == 8 and (pair := self.synchro_pair(b, rows, left, taken, ends)) is not None:
+                return pair
+            if a == 8 and (header := self.ritual_pile(b, rows, left, taken)):
+                return [do(*there[header], 12)]
             if a == 8 and (slot := self.tribute_member(rows, left, taken) or self.ritual_member(rows, left, b)):
                 return [do(*there[slot], 12)]
             if a == 8 and (group := self.materials(rows, there, taken, ends)):
