@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <OutputType>Exe</OutputType>
+    <StartupObject>DesktopTests</StartupObject>
+    <DefineConstants>$(DefineConstants);DUELFRAME_DESKTOP</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../solo-plugin/Game.cs;../solo-plugin/SoloActions.cs;../solo-plugin/Menus.cs;../solo-plugin/Bridge.cs;../solo-plugin/Told.cs"/>
+    <Compile Include="../solo-tests/Smoke.cs;../solo-tests/Replay.cs;../desktop-plugin/Exchange.cs"/>
+  </ItemGroup>
+</Project>

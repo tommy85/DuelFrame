@@ -1,0 +1,54 @@
+"""The cards a frame names, each by a number: its place in cards.json, from 1; 0 is no card, or one that is not known. A card
+with another artwork has the number of the card it is, wherever a frame names it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+TABLE = Path(__file__).with_name("cards.json")
+
+
+class Cards:
+    def __init__(self, cards, artworks=(), md=(), materials=(), material_names=(), placements=()):
+        """cards: in the order of their numbers, each one's passcode, type, attribute, race, level, attack and defense, as
+        YGOPro's database has them; artworks: the passcodes of other artworks, each with that of its card; md: Master Duel's
+        numbers of the cards, each with the passcode."""
+        self.codes = [0, *(code for code, *_ in cards)]
+        self.numbers = {code: n for n, code in enumerate(self.codes)}
+        self.stats = {code: tuple(row) for code, *row in cards}
+        self.art, self.md = dict(artworks), dict(md)
+        self.materials = tuple(map(tuple, materials))
+        self.material_names = tuple(map(tuple, material_names))
+        self.placements = tuple(map(tuple, placements))
+        self.stats.update((code, self.stats[card]) for code, card in self.art.items() if code not in self.stats)
+
+    @classmethod
+    def load(cls, path=TABLE):
+        data = json.loads(Path(path).read_text())
+        return cls(data["cards"], data["artworks"], data["md"], data.get("materials", ()),
+                   data.get("material_names", ()), data.get("placements", ()))
+
+    def idx(self, code):
+        """The number of the card with this passcode, 0 for one that is not in the table."""
+        return self.numbers.get(self.art.get(code, code), 0)
+
+    def deck(self, codes):
+        """A deck list with each card by the passcode it has here, whatever artwork the list names. A card that is not in the
+        table is an error: what is left in the deck would not be known."""
+        codes = [*codes]
+        unknown = sorted({code for code in codes if not self.idx(code)})
+        if unknown:
+            raise ValueError(f"cards that are not in the table: {', '.join(map(str, unknown))}")
+        return [self.codes[self.idx(code)] for code in codes]
+
+    def deck_key(self, main, extra):
+        """Identify a registered deck without disclosing its order. Section,
+        multiplicity and original passcode matter, artwork does not."""
+        parts = [sorted(self.art.get(c, c) for c in section) for section in (main, extra)]
+        return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode("ascii")).hexdigest()
+
+    def md_key(self, deck):
+        return self.deck_key(*[[self.md[mid] for mid in deck[section]["ids"]] for section in ("m", "e")])

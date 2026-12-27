@@ -1,0 +1,125 @@
+"""Order a local hand summon whose HUD opens the zone panel before cost.
+
+Only the seat's already chosen command and payments are executed. A
+private prediction never advances the follower's public event cursor.
+"""
+
+from collections import Counter
+from copy import deepcopy
+
+from . import engine as d
+from .ledger import place
+
+
+def public_step(before, after, me):
+    """No new hidden identity or opponent choice can enter the plan."""
+    board, current = before["frame"]["board"], after["frame"]["board"]
+    if (current["my_player"] != me or current["counts"][1 - me] != board["counts"][1 - me]
+            or any(current[k] != board[k] for k in ("turn", "turn_player", "phase", "lp"))
+            or any(current["counts"][me][z] != board["counts"][me][z] for z in (d.DECK, d.EXTRA))):
+        return False
+    for key in ("extra", "hand", "chain", "happened", "activating", "resolving"):
+        if before["facts"].get(key) != after["facts"].get(key):
+            return False
+    def other(b):
+        return [x for x in b["cards"] if x["player"] != me]
+
+    def names(b):
+        return Counter(x["card_id"] for x in b["cards"] if x["player"] == me and x["card_id"])
+
+    return other(board) == other(current) and not names(current) - names(board)
+
+
+def next_request(s, current, index, subject, paid):
+    """One native transition in the isolated state. Only payments
+    selected on the local side may move before the zone question."""
+    e, seat, me = s.e, s.seat, s.me
+    choices = current["frame"]["choices"]
+    if type(index) is not int or not 0 <= index < len(choices):
+        raise ValueError("not an offered summon step")
+    row = choices[index]
+    if row["api"] == "target":
+        at = tuple(row["args"][:3])
+        if at in paid:
+            raise ValueError("the same payment was requested twice")
+        paid.add(at)
+    elif row["api"] not in ("command", "finish", "dialog"):
+        return None
+    seen = []
+    ask = d.after(e, s.answer(dict(current, row=index)), seen)
+    if not ask or e.waiting[-1] != me:
+        return None
+    for view, a, b, c in seen:
+        if view == "CardMove":
+            if place(b) not in paid or place(c)[0] != me or place(c)[1] not in (d.GRAVE, d.BANISHED):
+                return None
+            paid.remove(place(b))
+        elif view in d.LOGGED or view in ("RunDice", "RunCoin"):
+            return None
+        s.public.event(view, a, b, c)
+        seat.event(view, a, b, c, me)
+    s.waiting = e.waiting
+    seat.prompt = seat.earlier() or seat.prompt
+    view, kind, card, detail = seat.prompt
+    # A local tribute confirmation can precede choosing face-up
+    # monsters on the other field. It must not name any hidden card.
+    confirmation = (view, kind, card, detail) == ("RunDialog", 3, 1, 0)
+    if not confirmation and (view != "WaitInput" or kind not in (7, 8) or kind == 7 and card != subject):
+        return None
+    s.said = out = seat.request(True)
+    if not out["armed"] or not public_step(current, out, me):
+        return None
+    if confirmation:
+        asking = out["facts"].get("asking") or {}
+        if (asking.get("card") or asking.get("at") or any(k not in (1, 8) for k, _ in asking.get("mix", ()))
+                or not all(r["api"] == "dialog" and r["args"] in ([0], [1]) for r in out["frame"]["choices"])):
+            return None
+        return out
+    visible = {(x["player"], x["locate"], x["index"]): x["card_id"] for x in out["frame"]["board"]["cards"]}
+    for option in out["frame"]["choices"]:
+        if kind == 8 and option["api"] in ("pass", "finish"):
+            continue
+        if option["api"] != "target":
+            return None
+        player, zone, slot, action = option["args"]
+        if player not in (0, 1) or action != 12 or not 0 <= zone <= d.HAND or kind == 7 and (zone >= 7 or slot):
+            return None
+        if player != me and zone >= 7:
+            return None
+        if kind == 8 and (not option["card_id"] or visible.get((player, zone, slot)) != option["card_id"]):
+            return None
+    return out
+
+
+def preview(follower, index):
+    """Yield each payment once. send() accepts only the selected row.
+    Closing the generator restores the original command window.
+    """
+    s, q = follower.shadow, follower.last
+    if not follower.pending or q["facts"]["ask"][:2] != ["WaitInput", 2]:
+        raise ValueError("expected a pending main-phase command")
+    choices = q["frame"]["choices"]
+    if type(index) is not int or not 0 <= index < len(choices) or choices[index]["api"] != "command":
+        raise ValueError("not a summon command")
+    args = choices[index]["args"]
+    if args[:2] != [s.me, d.HAND] or args[3] not in (2, 4, 6):
+        raise ValueError("not a hand summon")
+    prior = getattr(s, "said", None)
+    try:
+        with d.aside(s.e), s.isolated():
+            s.follow(q)
+            if s.apart(q):
+                raise ValueError("summon command does not match the current window")
+            s.force.rest()
+            # Room omits some native-only notices. Retain the current
+            # client's caption until a new dialog actually supplies one.
+            s.public.said = q["facts"].get("said")
+            s.public.notice = q["facts"].get("notice")
+            s.seat.log, s.seat.told, s.seat.events = [], len(s.want), []
+            subject, paid = s.seat.subject(args), set()
+            while (q := next_request(s, q, index, subject, paid)) is not None:
+                if q["facts"]["ask"][:2] == ["WaitInput", 7]:
+                    return deepcopy(q)
+                index = yield deepcopy(q)
+    finally:
+        s.said = prior

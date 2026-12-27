@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);DUELFRAME_DESKTOP</DefineConstants>
+    <MelonDir Condition="'$(MelonDir)'==''">$(GameDir)/MelonLoader/net6</MelonDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="MelonLoader" HintPath="$(MelonDir)/MelonLoader.dll" Private="false" />
+    <Compile Include="../solo-plugin/Game.cs;../solo-plugin/SoloActions.cs;../solo-plugin/Menus.cs;../solo-plugin/Bridge.cs;../solo-plugin/Told.cs"/>
+  </ItemGroup>
+</Project>

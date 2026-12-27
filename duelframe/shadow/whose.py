@@ -1,0 +1,755 @@
+"""Which of the engine's cards is which: the names the ledger has are put on them, and what the log takes out of a pile lies there."""
+
+import collections
+import itertools
+
+from .base import DECK, ERRORS, EXTRA, EXTRA_MONSTERS, FILLER, FILLERS, GRAVE, HAND, OUT, Drawn
+from .ledger import place
+
+
+class Whose:
+    def way(self, uid, n=None):
+        """The ledger's way that this card is on by the walk here, before row n: 0 if none."""
+        n = self.cursor if n is None else n
+        cutoff = self.released.get(uid, 0)
+        row = max((r for r in self.binds[uid] if r < n and (n < cutoff or r >= cutoff) and self.uids[r] == uid), default=None)
+        return 0 if row is None else self.book.of[self.book.about[row]]
+
+    def real(self, uid, n=None):
+        w = self.way(uid, n)
+        return self.book.label(w) if w else 0
+
+    def free(self, uid):
+        return uid > 0 and uid & 1 == self.him and uid not in self.shown and not self.real(uid)
+
+    def enter(self, n, w, uid):
+        """A card of his comes into the log: it is the one the ledger says."""
+        card, was = self.book.label(w), self.real(uid, n)
+        if (
+            was
+            and (was != card and card or not card and (kind := self.book.must(w)) and not self.suits(was, kind))
+            and (n, uid) not in self.waive
+            or was
+            and not card
+            and (n, uid) not in self.waive
+            and (
+                any(
+                    r[0] == "DeckShuffle" and r[1] & 1 == self.him
+                    for r in self.want[max((r for r in range(n) if self.uids[r] == uid), default=0) : n]
+                )
+            )
+        ):
+            raise Drawn(uid, card, n)
+        if not was and self.fourth(uid, card, n):
+            raise Drawn(uid, card, n)
+        self.binds[uid].add(n)
+        self.bind(w, uid, was)
+
+    def fourth(self, uid, card, n, on=None):
+        """Whether a card that comes out of his deck can only be one that went back there: of no card has he more than three. on: the names so far."""
+        if not card or self.want[n][0] != "CardMove" or place(self.want[n][2])[:2] != (self.him, DECK) or (n, uid) in self.waive:
+            return False
+        same = [u for u in self.binds if u != uid and u & 1 == self.him and (self.real(u, n) if on is None else on.get(u)) == card]
+        if len(same) < 3:
+            return False
+        last = lambda u: next((self.want[r] for r in range(n - 1, -1, -1) if self.uids[r] == u and self.want[r][0] == "CardMove"), None)
+        returned = [u for u in same if (r := last(u)) and place(r[3])[:2] == (self.him, DECK)]
+        if returned and on is not None:
+            # A known copy still in the pile can be exchanged with the
+            # anonymous draw directly. Retain its public identity.
+            deck = self.pile(self.him, DECK)
+            if any(u in deck and u not in self.uids[n:self.cursor] for u in returned):
+                return True
+            # A later reveal of a draw can prove that an earlier returned
+            # copy has already left the deck. The log up to that draw
+            # does not change, nor does any choice made with it.
+            self.release(returned[0], n + 1)
+            on.pop(returned[0], None)
+            return False
+        return bool(returned)
+
+    def loose(self, uid):
+        """A card of his of which nothing is known and that no row to come has taken."""
+        return self.free(uid) and uid not in self.held and self.stay.get(uid, -1) < self.cursor
+
+    def consumed_copies(self, candidates):
+        """Match every stale name to a different public exit after
+        its last return. A draw may have acquired its name much later.
+        No exit that led back into the deck is evidence of absence.
+        """
+        cards = {u: self.real(u) for u in candidates}
+        if (not cards or not all(cards.values()) or any(u in self.held or u in self.public.shown[DECK][self.him]
+                or self.stay.get(u, -1) >= self.cursor
+                or self.card(u) != c for u, c in cards.items())):
+            return {}
+        place_deck = self.him, DECK
+        deck = set(self.pile(*place_deck))
+        if not deck.issuperset(cards):
+            return {}
+        used = set(self.released.values())
+        exits, returned, shuffled = {}, {}, -1
+        for n in range(self.cursor):
+            view, a, b, c, name = self.want[n]
+            if view == "DeckShuffle" and a & 1 == self.him:
+                shuffled = n
+            if view != "CardMove" or not (u := self.uids[n]):
+                continue
+            if place(c)[:2] == place_deck:
+                returned[u] = n
+                exits.pop(u, None)
+            elif (place(b)[:2] == place_deck and u not in deck and n + 1 not in used
+                    and (cid := name or self.book.card(n)[0]) in cards.values()):
+                exits[u] = (cid, n, shuffled)
+        if not cards.keys() <= returned.keys():
+            return {}
+        # For a given name the latest return has the fewest possible
+        # exits. Its eligible exits are a subset of every earlier one's.
+        pairs = {}
+        for u in sorted(cards, key=returned.get, reverse=True):
+            match = next((x for x, (cid, n, shuffle) in exits.items()
+                          if cid == cards[u] and returned[u] < shuffle < n), None)
+            if match is None:
+                return {}
+            pairs[u] = exits.pop(match)[1]
+        return pairs
+
+    def release(self, uid, row):
+        """End an old assignment in a hidden pile. The visible history up
+        to the exit is immutable. Later observations name a new stay."""
+        self.released[uid] = row
+        self.shown.pop(uid, None)
+        self.told.discard(uid)
+        self.held.discard(uid)
+        self.stats["copies already taken out of a hidden pile"] += 1
+
+    def available(self, xs, zone, unseen=False):
+        """When a required card is missing from a full pile, look for
+        a returned copy that has since left under another UID. A card
+        shown by a list can leave the same way. Public, face-up Extra
+        Deck cards are never interchangeable with those copies."""
+        pile = self.him, zone
+        possible = None
+        for uid in xs:
+            if uid in self.held or self.stay.get(uid, -1) >= self.cursor:
+                continue
+            card = self.card(uid)
+            back = next((i for i in range(self.cursor - 1, -1, -1)
+                         if self.uids[i] == uid and self.want[i][0] == "CardMove" and place(self.want[i][3])[:2] == pile), -1)
+            if back < 0 and uid not in self.shown:
+                continue
+            for i in range(self.cursor - 1, back, -1):
+                view, _, src, _, cid = self.want[i]
+                if view != "CardMove" or place(src)[:2] != pile or self.uids[i] == uid or zone == EXTRA and src >> 14 & 1:
+                    continue
+                if i + 1 in self.released.values():
+                    continue
+                observed, w = self.book.card(i)
+                if (cid or observed) == card:
+                    self.release(uid, i + 1)
+                    return uid
+                if unseen and possible is None and not (cid or observed) and w and (not self.book.must(w) or self.suits(card, self.book.must(w))):
+                    possible = uid, i + 1
+        if possible:
+            self.release(*possible)
+            return possible[0]
+        return 0
+
+    def bind(self, w, uid, was=0):
+        card, kind, now = self.book.label(w), self.book.must(w), self.card(uid)
+        if card:
+            self.told.add(uid)
+            if now != card:
+                self.name(uid, card)
+                if (n := self.tributes(uid)) is not None:
+                    self.tributed.append((n, uid))
+        elif kind and not self.suits(now, kind) or not was and (uid in self.told or kind and now != FILLER[kind]):
+            self.told.discard(uid)
+            self.name(uid, FILLER[kind or "m"])
+
+    def tributes(self, uid):
+        """The first row of the Tributes for a monster of his that was Set with some and lies so still: what they were, its card takes down then, if
+        it is of those that do (taken_down)."""
+        n = next((n for n in range(self.cursor - 1, -1, -1) if self.uids[n] == uid and self.want[n][0] == "CardMove"), None)
+        if n is None or self.want[n][1] >> 16 & 255 != 5 or place(self.want[n][3])[1] > 6:
+            return None
+        k = n
+        while k and self.want[k - 1][0] == "CardMove" and self.want[k - 1][1] >> 16 & 255 in (0, 8):
+            k -= 1
+        return k if k < n else None
+
+    def bindall(self):
+        """Every card of his that has come so far gets the name the ledger has for it now. The row of one that cannot, as it was known as another
+        before: from there it is to be gone again."""
+        self.tributed, self.cause = [], "bound otherwise"
+        n = self.binding()
+        if n is None:
+            [self.taken_down(k, uid) for k, uid in self.tributed]
+        return n
+
+    def taken_down(self, k, uid):
+        """A monster of his that was Set with Tributes is known now: that step is done again aside, and how many of them are what it asks for, which
+        is all its card takes down then, is written where it lies."""
+        stack = self.stack
+        n = next(n for n in range(self.cursor - 1, -1, -1) if self.uids[n] == uid and self.want[n][0] == "CardMove")
+        level = max((i for i, p in enumerate(stack) if p.cursor <= k and p.ways), default=None)
+        if level is None:
+            self.stats["Tributes not known any more"] += 1
+            return
+        kept, count = self.keep("aside"), 0
+        try:
+            self.back(stack[level])
+            while self.cursor <= n:
+                self.go(stack[level].ways[max(0, stack[level].n - 1)])
+                level += 1
+            count = self.word(self.zone(self.him, place(self.want[n][3])[1]) + 12).value
+        except ERRORS + (Drawn, IndexError):
+            self.stats["Tributes not known any more"] += 1
+        self.back(kept)
+        if not count:
+            return
+        self.stats["Tributes counted afterwards"] += 1
+        for p in stack:
+            for at in [self.zone(self.him, z) for z in range(7)] if p.cursor > n else ():
+                if p.low[at + 3] == uid >> 1 and p.low[at + 2] & 1 == uid & 1 and p.low[at : at + 2] != bytes(2):
+                    p.low[at + 12 : at + 14] = count.to_bytes(2, "little")
+        self.back(stack[-1])
+
+    def instead(self, n, uid, card):
+        """The card that came out of a pile of his at row n was not the one that came here: another one of that pile, of which nothing is known or
+        which has that name. Nobody could tell them apart, so the two change places in the states kept. Its unique id, 0 if there is none."""
+        z = place(self.want[n][2])[1] if self.want[n][0] == "CardMove" else None
+        if z not in (DECK, EXTRA) or self.cursor != self.stack[-1].cursor:
+            return 0
+        gone = set(self.uids[n : self.cursor])
+        some = [u for u in self.pile(self.him, z) if u not in gone]
+        two = (next((u for u in some if self.card(u) == card), 0) if card else 0) or next((u for u in some if self.loose(u)), 0)
+        if not two:
+            return 0
+        for p in self.stack:
+            if p.cursor > n:
+                self.exchange_history(p, uid, two, n)
+        self.binds[uid] = {r for r in self.binds[uid] if r < n}
+        self.stats["another card of the pile had come"] += 1
+        self.back(self.stack[-1])
+        return two
+
+    def binding(self):
+        on = {}
+        first, uids = self.book.first, self.uids
+        for w in range(1, len(first)):
+            n = first[w]
+            if n >= self.cursor or not (uid := uids[n]) or uid & 1 != self.him:
+                continue
+            if n < self.released.get(uid, 0) <= self.cursor:
+                continue
+            # A hidden exit may re-use a physical slot that once held a
+            # known card. The old name ends at that exit, even if the new
+            # card has only a class and is returned face down a second time.
+            was = 0 if (n, uid) in self.waive else on.get(uid, 0)
+            card, kind = self.book.label(w), self.book.must(w)
+            if (
+                was
+                and (card and was != card or not card and kind and not self.suits(was, kind))
+                or card
+                and not was
+                and self.fourth(uid, card, n, on)
+            ):
+                if not (two := self.instead(n, uid, card)):
+                    return n
+                if any(link["uid"] in (uid, two) for link in self.public.chain):
+                    # Slots have already been rebound. An activation in
+                    # progress still refers to the old UID until the chain
+                    # is rebuilt from its own first public event.
+                    start = self.begin(self.cursor)
+                    if n < start < self.cursor:
+                        return start
+                uid, was = two, on.get(two, 0)
+            self.binds[uid].add(n)
+            self.bind(w, uid, was)
+            on[uid] = card or was
+        return None
+
+    def ready(self, end):
+        """What the cards he uses up to that row need to be used lies where nobody sees it, before it is come to: the log names what was fetched only
+        later."""
+        piles = {z: self.pile(self.him, z) for z in (DECK, EXTRA, HAND)}
+        here = {
+            z: collections.Counter(
+                self.first(self.card(u)) for i, u in enumerate(piles[z]) if z == DECK or not self.e("DuelGetCardFace", self.him, z, i) & 255
+            )
+            for z in (DECK, EXTRA)
+        }  # a Pendulum Monster that lies there face-up is no other copy
+        for n in range(self.cursor, end):
+            view, a, b, c, card = self.want[n]
+            if view != "CardMove" or not card:
+                continue
+            (p, z, _), (q, y, _) = place(b), place(c)
+            card = self.first(card)
+            if p == self.him and z in here and not (z == EXTRA and b >> 14 & 1):
+                if here[z][card]:
+                    here[z][card] -= 1
+                elif uid := next((u for u in piles[z] if self.loose(u) and self.card(u) in FILLERS), 0):
+                    self.name(uid, card)
+                    piles[z].remove(uid)
+                    self.stats["laid out as the log has it"] += 1
+            if q == self.him and y in here and not (y == EXTRA and c >> 14 & 1):
+                here[y][card] += 1
+
+    def deep(self, deck, since, row):
+        """The cards of his deck that no draw between two rows of the log takes, the lowest first."""
+        taken = (r[0] == "CardMove" and r[1] >> 16 & 255 == 9 and place(r[2])[:2] == (self.him, DECK) for r in self.want[since:row])
+        return deck[sum(taken) :][::-1]
+
+    def stock(self, end):
+        """What the log takes out of his deck and his Extra Deck, or shows there, up to that row lies there: cards nobody knows are named so."""
+        wide = False
+        piles, him, back, series = (
+            {},
+            self.him,
+            collections.Counter(),
+            set(),
+        )  # back: the cards that will have gone back there by then; series: those shown one after another are several
+        exposed = {z: {i: u for u, i in self.public.shown[z][him].items()} for z in (DECK, EXTRA)}
+        for n in range(self.cursor, end):
+            view, a, b, c, card = self.want[n]
+            if view == "DeckShuffle" and a & 1 == him:
+                exposed[DECK].clear()
+            if view == "CardMove":
+                for player, zone, _ in (place(b), place(c)):
+                    if player == him and zone in exposed:
+                        exposed[zone].clear()
+            if view != "CardLockon" or c != 2 or n and self.want[n - 1][:4] == [view, a, b, c]:
+                series.clear()
+            if n in self.widened:
+                back.clear()  # the engine finds none there: what goes back in this link is not what it takes out
+                wide = True
+            wide = wide and view != "ChainEnd"
+            if view == "CardMove":
+                p, z, i = place(b)
+                if card and not wide and place(c)[0] == him and (place(c)[1] == DECK or place(c)[1] == EXTRA and not c >> 14 & 1):
+                    back[place(c)[1], card] += 1
+                if p != him or z not in (DECK, EXTRA) or b >> 14 & 1 or a >> 16 & 255 == 9:
+                    continue  # which card is drawn is not chosen
+                w = self.book.of[self.book.about[n]]
+                card = self.book.label(w) or FILLER.get(self.book.must(w), 0)
+                if back[z, card]:
+                    back[z, card] -= 1
+                    continue
+            elif view == "CardLockon" and c == 2 and a & 1 == him:
+                p, z = him, b & 255
+                if z == EXTRA and card not in EXTRA_MONSTERS:
+                    continue
+            elif view == "RunDialog" and b == 5 and a & 1 == him:
+                p, z = him, DECK  # a name he declares is one the engine lists, as he has such a card there
+            else:
+                continue
+            if back[z, card]:
+                continue
+            if not card or z not in (DECK, EXTRA):
+                continue
+            if (p, z) not in piles:
+                piles[p, z] = [u for i, u in enumerate(self.pile(p, z)) if z != EXTRA or not self.e("DuelGetCardFace", p, z, i) & 255]
+            # Both hidden piles assign an ordinal to each disclosure.
+            # Another ordinal always needs a distinct instance, even
+            # when an older copy of this name is in the same group.
+            revealed = exposed[z]
+            used = set(revealed.values()) if view == "CardLockon" else set()
+            if used and b >> 8 in revealed:
+                continue
+            xs = [u for u in (self.deep(piles[p, z], self.cursor, n) if z == DECK else piles[p, z]) if u not in series and u not in used]
+            uid = next((u for u in xs if self.card(u) == card), 0)
+            if not uid and z == EXTRA and view in ("CardMove", "CardLockon") and self.first(card) != card:
+                # A displayed list may use the common name for every
+                # illustration. A reveal or exit fixes the artwork of
+                # a remaining copy before the engine builds the menu.
+                uid = next((u for u in xs if self.shown.get(u) == self.card(u) == self.first(card)), 0)
+                if uid:
+                    self.name(uid, card)
+                    self.shown[uid] = card
+                    self.stats["extra artwork identified"] += 1
+            if not uid:
+                uid = next((u for u in xs if self.loose(u) and self.card(u) in FILLERS), 0) or next((u for u in xs if self.loose(u)), 0)
+                if not uid:
+                    uid = self.available(xs, z, unseen=True)
+                if not uid and z == DECK:  # one that a list once showed there may have left it unseen since
+                    wants = {r[4] for r in self.want[n:end]}
+                    gone = [u for u in xs if u in self.shown and u not in self.held]
+                    uid = next((u for u in gone if self.shown[u] not in wants), 0) or next(iter(gone), 0)
+                    if uid:
+                        del self.shown[uid]
+                        self.stats["cards shown before that are gone"] += 1
+                if not uid and z == EXTRA:  # a list showed it there, and by the shadow it was banished face-down since, unseen: it was another one
+                    was = next((u for i, u in enumerate(self.pile(him, OUT)) if self.card(u) == card and u in self.shown and not self.up(him, i)), 0)
+                    wants = {r[4] for r in self.want[n:end]}
+                    near = [u for u in xs if u in self.shown and u not in self.held] if was else []
+                    uid = next((u for u in near if self.shown[u] not in wants), 0) or next(iter(near), 0)
+                    if uid:
+                        self.name(was, self.shown[uid])
+                        self.shown[was], self.shown[uid] = self.shown[uid], card
+                        self.stats["another card was banished unseen"] += 1
+                if not uid:
+                    self.stats["no card left to name"] += 1
+                    continue
+                self.name(uid, card)
+            self.held.add(uid)
+            series.add(uid)
+            if view == "CardLockon":
+                revealed[b >> 8] = uid
+            if view == "CardMove":
+                piles[p, z].remove(uid)
+
+    def listed(self, q, tried):
+        """The names of his cards that a list shows me: whether one was not known so."""
+        if self.waiting[0] != "RunList":
+            return False
+        left, new = collections.Counter(r["card_id"] for r in q["frame"]["choices"] if r["card_id"] and r["api"] in ("list", "pick")), []
+        items = self.items()
+        key = "shown", q["seq"], tuple((x[0], x[1]) for x in items)
+        if tried[key]:
+            return False
+        full_extra = (len(items) == self.e("DuelGetCardNum", self.him, EXTRA) == sum(left.values())
+                      and all(x[2] == EXTRA and x[1] > 0 and x[1] & 1 == self.him for x in items))
+        for card, uid, *_ in items:
+            if not left[card] and left[self.first(card)]:
+                card = self.first(card)
+            if left[card]:
+                left[card] -= 1
+                self.shown.update({uid: self.card(uid)} if uid & 1 == self.him and uid else {})
+            elif uid > 0 and uid & 1 == self.him and (full_extra or self.free(uid) or uid in self.shown and not self.real(uid)):
+                new.append(uid)
+        for uid, card in zip(new, left.elements()):
+            if full_extra and self.real(uid):
+                self.release(uid, self.cursor)
+            self.shown[uid] = card
+            self.name(uid, card)
+        if not new or not +left:
+            return False
+        tried[key] += 1
+        return True
+
+    def whose(self, n):
+        """The unique id of the card a row to come is about: 0 for one still in a deck."""
+        s = self.book.about[self.paired(n) or n]
+        return self.owner(self.book.of[s]) if s else 0
+
+    def paired(self, n):
+        """Pair locks on unnamed cards in piles with moves of the same link or summon.
+
+        An activated card can move itself first. It is not one of its own
+        targets. Only use a complete group, with the right owner and pile
+        for each lock. Do not cache a negative result before resolution.
+        """
+        if n in self.pairs:
+            return self.pairs[n]
+        want = self.want
+        c = want[n][3]
+        aims = lambda k: want[k][0] == "CardLockon" and want[k][3] == c
+        if want[n][0] != "CardLockon" or c not in (0, 1) or want[n][2] & 255 not in (GRAVE, OUT):
+            return None
+        first = n
+        while first and aims(first - 1):
+            first -= 1
+        run = list(itertools.takewhile(aims, range(first, len(want))))
+        over = None
+        if c:
+            if n + 1 < len(want) and want[n + 1][0] == "CardMove" and place(want[n + 1][2])[:2] == (want[n][1] & 1, want[n][2] & 255):
+                return n + 1
+            by = next((k for k in range(run[-1] + 1, min(len(want), run[-1] + 16)) if want[k][0] == "CardMove" and want[k][1] >> 16 & 255 == 3), None)
+            if by is not None and all(want[j][0] not in ("ChainEnd", "ChainRun", "ChainSet", "PhaseChange", "TurnChange") for j in range(run[-1] + 1, by)):
+                begun = run[-1] + 1
+                if place(want[by][2])[:2] == (want[n][1] & 1, want[n][2] & 255) and n == run[-1]:
+                    # A single summoned monster can be picked, cancelled,
+                    # then picked again before the Tributes are paid.
+                    return by
+                over = by
+        elif first:
+            # Payment for an activation precedes target selection. A
+            # banished cost need not be next to the following ChainSet.
+            activation = first - 1
+            while activation >= 0 and (
+                want[activation][0] in ("LifeDamage", "CardMove", "HandShuffle", "DeckShuffle")
+                or want[activation][0] == "RunDialog" and want[activation][2] == 4
+            ):
+                activation -= 1
+            if activation < 0 or want[activation][0] != "CardHappen":
+                return None
+            link = next((want[k][3] for k in range(run[-1] + 1, min(len(want), run[-1] + 40)) if want[k][0] == "ChainSet"), 0)
+            begun = next((k for k in range(run[-1] + 1, len(want)) if want[k][0] == "ChainRun" and want[k][3] == link), None) if link else None
+            over = next((k for k in range(begun, len(want)) if want[k][0] == "ChainEnd"), None) if begun else None
+        if over is None:
+            return None
+        piled = [k for k in run if want[k][2] & 255 in (GRAVE, OUT)]
+        places = [(want[k][1] & 1, want[k][2] & 255) for k in piled]
+        moved = [k for k in range(begun, over) if want[k][0] == "CardMove" and place(want[k][2])[1] in (GRAVE, OUT) and want[k][4]]
+        # The link source can carry the only bottom-of-Deck flag. Other
+        # selected cards can all return to the Extra Deck in that order.
+        bottom = any(want[k][1] & (1 << 26) for k in moved)
+        if not c and len(run) > len(piled) > 1 and len(moved) == len(piled):
+            # A field target fixes the direction of consecutive single
+            # selections. A multi-selection still emits the pile in
+            # reverse order and must apply its own ordering in ways().
+            exits = [r for r in want[begun:over] if r[0] == "CardMove"]
+            if len(exits) == len(run) and all(place(r[3])[1] in (DECK, EXTRA) for r in exits):
+                targets = [(want[k][1] & 1, want[k][2] & 255) for k in run]
+                actual = [place(r[2])[:2] for r in exits]
+                if (targets == actual and targets != actual[::-1] and
+                        all(z in (GRAVE, OUT) or z < HAND and not want[k][2] >> 8
+                            and not place(r[2])[2] for k, (_, z), r in zip(run, targets, exits))):
+                    self.pairs.update(zip(piled, moved))
+                    return self.pairs[n]
+        if not c and len(moved) > len(piled):
+            source = self.book.about[activation]
+            origin, last = want[activation], want[moved[-1]]
+            if (bottom and len(moved) == len(piled) + 1 and last[1] >> 16 & 255 == 3
+                    and place(last[2])[:2] == place(origin[1])[:2] and last[4] == origin[4]
+                    and all(place(want[k][3])[1] in (DECK, EXTRA) for k in moved[:-1])
+                    and [place(want[k][2])[:2] for k in moved[:-1]] == places):
+                # The source was summoned after exactly the announced
+                # returns. A same-name target may have acquired its
+                # former pile position while the targets were promoted.
+                moved.pop()
+            elif source:
+                moved = [k for k in moved if self.book.about[k] != source]
+        # A summon of the source after moving the entire target group
+        # does not change the order used to return those targets.
+        ordered_return = not c and bottom and all(place(want[k][3])[1] in (DECK, EXTRA) for k in moved)
+        # Locks can be placed in both graveyards. A grouped selection
+        # promotes cards in choice order and moves them in reverse order.
+        # Require a complete, unambiguous match across both piles.
+        sources = [place(want[k][2])[:2] for k in moved]
+        if not c and moved and len(moved) < len(piled):
+            # A higher link can take one or more of the same targets.
+            # Count objects in each pile. The remaining objects in that
+            # pile must still resolve in reverse order.
+            need, exits = collections.Counter(places), collections.Counter(sources)
+            missing = need - exits
+            if (not exits - need and len(missing) == 1
+                    and len({place(want[k][3])[1] for k in moved}) == 1):
+                destination = place(want[moved[0]][3])[1]
+                candidates, targeted, targets = [], {}, []
+                resolving = 0
+                for k in range(run[-1]+1, begun):
+                    row = want[k]
+                    if row[0] == "CardLockon" and not row[3]:
+                        targets.append((row[1] & 1, row[2] & 255))
+                    elif row[0] == "ChainSet":
+                        targeted[row[3]], targets = set(targets), []
+                    elif row[0] == "ChainRun":
+                        resolving = row[3]
+                    elif row[0] == "ChainEnd":
+                        resolving = 0
+                    elif (resolving > link and row[0] == "CardMove" and row[4]
+                          and place(row[2])[:2] in missing and place(row[2])[:2] in targeted.get(resolving, ())
+                          and place(row[3])[1] == destination):
+                        candidates.append(k)
+                if len(candidates) >= len(piled) - len(moved):
+                    # Preserve unambiguous names first. The public
+                    # outcome does not distinguish equivalent targets
+                    # that a higher link already removed.
+                    names = {want[k][4] for k in moved}
+                    candidates.sort(key=lambda k: want[k][4] not in names)
+                    own, pairs = list(moved), {}
+                    for k, z in zip(piled, places):
+                        if own and place(want[own[-1]][2])[:2] == z:
+                            pairs[k] = own.pop()
+                        elif z in missing and candidates:
+                            pairs[k] = candidates.pop()
+                        else:
+                            break
+                    if not own and len(pairs) == len(piled):
+                        self.pairs.update(pairs)
+                        self.ordered_locks.update(piled)
+                        return pairs[n]
+        if not c and sources[::-1] == places and (
+            sources != places or len(set(places)) > 1 and self.interleaved_targets(piled, moved)
+        ):
+            self.pairs.update(zip(piled, reversed(moved)))
+            self.ordered_locks.update(piled)
+            return self.pairs[n]
+        if not c and sources == places and len(piled) > 1 and (
+            ordered_return or all(want[k][1] >> 16 & 255 == 3 for k in moved)
+        ):
+            # Targeted summons and explicitly ordered returns are
+            # processed in selection order.
+            self.pairs.update(zip(piled, moved))
+            self.ordered_locks.update(piled)
+            return self.pairs[n]
+        if not c and len(set(places)) < len(places) and not ordered_return:
+            # Repeated anonymous locks promote their targets to the top
+            # of a pile. Another link can consume a different card between
+            # targeting and resolution. Verify the whole group first.
+            between = [r for r in want[run[-1]+1:begun] if r[0] == "CardMove"]
+            removed = [r for r in between if place(r[2])[:2] == places[0]]
+            arrivals = [r for r in between if place(r[3])[:2] == places[0]]
+            # A higher link may add cards to the top before this group
+            # moves. Their arrival increases the reported indices but
+            # cannot make them targets of the earlier link.
+            base = (want[piled[0]][2] >> 8) - len(removed)
+            top = place(want[moved[0]][2])[2] if moved else None
+            if not (len(set(places)) == 1 and len(moved) == len(piled) and top in (base, base + len(arrivals))
+                    and all(place(want[k][2])[2] == top - i for i, k in enumerate(moved))):
+                return None
+            # Successive single selections leave in selection order.
+            # A multi-selection applies its own ordering in Rules.ways.
+            ordered = self.promoted(run, moved, places[0])
+            if ordered:
+                moved = ordered
+                self.ordered_locks.update(piled)
+            elif arrivals and top > base and (
+                    all(r[1] >> 24 & 1 for r in arrivals) and all(place(want[k][3])[1] in (DECK, EXTRA) for k in moved)
+                    or all(place(want[k][3])[1] == HAND and k + 1 < over and want[k+1][0] == "CardLockon"
+                           and want[k+1][3:] == [2, want[k][4]] for k in moved)):
+                # An intervening cost shifted the pile. A group returned
+                # to the decks, or revealed one by one on entry to the
+                # hand, still leaves from the top, last target first.
+                # Explicit bottom-of-Deck order was handled above.
+                moved.reverse()
+                self.ordered_locks.update(piled)
+            elif (len(moved) > 1 and all(place(r[3])[:2] != places[0] for r in between)
+                  and all(r[4] and r[4] not in {want[k][4] for k in moved} for r in removed)):
+                # A cost before targeting, or summoning one and
+                # returning the rest. A higher link removing unrelated
+                # objects preserves the order within the promoted group.
+                moved.reverse()
+                self.ordered_locks.update(piled)
+        if [place(want[k][2])[:2] for k in moved] != places:
+            return None
+        self.pairs.update(zip(piled, moved))
+        return self.pairs[n]
+
+    def interleaved_targets(self, locks, moves):
+        """When the two piles alternate, the same player can be first
+        and last. Check each outgoing slot against its promoted stack,
+        accounting for any intervening removal by another chain link.
+        """
+        top = {}
+        for i in locks:
+            _, a, b, *_ = self.want[i]
+            if top.setdefault((a & 1, b & 255), b >> 8) != b >> 8:
+                return False
+        exits = set(moves)
+        for i in range(locks[-1] + 1, moves[-1] + 1):
+            view, a, b, c, _ = self.want[i]
+            if view != "CardMove":
+                continue
+            # A separately ordered return to the bottom of the Deck,
+            # like consecutive summons, uses its own selection order.
+            if place(c)[:2] in top or i in exits and (a >> 16 & 255 == 3 or a & 1 << 26):
+                return False
+            p, z, slot = place(b)
+            if (p, z) in top:
+                if i in exits and slot != top[p, z]:
+                    return False
+                top[p, z] -= 1
+        return True
+
+    def targeted_activation(self, first, end, shown, question):
+        """Verify that the higher source is an actual target of the lower
+        link. A second copy with the same name can also rise to the top."""
+        rows = self.want
+        if (end <= first or question["end"] != end + 3 or end + 2 >= len(rows)
+                or [r[0] for r in rows[end:end+3]] != ["ChainSet", "CardHappen", "ChainSet"]):
+            return None
+        _, owner, spot, kind, _ = rows[first]
+        slot = (owner & 1, spot & 255, spot >> 8)
+        link, active, higher = rows[end:end+3]
+        if (kind or any(row[:4] != rows[first][:4] for row in rows[first:end])
+                or place(active[1]) != slot or not active[4] or active[4] != higher[4]
+                or higher[3] != link[3] + 1 or shown.get(slot[2]) != active[4]
+                or len(shown) != slot[2]+1 or not all(shown.get(i) for i in range(len(shown)))
+                or list(shown.values()).count(active[4]) != 1):
+            return None
+        now = {item["number"]: item for item in question["said"][0].get("facts", {}).get("chain", ())}
+        lower, upper = now.get(link[3], {}), now.get(higher[3], {})
+        if (lower.get("card") != link[4] or list(slot) not in lower.get("targets", ())
+                or upper.get("card") != higher[4] or upper.get("now") != list(slot)):
+            return None
+        return now
+
+    def reactivated_targets(self, first, end, shown):
+        """Match individually revealed returns to the pile before resolution.
+
+        A higher activation can put *any* of the targets back on top.
+        Its location at that point does not tell us which was chosen last.
+        Use the lower link's actual returns only after it has resolved, and
+        require the complete visible order after this one promotion.
+        """
+        rows = self.want
+        if end - first < 2:
+            return None
+        _, owner, spot, _, _ = rows[first]
+        pile, top = (owner & 1, spot & 255), spot >> 8
+        link, active = rows[end:end+2]
+        moves, resolving = [], False
+        for i in range(end + 3, len(rows)):
+            view, a, b, c, card = rows[i]
+            if view in ("TurnChange", "PhaseChange", "DuelEnd"):
+                return None
+            if view == "ChainRun" and c == link[3]:
+                if resolving or rows[i][1:] != link[1:]:
+                    return None
+                resolving = True
+            elif view == "ChainEnd" and c == link[3]:
+                if not resolving or rows[i][1:] != link[1:]:
+                    return None
+                break
+            elif view == "CardMove" and pile in (place(b)[:2], place(c)[:2]):
+                player, zone, index = place(c)
+                if (not resolving or not card or place(b) != (*pile, top - len(moves))
+                        or zone != HAND or i + 1 >= len(rows)
+                        or rows[i+1] != ["CardLockon", player, index << 8 | HAND, 2, card]):
+                    return None
+                moves.append(i)
+            elif ((view == "CardHappen" and place(a)[:2] == pile)
+                  or (view == "CardLockon" and (a & 1, b & 255) == pile)):
+                return None
+        else:
+            return None
+        if len(moves) != end - first:
+            return None
+        names = [rows[i][4] for i in moves]
+        if names.count(active[4]) != 1:
+            return None
+        indices = list(range(top + 1 - len(moves), top))
+        indices.insert(names.index(active[4]), top)
+        if [shown.get(j) for j in indices] != names:
+            return None
+        return moves, indices
+
+    def promoted(self, locks, moved, pile):
+        """A board visible after targeting can identify the exact order
+        before resolution. An activation from this pile also moves its
+        source to the top. Remove that suffix before locating the group."""
+        end = locks[-1] + 1
+        question = next((q for q in self.asked if q["end"] >= end), None)
+        if not question or question["end"] > moved[0]:
+            return None
+        promoted = []
+        for view, a, b, c, card in self.want[end:question["end"]]:
+            if (view == "CardMove" and pile in (place(b)[:2], place(c)[:2])
+                    or view == "CardLockon" and (a & 1, b & 255) == pile):
+                return None
+            if view == "CardHappen" and place(a)[:2] == pile:
+                if not card or card in promoted:
+                    return None
+                promoted.append(card)
+        board = question["said"][0]["frame"]["board"]
+        index = self.want[locks[0]][2] >> 8
+        names = {c["index"]: c["card_id"] for c in board["cards"] if (c["player"], c["locate"]) == pile}
+        if any(self.want[m][4] in promoted for m in moved):
+            if not self.targeted_activation(locks[0], end, names, question):
+                return None
+            resolved = self.reactivated_targets(locks[0], end, names)
+            return moved if resolved and resolved[0] == moved else None
+        if promoted:
+            if [names.get(i) for i in range(index + 1 - len(promoted), index + 1)] != promoted:
+                return None
+            index -= len(promoted)
+        left, out = list(moved), []
+        for i in range(index + 1 - len(moved), index + 1):
+            match = next((k for k in left if self.want[k][4] == names.get(i)), None)
+            if match is None:
+                return None
+            out.append(match)
+            left.remove(match)
+        return out

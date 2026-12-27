@@ -1,0 +1,49 @@
+# DuelFrame for Agent Ladder SDK 1.9
+
+DuelFrame lets a single Python policy use the YGOPro interface in a Master Duel test environment. A local Windows client reads one seat's observations and validates its actions. The service can run on another trusted host. Keep the first game under manual control until the app reports that it is listening.
+
+Use a test environment you control and obtain both players' consent for a private Room. **Ranked testing requires prior authorization from Konami.** The software cannot grant or verify that authorization. Stay present and keep the game available for takeover.
+
+## Run the model service
+
+From the repository root in a Python 3.10+ environment, install the project. This fetches NumPy and the exact [Agent Ladder SDK 1.9 release](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9) specified in [pyproject.toml](../pyproject.toml).
+
+```sh
+python -m pip install .
+python -m unittest discover -s duelframe/tests
+python -m duelframe.room --cards cards.cdb --agent examples/first_action.py --record records
+```
+
+Use your own YGOPro database. The example always returns the first available action. To use your model, replace the path with its module or Python file. Keep your usual [SDK callback](https://github.com/tommy85/ygoagent-ladder/blob/sdk-v1.9/ladder_sdk/README.en.md), either `choose(state)` returning an index into `state.actions`, or `open_seat(info)` returning a seat with `answer(messages)` that produces YGOPro response bytes. The default local service accepts the deck selected by the Windows client. You can omit `--deck` entirely.
+
+The default endpoint is `http://127.0.0.1:19441`. The Windows app connects to this service. If it runs on a different host, use a protected private connection or local forwarding. The test service accepts game actions and deck information and should remain inaccessible from the public internet.
+
+## On Windows
+
+Use a 64-bit Windows environment with Python 3.12 and the local reader built from [Master Duel Extra Hand](https://github.com/Lloml/master-duel-extra-hand). Build from this repository's root in PowerShell.
+
+```powershell
+.\md-steam\desktop\build.ps1 -Destination .\out\DuelFrame
+.\out\DuelFrame\DuelFrame.exe
+```
+
+1. Select English in the app. Configure Python, Extra Hand, the local rule engine and the inference endpoint. A compatible engine and matching card data must be provided locally. See the [build notes](windows.md).
+2. Select your deck in the game. Set the mode, preferred turn order and output method in the app. Check the connection before enabling input. The app transmits your main and extra deck for the game, without requiring an equivalent server-side YDK.
+3. Start listening before entering the first duel. In mouse mode, keep the game in the foreground. Returning it to the foreground resumes the same session. Press F8 to stop and take over manually. Starting to listen halfway through a duel is unsupported.
+4. For a private Room, use a separate client for each seat. Solo and engine output require an authorized test client with the optional desktop plugin. A replay that contains one seat's hand and deck should be treated as private.
+
+## Match training and inference
+
+When training from YGOPro recordings, start with messages already routed to one seat. Call `msg, body = ladder_sdk.public_message(msg, body)` before applying them to the model's history. This clears the mandatory MOVE reason field and removes QUERY_REASON and QUERY_REASON_CARD while preserving card passcodes and effect identifiers. The filter assumes privacy was enforced before recording.
+
+```sh
+python -m duelframe.room.record records/GAME.jsonl.gz
+python -m duelframe.room.verify client/GAME.jsonl.gz records/GAME.jsonl.gz
+python -m duelframe.room.samples records/GAME.jsonl.gz --out input.json.gz --labels labels.json.gz
+```
+
+Match a client journal and a service record from the same seat. Export creates independent files for the recorded messages and action labels. Each label points to the zero-based message index of its question. Use only the prefix ending at that question for the corresponding training example. A game can include an entire final turn without an input prompt. For current recordings the final public interval and WIN must both be verified. Check `sdk_through_end` when auditing earlier recordings.
+
+The local shadow follows public events while representing unseen cards by uncertain identities. Later evidence can resolve an earlier ambiguity. Client controls, prompts and animations may differ in number. A successful recording verifies that particular path and provides no guarantee for different decks, engine builds or undisclosed choices.
+
+Game files, card databases, accounts, model weights and match recordings are excluded. See the [MIT license](../LICENSE) and [third-party notices](../THIRD_PARTY_NOTICES.md).

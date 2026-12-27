@@ -1,0 +1,722 @@
+"""Does on the screen what a seat has decided, with extra-hand's mouse clicks, and tells what the client has sent.
+
+The client asks for some things before it sends anything (the zone for a card of the hand, a
+monster's position and zone), and answers some by itself: so each step goes by what is on the screen, until the message of the answer has gone out.
+"""
+
+import time
+from collections import Counter
+from types import SimpleNamespace
+from ..shadow import engine as d
+from .events import ONLINE, ROOM, SOLO, RoomEnded, local_mode
+from .focus import Focus, Suspended, active, now as active_time
+from .press import press
+
+BITS = {
+    n: k
+    for k, n in enumerate(
+        "Attack Look SummonSp Action Summon Reverse SetMonst Set Pendulum TurnAtk TurnDef Surrender Decide Draw".split()
+    )
+}
+TURN = {BITS[k]: k for k in ("TurnAtk", "TurnDef")}
+
+
+def list_place(item):
+    status = item.try_get("cardstatus")
+    if status is None:
+        return None
+    def part(key):
+        section = status.get(key)
+        return bits >> section.try_any("offset", "_offset") & section.try_any("mask", "_mask")
+
+    try:
+        bits = status.get("bitVec").try_any("data", "_data") & 0xFFFFFFFF
+        return tuple(part(k) for k in ("player", "position", "index"))
+    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+        return None
+
+
+def bind_list(prompt, panel):
+    """Field lists can display two hand copies in the reverse of slot
+    order. Use the button's own identity or card status. Extra Hand
+    otherwise reconstructs its UID from a sorted list of matching names.
+    """
+    if (not panel or not prompt or prompt.kind != "SELECT_LIST"
+            or prompt.list_type == "BlindSelect" or not prompt.options):
+        return
+    group = panel.try_get("m_GroupedDataList")
+    if not group:
+        return
+    items = group.as_list(len(prompt.options))
+    if len(items) != len(prompt.options):
+        return
+    bindings = []
+    for option, item in zip(prompt.options, items):
+        if not item or item.try_get("dataSource", 0) != 1:
+            continue
+        pos = list_place(item)
+        uid = item.try_any("uniqueid", "uniqueId", "uid", default=0)
+        option.uid = uid if isinstance(uid, int) and uid > 0 else 0
+        option.meta["field_at"] = pos
+        bindings.append((option.index, option.meta.get("ui_idx"), option.uid, pos))
+    if bindings:
+        # Re-read by the actuator just before a click. Two menus with
+        # the same names but different copies must not compare equal.
+        prompt.signature += str(bindings)
+
+
+class CheckedInput:
+    """Check cancellation at the actual input boundary, including
+    multi-click actions and draws. A started down/up pair stays atomic."""
+
+    def __init__(self, controller, check, focus=None):
+        self.controller, self.check = controller, check
+        self.focus, self.destination = focus, None
+        self.delivery = None
+
+    def __getattr__(self, name):
+        return getattr(self.controller, name)
+
+    def ready(self):
+        self.check()
+        if self.focus is not None:
+            self.focus.require()
+
+    def move_to(self, wx, wy):
+        self.ready()
+        self.destination = (int(wx), int(wy))
+        return self.controller.move_to(wx, wy)
+
+    def before_button(self):
+        self.ready()
+        if self.focus is not None and self.destination is not None and self.focus.cursor() != self.destination:
+            # A physical nudge is not a stop command. Restore the checked
+            # position, then let the caller revalidate the same live control.
+            self.controller.move_to(*self.destination)
+            self.ready()
+            if self.focus.cursor() != self.destination:
+                raise Suspended()
+
+    def left_click(self, *args, **kwargs):
+        self.before_button()
+        if self.delivery is not None:
+            return self.delivery()
+        return self.controller.left_click(*args, **kwargs)
+
+    def right_click(self, *args, **kwargs):
+        self.before_button()
+        return self.controller.right_click(*args, **kwargs)
+
+    def ensure_foreground(self, *args, **kwargs):
+        self.ready()
+        if self.focus is not None:
+            if not args or args[0] != self.focus.hwnd:
+                raise Suspended()
+            return True
+        return self.controller.ensure_foreground(*args, **kwargs)
+
+    def wheel(self, wx, wy, delta, steps=1, step_delay=0.04):
+        for i in range(max(1, int(steps))):
+            if i:
+                time.sleep(step_delay)
+            self.ready()
+            self.controller.wheel(wx, wy, delta, steps=1)
+
+
+class Clicks:
+    def __init__(self, net, say, patience=40.0, mode=ROOM):
+        from md_mcp.actuator import MasterDuelActuator
+        from md_mcp.reader import MasterDuelReader
+
+        self.net, self.say, self.patience = net, say, patience
+        self.mode = mode
+        self.engine = False
+        class Reader(MasterDuelReader):
+            def _build_list_prompt(self, snap, act, act_name, csl, lst_data, my_team, all_cards):
+                p = super()._build_list_prompt(snap, act, act_name, csl, lst_data, my_team, all_cards)
+                bind_list(p, csl)
+                return p
+
+        self.reader = Reader()
+        connected, why = self.reader.ensure_connected()
+        if not connected:
+            self.reader.close()
+            raise ConnectionError(why)
+        hand = self
+
+        class Actuator(MasterDuelActuator):
+            def _click_button(self, hwnd, btn, label, *args, **kwargs):
+                # One selection can open a pile, choose several cards and
+                # then confirm. Check again before each of these buttons.
+                hand.ours()
+                if hand.responding and hand.advanced():
+                    return False, "the client has already advanced"
+                if label not in ("ListClose", "TimingListClose"):
+                    return super()._click_button(hwnd, btn, label, *args, **kwargs)
+                _, worker, hud, _ = self._get_live_roots()
+                panel = hud.try_get("cardSelectionList")
+                if not panel or not self.reader._is_csl_visible(panel):
+                    return False, "selection list is no longer active"
+                # Hold the same Close button until the game's selector
+                # acknowledges the down event. Hover is insufficient.
+                def advanced():
+                    return hand.responding and hand.advanced()
+
+                self.win.delivery = lambda: press(self, btn, self.win.before_button, advanced, hand.say, (worker, panel))
+                try:
+                    return super()._click_button(hwnd, btn, label, *args, **kwargs)
+                finally:
+                    self.win.delivery = None
+
+        self.responding = False
+        self.a = Actuator(self.reader)
+        self.focus = Focus(self.a.win, self.reader._pid, self.net.check, say)
+        self.a.win = CheckedInput(self.a.win, self.net.check, self.focus)
+        (
+            self.tended,
+            self.moved,
+            self.toggled,
+            self.room,
+            self.counts,
+            self.zone,
+            self.rows,
+            self.told_of,
+            self.looked,
+            self.box,
+        ) = 0.0, 0.0, False, None, Counter(), None, [], None, 0.0, None
+
+    # What has to be done all the time --------------------------------------------------------------------------------------
+    def in_room(self):
+        ctx = self.a._ctx()
+        ctx.begin_snapshot()
+        return local_mode(ctx, self.mode)
+
+    def ours(self):
+        self.net.check()
+        if not self.in_room():
+            raise PermissionError("the current duel does not match the selected mode")
+
+    def tend(self):
+        """Handle draws and ask the client to show every response window."""
+        self.net.check()
+        if self.room is None or not active(self):
+            return
+        if time.monotonic() - self.tended < 0.35:
+            return
+        self.tended = time.monotonic()
+        try:
+            if not self.in_room():
+                return
+            _, worker, _, _ = self.a._get_live_roots()
+            hwnd = self.a.win.find_window(self.reader._pid)
+            if not self.toggled:
+                r = self.a.set_chain_mode("on")
+                self.toggled = r.ok
+                if r.ok:
+                    self.say("each chance to respond is shown", r.message, r.steps)
+            if self.a._draw_wait_phase() in (1, 6):
+                steps = []
+                ok, message = self.a._exec_draw(hwnd, steps)
+                self.counts["drawn" if ok else "draw pending"] += 1
+                self.say("draw", ok, message, steps)
+            if time.monotonic() - self.looked > 1.0:
+                self.looked = time.monotonic()
+                self.agree(self.prompt())
+            if (
+                self.mode in ONLINE.values()
+                and (worker.try_get("noOperationTimer", 0.0) > 20 or self.engine and time.monotonic() - self.moved >= 15)
+                and time.monotonic() - self.moved > 2
+                and self.a.win.input_available()
+            ):
+                self.moved = time.monotonic()
+                x, y, w, h = self.a.win.get_client_geometry(hwnd)
+                self.a.win.ensure_foreground(hwnd)
+                # Move away and back even if already at the resting point.
+                for fraction in (0.90, 0.92, 0.90):
+                    self.ours()
+                    self.a.win.move_to(x + int(w * fraction), y + int(h * 0.30))
+                    time.sleep(0.05)
+                self.counts["moved"] += 1
+        except Suspended:
+            return
+        except RoomEnded:
+            raise
+        except Exception as error:
+            if repr(error) != self.told_of:
+                self.told_of = repr(error)
+                self.say("tending the client", repr(error)[:300])
+
+    def agree(self, p):
+        """A box that only tells something ("There is no applicable card for the effect.") and stays until it is clicked away: true if it was there."""
+        if p is None or p.kind != "DIALOG" or p.dialog_type not in ("Info", "Ok", "Final") or len(p.options) != 1:
+            self.box = None
+            return False
+        if self.box is None or self.box[0] != p.signature:
+            self.box = p.signature, time.monotonic()  # most of them go by themselves
+        elif time.monotonic() - self.box[1] > 1.2:
+            self.ours()
+            r = self.a.execute(index=0, wait_next=False, expect_signature=p.signature)
+            self.counts["boxes clicked away"] += 1
+            self.say("clicked away", p.summary, r.ok, r.message[:120])
+            self.box = None
+        return True
+
+    def hold(self, ready, seconds):
+        """Waits for something while it tends the client: what ready() returns, None if it takes longer."""
+        end = time.monotonic() + seconds
+        while (got := ready()) is None and time.monotonic() < end:
+            self.tend()
+            time.sleep(0.004)
+        return got
+
+    # What the client has sent ----------------------------------------------------------------------------------------------
+    def notice(self, view, kind):
+        self.counts["notices"] += 1  # its answer goes with the next message of the server's: Live.next()
+
+    def answer(self):
+        """The client's message since the server's last one: (command, value); () if the server has gone on already, None so far."""
+        self.net.pump()
+        if not self.net.items:
+            return None
+        return self.net.items.popleft()[1:] if self.net.items[0][0] == "answer" else ()
+
+    def advanced(self):
+        """Check for a receipt or the next event without consuming it."""
+        self.net.pump()
+        return bool(self.net.items)
+
+    def automatic(self):
+        """The first timing packet arrives during the opening animation,
+        before the HUD can be switched to ON. Wait for the client's
+        receipt or an interactive prompt before asking for a decision.
+        """
+        from .packets import RESULT
+
+        if self.counts["clicked"]:
+            return None
+        began = active_time(self)
+        while not self.advanced():
+            if not active(self):
+                self.net.pump(0.05)
+                continue
+            self.tend()
+            if self.net.shown and (p := self.prompt()) and p.kind in ("CHECK_TIMING", "DIALOG"):
+                if any(x.action_type == "dialog" for x in p.options) and not self.advanced():
+                    return None
+            if active_time(self) - began > self.patience:
+                raise TimeoutError("no opening timing receipt or prompt")
+            self.net.pump(0.025)
+        if self.net.items[0][:2] == ("answer", RESULT):
+            body = self.net.items[0][2]
+            if body in ([0], [1]):
+                self.counts["automatic timing"] += 1
+                self.say("client already answered timing", body[0])
+                return body[0]
+        return None
+
+    # A question ------------------------------------------------------------------------------------------------------------
+    def prompt(self):
+        s = self.reader.read_snapshot()
+        return s.prompt if s.needs_action else None
+
+    def do(self, ask, rows, plan, want):
+        """Clicks until the client has sent its answer to the question. What it has sent: (command, value), None if nothing has gone out."""
+        self.rows, begun, tries, odd, was = rows, active_time(self), 0, set(), None
+        command_sent = False
+        while True:
+            if (got := self.answer()) is not None:
+                if not got:
+                    self.counts["answered unseen"] += 1
+                    # The next server prompt has arrived. Tell the caller
+                    # explicitly that no local receipt was observed.
+                    return ()
+                self.counts["answered"] += 1
+                return got
+            if not active(self):
+                self.net.pump(0.05)
+                continue
+            now = active_time(self)
+            if now - begun > self.patience:
+                raise TimeoutError(f"client did not accept the selected row at {ask}")
+            self.tend()
+            if not self.net.shown and now - begun < 6:
+                self.net.pump(0.02)
+                continue  # the client is still showing what happened
+            p = self.prompt()
+            if p is None:
+                self.net.pump(0.03)
+                continue
+            if self.advanced():
+                continue
+            try:
+                agreed = self.agree(p)
+            except Suspended:
+                continue
+            if agreed:
+                self.net.pump(0.05)
+                continue
+            command = p.kind in ("IDLE", "BATTLE")
+            if p.signature == was or command and command_sent:
+                # Closing a position or placement overlay briefly
+                # exposes the original command bar before the receipt.
+                # This question has already issued that command.
+                self.net.pump(0.03)
+                continue  # the click is under way
+            move = self.move(p, ask, plan)
+            if move is None:
+                if p.signature not in odd:
+                    odd.add(p.signature)
+                    self.say("on the screen is something else", ask, plan, self.told(p), self.held())
+                self.net.pump(0.05)
+                continue
+            self.ours()
+            # Finding a zone can require a second SDK call. If a receipt
+            # arrived during that call the old command must not run again.
+            if self.advanced():
+                continue
+            tries += 1
+            self.responding = True
+            try:
+                r = self.execute(p, move)
+            except Suspended:
+                self.net.pump(0.025)
+                continue
+            finally:
+                self.responding = False
+            was, at = p.signature, active_time(self)
+            command_sent |= command and r.ok
+            self.counts["clicked" if r.ok else "click failed"] += 1
+            self.say(
+                "click",
+                dict(
+                    ask=ask,
+                    kind=p.kind,
+                    dialog=p.dialog_type,
+                    list=p.list_type,
+                    act=p.act_type,
+                    min=p.min_select,
+                    max=p.max_select,
+                    cancelable=p.cancelable,
+                    options=[] if p.list_type == "BlindSelect" else [o.label for o in p.options][:12],
+                    move=move,
+                    bindings=[(x.index, x.meta.get("ui_idx"), x.uid, x.meta["field_at"])
+                              for x in p.options if "field_at" in x.meta] if p.kind == "SELECT_LIST" else [],
+                    chosen=r.chosen_label,
+                    ok=r.ok,
+                    message=r.message[:160],
+                    steps=r.steps,
+                    tries=tries,
+                    s=round(at - now, 2),
+                ),
+            )
+            if not r.ok:
+                was = None
+                self.net.pump(0.2)
+
+    def held(self):
+        """The cards of my hand as the reader has them, for a command it does not list."""
+        try:
+            return [(c.index, c.uid, c.cid, c.command_mask) for c in self.reader.read_snapshot().boards[0].hand]
+        except Exception as error:
+            return repr(error)[:200]
+
+    def end_button(self, prompt, *, empty=False):
+        """Resolve the panel's actual visible control. On a display-only
+        list the single End control can be exposed as the close button."""
+        _, _, hud, _ = self.a._get_live_roots()
+        panel = hud.try_get("cardSelectionList")
+        if not panel or not self.reader._is_csl_visible(panel):
+            return None
+        candidates = []
+        state = {}
+        for owner, name in ((panel, "m_DecideButton"), (panel, "m_DecisionButton"),
+                            (panel, "m_CloseButton"), (hud, "decisionButton")):
+            button = owner.try_get(name)
+            if not button:
+                continue
+            enabled = button.try_get("_interactable", True)
+            active = self.reader._component_is_active(button)
+            visible = self.reader._btn_visible_on_screen(button)
+            state[name] = [bool(x) for x in (enabled, active, visible)]
+            if enabled and active and visible:
+                candidates.append((name, button))
+        if state != getattr(self, "last_buttons", None):
+            self.last_buttons = state
+            self.say("list controls (enabled, active, visible)", state)
+        if empty:
+            if prompt.min_select or not prompt.cancelable or prompt.list_type != "Selectable":
+                return None
+            return next(((name, button) for name, button in candidates if name == "m_CloseButton"), None)
+        for name, button in candidates:
+            if name != "m_CloseButton":
+                return name, button
+        if (len(candidates) == 1 and prompt.list_type == "BlindSelect"
+                and self.rows and all(r["api"] in ("finish", "pass") for r in self.rows)):
+            return candidates[0]
+        return None
+
+    def execute(self, prompt, move):
+        if "reposition" in move:
+            return self.reposition(prompt, *move["reposition"])
+        empty = move == {"empty": True}
+        if not empty and move != {"finish": True}:
+            return self.a.execute(wait_next=False, expect_signature=prompt.signature, **move)
+        # WaitInput's Decide bit is independent of the list reader's
+        # minimum. A panel which only displays cards can report min=1
+        # and an enabled End button at the same time.
+        result = SimpleNamespace(ok=False, steps=[], chosen_label="End", message="waiting for the list to be ready")
+        self.ours()
+        current = self.prompt()
+        if current is None or current.kind != "SELECT_LIST" or current.signature != prompt.signature:
+            return result
+        hwnd = self.a.win.find_window(self.reader._pid)
+        if not hwnd or not self.a.win.input_available():
+            return result
+        target = self.end_button(current, empty=empty)
+        if target is None:
+            return result
+        name, button = target
+        self.a.win.ensure_foreground(hwnd)
+        self.ours()
+        label = "ListClose" if empty else "ListDecide(0) " + name
+        result.ok, result.message = self.a._click_button(hwnd, button, label, result.steps, post_wait=0.1)
+        return result
+
+    def reposition(self, prompt, zone, uid, card, command):
+        """A change of position uses the button of a monster zone.
+        The room supplies both the occupant and its command bits. The
+        HUD's separate per-UID command list can omit an occupied zone.
+        """
+        name = TURN[command]
+        option = SimpleNamespace(pos_id=zone, slot_index=0, uid=uid, cid=card,
+                                 label=f"{name} M{zone}", action_type=name.lower(),
+                                 meta=dict(is_mine=True, cmd_bit=name))
+        result = SimpleNamespace(ok=False, steps=[], chosen_label=option.label, message="waiting for the field")
+        self.ours()
+        current = self.prompt()
+        if (not current or current.kind != "IDLE" or current.act_type != 2
+                or current.signature != prompt.signature or self.advanced()):
+            return result
+        if self.turn_subject(zone, card, command) != uid:
+            raise ValueError("the monster or its position command changed")
+        hwnd = self.a.win.find_window(self.reader._pid)
+        if not hwnd or not self.a.win.input_available():
+            return result
+        self.a.win.ensure_foreground(hwnd)
+        self.a._last_click = None
+        self.a._exit_field_viewing_if_needed(hwnd, result.steps)
+        # The actuator opens this zone and resolves its command button
+        # by the numeric command. It must not click the zone a second time.
+        result.ok, result.message = self.a._exec_card_command(hwnd, option, result.steps, retry=False)
+        if not result.ok and not self.advanced():
+            raise RuntimeError(f"position command {name} on M{zone} was not submitted: {result.message}")
+        return result
+
+    def turn_subject(self, zone, card, command):
+        if self.mode not in ONLINE.values() or not 0 <= zone < 7 or not card or command not in TURN:
+            return None
+        me = self.room.me
+        uid = self.room.at(me, zone, 0)
+        if (uid and self.room.card(uid) == card and self.room.DuelGetCardFace(me, zone, 0)
+                and self.room.DuelComGetCommandMask(me, zone, 0) & (1 << command)):
+            return uid
+        return None
+
+    def told(self, p):
+        return p and dict(
+            kind=p.kind,
+            dialog=p.dialog_type,
+            list=p.list_type,
+            act=p.act_type,
+            min=p.min_select,
+            max=p.max_select,
+            cancelable=p.cancelable,
+            summary=p.summary,
+            options=[] if p.list_type == "BlindSelect" else [
+                dict(i=o.index, t=o.action_type, l=o.label, cid=o.cid, uid=o.uid, pos=o.pos_id, slot=o.slot_index, m=o.meta)
+                for o in p.options
+            ][:60],
+        )
+
+    def move(self, p, ask, plan):
+        """What to do at a prompt for this answer: arguments of execute(), None where it is not one of the question's."""
+        view, a, b, _ = ask
+        o, me, kind = p.options, self.room.me, p.kind
+
+        def one(matches):
+            return next((dict(index=x.index) for x in o if matches(x)), None)
+
+        def mine(x):
+            return x.meta.get("is_mine") in (True, None)
+
+        if kind == "DRAW_PHASE":
+            return None  # tend() draws
+        if kind == "DUEL_END":
+            return None
+        if kind in ("IDLE", "BATTLE") and view == "WaitInput" and a in (4, 5) and p.act_type != a:
+            return None
+        if not plan:
+            return None
+        answers = [r for r in plan if r["api"] != "pick"]
+        row = answers[-1] if view == "RunDialog" else answers[0]
+        api, args = row["api"], list(row["args"])
+        if kind == "SELECT_PLACE":
+            place = next((r["args"] for r in reversed(plan) if r["api"] == "target" and r["args"][1] < d.HAND), None)
+            if (
+                place is None
+                and self.zone
+                and (view == "WaitInput" and a <= 6 or view == "RunDialog" and a == 10)
+                and (zones := sum(1 << x.pos_id + 16 * (me if mine(x) else 1 - me) for x in o))
+            ):
+                plan.append(self.zone(zones))
+                place = plan[-1][
+                    "args"
+                ]  # before it sends the command; after another answer it is the server's next question, which is under way
+            return place and one(lambda x: x.pos_id == place[1] and mine(x) == (place[0] == me))
+        if kind == "SELECT_STAND":
+            return dict(index=row.get("value", args[0])) if view == "RunDialog" and a == 10 else None
+        if api == "phase":
+            return one(lambda x: x.action_type == "phase" and x.meta.get("target_phase") == args[0])
+        if kind == "SELECT_LIST":
+            if api == "pass":
+                return dict(cancel=True) if p.cancelable or p.min_select else dict(indices=[])
+            if (api == "multi" and not args and view == "RunList" and 39 <= b < 140
+                    and not p.min_select and p.cancelable and p.list_type == "Selectable"):
+                # This panel requests *additional* cards. Select is disabled
+                # with no ticks. Close delivers the same (result 0, index 0)
+                # as submitting zero, leaving previously paid cards intact.
+                # Use the panel-specific capture path, never a right click.
+                return dict(empty=True)
+            if view == "RunList" and b >= 140:
+                k = one(lambda x: x.cid == row["card_id"])
+                return (
+                    dict(indices=[k["index"]])
+                    if k
+                    else dict(index=0, search_text=self.reader.db.name_by_cid(row["card_id"]))
+                )  # a card's name: in the list, else typed
+            if api in ("list", "multi", "blind"):
+                at = [next((x.index for x in o if x.meta.get("eng_idx") == i), None) for i in args]
+                if None in at:
+                    if api == "blind":
+                        # A face-down choice has no identity to match.
+                        # Only the displayed ordinal may be used.
+                        return (
+                            dict(indices=[o[args[0]].index])
+                            if p.list_type == "BlindSelect" and len(args) == 1 and 0 <= args[0] < len(o)
+                            else None
+                        )
+                    if self.mode == SOLO:
+                        return None
+                    uids = self.room.names["itemUids"]
+                    at = [next((x.index for x in o if x.uid and x.uid == uids[i]), None) for i in args]
+                return None if None in at else dict(indices=at)
+            if api == "finish":
+                return dict(finish=True) if p.min_select else dict(indices=[])
+            if api not in ("command", "target"):
+                return None
+            if args[1] == d.NOWHERE:
+                # An effect with no place can share a card with another
+                # effect. Its engine index, not the card, distinguishes it.
+                k = one(lambda x: x.meta.get("eng_idx") == args[2])
+                return k and dict(indices=[k["index"]])
+            uid = self.subject(args)
+            at = (args[0], args[1], args[2] - (args[1] in d.PILES and args[3] != 12))
+            field = [x for x in o if "field_at" in getattr(x, "meta", {})]
+            if field:
+                # The card status belongs to the displayed item. Even
+                # matching names cannot override a conflicting location.
+                exact = [x.index for x in field if x.meta["field_at"] == at and (not uid or not x.uid or x.uid == uid)]
+                if len(exact) == 1:
+                    return dict(indices=exact)
+                if any(x.meta["field_at"] == at or uid and x.uid == uid and x.meta["field_at"] is not None for x in field):
+                    return None
+            by_uid = [x.index for x in o if uid and x.uid == uid]
+            if len(by_uid) == 1:
+                return dict(indices=by_uid)
+            places = [] if field else self.places()
+            if places.count(at) == 1 and len(places) == len(o):
+                x = o[places.index(at)]
+                if not uid or not x.uid or x.uid == uid:
+                    return dict(indices=[x.index])
+            # A second copy can have different summon history and effects.
+            # Use a name alone only for a unique option with no conflicting UID.
+            same = [x for x in o if x.cid and x.cid == row["card_id"]]
+            if len(same) == 1 and not (uid and same[0].uid) and getattr(same[0], "meta", {}).get("field_at") is None:
+                return dict(indices=[same[0].index])
+            return None
+        if kind == "SELECT_TARGET":
+            if api in ("finish", "pass"):
+                return one(lambda x: x.action_type == ("confirm" if api == "finish" else "cancel")) or (
+                    dict(cancel=True) if api == "pass" else None
+                )
+            return (
+                one(lambda x: x.uid and x.uid == self.subject(args))
+                or one(
+                    lambda x: x.pos_id == args[1]
+                    and mine(x) == (args[0] == me)
+                    and (args[1] < d.HAND or x.slot_index == args[2])
+                )
+                if api == "target"
+                else None
+            )
+        if api == "command":  # shown on the field: a free choice, or a window's
+            if self.mode in ONLINE.values() and args[3] in TURN:
+                if (view, a, kind, p.act_type) != ("WaitInput", 2, "IDLE", 2) or args[0] != me or args[2]:
+                    return None
+                uid = self.turn_subject(args[1], row["card_id"], args[3])
+                return dict(reposition=[args[1], uid, row["card_id"], args[3]]) if uid else None
+            uid = row.get("card") or self.subject(args)
+
+            def does(x):
+                return BITS.get(x.meta.get("cmd_bit")) == args[3]
+
+            return (
+                one(lambda x: does(x) and x.uid and x.uid == uid)
+                or one(
+                    lambda x: self.mode == SOLO
+                    and does(x)
+                    and mine(x)
+                    and x.pos_id == args[1]
+                    and (args[1] < d.HAND or x.slot_index == args[2])
+                )
+                or one(lambda x: does(x) and x.pos_id == args[1] and args[1] in d.PILES)
+                or (
+                    one(lambda x: x.action_type == "dialog" and x.index == 0)
+                    if view == "WaitInput" and a in (4, 5)
+                    else None
+                )
+            )
+        if api in ("pass", "finish"):
+            if api == "pass":
+                return dict(cancel=True) if p.cancelable or p.act_type in (4, 5) else None
+            return one(lambda x: x.action_type == "confirm")
+        if api == "dialog" and view == "RunDialog":
+            if a in (2, 3, 4):
+                return one(lambda x: x.action_type == "dialog" and x.index == 1 - args[0]) or (
+                    dict(cancel=True) if not args[0] else None
+                )
+            if a == 6:
+                return one(lambda x: x.action_type == "dialog" and x.meta.get("raw_idx") == args[0])
+            return (
+                one(lambda x: x.action_type == "dialog" and x.meta.get("raw_idx", x.index) == self.rows.index(row))
+                if row in self.rows
+                else None
+            )
+        return None
+
+    def places(self):
+        """Where the cards of the open list lie, in its order: (player, zone, index)."""
+        try:
+            rows = self.a._get_live_roots()[2].get("cardSelectionList").get("m_GroupedDataList").as_list(200)
+            return [list_place(x) for x in rows]
+        except Exception as error:
+            self.say("no places", repr(error)[:300])
+            return []
+
+    def subject(self, args):
+        p, z, i = args[:3]
+        if self.mode == SOLO:
+            return None
+        return (
+            self.room.list()["items"][i][1] if z == d.NOWHERE else self.room.at(p, z, i - (z in d.PILES and args[3] != 12))
+        )

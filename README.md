@@ -1,0 +1,68 @@
+# DuelFrame
+
+[English guide](docs/guide.en.md) · [Windows 使用说明](md-steam/desktop/README.md) · [Agent Ladder SDK 1.9](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9)
+
+DuelFrame 把 Master Duel 中本方可见的对局转换为 YGOPro 的单席消息。用同一个 Python 模型入口，可以回放训练样本、接入 Agent Ladder，也可以在获得授权的环境中测试 Master Duel。Windows App 负责观察游戏和执行动作，推理服务可以在本机或另一台受信任的机器上。
+
+**使用范围**　请先在自有测试环境或双方同意的私人房间验证。排位测试需要事先取得 Konami 授权，并严格遵守授权范围。软件不会授予或核验授权。请始终保留人工接管能力。项目与 Konami 没有隶属关系。
+
+## 接入一个已有模型
+
+在源码根目录准备 Python 3.10 或更新版本，建议使用独立虚拟环境。将 `cards.cdb` 换成本地 YGOPro 卡库路径，将示例路径换成模型文件或可导入的模块名。
+
+```sh
+python -m pip install .
+python -m duelframe.room --cards cards.cdb --agent examples/first_action.py --record records
+```
+
+默认监听 `127.0.0.1:19441`。示例只返回第一个合法动作，用于检查连通性。推理服务调用 [标准 SDK](https://github.com/tommy85/ygoagent-ladder/blob/sdk-v1.9/ladder_sdk/README.md) 的 `choose(state)` 或 `open_seat(info).answer(messages)`。前者返回 `state.actions` 的下标，后者返回 YGOPro 的响应字节。无需第二种菜单或专用的模型接口。
+
+安装依赖直接引用天梯的 [Agent-Ladder-SDK-1.9.zip](https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9/Agent-Ladder-SDK-1.9.zip)，校验值固定在 [pyproject.toml](pyproject.toml)。如需离线安装，先在联网环境取得同一 ZIP、NumPy 和构建依赖，核对 [SDK 校验文件](https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9/Agent-Ladder-SDK-1.9.zip.sha256)。在已有 setuptools、wheel 和 NumPy 的环境中执行以下命令。
+
+```sh
+python -m pip install --no-build-isolation --no-deps Agent-Ladder-SDK-1.9.zip
+python -m pip install --no-build-isolation --no-deps .
+python -c "import ladder_sdk, duelframe; print(ladder_sdk.__version__, duelframe.__version__)"
+```
+
+其中 `ladder_sdk.__version__` 是推理接口版本，`duelframe.__version__` 是内部公共视图的格式版本。桌面端及 Python 发行包另有自己的软件版本。
+
+## Windows 端
+
+本仓库发布源码。请自备 Windows x64、Python 3.12、[Master Duel Extra Hand](https://github.com/Lloml/master-duel-extra-hand) 及其本地读取器。按该项目的说明构建读取器和准备本地数据。使用以下 PowerShell 命令从本仓库根目录构建 Windows Forms 程序。重复构建时指定新的空输出目录。
+
+```powershell
+.\md-steam\desktop\build.ps1 -Destination .\out\DuelFrame
+.\out\DuelFrame\DuelFrame.exe
+```
+
+1. 在「连接设置」中选好 Python、Extra Hand 根目录及本地规则引擎目录，填入推理服务地址。Windows 是客户端。跨机器时建议使用受信任的加密通道，避免将房间服务直接开放到公网。
+2. 在游戏中选择本方的实际卡组。在 App 里选择先后攻、模式和输出方式，检查连接。开局只上传本方主卡组与额外卡组，不需要在模型端预选同一副 YDK。
+3. 在匹配前开始监听，等 App 确认就绪，由用户进入首局。鼠标模式下游戏切到后台时暂停，回到前台后继续。同一局内按 F8 可停止，停止后请手动接管。
+4. 如需排查问题，展开记录查看每个输入、候选、回答和回执。原始日志含本方卡组与局面，分享前应检查隐私。
+
+Room 和授权排位的鼠标模式可以独立运行。Solo 和引擎直出需要支持 MelonLoader .NET 6 的独立测试客户端。已具备该环境时可给构建脚本传 `-GameDir`，详见[插件与打包说明](docs/windows.md)。游戏程序、规则引擎、卡库、账号、模型权重和对局录像均由使用者自行准备。
+
+## 单席输入与训练
+
+跟随器在本地独立进程中重建对局。它使用本方实际牌表、公开事件、合法选项和回执，未知对手手牌或卡组保留为未定对象。影子引擎可以依照后来公开的证据校正先前的对象对应关系。影子引擎的工作内存及候选分支不会发送给模型。
+
+SDK 1.9 保留卡号和原始效果描述编号。`MSG_MOVE` 固定长度的原因字置零，卡片查询移除 `QUERY_REASON` 和 `QUERY_REASON_CARD`。自行处理 YGOPro 训练录像时，先取得单席可见的消息，再逐条执行 `msg, body = ladder_sdk.public_message(msg, body)`。该函数无法从全知录像中屏蔽所有对手私有信息。
+
+```sh
+python -m duelframe.room.record records/GAME.jsonl.gz
+python -m duelframe.room.verify client/GAME.jsonl.gz records/GAME.jsonl.gz
+python -m duelframe.room.samples records/GAME.jsonl.gz --out input.json.gz --labels labels.json.gz
+```
+
+`room.record` 重算服务记录，`room.verify` 对照同一席的客户端和服务端文件，`room.samples` 分开写出 SDK 单席输入与回答标签。训练读取器应在每个问题处截断输入，只取已发生的消息，后续动作和终局属于未来信息。新版记录要求校验最后一次提问到终局的公开事件，即使这段时间没有可选操作。旧版记录可能缺少这段证据，核验结果中的 `sdk_through_end` 会标明是否核到终局。
+
+## 验证与边界
+
+```sh
+python -m unittest discover -s duelframe/tests
+```
+
+这里的单元测试可独立运行，无需游戏、模型或私人录像。跨引擎测试还需要匹配版本的本地规则文件。不同游戏可能把一次选择拆成不同数量的界面步骤。未公开的牌序、无法消歧的效果与版本差异仍会影响跟随。请以实际收到的菜单、响应和终局核验结果评估每局，不能从已通过的样本推出任意对局都能完成。
+
+代码使用 [MIT 许可](LICENSE)。组件来源与运行依赖见[第三方说明](THIRD_PARTY_NOTICES.md)。

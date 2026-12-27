@@ -1,0 +1,215 @@
+"""One seat of a Master Duel duel, played as YGOPro's server plays a duel with a player.
+
+    seat = Seat(cards, main, extra)   # the passcodes of the seat's deck, the extra deck in the order of its file
+    out = seat.hear(request)          # a Question for the player; or the row the client is to take; or None
+    out = seat.answer(response)       # the same, for the player's response
+    seat.news()                       # the messages the player has not been sent: what happened, and the open question
+
+The requests are those of ../md/server.py. Where one answer of the player's says several of Master Duel's, the later ones are given
+as they are asked for, and the player hears what happened between them with its next question.
+"""
+
+from __future__ import annotations
+
+from copy import deepcopy
+
+from ..layout import MESSAGES
+from ..md import seat as md
+from . import wire
+from .ask import Question, follow
+from .tell import Teller
+
+WON = {"Win": 0, "Lose": 1, "Draw": 2}
+REASONS = {1: 1, 2: 2, 3: 3, 4: 0}  # LP, no deck, time-out, surrender
+
+
+class Refused(ValueError):
+    """What the player sent answers no question like the open one. That one stays open."""
+
+
+class Seat(md.Seat):
+    STAYS = Refused
+
+    def __init__(self, cards, main, extra=()):
+        self.teller = Teller(cards, extra)
+        self.waiting = []  # messages for the player
+        self.asked = None  # the open question
+        self.replies, self.again = [], []  # questions and their responses: since the client took an answer; those it did not take
+        self.unasked = []  # public turn and phase changes since the last converted prompt
+        super().__init__(cards, main)
+
+    def stand(self, late=False):
+        out = super().stand(late)
+        out.rows, out.plan = self.teller.told, ()  # rows of the log gone through; what the last answer says of the questions after it
+        out.places = {}  # of the cards of the choice that goes on
+        out.reader.exact = False  # better a question of Master Duel's than none
+        return out
+
+    def news(self):
+        out, self.waiting = self.waiting, []
+        return out
+
+    def observe_time(self, board):
+        if not board or any(k not in board for k in ("turn", "turn_player", "phase")):
+            return
+        point = board["turn"], board["turn_player"], board["phase"]
+        if not self.unasked or point != self.unasked[-1]:
+            self.unasked.append(point)
+
+    def final_time(self, teller, board):
+        """An opponent can end the game without leaving another input.
+        Deliver observed transitions once, before the last LP update and WIN.
+        Never infer missing turns or request a response at this boundary."""
+        self.observe_time(board)
+        seen = teller.board
+        last, phase = seen["turn"], seen["phase"]
+        out = []
+        for turn, player, current in self.unasked:
+            if turn < last:
+                continue
+            if turn != last:
+                out.append(wire.say(wire.NEW_TURN, "B", teller.player(player)))
+                last, phase = turn, None
+            if current != phase and 0 <= current < len(wire.PHASES):
+                out.append(wire.say(wire.NEW_PHASE, "H", wire.PHASES[current]))
+                phase = current
+        self.unasked.clear()
+        return out
+
+    def closing_news(self, teller, said, result, reason):
+        """Feed the public events after our last question to the normal
+        converter. This interval cannot produce another player prompt."""
+        raw, closing = said["frame"]["board"], said["closing"]
+        self.settle(said["events"])
+        state = self.standing
+        if (said["armed"] or said["frame"]["choices"] or raw["my_player"] != teller.me
+                or not isinstance(closing, dict) or closing.keys() != {"log", "log_at"}
+                or type(closing["log_at"]) is not int or closing["log_at"] != (state.heard or 0)):
+            raise ValueError("invalid final public interval")
+        log = closing["log"]
+        if (not isinstance(log, list) or not log or any(
+                not isinstance(r, list) or len(r) != 5 or not isinstance(r[0], str)
+                or not r[0].isalpha() or not r[0][0].isupper() or any(type(x) is not int for x in r[1:])
+                for r in log)):
+            raise ValueError("invalid final public events")
+        absolute = 3 - result if teller.me and result in (1, 2) else result
+        if (log[-1][:3] != ["DuelEnd", absolute, reason]
+                or any(r[0] == "DuelEnd" for r in log[:-1])):
+            raise ValueError("the last public row does not match the result")
+        facts = dict(closing, hand=[], extra=[], field=[], resolving=0)
+        state.hear(facts)
+        view = state.reader.board(raw, 0)
+        state.convert.events(view)
+        news = teller.hear(state.convert.done, state.rows, facts, raw, final=True)
+        if any(m[0] in wire.QUESTIONS for m in news):
+            raise ValueError("unexpected question in the last interval")
+        self.unasked.clear()
+        return news
+
+    def final_messages(self, said, outcome, opening=None):
+        """One final packet group, shared by live play and offline verification."""
+        if self.teller.field:
+            tell, news = self.teller, self.news()
+        elif opening:
+            tell, news = opening
+        elif ("closing" in said and said["closing"].get("log_at") == 0
+              and any(row and row[0] == "DuelStart" for row in said["closing"].get("log", ()))):
+            # This seat had no prompt at all. The complete public log
+            # contains the deal and the starting player.
+            tell, news = self.teller, []
+            tell.me = said["frame"]["board"]["my_player"]
+        else:
+            raise ValueError("no recorded opening for this seat")
+        board = said["frame"].get("board") or {}
+        won, reason = WON[outcome["result"]], outcome.get("finish")
+        if "closing" in said:
+            news += self.closing_news(tell, said, won + 1, reason)
+        else:
+            news += self.final_time(tell, board)
+        news += [wire.say(wire.LPUPDATE, "Bi", tell.player(p), lp)
+                 for p, lp in enumerate(board.get("lp") or tell.lp) if lp != tell.lp[p]]
+        winner = won if won == 2 else tell.player(tell.me) ^ won
+        return [*news, wire.say(wire.WIN, "2B", winner, REASONS.get(reason, 0x10))]
+
+    def opening(self):
+        """The opening messages when the only prompts so far were
+        answered by the client. Leave the ordinary decision stream intact."""
+        if (self.open is None or not self.facts or self.facts.get("log_at")
+                or not any(row[0] == "DuelStart" for row in self.facts["log"])):
+            return None
+        convert = deepcopy(self.open.convert)
+        convert.events(self.now.board, self.facts["field"])
+        tell = Teller(self.cards, self.teller.deck)
+        messages = tell.hear(convert.done, 0, self.facts, self.open.reader.raw)
+        self.unasked.clear()
+        return tell, messages
+
+    def settle(self, events):
+        given = self.given and self.open
+        super().settle(events)
+        if given:
+            self.again, self.replies = [] if self.standing is given else self.replies, []
+
+    def ask(self):
+        reader, convert = self.open.reader, self.open.convert
+        self.now = now = reader.read(dict(self.said, facts=self.facts), self.main)
+        k = convert.settled(now.data, self.facts, MESSAGES[now.menu[0, 0]]) if now.rule is None else now.rule
+        if k is not None:
+            return self.give(k, own=False)
+        frame, done = convert.frame(self.facts, **now.parts()), convert.done
+        # What a client asks again while the player thinks is the same question: that the seat has seen nothing (Idle) is no event.
+        happened = any(row[0] != "Idle" for row, _ in done[max(0, self.teller.told - self.open.rows):])
+        kept = len(self.waiting)
+        self.waiting += self.teller.hear(done, self.open.rows, self.facts, reader.raw, convert.attachments(now.board, self.facts["field"]))
+        self.unasked.clear()
+        self.open.rows += len(done)
+        for n, step in enumerate(self.open.plan):
+            k = follow(step, now, convert.going)
+            if k is not None:
+                self.open.plan = self.open.plan[n + 1:]
+                return self.take(k)
+            if step.kind != "end":
+                break
+        self.open.plan = ()
+        question, before = Question(self.teller, convert, now, frame, self.facts, self.open.places), self.asked
+        self.asked = question
+        while self.again and not happened and question.messages == self.again[0][0]:  # the client did not take the answer to it
+            out = self.answered(self.again.pop(0)[1])
+            if out is not question:
+                return out
+        self.again = []
+        if happened or not before or question.messages != before.messages or any(body[0] != wire.UPDATE_DATA for body in self.waiting[kept:]):
+            self.waiting += question.messages
+        else:  # the player still has it, and the cards as they are
+            del self.waiting[kept:]
+        return question
+
+    def answer(self, response):
+        """The player's answer to the open question, as it sends it to YGOPro's server."""
+        if not self.open or self.given or not self.asked:
+            raise ValueError("no question is open")
+        # A continued selection updates the existing Question in place.
+        # A new question in the same MD request was already queued by
+        # ask(). Sending it again would make the SDK answer it twice.
+        current = self.asked
+        out = self.tried(self.answered, response)
+        if out is current:
+            self.waiting += current.messages
+        return out
+
+    def answered(self, response):
+        """What the client is told for it, or the same question where the choice goes on: then with other messages."""
+        question, said = self.asked, self.asked.messages
+        try:
+            answer = question.read(response)
+        except (LookupError, TypeError, ValueError) as err:
+            raise Refused(f"{response.hex()} to {said[-1].hex()}: {err!r}") from None
+        self.replies.append((said, response))
+        if answer is None:
+            return question
+        self.asked, (k, self.open.plan) = None, answer
+        return self.take(k)
+
+    def take(self, k):
+        self.open.convert.answered(self.now.semantic[k])
+        return self.give(k)

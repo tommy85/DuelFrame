@@ -1,0 +1,452 @@
+"""A seat's questions, from what its client is told to what it is to send: the converter's request, the follower's facts, the agent's answer, the clicks.
+
+    player = Player(table, follower, frames, hand, say)
+    player.packet(body)       # a message of the server's: returns once what it asks is answered
+
+follower: start(me, first, counts), question(request), reply(request, wanted) for the look ahead, answer(request, ...) (follow.py). frames: post(request)
+-> the row to take. hand: do(question, rows, plan, sends) -> the message the client has sent for it, notice(view, kind) for one it answers by itself.
+"""
+
+from collections import deque
+import json
+import time
+
+from ..shadow import engine as d, needs
+from ..shadow.client import OutOfSync
+from .packets import CANCEL, COMMAND, LIST, PHASE, RESULT
+
+OWN = 39  # the kind of the list of a pile's cards, once the pile was given the command
+
+
+def sends(view, kind, row):
+    """The message for a row: (command, value), None for a value that is not known before."""
+    api, args = row["api"], list(row["args"])
+    if api in ("command", "target"):
+        return COMMAND, list(d.submit(None, view, kind, row)[0][1:])
+    if api == "draw":
+        return COMMAND, None
+    if api == "phase":
+        return PHASE, [args[0]]
+    if api == "dialog":
+        return RESULT, [row.get("value", args[0])]
+    if view == "WaitInput":
+        return CANCEL, [int(api == "finish")]
+    if api == "pass":
+        return RESULT, [0]
+    if kind >= 140:
+        return RESULT, [row["card_id"]]
+    return LIST, dict(multi=api == "multi", res=args if api == "multi" else args[0])
+
+
+def fits(want, got):
+    """Whether a message of the client's is the one that was to be sent."""
+    (cmd, value), (sent, body) = want, got
+    if cmd is None:
+        return False
+    if cmd == LIST and value == dict(multi=True, res=[]) and sent == RESULT:
+        # A cancelable optional list uses its Close button for zero.
+        # Do not mistake a nonempty list or a positive dialog for it.
+        return body == [0]
+    if cmd != sent:
+        return False
+    if value is None:
+        return True
+    if cmd == COMMAND and value[1] == d.NOWHERE:
+        return [int(x) for x in body][1:] == value[1:]  # the client names the player whose card it is about
+    return [int(x) for x in body] == value if isinstance(value, list) else body == value
+
+
+class Frames:
+    """What the converter hears: the requests, numbered as they are posted, with the log and the receipts of those it was not told of."""
+
+    def __init__(self, ask):
+        self.ask, self.seq, self.log, self.at, self.events = ask, 0, [], None, []
+
+    def keep(self, said):
+        """A question the converter is not asked: what was told with it comes with the next one."""
+        facts = said["facts"]
+        self.at = facts["log_at"] if self.at is None else self.at
+        self.log += facts["log"]
+        self.events += said["events"]
+
+    def post(self, said, ahead=None):
+        self.seq += 1
+        facts = said["facts"]
+        if facts is not None:
+            facts, self.log, self.at = (
+                dict(facts, **(ahead or {}), log=self.log + facts["log"], log_at=facts["log_at"] if self.at is None else self.at),
+                [],
+                None,
+            )
+        said, self.events = dict(said, seq=self.seq, facts=facts, events=self.events + said["events"]), []
+        return self.ask(said)
+
+
+class Player:
+    def __init__(self, table, follower, frames, hand, say=print):
+        self.t, self.follower, self.frames, self.hand, self.say = table, follower, frames, hand, say
+        self.opens, self.unforeseen = None, 0  # the lines the follower expects once the card is opened; how often others came
+        self.changed = 0
+        self.planned = deque()
+        self.submitting, self.zone_frame = [], None
+        self.pile, self.owed, self.early, self.begun = (
+            None,
+            [],
+            False,
+            False,
+        )  # the card of a pile whose list comes next; what the follower is still to be told; whether the zone of seat.placed was chosen before the command was sent, of which the follower has not heard
+
+    def packet(self, body):
+        for what, x in self.t.packet(body):
+            self.take(what, x)
+
+    def take(self, what, x):
+        if not self.begun:
+            self.begun = True
+            self.follower.start(self.t.me, self.t.first, self.t.counts)
+            if getattr(self.t, "opening", None) is not None:
+                self.follower.initialise(self.t.opening)
+            self.hand.room = self.t.room
+        if what == "tell":
+            # The SDK has already advanced to the last planned step.
+            # Intermediate animation snapshots would rewind its board.
+            if not self.planned:
+                self.frames.post(x)
+        elif what == "ask":
+            self.question(*x)
+        else:
+            self.end(*x)
+
+    def end(self, result, finish):
+        if self.planned:
+            raise OutOfSync("a planned summon step was never confirmed")
+        seat = self.t.seat
+        seat.events += [dict(name="Outcome", result=result, finish=finish), dict(name="Detached")]
+        closing = self.t.terminal()
+        said = seat.request(False)
+        # The final interval may include client-only acknowledgements.
+        # Send exactly the same public rows the shadow consumes, without
+        # exposing any of the local engine's objects or private commands.
+        said["closing"] = dict(log_at=self.frames.at if self.frames.at is not None else closing["log_at"],
+                               log=self.frames.log + closing["log"])
+        self.frames.post(said)
+
+    # One question of the server's, which may be several of the converter's ---------------------------------------------------
+    def hears(self, said, first):
+        """The follower is told a request: the first at once, what is asked after it once the client has sent the answer."""
+        if first:
+            self.follower.question(said)
+        else:
+            self.owed.append(("question", said))
+
+    def ask(self, said, first):
+        """The row of a request to take: the converter hears of it with the next one."""
+        if self.planned:
+            return self.confirm_step(said, first)
+        self.hears(said, first)
+        wants = needs(said, self.t.seat.scales)
+        if wants and not first:
+            raise OutOfSync(f"missing advance menu for a nested question {wants}")
+        ahead = self.follower.reply(said, wants) if wants and first else {}
+        k = self.frames.post(said, ahead)
+        self.submitting.append(self.frames.seq)
+        row = said["frame"]["choices"][k]
+        self.opens = (
+            (ahead.get("opens") or {}).get(str(k)) if row["api"] == "command" else self.opens if row["api"] == "pick" else None
+        )
+        self.owed.append(("answer", said, dict(row=k)))
+        self.t.seat.events.append(dict(name="Picked" if row["api"] == "pick" else "Submitted", choice=k, request=self.frames.seq))
+        return row
+
+    def quiet(self, said, first, **answer):
+        """A request that only the follower is told of, with what is answered."""
+        self.hears(said, first)
+        self.frames.keep(said)
+        self.owed.append(("answer", said, answer))
+
+    def question(self, view, a, b, c):
+        seat, room, me, ask = self.t.seat, self.t.room, self.t.me, (view, a, b, c)
+        if view == "RunDialog" and a in d.NOTICES or view == "RunList" and b == d.AUTO:
+            self.hand.notice(view, a)
+            return
+        earlier, (placed, chosen), early = seat.earlier(), seat.placed or (0, None), self.early
+        seat.prompt = earlier or seat.prompt
+        if early and (view == "WaitInput" and a <= 6 or view == "RunDialog" and a == 4):
+            self.say("the zone is not asked for", chosen, "but", ask)
+            self.zone_frame = None
+            early = False
+        now = (
+            ask[:3] == ("WaitInput", 7, placed) or early and earlier and view == "RunDialog" and a == 10 and c & 0xFFFF == placed
+        )  # the zone is asked for; else, where it was chosen before the command, a cost is to be paid first
+        if now or not early:
+            seat.placed, self.early = None, False
+        if now and not early:
+            if self.zone_frame is not None:
+                self.submitting.append(self.zone_frame)
+                self.zone_frame = None
+            return self.done(ask, [chosen], [chosen], sends(view, a, chosen))  # the client answers with the zone chosen before
+        plan, first, (pile, self.pile) = [], True, (self.pile, None)
+        while True:
+            said = seat.request(True)
+            kind, rows = said["frame"]["subtype"], said["frame"]["choices"]
+            if self.opens and first and (view == "WaitInput" and a <= 6 or view == "RunDialog" and a in (4, 6)):
+                self.foreseen(ask, [r["text_id"] for r in rows] if view == "RunDialog" and a == 6 else self.opens[:1])
+            if now:  # the converter has answered this one already
+                now, k = False, next((k for k, r in enumerate(rows) if r["args"] == chosen["args"]), None)
+                if k is None:
+                    raise OutOfSync("the zone selected before payment is no longer available")
+                if self.planned:
+                    if self.confirm_step(said, first) != chosen:
+                        raise OutOfSync("the preselected zone changed")
+                else:
+                    self.quiet(said, first, row=k)
+                    if self.zone_frame is not None:
+                        self.submitting.append(self.zone_frame)
+                        self.zone_frame = None
+                plan.append(rows[k])
+                first = False
+                if not earlier:
+                    break
+                # The position dialog is confirmed first. Its RESULT
+                # cannot acknowledge the following placement COMMAND.
+                if self.submitting:
+                    self.zone_frame = self.submitting.pop()
+                seat.prompt, earlier, seat.zones, seat.placed = ask, None, 0, (placed, rows[k])
+                continue
+            if not rows:
+                self.hears(said, first)
+                self.frames.keep(said)
+                return self.done(ask, [], [], None, said)
+            if first and view == "RunDialog" and a == 4 and hasattr(self.hand, "automatic"):
+                answer = self.hand.automatic()
+                if answer is not None:
+                    # On entry the client can send its own timing response
+                    # before the activation toggle is ready. Keep the exact
+                    # receipt. Never ask the agent a question already closed.
+                    k = next((i for i, r in enumerate(rows) if r["api"] == "dialog" and r["args"] == [answer]), None)
+                    if k is None:
+                        raise OutOfSync("the automatic timing response was not offered")
+                    self.quiet(said, True, row=k)
+                    return self.done(ask, rows, [rows[k]], sends(view, kind, rows[k]))
+            if (
+                view == "RunDialog"
+                and a == 4
+                and not c
+                and (k := next((k for k, r in enumerate(rows) if r["args"] == [0]), None)) is not None
+            ):  # there is nothing to respond with: the client does not show it
+                self.quiet(said, first, row=k)
+                plan.append(rows[k])
+                break
+            if copies := seat.copies if view == "RunList" and kind < 138 else None:  # cards nobody can tell apart
+                self.quiet(said, first, copies=copies)
+                plan.append(dict(api=copies[0], args=copies[1]))
+                break
+            if pile and view == "RunList" and kind == OWN:  # the pile's cards: the one it was about
+                k = next(
+                    (k for k, r in enumerate(rows) if r["api"] == "list" and room.list()["items"][r["args"][0]][1] == pile), None
+                )
+                if k is not None:
+                    self.quiet(said, first, row=k)
+                    plan.append(rows[k])
+                    break
+                raise OutOfSync(f"the selected card is missing from the pile at {said['seq']}")
+            row = self.ask(said, first)
+            first = False
+            args = row["args"]
+            plan.append(row)
+            if earlier:
+                seat.prompt, earlier = ask, None
+                if seat.zones:
+                    self.zone_frame = self.submitting.pop()
+                    seat.zones, seat.placed = 0, (c & 0xFFFF, row)
+                elif args == [0]:
+                    plan = [dict(row, args=[seat.unused()])]
+                    break  # no effect: the line of the dialog that says so
+                continue
+            if row["api"] == "pick":
+                seat.picks.append(args[0])
+                continue
+            command = row["api"] == "command"
+            seat.commanded = seat.subject(args) if command and args[3] == 3 else 0
+            seat.scales = command and args[1] in d.SCALES and args[3] == 2
+            if (
+                command and view == "WaitInput" and a in (1, 2, 3) and args[1] in d.PILES and args[2]
+            ):  # the client gives the command to the pile, and the server lists its cards
+                own = next(
+                    (n for n, r in enumerate(rows) if r["api"] == "command" and r["args"] == [me, args[1], 0, args[3]]), None
+                )
+                if own is None:
+                    break
+                self.pile = seat.subject(args)
+                self.owed[-1] = "answer", said, dict(row=own)
+                plan[-1] = dict(rows[own], card=self.pile)
+            break
+        answers = [r for r in plan if r["api"] != "pick"]
+        self.done(ask, rows, plan, sends(view, kind, answers[-1] if view == "RunDialog" else answers[0]))
+
+    def foreseen(self, ask, got):
+        """The lines of a card's effects against those the follower expected before the card was chosen. A card with one effect goes on without them."""
+        want, self.opens = [x for x in self.opens if x != d.UNUSED], None
+        got = [x for x in got if x != d.UNUSED]
+        if sorted(want) != sorted(got):
+            self.unforeseen += 1
+            self.say("OTHER EFFECTS THAN FORESEEN", ask, "foreseen", want, "offered", got)
+
+    def confirm_step(self, said, first):
+        """Check the actual room prompt before using an already chosen
+        cost or zone. The follower only gets the real prompt and action.
+        """
+        expected, k, seq = self.planned[0]
+        for key in ("frame", "facts", "armed", "gy_command", "ed_command", "attack_targets"):
+            if expected[key] != json.loads(json.dumps(said[key])):
+                raise OutOfSync(f"hand summon {key} changed at SDK step {seq}")
+        self.planned.popleft()
+        self.submitting.append(seq)
+        self.hears(said, first)
+        self.owed.append(("answer", said, dict(row=k)))
+        self.t.seat.events.append(dict(name="Submitted", choice=k, request=seq))
+        self.say("confirmed summon step", seq, said["facts"]["ask"], k)
+        return said["frame"]["choices"][k]
+
+    def plan_placement(self, uid, zones):
+        """The HUD offers occupied monster zones that a cost may free.
+        Ask the SDK for the payments in native order before selecting
+        the resulting zone. Never propose a payment on the agent's behalf.
+        """
+        if self.planned:
+            raise OutOfSync("a hand summon is already awaiting confirmation")
+        if len(self.owed) != 1 or self.owed[0][0] != "answer":
+            return None
+        _, command, how = self.owed[0]
+        k = how.get("row")
+        if k is None or command["facts"]["ask"][:2] != ["WaitInput", 2]:
+            return None
+        action, me = command["frame"]["choices"][k], self.t.me
+        if action["api"] != "command" or action["args"][:2] != [me, d.HAND] or action["args"][3] not in (2, 4, 6):
+            return None
+        counts = command["frame"]["board"]["counts"]
+        offered = [(p, z) for p in (me, 1-me) for z in range(7) if zones & (1 << (16*p + z))]
+        if not any(counts[p][z] for p, z in offered):
+            return None
+        events = list(self.t.seat.events)
+        seen = set()
+        while True:
+            q = self.follower.summon(command, k)
+            if q is None:
+                if not self.planned:
+                    return None
+                raise OutOfSync("unconfirmed step after a hand summon cost")
+            ask = q["facts"]["ask"]
+            placing = ask[:2] == ["WaitInput", 7]
+            if placing and not self.planned:
+                return None
+            if placing:
+                if (q["facts"].get("placing") or {}).get("card") != action["card_id"]:
+                    raise OutOfSync("a different monster would be placed")
+                ask[2] = uid  # the room and private engine allocate their own UIDs
+                if any(tuple(r["args"][:2]) not in offered for r in q["frame"]["choices"]):
+                    raise OutOfSync("the HUD does not offer the resulting placement")
+            elif ask[:2] not in (["WaitInput", 8], ["RunDialog", 3]):
+                raise OutOfSync("unexpected hand summon step")
+            key = json.dumps([q["frame"], ask], sort_keys=True)
+            if key in seen:
+                raise OutOfSync("the summon payment did not advance")
+            seen.add(key)
+            q = dict(q, duel=command["duel"], events=events + q["events"])
+            k = self.frames.post(q)
+            row = q["frame"]["choices"][k]
+            self.planned.append((q, k, self.frames.seq))
+            events = [dict(name="Submitted", choice=k, request=self.frames.seq)]
+            if placing:
+                self.t.seat.placed, self.early = (uid, row), True
+                return row
+            if row["api"] == "pass" or row["api"] == "dialog" and row["args"] == [0]:
+                # The agent declined the cost. Open the payment window
+                # to deliver that answer, with no placement committed.
+                return dict(api="target", args=[*offered[0], 0, 12], card_id=0, text_id=0)
+
+    def place(self, uid, zones):
+        """The zone for a card of the hand, where the client asks for it before it sends the command: the question the server will ask then."""
+        if (planned := self.plan_placement(uid, zones)) is not None:
+            return planned
+        seat = self.t.seat
+        prompt, seat.prompt, seat.zones = seat.prompt, ("WaitInput", 7, uid, -1), zones
+        owed, self.owed = self.owed, []
+        row = self.ask(seat.request(True), False)
+        self.zone_frame = self.submitting.pop()
+        self.owed, self.early = owed, True
+        seat.prompt, seat.zones, seat.placed = prompt, 0, (uid, row)
+        return row
+
+    def done(self, ask, rows, plan, want, said=None):
+        """Has it done, and tells the follower what came of it."""
+        self.hand.zone = lambda zones: self.place(
+            self.t.seat.subject(plan[0]["args"]) if plan and plan[0]["api"] == "command" else ask[2], zones
+        )  # the client asks for one by itself
+        # Pin the submitted frames *before* a placement overlay can
+        # request a later cost or zone. Their receipts arrive separately.
+        submitted, self.submitting = self.submitting, []
+        seq = submitted[-1] if submitted else 0
+        self.say("dispatch", dict(frames=submitted))
+        start = time.monotonic()
+        got = self.hand.do(ask, rows, plan, want)
+        status = ("advanced" if got == () else "automatic" if want is None else
+                  "matched" if got and fits(want, got) else "different")
+        self.say("receipt", dict(seq=seq, frames=submitted, status=status, ms=round((time.monotonic() - start) * 1000),
+                                 expected=want, actual=got))
+        seat = self.t.seat
+        if hasattr(self.follower, "journal"):
+            self.follower.journal(receipt=dict(
+                frame=seq, frames=submitted, ask=list(ask), observed=bool(got),
+                command=got[0] if got else None, advanced=got == (),
+                matched=fits(want, got) if got and want is not None else None,
+            ))
+        if want is None:
+            self.say("a question without a row that we know", ask, got)
+            self.owed.append(("answer", said, dict(unoffered=list(ask), calls=self.calls(got))))
+        elif got == ():
+            self.say("client advanced before a local receipt was visible", ask)
+        elif got is None or not fits(want, got):
+            if self.planned:
+                raise OutOfSync("the client submitted a different hand summon step")
+            self.changed += 1
+            self.say("the client has sent something else", ask, "wanted", want, "sent", got)
+            seat.placed = self.pile = self.zone_frame = None
+            self.early = False
+            seat.events = [e for e in seat.events if e["name"] not in ("Picked", "Submitted")] + [dict(name="ManualInput")]
+            if (n := next((n for n, x in enumerate(self.owed) if x[0] == "answer"), None)) is not None:
+                self.owed = [*self.owed[:n], ("answer", self.owed[n][1], self.real(self.owed[n][1], ask, got))]
+        for what, q, *more in self.owed:
+            if what == "question":
+                self.follower.question(q)
+            else:
+                self.follower.answer(q, **more[0])
+        self.owed = []
+
+    def real(self, said, ask, got):
+        """The answer by what was sent: its row, else the calls it stands for."""
+        rows, kind = said["frame"]["choices"], said["frame"]["subtype"]
+        k = next((k for k, r in enumerate(rows) if got and r["api"] != "pick" and fits(sends(ask[0], kind, r), got)), None)
+        return dict(row=k) if k is not None else dict(unoffered=list(ask), calls=self.calls(got))
+
+    def calls(self, got):
+        if not got:
+            return []
+        cmd, v = got
+        if cmd == COMMAND:
+            return [["DuelComDoCommand", *v]]
+        if cmd == CANCEL:
+            return [["DuelComCancelCommand2", int(v[0])]]
+        if cmd == RESULT:
+            return [["DuelDlgSetResult", v[0]]]
+        if cmd == PHASE:
+            return [["DuelComMovePhase", v[0]]]
+        return [
+            list(x)
+            for x in d.submit(
+                self.t.room,
+                "RunList",
+                self.t.seat.prompt[2],
+                dict(api="multi" if v["multi"] else "list", args=list(v["res"]) if v["multi"] else [v["res"]]),
+            )
+        ]

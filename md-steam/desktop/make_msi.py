@@ -1,0 +1,140 @@
+"""Build a per-user Windows Installer from a verified DuelFrame portable bundle.
+
+    py -3.12-64 make_msi.py DuelFrame-Windows-x64.zip DuelFrame-x64.msi 1.9.0
+
+No custom actions, services, credentials, game files, or administrator login.
+Only the build machine needs Python 3.12 x64 and its msilib module.
+"""
+
+import argparse
+import hashlib
+import re
+import tempfile
+import uuid
+import zipfile
+from pathlib import Path, PurePosixPath
+
+
+UPGRADE = uuid.UUID("f731df52-329a-46c0-a0bd-a46c6119e954")
+
+
+def guid(name):
+    return "{" + str(uuid.uuid5(UPGRADE, name)).upper() + "}"
+
+
+def unpack(bundle, folder):
+    """Require a clean, fully checksummed tree before building a cabinet."""
+    files = {}
+    with zipfile.ZipFile(bundle) as archive:
+        for entry in archive.infolist():
+            name = entry.filename
+            path = PurePosixPath(name)
+            if (not name.startswith("DuelFrame/") or name != str(path) or ".." in path.parts
+                    or any(c in name for c in "\\:|") or name.casefold() in files):
+                raise ValueError(f"unexpected package entry {name}")
+            files[name.casefold()] = name
+        names = set(files.values())
+        listing = archive.read("DuelFrame/SHA256SUMS").decode("utf8")
+        expected = {name: digest for digest, name in (row.split("  ", 1) for row in listing.splitlines())}
+        if names != {"DuelFrame/" + name for name in (*expected, "SHA256SUMS")} or "DuelFrame.exe" not in expected:
+            raise ValueError("the manifest does not describe this application")
+        for name in names:
+            raw = archive.read(name)
+            rel = name[len("DuelFrame/"):]
+            if rel in expected and hashlib.sha256(raw).hexdigest() != expected[rel]:
+                raise ValueError(f"corrupt file {rel}")
+            path = folder / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw)
+    return sorted((*expected, "SHA256SUMS"))
+
+
+def build(bundle, output, version):
+    import msilib as msi
+    from msilib import schema, sequence
+
+    if not msi.Win64 or output.exists() or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise ValueError("use Python 3.12 x64, a fresh MSI path and a three-part version")
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        names = unpack(bundle, folder)
+        db = msi.init_database(str(output), schema, "DuelFrame", guid("product/" + version), version, "DuelFrame")
+        # Word count 2 (compressed files) + 8 (per-user, no elevation).
+        summary = db.GetSummaryInformation(1)
+        summary.SetProperty(15, 10)
+        summary.Persist()
+        del summary
+        def add(table, data):
+            msi.add_data(db, table, data)
+
+        add("Property", [
+            ("UpgradeCode", "{" + str(UPGRADE).upper() + "}"), ("INSTALLLEVEL", "1"),
+            ("ARPNOMODIFY", "1"), ("ARPPRODUCTICON", "DuelFrame.exe"),
+            # Windows costs existing versioned binaries before removing the
+            # old product. Always copy our complete, verified runtime during
+            # that transaction. User data lives outside the program tree.
+            ("REINSTALLMODE", "amus"),
+            ("SecureCustomProperties", "DF_PREVIOUS;DF_NEWER"),
+        ])
+        add("Upgrade", [
+            ("{" + str(UPGRADE).upper() + "}", None, version, None, 0, None, "DF_PREVIOUS"),
+            ("{" + str(UPGRADE).upper() + "}", version, None, None, 2, None, "DF_NEWER"),
+        ])
+        add("LaunchCondition", [
+            ("VersionNT64", "DuelFrame requires 64-bit Windows."),
+            ("NOT DF_NEWER OR Installed", "A newer version of DuelFrame is installed."),
+        ])
+        add("Directory", [
+            ("TARGETDIR", None, "SourceDir"), ("LocalAppDataFolder", "TARGETDIR", "."),
+            ("AppPrograms", "LocalAppDataFolder", "Programs"),
+            ("INSTALLDIR", "AppPrograms", "DUELFRAM|DuelFrame"),
+            ("DesktopFolder", "TARGETDIR", "."), ("ProgramMenuFolder", "TARGETDIR", "."),
+        ])
+        for tab in ("InstallUISequence", "InstallExecuteSequence"):
+            # The standard MSI actions manage rollback, repair and removal.
+            steps = []
+            for action, condition, seq in getattr(sequence, tab):
+                if seq < 0 or action.endswith("Dlg") or action in ("SelectDirectory", "PrepareDlg"):
+                    continue
+                if tab == "InstallUISequence" and action not in (
+                        "FindRelatedProducts", "LaunchConditions", "CostInitialize",
+                        "FileCost", "CostFinalize", "ExecuteAction"):
+                    continue
+                steps.append((action, condition, {"FindRelatedProducts": 50, "RemoveExistingProducts": 1510}.get(action, seq)))
+            add(tab, steps)
+        msi.Feature(db, "Application", "DuelFrame", "DuelFrame desktop client", 1)
+        cab = msi.CAB("DuelFrame.cab")
+        folders = {Path("."): "INSTALLDIR"}
+        for name in names:
+            path = Path(name)
+            for d in reversed(path.parents):
+                if d not in folders:
+                    ident = "D" + uuid.uuid5(UPGRADE, d.as_posix()).hex
+                    add("Directory", [(ident, folders[d.parent], f"D{len(folders):07d}|{d.name}")])
+                    folders[d] = ident
+            ident = uuid.uuid5(UPGRADE, name).hex
+            component, file = "C" + ident, "F" + ident
+            location = folder / name
+            number, key = cab.append(str(location), path.name, file)
+            if key != file:
+                raise ValueError("changed cabinet key")
+            add("Component", [(component, guid("component/" + name), folders[path.parent], 256, None, file)])
+            add("FeatureComponents", [("Application", component)])
+            add("File", [(file, component, f"F{number:07d}|{path.name}", location.stat().st_size, None, None, 512, number)])
+            if name == "DuelFrame.exe":
+                add("Icon", [(name, msi.Binary(str(location)))])
+                for target in ("DesktopFolder", "ProgramMenuFolder"):
+                    add("Shortcut", [("Open" + target, target, "DUELFRAM|DuelFrame", component,
+                                      "[#" + file + "]", None, "DuelFrame", None, name, 0, 1, "INSTALLDIR")])
+        cab.commit(db)
+        db.Commit()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("msi", type=Path)
+    parser.add_argument("version")
+    args = parser.parse_args()
+    build(args.archive, args.msi, args.version)
+    print(args.msi.name, hashlib.sha256(args.msi.read_bytes()).hexdigest())

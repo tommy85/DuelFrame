@@ -1,0 +1,1055 @@
+"""Master Duel's own engine (duel.dll) in this process, each seat seeing what the Solo plugin would send for it. It runs under Windows or Wine with
+the standard library alone, without the game client and without a network; the library itself is the user's own copy.
+
+    e = Engine(root, deck1, deck2, seed, first)      # root: the game's directory; decks by Master Duel's numbers {"m", "e", "s": {"ids": [...]}}
+    public = Public(e); seat = Seat(e, public, 0, "name")
+
+The engine is driven as the release's two-player server drives it: both seats human, the seat asked read from work memory. What a seat is asked and
+sees is one request of the Solo plugin's schema (md-steam/solo-plugin/Bridge.cs). "facts" holds what the engine's public calls say beyond that schema,
+only of cards the seat can see.
+"""
+
+import ctypes as C
+import hashlib
+from contextlib import contextmanager
+
+VIEWS = """Null DuelStart DuelEnd WaitFrame WaitInput PhaseChange TurnChange FieldChange CursorSet BgmUpdate BattleInit
+BattleSelect BattleAttack BattleRun BattleEnd LifeSet LifeDamage LifeReset HandShuffle HandShow HandOpen DeckShuffle DeckReset
+DeckFlipTop GraveTop CardLockon CardMove CardSwap CardFlipTurn CardCheat CardSet CardVanish CardBreak CardExplosion CardExclude
+CardHappen CardDisable CardEquip CardIncTurn CardUpdate ManaSet MonstDeathTurn MonstShuffle TributeSet TributeReset TributeRun
+MaterialSet MaterialReset MaterialRun TuningSet TuningReset TuningRun ChainSet ChainRun RunSurrender RunDialog RunList RunSummon
+RunSpSummon RunFusion RunDetail RunCoin RunDice RunYujyo RunSpecialWin RunVija RunExtra RunCommand CutinDraw CutinSummon
+CutinFusion CutinChain CutinActivate CutinSet CutinReverse CutinTurn CutinFlip CutinTurnEnd CutinDamage CutinBreak CpuThinking
+HandRundom OverlaySet OverlayReset OverlayRun CutinSuccess ChainEnd LinkSet LinkReset LinkRun RunJanken CutinCoinDice ChainStep
+RunSpecialefx""".split()
+ASKING = {4: "WaitInput", 55: "RunDialog", 56: "RunList"}
+# The views the plugin puts into "events" (Game.cs).
+TOLD = set("""DuelStart DuelEnd WaitInput RunDialog RunList CpuThinking RunCommand RunSummon RunSpSummon RunFusion ChainSet ChainRun
+ChainEnd BattleAttack BattleRun BattleEnd CardMove CardSwap CardFlipTurn CardSet CardBreak CardExclude CardVanish CardHappen
+CardDisable CardEquip CardUpdate TurnChange PhaseChange FieldChange LifeDamage LifeSet LifeReset DeckShuffle HandShuffle HandShow
+HandOpen OverlayRun LinkRun TributeRun""".split())
+# The views of "log", what happened in order, and where each holds a card's unique id: in an argument, its low half ("lo") or
+# its high half ("hi"). The id is the engine's own and goes out as 0, with the card's number beside it where the seat knows it.
+# Public.tell adds what both seats are shown of cards, of a choice made and of a link.
+LOGGED = dict(
+    DuelStart=None,
+    DuelEnd=None,
+    TurnChange=None,
+    PhaseChange=None,
+    CardMove=(0, "lo"),
+    CardFlipTurn=None,
+    CardSet=None,
+    RunSummon=(1, ""),
+    RunSpSummon=(1, ""),
+    CutinSuccess=(1, ""),
+    CardHappen=(2, "lo"),
+    ChainSet=(2, "hi"),
+    ChainRun=(2, "hi"),
+    ChainEnd=(2, "hi"),
+    CardLockon=None,
+    CardEquip=(2, ""),
+    ManaSet=None,
+    BattleAttack=None,
+    BattleRun=None,
+    LifeDamage=None,
+    LifeSet=None,
+    DeckShuffle=None,
+    HandShuffle=None,
+    CardSwap=None,
+    MonstShuffle=None,
+)
+COMMAND_USER, DIALOG_USER, DLL_SIZE = 15616, 15512, 19822592  # where this duel.dll keeps the seat asked
+LOW, HIGH = 40000, 3200000  # the two mutable parts of the work area on either side of the card data
+ACT_TYPE, DIALOG_RESULT = 15568, 15516
+LIST_INDEX, LIST_COUNT, LIST_MARKS = 15832, 15834, 17048
+DISPLAYS = (2, 3, 4, 5)  # Deck, Grave, Exclude, View
+CLOSE = 19  # DialogType.Close dismisses the view, preserving its result
+DLL_SHA256 = "3699498f96d0a6ccbdfe3c2c8d423936132d4c997a7ca325f6d3a759f3b7f997"
+HAND, EXTRA, DECK, GRAVE, BANISHED = 13, 14, 15, 16, 17
+MIXED = 1  # the text of a dialog whose words are parts: texts, cards, numbers
+NOWHERE = 18  # the zone Master Duel's client commands what the time itself offers with (Seat.wait)
+SCALES = 7, 11  # the Pendulum Zones, whose cards have the command of a Pendulum Summon
+COUNTERS = 80  # YgoMaster's DuelCounterType
+STANCES = {0: (0, 1), 1: (0, 2), 2: (1, 2), 3: (0, 1, 2)}  # SelectStandOperation.StandType, the high half of RunDialog 10's c
+INS_CARD, DISABLE = 5, 7  # DialogMixTextType, DuelAffectType
+CHOSEN = 264  # the text of the notice that names a player's choice
+TARGET = 1 << 12
+PILES = GRAVE, EXTRA  # command index k acts on slot k - 1, and index 0 is the pile itself; also for a target (the plugin of
+# 0.1.13 reads and submits a target's slot as the index). Requests name slots; submit() adds the 1.
+# what a request's "facts" hold (md/view.py), and the order of the requests; 9: a window has what the phase itself offers, effects triggered together
+# are one list, whose rows have their texts, and the log tells of cards that change places
+FACTS = 9
+COUNTED = 110, 777  # "Treat this card as n materials?" (md/request.py)
+UNUSED = 428  # "Do not activate effect."
+DECLINED = 452  # "Do not apply effect." A public resolution choice, not an activation.
+AUTO = 139  # RunList: one of copies of one card, which the client takes by itself (ListType AutoSelect)
+NOTICES = {0, 1, 5, 14, 15, 16, 17, 18, 19}  # RunDialog kinds that ask nothing
+RESULTS = {1: "Win", 2: "Lose", 3: "Draw"}
+
+
+def battle_step(e):
+    """The public Battle Phase step and, only during damage, its subphase.
+    The last damage value can remain set outside the Damage Step."""
+    step = e("DuelGetCurrentStep") if e("DuelGetCurrentPhase") == 3 else 0
+    subphase = e("DuelGetCurrentDmgStep") if step == 3 else 0
+    if step and (step != 3 or subphase):
+        return step, subphase
+
+
+class BasicVal(C.Structure):
+    _fields_ = (
+        [(n, C.c_short) for n in ("card", "effect")]
+        + [(n, C.c_int) for n in ("atk", "def_", "org_atk", "org_def")]
+        + [(n, C.c_short) for n in ("type", "attr", "element", "level")]
+        + [(n, C.c_ubyte) for n in ("rank", "void_magic", "void_trap", "void_monst")]
+    )
+
+
+class Engine:
+    def __init__(self, root, deck1, deck2, seed, first):
+        path = root / "masterduel_Data/Plugins/x86_64/duel.dll"
+        if path.stat().st_size != DLL_SIZE or hashlib.sha256(path.read_bytes()).hexdigest() != DLL_SHA256:
+            raise ValueError("unsupported duel.dll build; the engine layout must be verified first")
+        self.d, self.keep, data = C.CDLL(str(path)), [], root / "sim/Data/CardData"
+        for name, call, sized in (
+            ("#/CARD_IntID", "InternalID", 0),
+            ("#/CARD_Prop", "CardProperty", 1),
+            ("MD/CARD_Same", "CardSame", 1),
+            ("#/CARD_Genre", "CardGenre", 0),
+            ("#/CARD_Named", "CardNamed", 0),
+            ("MD/CARD_Link", "CardLink", 1),
+        ):
+            raw = (data / (name + ".bytes")).read_bytes()
+            self.keep.append(C.create_string_buffer(raw, len(raw)))
+            getattr(self.d, "DLL_Set" + call)(self.keep[-1], *[len(raw)][:sized])
+        self.d.DLL_SetWorkMemory.argtypes = [C.c_void_p]
+        size = self.d.DLL_SetWorkMemory(None)
+        self.work = C.create_string_buffer(size)
+        self.d.DLL_SetWorkMemory(self.work)
+        self.events, self.busy, self.waiting, self.buffer = [], {}, None, C.create_string_buffer(4096)
+        run = C.CFUNCTYPE(C.c_int, C.c_int, C.c_int, C.c_int, C.c_int)(self.on_event)
+        busy = C.CFUNCTYPE(C.c_int, C.c_int)(self.on_busy)
+        self.keep += [run, busy]
+        self.d.DLL_SetEffectDelegate(run, busy)
+        self.d.DLL_DuelSysClearWork()
+        self.d.DLL_DuelSetMyPlayerNum(0)
+        self.d.DLL_DuelSetRandomSeed(C.c_uint(seed))
+        ints = lambda xs: (C.c_int * max(1, len(xs)))(*xs)
+        # Cards have the unique ids 2, 4 ... of deck 1 and 3, 5 ... of deck 2; the ones after these are Tokens'.
+        self.dealt = [sum(len(deck[k]["ids"]) for k in "mes") for deck in (deck1, deck2)]
+        for seat, deck in enumerate((deck1, deck2)):
+            self.d.DLL_DuelSysSetDeck2(seat, *[x for k in "mes" for x in (ints(deck[k]["ids"]), len(deck[k]["ids"]))])
+        for seat in (0, 1):
+            self.d.DLL_DuelSetPlayerType(seat, 0)
+            self.d.DLL_DuelSetCpuParam(seat, C.c_uint(100))
+        self.d.DLL_DuelSetFirstPlayer(0 if first else 1)
+        self.d.DLL_DuelSetDuelLimitedType(0)
+        self.d.DLL_DuelSysInitCustom(0, 0, 8000, 8000, 5, 5, 0)
+
+    def on_event(self, kind, a, b, c):
+        at = lambda offset: C.c_int.from_buffer(self.work, offset).value
+        self.events.append((kind, a, b, c, at(COMMAND_USER), at(DIALOG_USER)))
+        if kind in ASKING:
+            view = ASKING[kind]
+            user = a if view == "RunList" else at(DIALOG_USER if view == "RunDialog" else COMMAND_USER)
+            self.waiting = view, a, b, c, user
+        return 0
+
+    def on_busy(self, kind):
+        self.busy[kind] = self.busy.get(kind, 0) + 1
+        return int(self.waiting is not None and ASKING.get(kind) == self.waiting[0])
+
+    def step(self):
+        """Only the callback opens an input. The engine can prepare
+        ACT_TYPE before the view becomes active."""
+        if self.waiting is not None:
+            raise ValueError(f"input still pending: {self.waiting}")
+        return self("DuelSysAct")
+
+    def respond(self, prompt, calls):
+        """Submit a single callback's answer and consume its native receipt.
+
+        The dialog and list functions need not return a success code.
+        Read the result fields before releasing the active view.
+        """
+        if prompt is not self.waiting:
+            raise ValueError(f"answer for {prompt} while waiting for {self.waiting}")
+        if prompt is None:
+            if calls:
+                raise ValueError("command without an input callback")
+            return
+        view, a, b, _, user = prompt
+
+        def read(at):
+            return C.c_uint32.from_buffer(self.work, at).value
+
+        def short(at):
+            return C.c_uint16.from_buffer(self.work, at).value
+
+        if view == "WaitInput":
+            if read(ACT_TYPE) != a or read(COMMAND_USER) != user:
+                raise ValueError("the current command belongs to another window")
+            if len(calls) != 1 or calls[0][0] not in ("DuelComDoCommand", "DuelComMovePhase", "DuelComCancelCommand2"):
+                raise ValueError("expected one command")
+        elif view == "RunDialog" and a == CLOSE:
+            if calls:
+                raise ValueError("closing a dialog cannot submit another result")
+        elif view == "RunDialog":
+            if read(DIALOG_USER) != user or len(calls) != 1 or calls[0][0] != "DuelDlgSetResult":
+                raise ValueError("expected the current dialog's answer")
+        elif view == "RunList" and b in DISPLAYS:
+            if calls:
+                raise ValueError("a display list has no selection")
+        elif view == "RunList":
+            if not calls or calls[-1][0] != ("DuelDlgSetResult" if b >= 140 else "DuelListSetIndex"):
+                raise ValueError("expected the current list's answer")
+            if any(call[0] not in ("DuelDlgSetResult", "DuelListSetCardExData") for call in calls[:-1]):
+                raise ValueError("unexpected operation in a list answer")
+            for name, *args in calls:
+                if name == "DuelListSetCardExData" and not 0 <= args[0] < short(LIST_COUNT):
+                    raise ValueError("list row outside the pending offer")
+        else:
+            raise ValueError(f"unsupported input {view}")
+        for name, *args in calls:
+            self(name, *args)
+            if name == "DuelDlgSetResult":
+                if read(DIALOG_RESULT) != args[0] & 0xFFFFFFFF:
+                    raise ValueError("dialog answer was not stored")
+            elif name == "DuelListSetCardExData":
+                if read(LIST_MARKS + 4 * args[0]) >> 6 & 0xFF != args[1]:
+                    raise ValueError("list order was not stored")
+            elif name == "DuelListSetIndex":
+                count = short(LIST_COUNT)
+                full = args[0] == count and self("DuelListIsMultiMode")
+                if short(LIST_INDEX) != (0 if full else args[0]):
+                    raise ValueError("list index was not stored")
+            elif read(ACT_TYPE):
+                raise ValueError("the engine did not consume the command")
+        self.waiting = None
+
+    def __call__(self, name, *args):
+        return getattr(self.d, "DLL_" + name)(*args)
+
+    def basic(self, p, z, i):
+        v = BasicVal()
+        self.d.DLL_DuelGetCardBasicVal(p, z, i, C.byref(v))
+        return [getattr(v, n) for n, _ in BasicVal._fields_]
+
+    # What the windows offer -----------------------------------------------------------------------------------------
+    def slots(self):
+        for p in (0, 1):
+            for z in range(18):
+                n = self("DuelGetCardNum", p, z)
+                for i in range(1 if z == DECK else n + 1 if z in (EXTRA, GRAVE) else max(1, n)):
+                    yield p, z, i
+
+    def commands(self):
+        out = []
+        for p, z, i in self.slots():
+            mask = self("DuelComGetCommandMask", p, z, i) & 0xFFFFFFFF
+            if mask:
+                out.append((p, z, i, mask))
+        return out
+
+    def list(self):
+        n = self("DuelListGetItemMax")
+        return dict(
+            multi=self("DuelListIsMultiMode"),
+            min=self("DuelListGetSelectMin"),
+            max=self("DuelListGetSelectMax"),
+            items=[[self("DuelListGetItem" + k, i) for k in ("ID", "UniqueID", "From", "Msg", "Attribute", "TargetUniqueID")] for i in range(n)],
+        )
+
+    def dialog(self, text=MIXED):
+        """The open dialog. Only one that is made of parts (its text is MIXED) has words there: one with a text of its own leaves
+        those of an earlier dialog as they were, the other player's maybe."""
+        return dict(
+            mix=[[self("DuelDlgGetMixType", i), self("DuelDlgGetMixData", i)] for i in range(self("DuelDlgGetMixNum"))] if text == MIXED else [],
+            items=[[self("DuelDlgGetSelectItemStr", i), self("DuelDlgGetSelectItemEnable", i)] for i in range(self("DuelDlgGetSelectItemNum"))],
+            skip=self("DuelDlgCanYesNoSkip"),
+            zones=self("DuelDlgGetPosMaskOfThisSummon"),
+            summoned=self("DlgProcGetSummoningMonsterUniqueID"),
+        )
+
+    def card(self, uid):
+        return self("DuelGetCardIDByUniqueID2", uid) & 0xFFFF if uid > 0 else 0
+
+    def ints(self, name, size, kind, *args):  # what a call writes into a buffer it is given last but for later arguments
+        C.memset(self.buffer, 0, 4096)
+        n = self(name, *[self.buffer if x is ... else x for x in args])
+        return list(C.cast(self.buffer, C.POINTER(kind))[: n if size is None else size])
+
+    def negated(self, p, z, me):
+        """Whether the effects of the card there are negated: of the icons it has by zone, both players' 13, its own place's.
+        (DuelIsThisEffectiveMonster says only that it is a monster with an effect.)"""
+        return self.ints("DuelGetFldAffectIcon", 26, C.c_short, p, z, ..., me)[HAND * p + z] == DISABLE
+
+
+class Public:
+    """What both players are told as the duel runs: the chain with its targets, activations, the text of the last message."""
+
+    def __init__(self, e):
+        self.e, self.chain, self.locked, self.happened, self.turn = e, [], [], [], None
+        self.said = self.notice = self.resolving = self.activating = self.showing = None
+        self.placed = None  # the place where the row of the log before this one put a card or turned it up
+        self.told = []  # the rows of the log that an event tells both seats
+        self.equips = {}  # the card an equip is on, by unique id, while both stay on the field
+        self.shown = {z: ({}, {}) for z in (DECK, EXTRA)}  # by pile and player, the cards shown there until it changes: uid -> n
+
+    def tell(self, view, a, b, c):
+        """The rows both seats' logs get: each card a player shows (CardLockon, 2), with its place; a choice made as an
+        effect is activated or resolves (RunDialog: the player, the kind of thing chosen, it); a link that takes effect
+        (ChainStep), and each open link whose card has its effects negated (CardDisable)."""
+        showing, self.told = self.showing, []
+        self.showing = (a & 1, b & 255, b >> 8) if view == "CardLockon" and c == 2 else None
+        shown = lambda p, z, i, uid: self.told.append(["CardLockon", p, i << 8 | z, 2, self.e.card(uid)])
+        if view == "RunDialog" and a == 2 and showing:  # the notice names the card: in a deck its place is not its index
+            uid, (p, z, at) = c & 0xFFFF, showing
+            n = self.e("DuelGetCardNum", p, z) if z >= HAND else 0
+            if z in self.shown:  # each card is put on top as it is shown: its number among those shown stands for its place
+                at, n = self.shown[z][p].setdefault(uid, len(self.shown[z][p])), 0
+            shown(p, z, next((i for i in range(n) if self.e("DuelGetCardUniqueID", p, z, i) == uid), at), uid)
+        elif view == "HandOpen" and b > 0 and not c:  # a whole hand
+            for i in range(self.e("DuelGetCardNum", a & 1, HAND)):
+                shown(a & 1, HAND, i, self.e("DuelGetCardUniqueID", a & 1, HAND, i))
+        elif view == "RunDialog" and a == 1:
+            mix = self.e.dialog(b)["mix"]  # a text (a card's line: its number << 16 | the card's), a card, Type, Attribute, number
+            self.told += [[view, c, kind, *((0, x) if kind == INS_CARD else (x, 0))] for kind, x in mix if [1, CHOSEN] in mix and 4 <= kind <= 8]
+        elif view == "CardMove":
+            for v in (b, c):
+                if v >> 1 & 31 in self.shown:
+                    self.shown[v >> 1 & 31][v & 1].clear()
+        elif view == "DeckShuffle":
+            self.shown[DECK][a & 1].clear()
+        elif view == "ChainStep":
+            self.told.append([view, a, b, 0, c])
+        elif view == "CardDisable":
+            self.told += [[view, 0, 0, x["number"], x["card"]] for x in self.chain if x["uid"] == c and x["state"] != 2]
+
+    def event(self, view, a, b, c):
+        self.tell(view, a, b, c)
+        placed = self.placed
+        if view in LOGGED:
+            self.placed = c if view == "CardMove" else a if view == "CardFlipTurn" and b == 1 else None
+        if view == "CardHappen":
+            turn = self.e("DuelGetTurnNum")
+            self.happened.append(dict(turn=turn, player=a & 1, zone=a >> 1 & 31, card=b, effect=c >> 16, uid=c & 0xFFFF))
+            self.locked, self.said, self.notice = [], None, None
+            # Until its link is set. Without an effect's number it is a spell or trap card's own activation only right after
+            # the card came to its place or was turned up there; else a lasting effect applies, which activates nothing.
+            if c >> 16 or 7 <= a >> 1 & 31 < HAND and placed == a:
+                self.activating = dict(player=a & 1, zone=a >> 1 & 31, card=b, effect=c >> 16, uid=c & 0xFFFF)
+        elif view == "CardEquip":
+            equip, host = (self.e("DuelGetCardUniqueID", x & 255, x >> 8, 0) for x in (a, b))
+            self.equips[equip] = host
+        elif view == "CardMove":
+            half = lambda v: (v >> 1 & 31) // 7 if v >> 1 & 31 < HAND else None  # of the field: monsters, spells and traps
+            if half(b) is None or half(b) != half(c):
+                self.equips = {k: v for k, v in self.equips.items() if a & 0xFFFF not in (k, v)}
+        elif view == "WaitInput" and 1 <= a <= 6:
+            self.activating = None
+        elif view == "CardLockon" and c == 0:
+            slot = a & 1, b & 255, b >> 8
+            self.locked.append(dict(slot=slot, uid=self.e("DuelGetCardUniqueID", *slot)))
+        elif view == "ChainSet":
+            uid, self.activating = c >> 16, None
+            last = next((h for h in reversed(self.happened) if h["uid"] == uid), None)
+            self.chain.append(
+                dict(
+                    player=a & 1,
+                    zone=b,
+                    uid=uid,
+                    number=c & 0xFFFF,
+                    card=self.e.card(uid),
+                    effect=last["effect"] if last else 0,
+                    targets=self.locked,
+                    state=0,
+                )
+            )
+            self.locked = []
+        elif view in ("ChainRun", "ChainEnd"):  # a resolved link stays until the first one has resolved
+            number, done = c & 0xFFFF, view == "ChainEnd"
+            self.resolving = None if done else number
+            for x in self.chain:
+                if x["number"] == number:
+                    x["state"] = 2 if done else 1
+            if done and number == 1:
+                self.chain = []
+        elif view == "RunDialog" and a in (0, 1):
+            self.said, self.notice = dict(text=b, mix=self.e.dialog(b)["mix"]), None
+        elif view == "RunDialog" and a in (16, 17):
+            self.said, self.notice = None, [a, b, c]
+        elif view in ("TurnChange", "PhaseChange"):
+            self.chain, self.locked, self.resolving, self.activating = [], [], None, None
+
+
+class Seat:
+    """What the Solo plugin sees and sends for one seat (Game.Capture, Game.Menu, Bridge.Tick)."""
+
+    def __init__(self, e, public, me, duel):
+        self.e, self.public, self.me, self.duel, self.seq, self.visible = e, public, me, duel, 0, {}
+        self.events, self.picks, self.prompt, self.last, self.shown, self.log, self.told = [], [], None, None, set(), [], 0
+        self.throws = []
+        self.battle_steps = []
+        self.copies = None
+        self.met = set()  # the unique ids of cards this seat has seen or a list has named to it since its last free choice
+        self.commanded = 0  # the unique id of the card it has just commanded to activate
+        self.scales = False  # it has just commanded a Pendulum Summon
+        self.zones = 0  # the zones offered for a monster whose position Master Duel has just asked for, while they are asked for
+        self.placed = None  # the card a zone was chosen for before Master Duel asked for it, and the row chosen
+
+    def named(self, uid):
+        """The number of a card the seat places, only where it can tell: it sees the card, saw it or had it named in this
+        choice, or it is a Token, which the effect that makes it names."""
+        return self.e.card(uid) if uid in self.met or uid >> 1 > self.e.dealt[uid & 1] else 0
+
+    def subject(self, args):
+        """The unique id of the card a command acts with, 0 for one that need not be there any more."""
+        p, z, i = args[:3]
+        return self.e.list()["items"][i][1] if z == NOWHERE else self.e("DuelGetCardUniqueID", p, z, i - (z in PILES))
+
+    def sees(self, uid):
+        """Whether this seat sees which card the monster is that has just been put on the field: not the other one's that lies face-down."""
+        e = self.e
+        at = next(((p, z) for p in (0, 1) for z in range(7) if e("DuelGetCardNum", p, z) and e("DuelGetCardUniqueID", p, z, 0) == uid), None)
+        return at is not None and (at[0] == self.me or e("DuelGetCardFace", *at, 0) & 255 > 0)
+
+    def note(self, view, a, b, c):
+        """A row of the log: the view, its arguments and the card, 0 for one this seat has not been shown."""
+        args, uid, me = [a, b, c], 0, self.me
+        at = lambda v: (v & 1, v >> 1 & 31, v >> 6 & 255, v >> 14 & 1)  # player, zone, index, face up
+        own = lambda v: at(v)[0] == me and at(v)[1] != DECK  # its own face-down banished cards too (user, 12-21)
+        seen = lambda v: at(v)[1] == GRAVE or at(v)[1] not in (HAND, DECK, EXTRA) and at(v)[3] == 1
+        if LOGGED[view]:
+            k, half = LOGGED[view]
+            uid = args[k] & 0xFFFF if half == "lo" else args[k] >> 16 if half == "hi" else args[k]
+            args[k] = args[k] & ~0xFFFF if half == "lo" else args[k] & 0xFFFF if half == "hi" else 0
+        if view == "CardMove":
+            known = own(b) or own(c) or seen(b) or seen(c)
+            args[1:] = [
+                v & ~(255 << 6) if at(v)[1] == DECK or at(v)[1] == EXTRA and at(v)[0] != me and not at(v)[3] else v for v in (b, c)
+            ]  # not where in a pile it cannot look into
+            if at(c)[1] <= BANISHED and not (own(c) or seen(c)):
+                self.met.discard(uid)
+            known = known or any(at(v)[1] == EXTRA and at(v)[3] for v in (b, c))  # face-up there, or turned up to be shown
+        elif view == "CardFlipTurn":
+            known, uid = own(a) or seen(a), self.e("DuelGetCardUniqueID", *at(a)[:3])
+            if not known:
+                self.met.discard(uid)
+        elif view in ("RunSummon", "RunSpSummon"):
+            known = own(a) or seen(a)
+        else:
+            known = (
+                view in ("CardHappen", "CardEquip", "ChainSet", "ChainRun", "ChainEnd")
+                or uid in self.visible
+                or view == "CutinSuccess"
+                and self.sees(uid)
+            )
+        self.log.append([view, *args, self.e.card(uid) if known and uid else 0])
+
+    def event(self, view, a, b, c, asked):
+        self.log += [list(x) for x in self.public.told]
+        if view in ("RunCoin", "RunDice"):
+            # The animation is public. Only its dispatched result belongs
+            # to this seat. No seed, internal UID or future roll is shared.
+            self.throws.append([self.told + len(self.log), view, c])
+        if view in LOGGED and not (view == "CardLockon" and c == 2):  # Public.tell's, with the card
+            self.note(view, a, b, c)
+        if view == "CardHappen":
+            # Several response windows can have exactly the same public
+            # log offset. Bind the activation to the displayed subphase.
+            if timing := battle_step(self.e):
+                self.battle_steps.append([self.told + len(self.log) - 1, *timing])
+            self.commanded = 0
+        if view == "RunList" and b == AUTO and asked == self.me:
+            # Master Duel's client takes the card by itself (EffectTaskRunList.RunList: ListSendIndex) and asks nobody:
+            # the seat is told that a choice of the effect's was made, as the plugin tells it.
+            self.log.append([view, a, b, 0, 0])
+        if view in ASKING.values() and asked != self.me:
+            return
+        if view in ASKING.values():
+            self.prompt, self.picks = (view, a, b, c), []
+        if view in TOLD:
+            known = view == "CardHappen" and b > 0 and b in self.shown
+            self.events.append(dict(name=view, card_id=b) if known else dict(name=view))
+
+    def board(self):
+        e, me = self.e, self.me
+        counts = [[e("DuelGetCardNum", p, z) for z in range(18)] for p in (0, 1)]
+        cards, self.visible, self.under = [], {}, {}
+        for p in (0, 1):
+            for z, n in enumerate(counts[p]):
+                if z == DECK or (p != me and z in (HAND, EXTRA)):
+                    continue
+                for i in range(min(1, n) if z < HAND else n):
+                    face = z == GRAVE or bool(e("DuelGetCardFace", p, z, i) & 255)
+                    card = dict(player=p, locate=z, index=i, face_up=face, card_id=0)
+                    if face or p == me:
+                        uid = e("DuelGetCardUniqueID", p, z, i)
+                        card["card_id"] = e.card(uid)
+                        if card["card_id"]:
+                            self.visible[uid] = card
+                        if z <= 6 and face and card["card_id"]:
+                            v = e.basic(p, z, i)
+                            card.update(
+                                atk=v[2],
+                                **{"def": v[3]},
+                                level=v[9],
+                                rank=v[10],
+                                overlay=e("DuelGetThisCardOverlayNum", p, z),
+                                turned=bool(e("DuelGetCardTurn", p, z, i) & 255),
+                            )
+                    cards.append(card)
+                for i in range(1, n if z <= 6 else 1):
+                    uid = e("DuelGetCardUniqueID", p, z, i)
+                    if e("DuelGetCardFace", p, z, i) & 255 and e.card(uid):
+                        self.under[uid] = e.card(uid)
+        if self.prompt and self.prompt[0] == "WaitInput" and 1 <= self.prompt[1] <= 6:
+            self.met.clear()
+        self.met |= self.visible.keys() | self.under.keys()
+        self.shown = {c["card_id"] for c in cards}
+        return dict(
+            my_player=me,
+            turn=e("DuelGetTurnNum"),
+            turn_player=e("DuelWhichTurnNow"),
+            phase=e("DuelGetCurrentPhase"),
+            lp=[e("DuelGetLP", 0), e("DuelGetLP", 1)],
+            counts=counts,
+            cards=cards,
+        )
+
+    # The menu --------------------------------------------------------------------------------------------------------
+    def earlier(self):
+        """The question the seat is asked before the one that is open, where that is YGOPro's order: whether to activate an
+        effect before which line of it (unused), and the zone of a monster before its position. The mask of the zones comes
+        with the dialog, and Master Duel offers the same ones next (6,795 of 6,795 times)."""
+        view, a, b, c = self.prompt
+        if self.unused() is not None:
+            return "RunDialog", 3, UNUSED, c & 0xFFFF
+        self.zones = self.e("DuelDlgGetPosMaskOfThisSummon") & 0xFFFFFFFF if view == "RunDialog" and a == 10 else 0
+        return ("WaitInput", 7, c & 0xFFFF, -1) if self.zones else None
+
+    def unused(self):
+        """The item "Do not activate effect" of an open choice of which effect, or which line of one: None without it.
+
+        It is there until the effect is activated. Right after the seat's own command it only takes that back, which YGOPro
+        has no word for. For an effect that is triggered nothing else asks whether to activate it: YGOPro does that first."""
+        view, a, b, c = self.prompt
+        if view != "RunDialog" or a != 6 or c & 0xFFFF == self.commanded:
+            return None
+        return next((i for i in range(len(self.e.dialog()["items"])) if self.e("DuelDlgGetSelectItemDefault", i) & 255), None)
+
+    def menu(self, board):
+        """The rows the plugin offers for the open prompt and the selection block of a list."""
+        view, a, b, c = self.prompt
+        rows = []
+        add = lambda api, args, card=0, text=0, **more: rows.append(dict(api=api, args=list(args), card_id=card, text_id=text, **more))
+        if view == "WaitInput":
+            self.wait(a, c, board, add)
+            return a, rows, None
+        if view == "RunDialog":
+            self.dialog(a, b, c, add)
+            return a, rows, None
+        return b, rows, self.list(b, add) if a == self.me else None
+
+    def wait(self, kind, c, board, add):
+        e, me = self.e, self.me
+        mask = lambda p, z, i: e("DuelComGetCommandMask", p, z, i) & 0xFFFFFFFF
+        if kind < 1 or kind > 9 or (kind <= 3 and board["turn_player"] != me):
+            return
+
+        def commands(z, k, card):
+            m = mask(me, z, k)
+            for command in range(11):
+                if command != 1 and m >> command & 1:
+                    attack = {} if command else dict(attack_targets=e("DuelGetAttackTargetMask", me, z))
+                    add("command", (me, z, k, command), card, **attack)
+
+        if kind == 1:
+            if mask(me, DECK, 0) >> 13 & 1:
+                add("draw", (me, DECK, 0, 13))
+            return
+        if self.zones:
+            for k in range(32):
+                if self.zones >> k & 1:
+                    add("target", (k >> 4, k & 15, 0, 12))
+            return
+        for x in board["cards"]:
+            p, z, i, card = x["player"], x["locate"], x["index"], x["card_id"]
+            if kind >= 7:
+                if mask(p, z, i + (z in PILES)) & TARGET:
+                    add("target", (p, z, i, 12), card)
+            elif p == me and z in PILES:  # command 0 is the zone's, command k the card at k - 1
+                if i == 0:
+                    commands(z, 0, 0)
+                commands(z, i + 1, card)
+            elif p == me:
+                commands(z, i, card)
+        if kind in (4, 5):
+            # What the time itself offers, from no card's own place, by the kind it has in Master Duel's list (ListAttribute):
+            # 1 an effect that waits for this phase and is activated now, 0 what an effect has left to be done in it (its card
+            # need not be there any more: no unique id), 2 a cost of the phase, 4 the end of what lasted until then. But for
+            # an effect that may be activated all of it has to be done: after a pass Master Duel does it in an order of its own.
+            # The client lists it behind the cards that can be used, and commands it by its place in that list.
+            for k, (card, uid, _, text, flags, _) in enumerate(e.list()["items"]):
+                at = self.visible.get(uid)
+                add(
+                    "command",
+                    (me, NOWHERE, k, 3),
+                    max(0, card),
+                    text,
+                    candidate_slot=[at["player"], at["locate"], at["index"]] if at else None,
+                    phase_item=flags >> 16 & 7,
+                )
+        if kind >= 7:
+            # The other seat's hand while it is held open to this one (HandOpen): the board has none of its cards, the facts
+            # name them ("hand"). One of them to choose is asked as YGOPro asks it once the hand is confirmed.
+            for i in range(board["counts"][1 - me][HAND]):
+                if e("DuelGetHandCardOpen", 1 - me, i) & 255 and mask(1 - me, HAND, i) & TARGET:
+                    add("target", (1 - me, HAND, i, 12), e.card(e("DuelGetCardUniqueID", 1 - me, HAND, i)))
+            for p in (0, 1):
+                for z in range(13):
+                    if not board["counts"][p][z] and mask(p, z, 0) & TARGET:
+                        add("target", (p, z, 0, 12))
+        if kind in (2, 3):
+            phases = e("DuelComGetMovablePhase")
+            for k in (3, 4, 5):
+                if phases >> k & 1:
+                    add("phase", (k,))
+        # The client's cancel and decide buttons follow c: -1 and 0 neither, bit 0 decide, bit 1 cancel. Bit 2 is a decide
+        # too: the cards picked so far suffice and more may be picked (the third material of an Xyz Monster of two or more,
+        # k20 game-101 seat 1 request 901: before, the only row was the next material, and every material was taken).
+        if kind >= 4 and c > 0 and c & 2:
+            add("pass", ())
+        if kind >= 7 and c > 0 and c & 5:
+            add("finish", ())
+
+    def dialog(self, kind, text, c, add):
+        e = self.e
+        seen = {x["card_id"] for x in self.visible.values()}
+        if kind in (2, 3, 4):
+            card = next((v for t, v in e.dialog(text)["mix"] if t == INS_CARD), 0)
+            for v in (1, 0):
+                add("dialog", (v,), card if card in seen else 0, text)
+        elif kind == 7:
+            phases = e("DuelComGetMovablePhase")
+            for k in (3, 4, 5):
+                if phases >> k & 1:
+                    add("phase", (k,))
+        elif kind == 10:
+            for k, v in enumerate(STANCES.get(c >> 16, ())):  # the client answers with the row, not with the position
+                add("dialog", (v,), value=k)
+        elif kind == 6:
+            card = next((v for t, v in e.dialog(text)["mix"] if t == INS_CARD), 0)
+            for i, (words, enabled) in enumerate(e.dialog()["items"]):
+                own = card > 0 and words & 0xFFFF == card
+                if enabled and (own or not e("DuelDlgGetSelectItemDefault", i) & 255):
+                    add("dialog", (i,), 0, words, **(dict(md_effect=words >> 16) if own else {}))
+        elif kind == 8:  # the Types of the mask; the answer is the number (the plugin of 0.1.13 lists none of these four)
+            for k in range(1, 26):
+                if c >> k & 1:
+                    add("dialog", (k,), value=k)
+        elif kind == 9:  # the attributes of the mask; the answer is the bit
+            for k in range(1, 8):
+                if c >> 16 + k & 1:
+                    add("dialog", (k,), value=1 << k)
+        elif kind == 13:  # c: most, step, least, text; the answer is the number
+            for k in range(c >> 16 & 15, (c >> 24 & 255) + 1, c >> 20 & 15 or 1):
+                add("dialog", (k,), value=k)
+        elif kind == 11:
+            for v in (0, 1):
+                add("dialog", (v,), value=v)
+
+    def list(self, kind, add):
+        self.copies = None
+        items = self.e.list()
+        low, high, multi, n = items["min"], items["max"], bool(items["multi"]), len(items["items"])
+        if 140 <= kind <= 149:
+            # A name to declare (ListType SelAll...): each card the engine lists, once. The engine's order is not sent: of
+            # the own deck's cards (145) it is the deck's, top first. The rows are in the order of the cards' numbers, and
+            # a row's argument is its place among them; the answer is the card's number.
+            names = sorted({item[0] for item in items["items"]})
+            if not names or multi or names[0] <= 0 or n > 256:  # 256: what the plugin reads of a list (Menus.cs)
+                return None
+            for k, card in enumerate(names):
+                add("list", (k,), card)
+            return dict(min=1, max=1, count=len(names), multi=False, picked=[])
+        if kind < 6 or kind > 138 or low > high or low > n or not high or kind == 138 and multi:
+            return None
+        rows, material = [], []
+        for i, (card, uid, origin, text, flags, _) in enumerate(items["items"]):
+            if kind == 138:
+                rows.append(("blind", i, 0, 0, None, False, {})), material.append(False)
+                continue
+            at = self.visible.get(uid)
+            deck = at is None and flags & 0x803F == 4
+            under = self.under.get(uid, 0) if at is None and not deck else 0
+            card = at["card_id"] if at else under or max(0, card)  # the list shows a card it has the number of
+            slot = [at["player"], at["locate"], at["index"]] if at else None
+            if card:
+                self.met.add(uid)
+            pile = {} if card else dict(candidate_pile=[self.me ^ (flags >> 15 & 1), origin])  # shown by its back
+            rows.append(("pick" if multi else "list", i, card, text, slot, deck and card > 0, pile)), material.append(under > 0)
+        named = [x[2] for x, m in zip(rows, material) if m]
+        if len(set(named)) < len(named):  # copies of one material the service cannot tell apart are answered by the plugin itself
+            if (all(material) and len(set(named)) == 1 or high > 1) and low >= 1 and not self.picks:
+                self.copies = ["multi", list(range(low))] if multi else ["list", [0]]
+            if high == 1:
+                first = set()
+                rows = [x for x, m in zip(rows, material) if not m or not (x[2] in first or first.add(x[2]))]
+        if len(self.picks) < high:
+            for api, i, card, text, slot, deck, pile in rows:
+                if i not in self.picks:
+                    add(api, (i,), card, text, candidate_slot=slot, own_deck_candidate=deck, **pile)
+        if multi and len(self.picks) >= low:
+            add("multi", self.picks)
+        if not self.picks and (39 <= kind <= 71 or not multi and low == 0):
+            add("pass", ())
+        return dict(min=low, max=high, count=n, multi=multi, picked=list(self.picks))
+
+    # Beyond the plugin's request ---------------------------------------------------------------------------------------
+    def facts(self, board, rows):
+        e, me, public = self.e, self.me, self.public
+        field, where = [], {u: [x["player"], x["locate"], x["index"]] for u, x in self.visible.items()}
+        for x in board["cards"]:
+            p, z = x["player"], x["locate"]
+            if z >= HAND or not x["card_id"]:
+                continue
+            row = dict(
+                at=[p, z],
+                turns=e("DuelGetThisCardTurnCounter", p, z),
+                direct=e("DuelGetThisCardDirectFlag", p, z),
+                negated=e.negated(p, z, me),
+                counters={k: v for k in range(COUNTERS) if (v := e("DuelGetThisCardCounter", p, z, k))},
+            )
+            if x["face_up"]:
+                v = e.basic(p, z, 0)
+                row.update(
+                    type=v[6],
+                    attribute=v[7],
+                    race=v[8],
+                    equip=e("DuelIsThisEquipCard", p, z) & 255,
+                    lasting=e("DuelIsThisContinuousCard", p, z) & 255,
+                    under=[e.card(e("DuelGetCardUniqueID", p, z, i)) for i in range(1, x.get("overlay", 0) + 1)],
+                    effects=e.ints("DuelGetThisCardEffectList", None, C.c_int, p, z, ...)[:64],
+                )
+            field.append(row)
+        hand = [
+            [i, e.card(e("DuelGetCardUniqueID", 1 - me, HAND, i))]
+            for i in range(board["counts"][1 - me][HAND])
+            if e("DuelGetHandCardOpen", 1 - me, i) & 255
+        ]
+        extra = [
+            [p, i, e.card(e("DuelGetCardUniqueID", p, EXTRA, i))]
+            for p in (0, 1)
+            for i in range(board["counts"][p][EXTRA])
+            if e("DuelGetCardFace", p, EXTRA, i) & 255
+        ]
+        there = lambda p, z, i: z < HAND or i < board["counts"][p][z]  # the engine leaves the number of a card behind the end of a pile
+        still = lambda t: there(*t["slot"]) and e("DuelGetCardUniqueID", *t["slot"]) == t["uid"]
+        offered = {tuple(r["args"][:3]) for r in rows if r["api"] == "target"}
+        asked = self.prompt and self.prompt[0] == "WaitInput" and self.prompt[1] >= 7
+        real = lambda p, z, i: i == 0 if z < HAND else z not in PILES or i > 0  # a field zone answers for any index
+        unseen = [s for s in e.slots() if e("DuelComGetCommandMask", *s) & TARGET and real(*s)] if asked else []
+        unseen = [(p, z, i - (z in PILES)) for p, z, i in unseen if (p, z, i - (z in PILES)) not in offered]
+        on = [[where.get(k), where.get(v)] for k, v in public.equips.items()]  # None for one the seat is not shown
+        # The call says 0 for a zone an effect has blocked, with a card in it or not, and 1 for any other.
+        blocked = [[p, z] for p in (0, 1) for z in range(12) if not e("DuelIsThisZoneAvailable2", p, z, 1) & 255]
+        told = dict(
+            unseen=unseen,
+            field=field,
+            equips=on,
+            blocked=blocked,
+            hand=hand,
+            extra=extra,
+            said=public.said,
+            notice=public.notice,
+            resolving=public.resolving,
+            activating=public.activating
+            and dict({k: v for k, v in public.activating.items() if k != "uid"}, now=where.get(public.activating["uid"])),
+            chain=[
+                dict(
+                    player=x["player"],
+                    zone=x["zone"],
+                    number=x["number"],
+                    card=x["card"],
+                    effect=x["effect"],
+                    state=x["state"],
+                    now=where.get(x["uid"]),
+                    targets=[t["slot"] for t in x["targets"] if still(t)],
+                )
+                for x in public.chain
+            ],
+            locked=[t["slot"] for t in public.locked if still(t)],
+            happened=[{k: v for k, v in h.items() if k != "uid"} for h in public.happened if h["turn"] == board["turn"]],
+            players=[
+                e.ints("DuelGetAttachedEffectList", 1024, C.c_ushort, ...)[4 * i : 4 * i + 4]
+                for i in range(max(0, min(256, e("DuelGetAttachedEffectList", None))))
+            ],
+        )
+        if self.prompt:
+            view, a, b, c = self.prompt
+            told["ask"] = [view, a, b, c]
+            told["texts"] = [
+                (
+                    [0, 0]
+                    if r["api"] != "command"
+                    else (
+                        [r["text_id"], 0]
+                        if r["args"][1] == NOWHERE
+                        else [e("DuelComGetTextIDOfThisCommand", *r["args"][:3]), e("DuelComGetTextIDOfThisSummon", *r["args"][:3])]
+                    )
+                )
+                for r in rows
+            ]
+            uid = b if view == "WaitInput" and a == 7 else c & 0xFFFF if view == "RunDialog" and a == 10 else 0
+            if uid:
+                if view == "RunDialog" or self.zones:
+                    self.met.add(uid)  # a position is asked for a card the dialog shows
+                told["placing"] = dict(card=self.named(uid), at=where.get(uid), seen=uid in where)
+            if view == "RunDialog" and (a in (2, 3, 4) or a == 6 and b == 1):  # the question's words, the card it is about; 3
+                # also names its effect. A choice between lines names the card where it comes before the activation (text 1).
+                uid = c & 0xFFFF
+                told["asking"] = dict(
+                    text=b, mix=e.dialog(b)["mix"], card=e.card(uid) if uid in where else 0, at=where.get(uid), effect=c >> 24 if a == 3 else 0
+                )
+            if view == "RunDialog":
+                told["zones"] = e("DuelDlgGetPosMaskOfThisSummon") & 0xFFFFFFFF
+        return told
+
+    def ahead(self, frame, facts):
+        """What Master Duel shows only once a choice has begun, tried in the engine and taken back: "opens", by the row, the lines of
+        a card that says nothing of its effects before it is opened; "forced", the rows of the effects of this time that have to be
+        activated; "pendulum", as the first list of a Pendulum Summon is open, the cards of the second and how many of them may be
+        chosen after none, one, two ... of the first one's."""
+        e, rows, kind = self.e, frame["choices"], frame["subtype"]
+        if frame["window"] == "WaitInput" and kind <= 5:
+            opens = {
+                str(k): lines
+                for k, r in enumerate(rows)
+                if r["api"] == "command"
+                and r["args"][3] == 3
+                and not facts["texts"][k][0]
+                and (r["args"][1] not in PILES or r["args"][2])
+                and len(lines := self.lines(r["args"])) > 1
+            }
+            forced = self.forced(kind, rows)
+            return {name: x for name, x in dict(opens=opens, forced=forced).items() if x}
+        if frame["window"] != "RunList" or not self.scales or self.picks or not frame["selection"]:
+            return {}
+        cards, most = [], []
+        for n in range(frame["selection"]["max"] + 1):
+            with aside(e):
+                ask = after(e, submit(e, "RunList", kind, dict(api="multi", args=list(range(n)))))
+                then = e.list() if ask and ask[0] == "RunList" else dict(max=0, items=[])
+            most.append(then["max"])
+            seen = [self.visible[uid] for _, uid, *_ in then["items"]]
+            cards = cards or [[x["card_id"], [x["player"], x["locate"], x["index"]]] for x in seen]
+        return dict(pendulum=dict(cards=cards, most=most))
+
+    def forced(self, kind, rows):
+        """The rows of effects that wait for this time and have to be activated: once the seat lets them go, the engine activates them
+        by itself, in an order of its own."""
+        texts, seen = {r["text_id"] for r in rows if r.get("phase_item") == 1}, []
+        if not texts or all(r["api"] != "pass" for r in rows):
+            return []
+        with aside(self.e):
+            from .base import FIRST
+            calls, visited = submit(self.e, "WaitInput", kind, dict(api="pass", args=[])), set()
+            while True:
+                ask = after(self.e, calls, seen=seen)
+                if not ask or any(view in ("PhaseChange", "TurnChange") for view, *_ in seen):
+                    break
+                # A compulsory effect of the other seat can resolve first.
+                # Confirm and choose a legal item instead of cancelling it
+                # forever when the first branch is greyed out.
+                if ask[:2] == ("RunDialog", 6):
+                    choices = [i for i, (_, on) in enumerate(self.e.dialog(ask[2])["items"]) if on]
+                    calls = [[("DuelDlgSetResult", i)] for i in choices]
+                else:
+                    calls = [[("DuelDlgSetResult", 1)]] if ask[:2] == ("RunDialog", 2) else (
+                        [[("DuelDlgSetResult", 0)]] if ask[:2] == ("RunDialog", 4) else
+                        [[("DuelComCancelCommand2", 0)]] if ask[0] == "WaitInput" and ask[1] in (4, 5)
+                        else [unoffered(self.e, *ask, FIRST)]
+                    )
+                who = C.c_int.from_buffer(self.e.work, DIALOG_USER if ask[0] == "RunDialog" else COMMAND_USER).value
+                # Two consecutive response windows can look identical
+                # while resolving different trigger lists. The engine's
+                # work state distinguishes them. Ignore tick counters.
+                state = (ask, who, question_state(self.e))
+                calls = next((x for x in calls if (state, tuple(x)) not in visited), None)
+                if calls is None:
+                    break
+                visited.add((state, tuple(calls)))
+        done = {b | (c >> 16) - 1 << 16 for view, a, b, c in seen if view == "CardHappen" and a & 1 == self.me and c >> 16}
+        return [k for k, r in enumerate(rows) if r.get("phase_item") == 1 and r["text_id"] in done]
+
+    def lines(self, args):
+        e = self.e
+        with aside(e):
+            ask = after(e, [("DuelComDoCommand", *args)])
+            return [text for text, on in e.dialog(ask[2])["items"] if on] if ask and ask[:2] == ("RunDialog", 6) else []
+
+    def terminal(self, result, finish, *, log=(), at=None, throws=(), battle_steps=()):
+        """The last public events, including those with no subsequent question.
+        Result and LP are in player order, not relative to the viewing seat."""
+        end = dict(board=self.board(), result=result, finish=finish,
+                   log_at=self.told if at is None else at, log=[*log, *self.log],
+                   throws=[*throws, *self.throws])
+        if battle_steps or self.battle_steps:
+            end["battle_steps"] = [*battle_steps, *self.battle_steps]
+        return end
+
+    def request(self, armed):
+        board = self.board()
+        kind, rows, selection = self.menu(board) if armed else (0, [], None)
+        frame = dict(board=board, window=self.prompt[0] if armed else "", subtype=kind, choices=rows, selection=selection, gate=None)
+        if not armed and frame == self.last and not self.events:
+            return None
+        self.last = frame if not armed else None
+        self.seq += 1
+        out = dict(
+            schema="mirrorforce.md/1",
+            duel=self.duel,
+            seq=self.seq,
+            frame=frame,
+            events=self.events,
+            armed=armed and bool(rows),
+            gy_command=2,
+            ed_command=2,
+            attack_targets=1,
+            facts=self.facts(board, rows) if armed else None,
+        )
+        self.events = []
+        if armed:
+            out["facts"].update(log=self.log, log_at=self.told)  # what happened since the seat was last asked, after how many rows
+            if self.throws:
+                out["facts"]["throws"], self.throws = self.throws, []
+            if self.battle_steps:
+                out["facts"]["battle_steps"], self.battle_steps = self.battle_steps, []
+            out["facts"].update(self.ahead(frame, out["facts"]))
+            self.told, self.log = self.told + len(self.log), []
+        return out
+
+
+@contextmanager
+def aside(e):
+    """What is done in between is taken back: the engine's state is put as it was."""
+    kept, state = (e.events, e.waiting, dict(e.busy)), C.string_at(e.work, C.sizeof(e.work))
+    try:
+        yield
+    finally:
+        C.memmove(e.work, state, len(state))
+        e.events, e.waiting, e.busy = kept
+
+
+def question_state(e):
+    """Fields distinguishing two pending prompts, excluding the tick counters."""
+    work = bytearray(e.work[:LOW])
+    work[15356:15360] = work[15636:15640] = bytes(4)
+    return bytes(work)
+
+
+def after(e, calls, seen=None):
+    """What the engine asks a player next, the view and its values, once some calls are made and what asks nothing is answered as the
+    client does. None where nothing is asked. seen takes what happens until then."""
+    from .base import FIRST
+    notices = set()
+    while True:
+        e.respond(e.waiting, calls)
+        e.events, ask = [], None
+        while True:
+            over = e.step() > 0
+            new, e.events = [(VIEWS[k], a, b, c) for k, a, b, c, *_ in e.events], []
+            if seen is not None:
+                seen += new
+            ask = next((x for x in new if x[0] in ASKING.values()), None)
+            if ask or over:
+                break
+        if not ask or ask[0] != "RunDialog" or ask[1] not in NOTICES:
+            return ask
+        key = ask, question_state(e)
+        if key in notices:
+            raise ValueError("a notice repeated in an unchanged engine state")
+        notices.add(key)
+        calls = unoffered(e, *ask, FIRST)
+
+
+def submit(e, view, kind, row):
+    """The engine's calls for an answered row (the client's own, read back from its duel.dll's use)."""
+    api, args = row["api"], row["args"]
+    if api == "target":
+        return [("DuelComDoCommand", args[0], args[1], args[2] + (args[1] in PILES), 12)]
+    if api in ("command", "draw"):
+        return [("DuelComDoCommand", *args)]
+    if api == "phase":
+        return [("DuelComMovePhase", args[0])]
+    if api == "dialog":
+        return [("DuelDlgSetResult", row.get("value", args[0]))]
+    if view == "WaitInput":
+        return [("DuelComCancelCommand2", int(api == "finish"))]
+    if api == "pass":
+        return [("DuelDlgSetResult", 0), ("DuelListSetIndex", 0)]
+    if kind >= 140:
+        return [("DuelDlgSetResult", row["card_id"])]
+    # A list that is decided (its kind from 39) takes as many of its cards as the result says, in the order marked: 0, or the
+    # last dialog's 0 left there, cancels; with 1 the engine takes the first card marked alone where the number is the seat's
+    # to choose (kinds from 72: k10 game-100 forked at seat 0's request 2057, game-147 at seat 1's 263, game-108 at seat 0's 201).
+    decide = kind >= 39
+    if api == "multi":  # the extra data of a picked card is its order from 1
+        taken = [("DuelDlgSetResult", len(args))] if decide else []  # with none, none of the list's cards, as the client ends it
+        return taken + [("DuelListSetCardExData", i, j) for j, i in enumerate(args, 1)] + [("DuelListSetIndex", len(args))]
+    # One card of a list is marked as the first taken, as well as named by the index. In some lists the engine reads the
+    # mark alone and takes the list's first card without it, whatever the index says: where an activation's targets are
+    # chosen (texts 94 and 293; u38 game-101, seat 1, requests 1679 to 1681: rows 5, 9 and 1 chosen, the first rows' cards
+    # went under the Deck) and in lists one may end (kind 39 with texts 1 and 92; u38 game-10, seat 0, requests 118 and
+    # 392). Other lists read the index (text 51, text 70). The client's own call for one card does both: its picks hold.
+    mark = [("DuelListSetCardExData", args[0], 1)] if api == "list" else []
+    return [("DuelDlgSetResult", 1)] * decide + mark + [("DuelListSetIndex", args[0])]
+
+
+def auto_copy(e):
+    """The client issues ListSendIndex for the first equivalent copy."""
+    if not e.list()["items"]:
+        raise ValueError("automatic copy list has no items")
+    return submit(e, "RunList", AUTO, dict(api="list", args=[0]))
+
+
+def acknowledge(view, a, b):
+    """Release a display or close notification without overwriting
+    the native result, including the count of a multi-stage selection."""
+    if view == "RunList" and b in DISPLAYS or view == "RunDialog" and a == CLOSE:
+        return []
+    if view == "RunDialog" and a in NOTICES:
+        return [("DuelDlgSetResult", 1)]
+    raise ValueError(f"input requires a menu: {view} {a} {b}")
+
+
+def unoffered(e, view, a, b, c, rng):
+    """Inputs of the offline sampler and the private rules simulation."""
+    if view == "RunList" and b in DISPLAYS or view == "RunDialog" and a in NOTICES:
+        return acknowledge(view, a, b)
+    if view == "RunList" and b == AUTO:
+        return auto_copy(e)
+    if view == "WaitInput":
+        hidden = [s for s in e.slots() if e("DuelComGetCommandMask", *s) & TARGET] if a >= 7 else []
+        return [("DuelComDoCommand", *rng.choice(hidden), 12)] if hidden else [("DuelComCancelCommand2", rng.randrange(2))]
+    if view == "RunDialog":
+        if a == 8:  # a Type, by its number, of those in c's mask
+            return [("DuelDlgSetResult", rng.choice([k for k in range(1, 32) if c >> k & 1]))]
+        return [("DuelDlgSetResult", rng.randrange(3) if a in (11, 12) else 0)]
+    items = e.list()
+    if b >= 140:  # a declared name: a card's number, and no place in a list
+        names = [item[0] for item in items["items"] if item[0] > 0]
+        if not names:
+            raise ValueError(f"a name to declare (RunList/{b}), and the engine lists none")
+        return [("DuelDlgSetResult", rng.choice(names))]
+    n = len(items["items"])
+    if items["multi"]:
+        picks = rng.sample(range(n), min(items["min"], n))
+        return submit(e, view, b, dict(api="multi", args=picks))
+    if not n:
+        if items["min"] == 0:
+            return submit(e, view, b, dict(api="pass", args=[]))
+        raise ValueError(f"mandatory RunList/{b} has no items")
+    return submit(e, view, b, dict(api="list", args=[rng.randrange(n)]))

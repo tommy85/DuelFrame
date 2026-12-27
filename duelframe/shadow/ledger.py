@@ -1,0 +1,664 @@
+"""What the log of a duel tells of the cards nobody sees. Each card is followed from place to place; where cards were shuffled, so that
+their places are lost, it is worked out from what is told later which of them came to lie where: the card that shows itself was the same one
+before."""
+
+import collections
+
+HAND, EXTRA, DECK, GRAVE, OUT = 13, 14, 15, 16, 17
+place = lambda v: (v & 1, v >> 1 & 31, v >> 6 & 255)
+
+
+class Ledger:
+    """A card's way is a row of stays, a new one after each time it was shuffled among others. A stay has the name the log gave the card in it."""
+
+    def __init__(self, fits, suits=None):
+        self.judge(fits, suits)
+        self.at = collections.defaultdict(list)  # by player and place: the stays there, 0 where a monster has left its materials
+        self.name, self.kind, self.of, self.mixed = [0], [None], [0], [None]  # by stay: the card, what it must be, its way, the shuffle it came of
+        self.ways, self.first = [[]], [None]  # by way: its stays, the row that brought the card
+        self.shuffles, self.about, self.odd, self.changed, self.swaps = [], [], [], None, 0  # (row, stays) each; by row the stay it is about
+        self.forgotten = 0
+        self.crossed = []  # (the row of a shuffle, two ways): the two cards came to lie the other way round there, which the engine is not told yet
+        self.rows, self.never = [], collections.defaultdict(set)  # by stay the cards it cannot be
+        self.excluded = {}  # a post-shuffle stay and preceding stays ruled out by a public target
+        self.meant = set()  # the stays of cards in a pile that were used or aimed at in this chain
+        self.face = {}  # by stay whether a banished card lies face-up
+        self.picked = {}  # by pile the cards I picked from it by their places, as all of them looked the same
+
+    def judge(self, fits, suits=None):
+        """fits: whether a card may be what a place asks for: "m" a monster he Sets, "m1", "m2" with one or two Tributes, "s" any monster, "n" one
+        that an effect can Special Summon, "b" a spell or trap, "f" a Field Spell. suits: the same by the card's Level too, which some cards get
+        around."""
+        self.fits = self.may = fits
+        self.suits = suits or fits
+
+    def __getstate__(self):
+        return {k: v for k, v in self.__dict__.items() if k not in ("fits", "may", "suits")}
+
+    def pick(self, p, z, ks, n):
+        """Of the n cards of a pile that lie face-down and look the same the ks-th were picked."""
+        down = [s for s in self.at[p, z] if not self.face.get(s, 1)]
+        if len(down) == n:
+            self.picked[p, z] = [down[k] for k in ks]
+
+    # Ways ----------------------------------------------------------------------------------------------------------------
+    def label(self, w):
+        for s in self.ways[w]:
+            if self.name[s]:
+                return self.name[s]
+        return 0
+
+    def must(self, w):
+        return next((self.kind[s] for s in self.ways[w] if self.kind[s]), None)
+
+    def card(self, n):
+        """The card a row is about, as far as it is known by now; its way."""
+        w = self.of[self.about[n]]
+        return self.label(w), w
+
+    def sound(self, stays):
+        if self.excluded and any(previous in self.excluded.get(current, ()) for previous, current in zip(stays, stays[1:])):
+            return False
+        names = {self.name[s] for s in stays} - {0}
+        if not names:
+            kinds = {self.kind[s] for s in stays} - {None, 0}
+            return len(kinds - {"s", "n"}) < 2 and not (
+                kinds & {"s", "n"} and kinds & {"b", "f"}
+            )  # no card is Set as a monster and as a spell, nor once with Tributes and once without
+        return (
+            len(names) == 1
+            and all(self.fits(*names, self.kind[s]) for s in stays if self.kind[s] and not self.name[s])
+            and not any(names & self.never[s] for s in stays if s in self.never)
+        )
+
+    def new(self, row):
+        self.ways.append([])
+        self.first.append(row)
+        return self.stay(len(self.ways) - 1, None)
+
+    def stay(self, w, shuffle):
+        self.name.append(0)
+        self.kind.append(None)
+        self.of.append(w)
+        self.mixed.append(shuffle)
+        self.ways[w].append(len(self.name) - 1)
+        return len(self.name) - 1
+
+    def cut(self, w, shuffle):
+        return next(k for k, s in enumerate(self.ways[w]) if self.mixed[s] == shuffle)
+
+    def swap(self, shuffle, x, y):
+        """The two cards came to lie the other way round when they were shuffled there."""
+        i, j, p, q = self.cut(x, shuffle), self.cut(y, shuffle), self.ways[x], self.ways[y]
+        self.ways[x], self.ways[y] = p[:i] + q[j:], q[:j] + p[i:]
+        self.swaps += 1
+        for w in (x, y):
+            for s in self.ways[w]:
+                self.of[s] = w
+        self.crossed.append((self.shuffles[shuffle][0], x, y))
+
+    def trade(self, shuffle, x, y):
+        """The same where the engine's cards change places by themselves."""
+        self.swap(shuffle, x, y)
+        self.crossed.pop()
+
+    def aim(self, n, w):
+        """A row that only names the last place of a pile is about the card on that way."""
+        self.about[n] = next((s for s in reversed(self.ways[w]) if self.mixed[s] is None or self.shuffles[self.mixed[s]][0] < n), self.ways[w][0])
+        self.changed = n if self.changed is None else min(self.changed, n)
+
+    def learn(self, s, card):
+        if not s or not card or self.name[s] == card:
+            return
+        if self.name[s]:
+            self.odd.append((len(self.about), "is two cards", self.name[s], card))
+            return
+        w = self.of[s]
+        before = self.label(w)
+        self.name[s] = card
+        if before == card:
+            return
+        if not before:  # rather the one that is known to be that card, if both were shuffled together
+            stays = self.ways[w]
+            for i in range(stays.index(s), 0, -1):
+                m = self.mixed[stays[i]]
+                for x in dict.fromkeys(self.of[y] for y in self.shuffles[m][1]):
+                    if x == w or self.label(x) != card:
+                        continue
+                    j = self.cut(x, m)
+                    if (
+                        any(self.name[y] for y in self.ways[x][:j])
+                        and not any(self.name[y] for y in self.ways[x][j:])
+                        and self.sound(stays[:i] + self.ways[x][j:])
+                        and (not self.excluded or self.sound(self.ways[x][:j] + stays[i:]))
+                    ):
+                        return self.swap(m, w, x)
+        if not self.right(w):
+            self.odd.append((len(self.about), "cannot be", card, [self.name[x] for x in self.ways[w]], [self.kind[x] for x in self.ways[w]]))
+
+    def need(self, s, kind):
+        """What the card of a stay must be for where it went to."""
+        if not self.kind[s]:
+            self.kind[s] = kind
+            w = self.of[s]
+            if not self.right(w):
+                self.odd.append((len(self.about), "cannot be", kind, [self.name[x] for x in self.ways[w]], [self.kind[x] for x in self.ways[w]]))
+
+    def refuse(self, s, card):
+        """The card of a stay cannot be that one: whether another way was found."""
+        self.never[s].add(card)
+        return self.right(self.of[s])
+
+    def right(self, w):
+        """Whether what is said of the card on a way goes together, or another card can have come to lie there when they were shuffled; by the Levels,
+        if that can be."""
+        for self.fits in dict.fromkeys((self.suits, self.may)):
+            if self.sound(self.ways[w]) or self.settle(w):
+                self.fits = self.may
+                return True
+        self.fits = self.may
+        return self.forget(w)
+
+    def forget(self, w):
+        """What a card shows itself to be holds, whatever was thought of it: what was said of it before it was last shuffled was said of another
+        one, and which one that was nobody needs to know."""
+        stays = self.ways[w]
+        i = next((i for i in range(len(stays) - 1, 0, -1) if self.mixed[stays[i]] is not None and self.sound(stays[i:])), 0)
+        for s in stays[:i]:
+            self.name[s], self.kind[s] = 0, None
+            self.never.pop(s, None)
+        self.forgotten += i > 0
+        return i > 0
+
+    def settle(self, w):
+        """Once cards are shuffled nobody knows which is which. Where two things are said of the card on a way it was another one from the last
+        shuffle on that allows it: one that is known to be that card, else one of which nothing is known. That is said once and not gone back on;
+        where no such card is there, the cards are put as they lie at the next free choice (land.py)."""
+        stays = self.ways[w]
+        for i in range(len(stays) - 1, 0, -1):
+            m = self.mixed[stays[i]]
+            best = None
+            for x in dict.fromkeys(self.of[y] for y in self.shuffles[m][1]) if m is not None else ():
+                if x == w:
+                    continue
+                j = self.cut(x, m)
+                other = self.ways[x]
+                if self.sound(stays[:i] + other[j:]) and self.sound(other[:j] + stays[i:]):
+                    past, now = {self.name[y] for y in other[:j]} - {0}, {self.name[y] for y in stays[i:]} - {0}
+                    rank = 0 if past and past == now else 1 if not past else 2
+                    if best is None or rank < best[0]:
+                        best = rank, x
+            if best:
+                self.swap(m, w, best[1])
+                return True
+        plan = self.assignment(w)
+        for m, source, target in plan:
+            self.swap(m, source, target)
+        return bool(plan)
+
+    def assignment(self, w):
+        """Find a shortest augmenting path through the recorded shuffles.
+
+        Each edge leaves at most one unresolved history. A participant
+        may occur again at an earlier shuffle, with its current suffix
+        already assigned. The actual ledger is untouched until the path
+        satisfies every disclosed name, type and exclusion.
+        """
+        todo = collections.deque([(w, {}, {}, ())])
+        reached = collections.defaultdict(list)
+        while todo:
+            source, paths, cuts, plan = todo.popleft()
+            history = paths.get(source, self.ways[source])
+            for i in range(len(history) - 1, 0, -1):
+                m = self.mixed[history[i]]
+                if m is None:
+                    continue
+                for target in dict.fromkeys(self.of[s] for s in self.shuffles[m][1]):
+                    if target == source or target in cuts and m >= cuts[target]:
+                        continue
+                    other, j = paths.get(target, self.ways[target]), self.cut(target, m)
+                    first, second = history[:i] + other[j:], other[:j] + history[i:]
+                    left, right = self.sound(first), self.sound(second)
+                    if not left and not right:
+                        continue
+                    route = (*plan, (m, source, target))
+                    if left and right:
+                        return route
+                    owner, rest = (target, second) if left else (source, first)
+                    boundaries = {**cuts, source: min(m, cuts.get(source, m)), target: m}
+                    taken = frozenset(boundaries.items())
+                    prior = reached[owner, tuple(rest)]
+                    if any(previous <= taken for previous in prior):
+                        continue
+                    prior.append(taken)
+                    todo.append((owner, {**paths, source: first, target: second}, boundaries, route))
+        return ()
+
+    # Rows ----------------------------------------------------------------------------------------------------------------
+    def mix(self, row, stays, names=()):
+        """Cards change places, nobody knows how; names: which card lies where, as far as it is known."""
+        old = [self.of[s] for s in stays]
+        order, m = [0] * len(old), len(self.shuffles)
+        for i, card in enumerate(names):
+            if card and i < len(order):
+                x = next((x for x in old[i : i + 1] + old if x and x not in order and self.label(x) == card), 0)
+                order[i] = x
+        rest = [x for x in old if x not in order]
+        for i, x in enumerate(order):
+            if not x:
+                k = old[i] if old[i] in rest else rest[0]
+                rest.remove(k)
+                order[i] = k
+        self.shuffles.append((row, []))
+        new = [self.stay(x, m) for x in order]
+        self.shuffles[m][1].extend(new)
+        for s, card in zip(new, names):
+            self.learn(s, card)
+        return new
+
+    def retain_targets(self, shuffle, blocked):
+        """Constrain a monster shuffle by surviving and lost chain targets.
+        Match the revealed constraints once, before touching the engine.
+        The exclusions concern individual stays, even for identical names.
+        """
+        _, stays = self.shuffles[shuffle]
+        ways = [self.of[s] for s in stays]
+        if len(set(ways)) != len(stays):
+            return False
+        cut = {w: self.cut(w, shuffle) for w in ways}
+        head = {w: self.ways[w][:cut[w]] for w in ways}
+        tail = {s: self.ways[w][cut[w]:] for s, w in zip(stays, ways)}
+        options = {s: [w for w in sorted(ways, key=lambda w: w != self.of[s])
+                       if w not in blocked.get(s, ()) and self.sound(head[w] + tail[s])]
+                   for s in stays}
+        assigned = {}
+
+        def match(s, seen):
+            for w in sorted(options[s], key=assigned.__contains__):
+                if w in seen:
+                    continue
+                seen.add(w)
+                if w not in assigned or match(assigned[w], seen):
+                    assigned[w] = s
+                    return True
+            return False
+
+        if not all(match(s, set()) for s in sorted(stays, key=lambda s: len(options[s]))):
+            return False
+        for w, s in assigned.items():
+            if self.of[s] != w:
+                self.trade(shuffle, w, self.of[s])
+        for s, choices in blocked.items():
+            self.excluded.setdefault(s, set()).update(head[w][-1] for w in choices if head[w])
+        return True
+
+    def take(self, p, z, i, card, move, up=None):
+        """The stay at a place. One of a grave or a banished pile that is used is put on the pile's end first: there it is looked for by its name, and
+        by whether it lies face-up (up), as far as that is told."""
+        xs = self.at[p, z]
+        s = xs[i] if i < len(xs) else 0
+        if z in (GRAVE, OUT):
+            mine = next((x for x in self.picked.get((p, z), ()) if x in xs and (not card or self.label(self.of[x]) in (0, card))), 0)
+            if mine:
+                self.picked[p, z].remove(mine)
+                s = mine
+            for lies in (lambda x: up is None or self.face.get(x, up) == up, lambda x: True) if not mine else ():
+                if s and lies(s) and (not card or self.label(self.of[s]) == card):
+                    break
+                if x := next((x for x in reversed(xs) if x in self.meant and lies(x) and self.label(self.of[x]) == card), 0) if card and move else 0:
+                    s = x
+                    break  # what was aimed at
+                if x := next((x for x in reversed(xs) if lies(x) and self.label(self.of[x]) == card), 0) if card else 0:
+                    s = x
+                    break
+                if x := next((x for x in reversed(xs) if lies(x) and (not card or not self.label(self.of[x]))), 0):
+                    s = x
+                    break
+            if s:
+                xs.remove(s)
+                None if move else xs.append(s)
+        elif move and s:
+            if z < 7 and i == 0 and len(xs) > 1:
+                xs[0] = 0
+            else:
+                xs.pop(i)
+            if xs == [0]:
+                xs.clear()
+        return s
+
+    def apart(self, n, p, z, s, named=True):
+        """The card of a grave or a banished pile that is used, aimed at (named) or taken may be any copy of it that lies there: which one is as open
+        as after a shuffle. One that was aimed at is the one that is taken."""
+        if not named and s in self.meant:
+            return s
+        name = self.label(self.of[s]) if s and z in (GRAVE, OUT) else 0
+        xs = self.at[p, z]
+        # A face-down banished card moves to the end of the pile before
+        # it leaves. Its reported index need not be its earlier index.
+        hidden = not named and z == OUT and s and self.face.get(s) == 0
+        old = [x for x in xs if x != s and (name or hidden) and self.label(self.of[x]) == name and self.face.get(x) == self.face.get(s)]
+        if named and s:
+            self.meant.add(s)
+        if not old:
+            return s
+        old.append(s)
+        now = dict(zip(old, self.mix(n, old, [name] * len(old))))
+        for x, y in now.items():
+            self.face.update({y: self.face[x]} if x in self.face else {})
+        for some in (xs, self.picked.get((p, z), [])):
+            some[:] = [now.get(x, x) for x in some]
+        if named:
+            self.meant.add(now[s])
+        return now[s]
+
+    def leaving(self, n, actual):
+        """Reconcile an anonymous banished exit with the local object's
+        history. The two earlier stays are not interchangeable elsewhere."""
+        s = self.about[n]
+        reported, m = self.of[s], self.mixed[s]
+        if not actual or reported == actual or m is None or self.shuffles[m][0] != n:
+            return False
+        if not any(self.of[other] == actual for other in self.shuffles[m][1]):
+            return False
+        self.trade(m, reported, actual)
+        if self.sound(self.ways[reported]) and self.sound(self.ways[actual]):
+            return True
+        self.trade(m, reported, actual)
+        return False
+
+    def put(self, p, z, i, s):
+        xs = self.at[p, z]
+        if z in (EXTRA, DECK) or z > OUT:
+            return
+        if z >= 7:
+            xs.append(s)
+        elif i == 0 and xs and xs[0] == 0:
+            xs[0] = s
+        else:
+            xs.extend([0] * (i - len(xs)))
+            xs.insert(i, s)
+
+    def lie(self, board, hand):
+        """What the board of a question shows: the order of the piles both players look into, monsters that changed places, a card not named so
+        far."""
+        lies = collections.defaultdict(dict)
+        open_ = {(c["player"], c["index"]): int(c["face_up"]) for c in board["cards"] if c["locate"] == OUT}
+        for c in board["cards"]:
+            if c["card_id"] and c["locate"] != EXTRA:
+                lies[c["player"], c["locate"]][c["index"]] = c["card_id"]
+        for i, card in hand:
+            lies[1 - board["my_player"], HAND][i] = card
+        name = lambda s: self.label(self.of[s]) if s else 0
+        for p in (0, 1):  # an exchange of places has no row of its own in older logs
+            away = [z for z in range(7) if (p, z) in lies and self.at[p, z] and name(self.at[p, z][0]) not in (0, lies[p, z][0])]
+            for z in away:
+                y = next((y for y in away if y != z and name(self.at[p, y][0]) == lies[p, z][0]), None)
+                if y is not None and name(self.at[p, z][0]) != lies[p, z][0]:
+                    self.at[p, z], self.at[p, y] = self.at[p, y], self.at[p, z]
+            for z in (GRAVE, OUT):
+                xs, cards = self.at[p, z], lies[p, z]
+                same = lambda s, i: z == GRAVE or self.face.get(s) in (None, open_.get((p, i)))
+                fits = lambda s, i: same(s, i) and (
+                    name(s) == cards[i] if i in cards else z == OUT and not open_.get((p, i), 1) or not name(s)
+                )  # one that lies face down does not say what it is, also if that is known
+                if all(fits(s, i) for i, s in enumerate(xs)):
+                    continue
+                left, out = list(xs), []
+                for i in range(len(xs)):
+                    s = next((x for x in left if fits(x, i)), 0) or (next((x for x in left if name(x) == cards[i]), 0) if i in cards else 0)
+                    if s:
+                        left.remove(s)
+                    out.append(s)
+                left.sort(key=lambda x: name(x) > 0)
+                self.at[p, z] = [s or left.pop(0) for s in out]
+        for (p, z), cards in lies.items():
+            for i, card in cards.items():
+                s = self.at[p, z][i] if i < len(self.at[p, z]) else 0
+                if s and name(s) != card:
+                    self.odd.append((len(self.about), "lies there", p, z, i, name(s), card)) if name(s) else self.learn(s, card)
+
+    def piles(self):
+        return {(p, z): [self.label(self.of[s]) if s else 0 for s in self.at[p, z]] for p in (0, 1) for z in (GRAVE, OUT)}
+
+    def read(self, rows, order={}, aimed={}, same=()):
+        """The next rows of the log. `changed` becomes the first row from which on cards lay otherwise than was thought so far."""
+        self.same = same
+        for row in rows:
+            n = len(self.about)
+            self.rows.append(row)
+            self.about.append(0)
+            self.about[n] = self.row(n, *row, order, aimed) or 0
+        self.picked = {}
+
+    def tributes(self, n):
+        """How many cards were Tributed right before a row."""
+        k = 0
+        for view, a, b, *_ in reversed(self.rows[:n]):
+            if view != "CardMove" or a >> 16 & 255 not in (0, 6, 8):
+                break
+            k += a >> 16 & 255 == 8
+        return k
+
+    def row(self, n, view, a, b, c, card, order, aimed):
+        at = self.at
+        if view == "PhaseChange" or view == "ChainEnd" and c == 1:
+            self.meant.clear()
+        if view == "CardMove":
+            (p, z, i), (q, y, j) = place(b), place(c)
+            under = at[p, z][1:] if a >> 16 & 255 == 1 and i == 0 and z < 7 and y < 7 else []
+            if under:
+                del at[p, z][1:]  # it takes its materials along
+            s = (
+                self.apart(n, p, z, self.take(p, z, i, card, True, b >> 14 & 1 if z == OUT else None), False)
+                if z not in (EXTRA, DECK) and z <= OUT
+                else 0
+            )
+            if not s:
+                s = self.new(n)
+            if y == OUT:
+                self.face[s] = c >> 14 & 1
+            self.about[n] = s
+            self.learn(s, card)
+            if not card and z in (HAND, DECK) and y < HAND:
+                self.need(s, ("m" + ("", "1", "2")[min(2, self.tributes(n))] if a >> 16 & 255 == 5 else "n") if y < 7 else "f" if y == 12 else "b")
+            self.put(q, y, j, s)
+            for k, x in enumerate(under, 1):
+                self.put(q, y, j + k, x)
+            return s
+        if view in ("CardHappen", "CardFlipTurn", "RunSummon", "RunSpSummon", "CutinSuccess"):
+            p, z, i = place(a)
+            if z in (EXTRA, DECK):
+                return 0
+            s = self.apart(n, p, z, self.take(p, z, i, card if view != "CutinSuccess" else 0, False))
+            if not s and view == "RunSpSummon":
+                s = self.new(n)
+                self.put(p, z, i, s)  # a Token
+            if view != "CutinSuccess":
+                self.learn(s, card)
+            return s
+        if view == "CardLockon":
+            p, z, i = a & 1, b & 255, b >> 8
+            if z in (EXTRA, DECK) or z > OUT:
+                return 0
+            if n in self.same and self.about[n - 1]:
+                return self.about[n - 1]
+            known, up = aimed.get(n, (0, None))
+            s = self.take(p, z, i, card or known, False, up if z == OUT else None)
+            m = n - 1
+            while z in (GRAVE, OUT) and m >= 0 and self.rows[m][0] == view and self.rows[m][3] == c:  # several cards aimed at are several cards
+                if self.of[self.about[m]] == self.of[s]:
+                    xs = at[p, z]
+                    name = self.label(self.of[s])
+                    alike = [x for x in reversed(xs) if self.of[x] not in {self.of[y] for y in self.about[m:n]} and self.label(self.of[x]) == name]
+                    s = next((x for x in alike if up is None or self.face.get(x, up) == up), alike[0] if alike else s)
+                    xs.remove(s)
+                    xs.append(s)
+                    break
+                m -= 1
+            s = self.apart(n, p, z, s)
+            self.learn(s, card)
+            return s
+        if view == "BattleAttack":
+            xs = at[b, c] if b >= 0 and 0 <= c < 7 else at[a & 1, a >> 8]
+            return xs[0] if xs else 0
+        if view == "CardSwap":
+            x, y = place(b)[:2], place(c)[:2]
+            at[x], at[y] = at[y], at[x]
+        elif view == "HandShuffle":
+            p = a & 1
+            at[p, HAND] = self.mix(n, at[p, HAND], order[n][1] if n in order else ())
+        elif view == "MonstShuffle":
+            zones = [z for z in range(HAND) if b >> z & 1 and at[a & 1, z]]
+            for z, s in zip(zones, self.mix(n, [at[a & 1, z][0] for z in zones], [order[n][1].get(z, 0) for z in zones] if n in order else ())):
+                at[a & 1, z][0] = s
+        return 0
+
+
+def orders(q, start, me, before=None):
+    """What order each hand had after each time it was shuffled, and which card of a grave or a banished pile each row is about that does not
+    name it, by the board the seat sees at the question and the moves before: ({row: (player, cards)}, {row: card}, the rows about the same
+    card as the row before them). before: the piles as they lay before the rows, by the names."""
+    rows, b = q["facts"]["log"], q["frame"]["board"]
+    end = {(p, z): [0] * b["counts"][p][z] for p in (0, 1) for z in (GRAVE, OUT)}
+    order, faces = {}, {}
+    for c in b["cards"]:
+        if c["locate"] in (GRAVE, OUT) and c["index"] < len(end[c["player"], c["locate"]]):
+            end[c["player"], c["locate"]][c["index"]] = c["card_id"]
+            faces[c["player"], c["locate"], c["index"]] = int(bool(c["face_up"]))
+    chain, link, shown = {x["number"]: x["targets"] for x in q["facts"].get("chain") or ()}, None, {}
+    for n in range(len(rows) - 1, -1, -1):  # what the links aim at the seat is shown at the question
+        if rows[n][0] == "ChainEnd" and rows[n][3] == 1:
+            break
+        if rows[n][0] == "ChainSet":
+            link = rows[n][3]
+        elif rows[n][0] == "CardLockon" and not rows[n][3] and link in chain:
+            shown[n] = link
+    same = repeated_marks(rows, before, end)
+    aimed = aims(rows, end, same, faces, shown, chain)
+    aimed, same = {start + n: card for n, card in aimed.items()}, {start + n for n in same}
+    for p in (0, 1):
+        hand = [0] * b["counts"][p][HAND]
+        for c in b["cards"]:
+            if (c["player"], c["locate"]) == (p, HAND):
+                hand[c["index"]] = c["card_id"]
+        for i, card in q["facts"]["hand"] if p != me else ():
+            if i < len(hand):
+                hand[i] = card
+        for n in range(len(rows) - 1, -1, -1):
+            view, x, y, z, cid = rows[n]
+            if view == "HandShuffle" and x & 1 == p:
+                order[start + n] = p, hand
+                hand = [0] * len(hand)
+            elif view == "CardMove":
+                frm, to = place(y), place(z)
+                if to[:2] == (p, HAND) and to[2] < len(hand):
+                    del hand[to[2]]
+                if frm[:2] == (p, HAND):
+                    hand.insert(frm[2], cid)
+    field = {c["locate"]: c["card_id"] for c in b["cards"] if c["player"] == me and c["locate"] < HAND and c["index"] == 0}
+    for n in range(len(rows) - 1, -1, -1):  # my own monsters that were shuffled lie as I see them
+        view, x, y, z, cid = rows[n]
+        if view == "MonstShuffle" and x & 1 == me:
+            order[start + n] = me, field
+            field = {}
+        elif view == "CardMove":
+            frm, to = place(y), place(z)
+            if to[0] == me and to[1] < HAND and not to[2]:
+                field.pop(to[1], None)
+            if frm[0] == me and frm[1] < HAND and not frm[2]:
+                field[frm[1]] = cid
+        elif view == "CardSwap" and place(y)[0] == place(z)[0] == me:
+            i, j = place(y)[1], place(z)[1]
+            field = {{i: j, j: i}.get(k, k): card for k, card in field.items()}
+    return order, aimed, same
+
+
+def aims(rows, end, same, faces={}, shown={}, chain={}):
+    """Back from the piles at the end over the rows: the card each row that names a place of a pile is about, and whether it lay face-up. faces: which
+    do at the end, shown: by row the link it was aimed at for, chain: where what the links aim at lies at the end."""
+    aimed, piles = {}, {z: [(card, faces.get((*z, i))) for i, card in enumerate(xs)] for z, xs in end.items()}
+    left = {
+        link: {pile: [piles[pile][i] for p, z, i in spots if (p, z) == pile and i < len(piles[pile])] for pile in piles}
+        for link, spots in chain.items()
+    }
+    at = lambda xs, cell: next((k for k, x in enumerate(xs) if x is cell), -1)
+    for n in range(len(rows) - 1, -1, -1):
+        view, x, y, z, cid = rows[n]
+        if view == "CardMove":
+            frm, to = place(y), place(z)
+            if to[1] in (GRAVE, OUT) and (xs := piles[to[:2]]):
+                i = min(to[2], len(xs) - 1)
+                if cid and xs[i][0] != cid:
+                    i = next((k for k in range(len(xs) - 1, -1, -1) if xs[k][0] == cid), i)  # one that was used since lies behind it
+                xs.pop(i)
+            if frm[1] in (GRAVE, OUT):
+                piles[frm[:2]].insert(frm[2], (cid, y >> 14 & 1))
+        elif view in ("CardLockon", "CardHappen"):
+            spot = (x & 1, y & 255, y >> 8) if view == "CardLockon" else place(x)
+            if spot[1] in (GRAVE, OUT) and spot[2] < len(piles[spot[:2]]):  # it was put on the end when it was chosen: it lay further in before
+                xs = piles[spot[:2]]
+                cell = xs[spot[2]]
+                if n in same:
+                    aimed[n] = cell
+                    continue
+                if view == "CardHappen" and cid and cell[0] != cid:
+                    cell = next((c for c in reversed(xs) if c[0] == cid), cell)
+                if known := [c for c in left.get(shown.get(n), {}).get(spot[:2], ()) if at(xs, c) >= 0]:
+                    if not any(c is cell for c in known):
+                        cell = max(known, key=lambda c: at(xs, c))
+                    mine = left[shown[n]][spot[:2]]
+                    del mine[at(mine, cell)]
+                xs.pop(at(xs, cell))
+                xs.insert(0, cell)
+                aimed[n] = cell
+    return aimed
+
+
+def repeated_marks(rows, before, end):
+    """A target (kind 0) is a distinct object. A resolution highlight
+    (kind 1) can be repeated on one object. The engine promotes each
+    selected card to the top, so several objects can have the same
+    displayed index. Count the objects separately in each pile."""
+    same = set()
+    i = 0
+    while i < len(rows):
+        view, player, slot, kind, _ = rows[i]
+        pile = player & 1, slot & 255
+        j = i + 1
+        if view == "CardLockon" and kind == 1 and pile[1] in (GRAVE, OUT):
+            while j < len(rows) and rows[j][:4] == rows[i][:4]:
+                j += 1
+        if j > i + 1:
+            # Each successive exit from the top is a separate object,
+            # even if all their names match or remain hidden.
+            k, top, exits = j, slot >> 8, 0
+            while k < len(rows) and rows[k][0] == "CardLockon":
+                k += 1
+            while k < len(rows) and rows[k][0] == "CardMove" and exits < j - i:
+                frm, to = place(rows[k][2]), place(rows[k][3])
+                if frm[:2] == pile:
+                    if frm[2] != top - exits:
+                        break
+                    exits += 1
+                if to[:2] == pile:
+                    break
+                k += 1
+            count = max(1, exits)
+            if not exits and before:
+                # If they stayed in the pile, unselected cards retain
+                # their relative order. Match that prefix once. The
+                # remaining suffix had to be promoted by these marks.
+                old, new = before.get(pile, ()), end[pile][:top + 1]
+                if len(old) == top + 1 and 0 not in old and collections.Counter(old) == collections.Counter(new):
+                    prefix = 0
+                    for name in old:
+                        if name == new[prefix]:
+                            prefix += 1
+                    # Repeated copies across the boundary include one
+                    # that could already have occupied the top position.
+                    while 0 < prefix < len(new) and new[prefix - 1] == new[prefix]:
+                        prefix -= 1
+                    count = max(1, len(old) - prefix)
+            same.update(range(i + count, j))
+        i = j
+    return same

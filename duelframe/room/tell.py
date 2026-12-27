@@ -1,0 +1,638 @@
+"""What happened in a Master Duel duel, as the messages YGOPro's server sends to one of its players.
+
+The converter (../md/view.py) goes through the rows of the client's log for each frame, and leaves them with what it made of them
+(Converter.done): the link of an activation, the text of an option. Here each row becomes what YGOPro says of the same thing, with
+the cards at YGOPro's places (field.py) and under their passcodes. What Master Duel does not tell is left out.
+"""
+
+from __future__ import annotations
+
+from itertools import takewhile
+
+from ..md.request import ATTRIBUTES, LINK, RACES
+from ..md.seat import lookup
+from ..md.view import BANISHED, DECK, EXTRA_DECK, GRAVE, HAND, PENDULUM, TOKEN, place
+from . import wire
+from .field import Card, Field, spot
+from .scripts import scripts
+from .wire import CLOSED, OPEN
+
+GONE = 18  # the zone of what leaves the duel, as a Token does
+FUSION, RITUAL, SYNCHRO, XYZ = 0x40, 0x80, 0x2000, 0x800000  # of a card's type, with LINK
+# Why a card moved (CardMove): by an effect, or as a material; to another zone; Normal Summoned, Special Summoned; a Spell or Trap
+# placed to be activated; Set; destroyed by an effect, by battle; released; drawn; discarded; by an effect, from a deck or a pile;
+# once it has resolved; placed by an effect. More than one of 256 and up: as a cost, to the top of a deck, to its bottom.
+MOVED, ZONE, NORMAL, SPECIAL, PLACED, LAID, DESTROYED, BATTLE, RELEASED, DRAWN, DISCARDED, ADDED, RESOLVED, SETTLED = range(14)
+COST, BOTTOM = 256, 1024
+# YGOPro's reasons, by those: the ones that are not here stay what they were. And of the materials of each kind of a summon.
+REASONS = {MOVED: 0x40, SPECIAL: 0x800, DESTROYED: 0x41, BATTLE: 0x21, RELEASED: 0x42, DISCARDED: 0x4040, ADDED: 0x40, RESOLVED: 0x400}
+MATERIALS = {LINK: 0x10000008, SYNCHRO: 0x80008, FUSION: 0x40008, XYZ: 0x200008}
+EFFECT, PAID, TRIBUTED, OFFERED, UNDER, DROPPED = 0x40, 0x80, 0x1A, 0x10004A, 0x200008, 0x20000400
+BY_RULE, BY_EFFECT = 0x2000400, 0x2000040  # drawn
+# YGOPro's numbers of the counters that are put on any card, by Master Duel's: Spell, Guard, Wedge, String, ... The others are of the
+# cards that have a place for them, and go by those (scripts.py).
+COUNTERS = {0: 0x1, 56: 0x1002, 57: 0x102a, 58: 0x1024, 59: 0x1038, 60: 0x1039, 61: 0x1041, 62: 0x1045, 63: 0x1049, 64: 0x104d, 65: 0x104f, 66: 0x105c, 67: 0x1063,
+            69: 0x1065, 71: 0x106b}
+DISABLED, PROPER = 1, 8  # a card's status: negated; summoned by its own rules
+RULE = 5  # the edition of the rules (Master Rule 2020)
+
+
+class Teller:
+    def __init__(self, cards, deck=()):
+        """deck: the passcodes of the seat's extra deck, in the order of its deck file."""
+        self.cards, self.deck = cards, [cards.art.get(x, x) for x in deck]
+        self.field, self.me = None, 0  # before the first question; Master Duel's number of the seat
+        self.told = 0  # the rows of the duel's log so far
+        self.lp, self.turn, self.phase = [0, 0], None, 0  # turn: whose
+        self.resolving = self.acting = 0  # the link that resolves; the card of the last one
+        self.summoned = 0  # the message that ends the summon under way
+        self.closing = self.struck = False  # the chain has resolved, and its end is not told; in the damage step
+        self.fight = ()  # the monsters that battle
+        self.attached = set()  # the zones of materials told to be under the Xyz monster before Master Duel moves them
+        self.over = 0  # the link that is over before Master Duel ends it
+        self.skip = 0  # the row of the log up to which all is told
+        self.amended = []  # where the duel reckoned from the events was not the one the request shows, since that was last looked at
+
+    def code(self, card):
+        """A card's passcode by Master Duel's number, that of the card itself where it is one with another artwork."""
+        code = self.cards.md.get(card, 0)
+        return self.cards.art.get(code, code)
+
+    def kind(self, code):
+        return self.cards.stats.get(code, (0,))[0]
+
+    def player(self, p):
+        return p ^ self.field.first
+
+    def say(self, msg, form="", *values):
+        self.out.append(wire.say(msg, form, *values))
+
+    def hear(self, done, at, facts, board, attachments=(), *, final=False):
+        """The messages of what the converter went through for a frame, after at rows of the duel. It goes through some again where
+        the client did not take an answer: those are told. board: the request's; attachments: the materials of the Xyz Monster
+        whose zone is asked for (Converter.attachments), which are under it there and which Master Duel moves once it is placed."""
+        self.facts, self.board, self.out, self.me = facts, board, [], board["my_player"]
+        new = done[max(0, self.told - at):]
+        self.told = max(self.told, at + len(done))
+        self.rows, self.made = [row for row, _ in new], [made for _, made in new]
+        if self.field is None:
+            self.begin()
+        self.skip = 0
+        for k, (view, a, b, c, card) in enumerate(self.rows):
+            if k < self.skip:
+                continue
+            self.skip = k + 1
+            if self.closing and view != "HandShuffle" and not (view == "CardMove" and a >> 16 == RESOLVED):
+                self.close()
+            if tell := getattr(self, view, None):
+                tell(k, a, b, c, card)
+        self.close()
+        if not final:
+            self.early(attachments, facts.get("placing") or {})
+            self.refresh()
+        return self.out
+
+    def run(self, k, same):
+        """The rows from k on that same() is true of, which are told in one message."""
+        rows = list(takewhile(lambda row: row[0] == self.rows[k][0] and same(row), self.rows[k:]))
+        self.skip = k + len(rows)
+        return rows
+
+    # The beginning ---------------------------------------------------------------------------------------------------
+    def begin(self):
+        """The duel's start; or, where the seat came later, the duel as it is, with what happened before left out."""
+        rows, board, counts = self.rows, self.board, [list(x) for x in self.board["counts"]]
+        k = next((k for k, row in enumerate(rows) if row[0] == "DuelStart"), None)
+        late, now = k is None, board["turn_player"]
+        first = now ^ board["turn"] & 1 if late else next((a for view, a, *_ in rows[k:] if view == "PhaseChange"), now)
+        self.lp = list(board["lp"])
+        if late:
+            self.rows, self.made, self.resolving = [], [], self.facts["resolving"] or 0
+        else:
+            # The first question can be after damage, or the whole duel
+            # may arrive with the result. Only the public deal establishes
+            # the starting LP. Damage is clamped at zero and is not invertible.
+            opening = {a & 1: b for view, a, b, *_ in rows[:k] if view == "LifeSet"}
+            for player, life in opening.items():
+                self.lp[player] = life
+            if any(view in ("LifeSet", "LifeDamage") and (a & 1) not in opening
+                   for view, a, *_ in rows[k:]):
+                raise ValueError("life changed without a public starting value")
+        for view, a, b, c, _ in self.rows:
+            if view == "CardMove":
+                for v, by in ((b, 1), (c, -1)):
+                    p, z, _ = place(v)
+                    if z != GONE:
+                        counts[p][z] += by
+        self.field = Field(first)
+        for p in (0, 1):
+            self.field.pile(p, DECK).extend(Card(position=8) for _ in range(counts[p][DECK]))
+            own = [self.code(x["card_id"]) for x in board["cards"] if (x["player"], x["locate"]) == (p, EXTRA_DECK)] if p == self.me else []
+            own += [self.code(card) for view, _, b, _, card in self.rows if view == "CardMove" and place(b)[:2] == (p, EXTRA_DECK) and p == self.me]
+            codes = (self.deck[::-1] if p == self.me and len(own) == counts[p][EXTRA_DECK]
+                     and sorted(self.deck) == sorted(own) else (own + [0] * counts[p][EXTRA_DECK])[:counts[p][EXTRA_DECK]])
+            self.field.pile(p, EXTRA_DECK).extend(Card(code, 8) for code in codes)
+        order = (first, 1 - first)
+        self.say(wire.START, "2B2i4H", int(self.me != first), RULE, *(self.lp[p] for p in order), *(counts[p][z] for p in order for z in (DECK, EXTRA_DECK)))
+        self.zone(self.me, EXTRA_DECK)
+
+    # The log's rows ----------------------------------------------------------------------------------------------------
+    def LifeSet(self, k, a, b, c, card):
+        if self.lp[a & 1] != b:
+            self.lp[a & 1] = b
+            self.say(wire.LPUPDATE, "Bi", self.player(a & 1), b)
+
+    def DuelStart(self, k, a, b, c, card):
+        self.TurnChange(k, self.field.first, b, c, card)
+
+    def TurnChange(self, k, a, b, c, card):
+        self.calm()
+        self.turn = a
+        self.say(wire.NEW_TURN, "B", self.player(a))
+
+    def PhaseChange(self, k, a, b, c, card):
+        self.calm()
+        self.phase = wire.PHASES[b]
+        self.say(wire.NEW_PHASE, "H", self.phase)
+
+    def calm(self):
+        """Nothing goes on into another phase."""
+        self.stop()
+        self.summoned, self.fight, self.resolving = 0, (), 0
+
+    def CardMove(self, k, a, b, c, card):
+        why, old, new, code = a >> 16, place(b), place(c), self.code(card)
+        if why == DRAWN:
+            return self.draw(k, old[0])
+        if new[1] < 7 and new[2]:
+            return self.attach(k, old, new, code)
+        if new[1] < 7 and k + 1 < len(self.rows):
+            view, _, b2, c2, other = self.rows[k + 1]
+            if view == "CardMove" and place(b2) == new and place(c2) == old:
+                self.skip = k + 2
+                return self.swap((old, new), (code, self.code(other)))
+        if old[1] == EXTRA_DECK and new[1] < 7:
+            self.attached = set()
+        up, side, mine = c >> 14 & 1, c >> 15 & 1, new[0] == self.me
+        for view, at, _, how, shown in self.rows[k + 1:]:  # one that is only turned up as it is summoned
+            if view == "CardFlipTurn" and how == 3 and place(at)[:2] == new[:2] and new[1] < 7:
+                up, side, code = at >> 14 & 1, at >> 15 & 1, code or self.code(shown)
+            elif view != "CardMove":
+                break
+        x = self.field.find(*old, code) or Card(code)
+        x.code = code or x.code
+        reason, material = self.reason(k, why, old, x)
+        was = self.field.take(x) or (self.player(old[0]), 0, 0, 0)
+        if new[1] == GONE:
+            now = self.player(new[0]), 0, 0, 0
+        else:
+            self.field.zones.pop((self.player(new[0]), *spot(new[1])), None)
+            now = self.field.put(x, *new[:2], self.lies(new[1], up, side, x.code), why >= BOTTOM)
+        named = mine or new[1] == GRAVE or up and new[1] not in (HAND, DECK) or new[1] == GONE
+        self.say(wire.MOVE, "I4B4BI", x.code * named, *was, *now, reason)
+        x.reason = reason
+        if new[1] >= HAND:
+            x.now, x.counters, x.kinds, x.status = (0, 0), {}, {}, x.status & PROPER * (new[1] in (GRAVE, BANISHED))
+        elif why & 255 == SPECIAL and material:
+            x.status = PROPER
+
+    def lies(self, zone, up, side, code):
+        """A card's position there."""
+        if zone < 7:
+            return (4 if side else 1) if up else 8
+        if zone == EXTRA_DECK:
+            return OPEN if up and self.kind(code) & PENDULUM else 8
+        return OPEN if zone == GRAVE or up and zone not in (HAND, DECK) else CLOSED
+
+    def reason(self, k, why, old, x):
+        """YGOPro's reason of a move, and whether a monster comes for whose summon cards went before it."""
+        why, cost = why & 255, why & COST
+        if why == SPECIAL:
+            before = self.rows[k - 1] if k else ("", 0)
+            return REASONS[why], old[1] == EXTRA_DECK and (bool(self.attached) or before[0] == "CardMove" and before[1] >> 16 == MOVED)
+        if why not in REASONS:
+            return x.reason, False
+        if cost:
+            return REASONS[why] & ~EFFECT | PAID, False
+        if why == MOVED and old[1] < 7 and old[2]:
+            return EFFECT if self.field.on(*old[:2]) else DROPPED, False
+        if why in (MOVED, RELEASED):
+            coming, kind = self.coming(k)
+            if why == RELEASED:
+                return TRIBUTED if coming in (NORMAL, LAID) else OFFERED if kind & RITUAL else REASONS[why], False
+            for bit, reason in MATERIALS.items():
+                if coming == EXTRA_DECK and kind & bit:
+                    return reason | EFFECT * bool(self.resolving), False
+        return REASONS[why], False
+
+    def coming(self, k):
+        """What the moves from row k on are made for: how the monster after them comes, or that it is from an Extra Deck, and its
+        type. The request asks where to place it where the log does not have it yet."""
+        for view, a, b, c, card in self.rows[k:]:
+            why = a >> 16
+            if view != "CardMove" or why not in (MOVED, RELEASED):
+                if view == "CardMove" and why in (NORMAL, LAID, SPECIAL) and place(c)[1] < 7:
+                    return EXTRA_DECK if place(b)[1] == EXTRA_DECK else why, self.kind(self.code(card))
+                return 0, 0
+        placing = self.facts.get("placing") or {}
+        at = placing.get("at") or (0, 0, 0)
+        return EXTRA_DECK if at[1] == EXTRA_DECK else SPECIAL, self.kind(self.code(placing.get("card", 0)))
+
+    def draw(self, k, player):
+        pile, codes = self.field.pile(player, DECK), []
+        reason = BY_EFFECT if self.resolving else BY_RULE
+        for *_, card in self.run(k, lambda row: row[1] >> 16 == DRAWN and place(row[2])[0] == player):
+            x = pile[-1] if pile else Card()
+            x.code, x.reason = self.code(card), reason
+            self.field.take(x)
+            self.field.put(x, player, HAND, CLOSED)
+            codes.append(x.code * (player == self.me))
+        self.say(wire.DRAW, f"2B{len(codes)}I", self.player(player), len(codes), *codes)
+
+    def attach(self, k, old, new, code):
+        """A card goes under a monster: under one that comes from an Extra Deck, while it is still there."""
+        if old[:2] in self.attached:
+            return
+        while self.skip < len(self.rows):  # what was under it and goes elsewhere goes first
+            view, *move = self.rows[self.skip]
+            at = place(move[1])
+            if view != "CardMove" or not at[2] or at[:2] != old[:2] or at[1] > 6:
+                break
+            self.skip += 1
+            self.CardMove(self.skip - 1, *move)
+        host = self.field.on(*new[:2])
+        for view, _, b, c, card in self.rows[k + 1:]:
+            if view != "CardMove":
+                break
+            if place(b)[1] == EXTRA_DECK and place(c) == (*new[:2], 0):
+                host = self.field.find(*place(b), self.code(card)) or host
+                if host:
+                    host.code = self.code(card) or host.code
+                break
+        if host:
+            self.under(self.field.find(*old, code) or Card(code), host, code)
+
+    def under(self, x, host, code=0):
+        for y in list(x.under):  # what was under it goes along
+            self.under(y, host)
+        x.code = code or x.code
+        was, now = self.field.attach(x, host)
+        x.reason, x.position = UNDER, OPEN
+        self.say(wire.MOVE, "I4B4BI", x.code, *(was or (now[0], 0, 0, 0)), *now, UNDER)
+
+    def early(self, attachments, placing):
+        host = attachments and not self.attached and placing.get("at") and self.field.find(*placing["at"], self.code(placing["card"]))
+        if host:
+            for zone, card, stood in attachments:
+                if stood:
+                    self.under(self.field.on(self.me, zone) or Card(), host, self.code(card))
+                    self.attached.add((self.me, zone))
+
+    def CardSwap(self, k, a, b, c, card):
+        self.swap((place(b), place(c)), (0, 0))
+
+    def MonstShuffle(self, k, a, b, c, card):
+        """The same MD event shuffles either row of the field. The SDK
+        uses separate locations. Only the owner sees the new identities."""
+        player = a & 1
+        for location, zones in ((wire.MZONE, range(7)), (wire.SZONE, range(7, HAND))):
+            active = [z for z in zones if b >> z & 1 and self.field.on(player, z)]
+            if not active:
+                continue
+            cards = [self.field.on(player, z) for z in active]
+            places = [n for x in cards for n in self.field.place(x)]
+            self.say(wire.SHUFFLE_SET_CARD, f"2B{len(places)}B{4 * len(cards)}x", location, len(cards), *places)
+            if player == self.me:
+                visible = {c["locate"]: self.code(c["card_id"]) for c in self.board["cards"]
+                           if c["player"] == player and not c["index"] and c["locate"] in active}
+                if sorted(visible.values()) == sorted(x.code for x in cards):
+                    left = list(cards)
+                    for zone in active:
+                        x = next(x for x in left if x.code == visible[zone])
+                        left.remove(x)
+                        self.field.zones[(self.player(player), *spot(zone))] = x
+                    continue
+            for x in cards:
+                x.code = 0
+
+    def swap(self, places, codes):
+        """Two monsters change places: on one side, or as they change sides."""
+        cards, at = [self.field.find(*x, code) or Card(code) for x, code in zip(places, codes)], []
+        for x in cards:
+            at += [x.code, *(self.field.take(x) or (0, 0, 0, 0))]
+        for x, to in zip(cards, places[::-1]):
+            self.field.put(x, *to[:2], x.position)
+        self.say(wire.SWAP, "I4BI4B", *at)
+
+    def CardFlipTurn(self, k, a, b, c, card):
+        """c: 1 by an attack, 3 as it is summoned, which its move or its summon tells, 4 only to be shown."""
+        at, x = place(a), self.field.find(*place(a), self.code(card))
+        if c in (3, 4) or not x:
+            return
+        if c == 1 and self.fight:
+            self.strike()
+        x.code, was, now = self.code(card) or x.code, x.position, self.lies(at[1], a >> 14 & 1, a >> 15 & 1, x.code)
+        if was != now:
+            x.position = now
+            self.say(wire.POS_CHANGE, "I5B", x.code, *self.field.place(x)[:3], was, now)
+
+    def RunSummon(self, k, a, b, c, card):
+        """c: 1 a Flip Summon."""
+        self.summon(a, card, *((wire.FLIPSUMMONING, wire.FLIPSUMMONED) if c == 1 else (wire.SUMMONING, wire.SUMMONED)))
+
+    def RunSpSummon(self, k, a, b, c, card):
+        self.summon(a, card, wire.SPSUMMONING, wire.SPSUMMONED)
+
+    def summon(self, a, card, msg, end):
+        at, code = place(a), self.code(card)
+        x, position = self.field.on(*at[:2]), self.lies(at[1], a >> 14 & 1, a >> 15 & 1, code)
+        if not x or self.kind(code) & TOKEN and x.code != code:  # a Token comes with no move
+            x = Card(code, reason=REASONS[SPECIAL])
+            self.say(wire.MOVE, "I4B4BI", code, self.player(at[0]), 0, 0, 0, *self.field.put(x, *at[:2], position), x.reason)
+        x.code, x.position = code or x.code, position
+        self.say(msg, "I4B", x.code, *self.field.place(x))
+        x.reason = 0x10 if msg == wire.SUMMONING else x.reason
+        self.summoned = end
+
+    def CutinSuccess(self, k, a, b, c, card):
+        """A summon has succeeded, or a monster was Set."""
+        if self.summoned:
+            self.say(self.summoned)
+        self.summoned = 0
+
+    def CardSet(self, k, a, b, c, card):
+        if x := self.field.on(a, b):
+            self.say(wire.SET, "I4B", 0, *self.field.place(x))
+
+    def CardHappen(self, k, a, b, c, card):
+        """An effect is activated; or a lasting one applies, which makes no link."""
+        if link := self.made[k]:
+            self.chaining(link, *place(a), self.code(card), self.system_description(b or card, c >> 16))
+
+    Begins = CardHappen
+
+    def system_description(self, mid, number):
+        """Literal effect descriptions from a registered Lua helper."""
+        return lookup()[0].get("system", {}).get(str(self.code(mid)), {}).get(str(number), 0)
+
+    def chaining(self, link, p, z, i, code, system=0):
+        x = self.field.find(p, z, i, code)
+        at = self.field.place(x) if x else (self.player(p), spot(z)[0], spot(z)[1] or 0, CLOSED)
+        if x:
+            x.code = code or x.code
+        self.say(wire.CHAINING, "I4B3BIB", code, *at, self.player(link["side"] ^ self.me), *at[1:3],
+                 system or self.text(link["text"]), int(link["row"][23]))
+
+    def text(self, text):
+        """A card's text as YGOPro numbers it, 0 for none."""
+        return self.cards.codes[text[0]] * 16 + text[1] - 2 if text and text[1] > 1 else 0
+
+    def ChainSet(self, k, a, b, c, card):
+        if link := self.made[k]:  # its activation was not told
+            self.chaining(link, a & 1, b, 0, self.code(card))
+        self.say(wire.CHAINED, "B", c)
+
+    def ChainRun(self, k, a, b, c, card):
+        self.resolving, self.acting = c, self.code(card)
+        self.say(wire.CHAIN_SOLVING, "B", c)
+
+    def CardDisable(self, k, a, b, c, card):
+        if c:
+            self.say(wire.CHAIN_DISABLED, "B", c)
+
+    def Ended(self, k, a, b, c, card):
+        """A link is over before the summon by the rules that it leads to."""
+        self.ChainEnd(k, a, b, c, card)
+        self.over = c
+
+    def ChainEnd(self, k, a, b, c, card):
+        if c == self.over:
+            self.over = 0
+            return
+        self.say(wire.CHAIN_SOLVED, "B", c)
+        self.closing, self.resolving = c == 1, 0
+
+    def close(self):
+        if self.closing:
+            self.say(wire.CHAIN_END)
+            self.closing = False
+
+    def CardLockon(self, k, a, b, c, card):
+        """c: 0 a card that is aimed at, or chosen by an effect, 2 one both players are shown."""
+        rows = self.run(k, lambda row: row[3] == c and (c != 2 or row[1] == a))
+        cards, used = [], set()
+        for _, p, slot, _, mid in rows:
+            p, z, code = p & 1, slot & 255, self.code(mid)
+            if c == 2 and p != self.me and z == EXTRA_DECK and code:
+                obj = self.field.hidden_extra(p, code, used)
+                if obj:
+                    used.add(obj)
+            else:
+                obj = self.field.find(p, z, slot >> 8, code)
+            cards.append((obj, code))
+        for x, code in cards:
+            if x and code:
+                x.code = code
+        places = [(code, *self.field.place(x)) for x, code in cards if x]
+        if c == 0 and places:
+            self.say(wire.BECOME_TARGET, f"B{4 * len(places)}B", len(places), *(n for _, *at in places for n in at))
+        elif c == 2 and places:
+            deck = places[0][2] == wire.DECK
+            player = self.player(a & 1)
+            what = [n for code, p, location, sequence, _ in places for n in (code, p, location, sequence)]
+            if deck:
+                self.say(wire.CONFIRM_DECKTOP, "2B" + "I3B" * len(places), player, len(places), *what)
+            else:  # whether the client opens no panel for it comes first
+                self.say(wire.CONFIRM_CARDS, "3B" + "I3B" * len(places), 1 - player, 0, len(places), *what)
+
+    def BattleAttack(self, k, a, b, c, card):
+        """c: the target's zone, 7 for none, -1 where it is still to be chosen."""
+        attacker = self.field.on(a & 1, a >> 8)
+        if c == -1 or not attacker:
+            return
+        self.stop()
+        target = self.field.on(b, c) if c < 7 else None
+        self.fight = attacker, target
+        self.say(wire.ATTACK, "8B", *self.field.place(attacker), *(self.field.place(target) if target else (0, 0, 0, 0)))
+
+    def strike(self):
+        if not self.struck:
+            self.say(wire.DAMAGE_STEP_START)
+        self.struck = True
+
+    def BattleRun(self, k, a, b, c, card):
+        self.strike()
+        sides = [(*(x and self.field.place(x) or (0, 0, 0, 0)), *(x.now if x else (0, 0)), 0) for x in self.fight or (None, None)]
+        self.say(wire.BATTLE, "4B2iB4B2iB", *sides[0], *sides[1])
+
+    def stop(self):
+        if self.struck:
+            self.say(wire.DAMAGE_STEP_END)
+        self.struck = False
+
+    def LifeDamage(self, k, a, b, c, card):
+        """b: below 0 what is lost; c >> 8: 0, 1 damage, 2 a cost, 3 a loss, 4 a gain, 5 what a card has one pay."""
+        if c & 255 == 1:
+            kind, p = c >> 8, a & 1
+            self.lp[p] = max(0, self.lp[p] + b)
+            if kind == 3:
+                self.say(wire.LPUPDATE, "Bi", self.player(p), self.lp[p])
+            else:
+                self.say({2: wire.PAY_LPCOST, 4: wire.RECOVER, 5: wire.PAY_LPCOST}.get(kind, wire.DAMAGE), "Bi", self.player(p), abs(b))
+
+    def HandShuffle(self, k, a, b, c, card):
+        """The seat's own cards stay in the order they have here: Master Duel does not say which one its hand takes."""
+        pile = self.field.pile(a, HAND)
+        if a != self.me:
+            for x in pile:
+                x.code = 0
+        self.say(wire.SHUFFLE_HAND, f"2B{len(pile)}I", self.player(a), len(pile), *(x.code for x in pile))
+
+    def DeckShuffle(self, k, a, b, c, card):
+        for x in self.field.pile(a, DECK):
+            x.code = 0
+        self.say(wire.SHUFFLE_DECK, "B", self.player(a))
+
+    def CardEquip(self, k, a, b, c, card):
+        x, host = (self.field.on(v & 255, v >> 8) for v in (a, b))
+        if x and host:
+            self.say(wire.EQUIP, "8B", *self.field.place(x), *self.field.place(host))
+
+    def RunDialog(self, k, a, b, c, card):
+        """b: 4 an option was chosen, 5 a card declared, 6 a Type, 7 an Attribute. YGOPro tells it the other player alone."""
+        if a == self.me:
+            return
+        kind, value = {4: (wire.CHOSEN, self.text(self.made[k])), 5: (wire.NAME, self.code(card)), 6: (wire.RACE, RACES.get(c, 0)),
+                       7: (wire.ATTRIBUTE, ATTRIBUTES.get(c, 0))}.get(b, (0, 0))
+        if value:
+            self.say(wire.HINT, "2BI", kind, self.player(a), value)
+
+    # The cards as they are ---------------------------------------------------------------------------------------------
+    def refresh(self):
+        """What the request shows: YGOPro sends the cards on the field and in the hands again after what happened. A pile that is
+        not what was told of it is sent as it is now."""
+        there, facts, board = {}, self.facts, self.board
+        if self.turn != board["turn_player"]:
+            self.TurnChange(0, board["turn_player"], 0, 0, 0)
+        if self.phase != wire.PHASES[board["phase"]]:
+            self.PhaseChange(0, 0, board["phase"], 0, 0)
+        for x in board["cards"]:
+            there.setdefault((x["player"], x["locate"]), []).append(x)
+        opened = {(1 - self.me, i): self.code(card) for i, card in facts["hand"]}
+        lying = {(p, i): self.code(card) for p, i, card in facts["extra"]}
+        state = {tuple(x["at"]): x for x in facts["field"]}
+        self.slots = {}  # YGOPro's place of each card the request shows, by Master Duel's
+        for p in (0, 1):
+            for zone in range(HAND):
+                self.stands(p, zone, there.get((p, zone), (None,))[0], state.get((p, zone), {}))
+            for zone in (HAND, EXTRA_DECK, GRAVE, BANISHED):
+                shown = {x["index"]: self.code(x["card_id"]) for x in there.get((p, zone), ())}
+                shown.update({i: code for (q, i), code in (opened if zone == HAND else lying).items() if q == p} if zone < DECK else {})
+                down = {x["index"] for x in there.get((p, zone), ()) if not x["face_up"]} if zone == BANISHED else ()
+                self.lie(p, zone, [shown.get(i, 0) for i in range(board["counts"][p][zone])], down)
+            for zone in (0, 7, HAND):
+                self.zone(p, zone)
+            if self.lp[p] != board["lp"][p]:
+                self.lp[p] = board["lp"][p]
+                self.say(wire.LPUPDATE, "Bi", self.player(p), self.lp[p])
+
+    def stands(self, p, zone, shown, state):
+        """A zone on the field, by the request's card there."""
+        x, key = self.field.on(p, zone), (self.player(p), *spot(zone))
+        if not shown:
+            if x:
+                self.amended.append(f"player {p}, zone {zone}: {x.code} is not there any more")
+            self.field.zones.pop(key, None)
+            return
+        code = self.code(shown["card_id"])
+        if not x or code and x.code not in (0, code):
+            self.amended.append(f"player {p}, zone {zone}: {code}, not {x.code if x else 'an empty zone'}")
+            x = self.field.zones[key] = Card(code)
+        x.code = code or x.code
+        x.position = self.lies(zone, shown["face_up"], shown.get("turned"), code)
+        if zone < 7:
+            x.now = shown.get("atk") or 0, shown.get("def") or 0
+            # Turning an Xyz Monster face-down hides its material list.
+            # The public stack size still includes the monster itself.
+            # Keep the existing objects and their order until they move.
+            count = shown.get("overlay")
+            if count is None and not shown["face_up"]:
+                count = max(0, self.board["counts"][p][zone] - 1)
+            under = [self.code(card) for card in state.get("under", ())] or [0] * (count or 0)
+            if len(under) != len(x.under) or sorted(under) != sorted(y.code for y in x.under) and any(under):
+                self.amended.append(f"player {p}, zone {zone}: the materials are {under}, not {[y.code for y in x.under]}")
+                x.under = [Card(name, OPEN, UNDER) for name in under]
+        x.status = x.status & PROPER | DISABLED * bool(state.get("negated"))
+        x.state = shown, state
+        at = self.slots[p, zone, 0] = self.field.place(x)
+        counters = state.get("counters") or {}
+        for kind in {**x.counters, **counters}:
+            more = counters.get(kind, 0) - x.counters.get(kind, 0)
+            if more:
+                number = x.kinds.setdefault(kind, self.counter(int(kind), x.code))
+                self.say(wire.ADD_COUNTER if more > 0 else wire.REMOVE_COUNTER, "H3BH", number, *at[:3], abs(more))
+        x.counters = dict(counters)
+
+    def counter(self, kind, code):
+        """YGOPro's number of a kind of counter: that of the card it lies on, if it has a place for one, or of the card that put it there."""
+        cards = scripts()["counters"]
+        return COUNTERS.get(kind) or cards.get(str(code), (0, 0))[0] or cards.get(str(self.acting), (0, 0))[1] or 1
+
+    def lie(self, p, zone, codes, down=()):
+        """A hand or a pile, by the names of its cards in Master Duel's order. down: the places of those of the banished ones that lie face-down."""
+        field, pile = self.field, self.field.pile(p, zone)
+        places = field.slots(p, zone, codes)
+        if places is None:
+            self.amended.append(f"player {p}, zone {zone}: the cards are {codes}, not {[x.code for x in pile]}")
+            old, pile[:] = list(pile), []
+            for i, code in enumerate(codes):
+                lies = self.lies(zone, i not in down, 0, code)
+                x = min((x for x in old if x.code == code), key=lambda x: zone == BANISHED and x.position != lies, default=None) or Card(code, lies)
+                if x in old:
+                    old.remove(x)
+                if zone == BANISHED:
+                    x.position = lies
+                pile.append(x)
+            places = range(len(codes))
+            if zone != HAND and (zone != EXTRA_DECK or p == self.me):
+                self.zone(p, zone)
+        turned = False
+        for i, (code, k) in enumerate(zip(codes, places)):
+            x = pile[k]
+            x.code = code or x.code
+            if zone == BANISHED and x.position != (lies := self.lies(zone, i not in down, 0, code)):  # two of one name, one of them face-down
+                x.position, turned = lies, True
+            if not self.attached:
+                x.under = []
+            self.slots[p, zone, i] = *(self.player(p), spot(zone)[0], k), x.position
+        if turned:
+            self.zone(p, zone)
+
+    def zone(self, p, zone):
+        """The cards of a zone in one message: the monsters' zones by any of them, those of Spells and Traps by any of theirs."""
+        location, player = spot(zone)[0], self.player(p)
+        if location in (wire.MZONE, wire.SZONE):
+            cards = [self.field.zones.get((player, location, k)) for k in range(7 if location == wire.MZONE else 8)]
+        else:
+            cards = self.field.piles[player, location]
+        more = {wire.MZONE: wire.LINKS, wire.EXTRA: wire.SCALES | wire.LINKS}.get(location, wire.SCALES)
+        out = [wire.pack("<I", 4) if x is None else self.query(x, (player, location, k, x.position), more) for k, x in enumerate(cards)]
+        self.out.append(wire.say(wire.UPDATE_DATA, "2B", player, location) + b"".join(out))
+
+    def query(self, x, at, more):
+        """What YGOPro's server tells of a card: nothing of one the seat may not see."""
+        if at[0] != self.player(self.me) and not x.position & OPEN or x.code not in self.cards.stats:
+            return wire.hidden(more)
+        kind, attribute, race, level, attack, defense = self.cards.stats[x.code]
+        printed = max(attack, 0), 0 if kind & LINK else max(defense, 0)
+        rating, xyz, link, now, base = level & 255, bool(kind & XYZ), bool(kind & LINK), printed, printed
+        if at[1] == wire.MZONE and x.position & OPEN:
+            shown, state = x.state
+            now = x.now
+            rating = (shown.get("rank") if xyz else shown.get("level")) or rating
+            if "race" in state:
+                attribute = sum(bit for k, bit in ATTRIBUTES.items() if state["race"] >> k & 1) or attribute
+                race = RACES.get(state["type"], race)
+        place = int.from_bytes(bytes(at), "little")
+        return wire.query(more, (x.code, place, x.code, kind, 0 if xyz or link else rating, rating * xyz, attribute, race, *now, *base, x.reason, x.status),
+                          (level >> 24 & 255, level >> 16 & 255), (rating * link, defense * link))

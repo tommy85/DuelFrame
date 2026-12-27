@@ -1,0 +1,516 @@
+"""The question of a frame as YGOPro's server puts it to a player, and what the player's answer says.
+
+    q = Question(teller, converter, now, frame, facts, places)   # of the request the teller has just heard
+    q.messages                                           # the hint and the question, as the server sends them
+    k, steps = q.read(response)                          # the row of the frame, and what goes with it; None while the choice goes on
+                                                         # with another question, whose messages are there then
+
+One answer of YGOPro's can be several of Master Duel's: a card and which of its effects, all the cards of a choice, an order of
+cards. The first is a row of this frame. The others answer the questions that follow, as long as they are the ones meant (follow()).
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from typing import NamedTuple
+
+from ..md.request import CANCEL, DIRECT, DUE, LINK, POSITIONS, SPECIAL, XYZ
+from ..md.view import ACTIVATE, ATTACK, EXTRA_DECK, LIMITS, NUMBERED, PURPOSE, SPOKEN, UNUSED, words
+from ..strings import FIRST, SYSTEM
+from . import wire
+from .field import PILES, spot
+from .scripts import scripts
+
+LAY, TURN, SUMMON, SET = 1, 2, 4, 5  # a menu row's action, with SPECIAL and those of view.py: Set a spell, change a position ...
+IDLE = SUMMON, SPECIAL, TURN, SET, LAY  # the lists of the Main Phase's question before that of the effects, as they come
+BATTLE, MAIN2, END = 1, 2, 3  # a menu row's phase
+ATTACKED, DISCARD, PICKED, ZONE = 549, 501, 500, 570  # hints: an attack's target, the hand's limit, tributes, a zone to block
+TRIGGER, TOGETHER = 221, 0x7f  # "Activate the effect of ... that is triggered?"; and what a window of triggers has for a number
+ASKED = {225: 31, 223: 30}  # Master Duel's yes/no texts of the rules: "Attack directly?", "Go on with the attack?"
+USE = 94  # "Use this card's effect now?": for a question whose own text is not known
+CODE, OR = 0x40000100, 0x40000005  # of a filter for a card's name: it is this one; either of two
+MOST = 85  # names to declare: as many as the message has room for
+MARK = {0: 1, 4: 2}  # how a window marks what is no activation, by the kind of what a time offers: it is to be done, or it ends
+TIMES = {1: 20, 2: 21, 128: 25, 512: 26}  # the event a phase's window is told with ("It is the End Phase."), by the phase
+LIES = {wire.HAND: wire.CLOSED, wire.GRAVE: wire.OPEN, wire.REMOVED: wire.OPEN}  # how a card of a pile is named; in a deck: 8
+EXTRA = 0x40 | 0x2000 | XYZ | LINK  # the types of the monsters of an Extra Deck
+
+
+def whole(response):
+    """The number a response is, as the core reads one."""
+    return int.from_bytes(response[:4].ljust(4, b"\0"), "little", signed=True)
+
+
+def among(n, response):
+    """The number a response is, of n things."""
+    value = whole(response)
+    if not 0 <= value < n:
+        raise ValueError(f"not one of {n}")
+    return value
+
+
+class Step(NamedTuple):
+    """An answer that goes with the one before it."""
+
+    kind: str  # "option": a line of a dialog, by its text; "list": a card by its place in the list; "card": by where it is and its name;
+    value: object = None  # "end": no more cards; "then": of the hand's list after the Extra Deck's, the first card's place in it and name, or None
+
+
+def follow(step, now, going):
+    """The row of a frame a step stands for, None where the question is another one. going: it is a choice on the field, or in the hand,
+    of which cards were picked before; a list says so itself, and one after another list is a question of its own."""
+    kind, value = step
+    if now.data["prompt"] == "RunList":
+        going = bool((now.data["selection"] or {}).get("picked"))
+    for k, (a, (_, op, code, _, dest, api, args)) in enumerate(zip(now.data["actions"], now.semantic)):
+        if kind == "option":
+            fits = (now.data["prompt"], now.data["subtype"]) == ("RunDialog", 6) and a["text_id"] == value
+        elif kind == "then":
+            fits = now.pendulum == "hand" and not going and (api == "pick" and (args[0], code) == value if value else api == "multi")
+        elif not going:
+            return None
+        elif kind == "end":
+            fits = bool(now.menu[k, 5])
+        elif kind == "list":
+            fits = api in ("pick", "list") and args[0] == value
+        else:  # the cards of a hand close up as one of them leaves
+            place, name = value
+            fits = dest is not None and code == name and (dest == place or dest[:2] == place[:2] and place[1] == 13)
+        if fits:
+            return k
+    return None
+
+
+class Question:
+    def __init__(self, teller, converter, now, frame, facts, places):
+        """places: YGOPro's of the cards offered since a choice began, by Master Duel's place and the name; kept by the caller."""
+        self.tell, self.convert, self.now, self.frame, self.facts, self.places = teller, converter, now, frame, facts, places
+        self.me, self.actions, self.menu, self.aux = teller.player(teller.me), now.data["actions"], now.menu, frame["menu_aux"]
+        self.ops = [row[1] for row in now.semantic]
+        self.leave = next((k for k, op in enumerate(self.ops) if op == CANCEL), None)
+        self.finish = next((k for k, x in enumerate(now.menu) if x[5]), None)
+        self.messages, self.asked = [], False  # asked: a choice of several questions has begun
+        self.read = {10: self.battle, 11: self.idle, 12: self.effect, 13: self.yes, 14: self.option, 15: self.cards, 16: self.chain,
+                     18: self.zone, 19: self.position, 24: self.zone, 25: self.order, 140: self.race, 141: self.attribute, 142: self.name,
+                     143: self.number}[frame["msg"]]()
+
+    def say(self, msg, body=b"", hint=0):
+        if hint:
+            self.messages.append(wire.say(wire.HINT, "2BI", wire.PURPOSE, self.me, hint))
+        self.messages.append(bytes([msg]) + body)
+
+    # What it is made of ------------------------------------------------------------------------------------------------
+    def base(self, code):
+        return self.tell.cards.art.get(code, code)
+
+    def text(self, idx, index):
+        """A string of a card as YGOPro numbers it."""
+        return self.tell.text((idx, index))
+
+    def at(self, slot, code):
+        """YGOPro's place of a card by Master Duel's: player, location, sequence, position."""
+        if slot is None:
+            return self.me, 0, 0, 0
+        player, zone, index = slot
+        if zone < 7 and index:
+            x = self.tell.field.find(player, zone, index, self.base(code))
+            return x and self.tell.field.place(x) or (self.tell.player(player), wire.MZONE | wire.OVERLAY, zone, index - 1)
+        location, sequence = spot(zone)
+        return self.tell.slots.get(tuple(slot)) or (self.tell.player(player), location, sequence or 0, LIES.get(location, 8))
+
+    def listing(self, rows):
+        """The cards of a choice: of each its code and its place."""
+        out, under = [], []
+        opened = self.displayed_extra(rows)
+        for n, k in enumerate(rows):
+            a, (_, _, code, _, dest, _, _) = self.actions[k], self.now.semantic[k]
+            if k in opened:
+                at = opened[k]
+            else:
+                at = self.unplaced(a, self.base(code), n, under) if dest is None else self.at(dest, code)
+            self.places[dest, code] = at
+            out.append((self.base(code), *at))
+        return out
+
+    def displayed_extra(self, rows):
+        """A full display can include face-up Pendulum cards that
+        started in the main deck. Bind their public positions before
+        allocating synthetic slots to the face-down part of the list.
+        """
+        player = 1 - self.tell.me
+        faces = {i: self.base(self.tell.code(card)) for p, i, card in self.facts.get("extra", ()) if p == player}
+        if not faces or len(rows) != len(self.tell.field.pile(player, EXTRA_DECK)):
+            return {}
+        known = {}
+        for k in rows:
+            action = self.actions[k]
+            _, _, code, _, dest, api, args = self.now.semantic[k]
+            if (dest is not None or api not in ("list", "pick") or not code or action.get("own_deck_candidate")
+                    or action.get("candidate_pile", [player, EXTRA_DECK]) != [player, EXTRA_DECK]):
+                return {}
+            i = args[0]
+            if i in faces:
+                slot = self.tell.slots.get((player, EXTRA_DECK, i))
+                if not slot or not slot[3] & wire.OPEN or self.base(code) != faces[i]:
+                    return {}
+                known[k] = slot
+            elif not self.tell.kind(code) & EXTRA:
+                return {}
+        return known if len(set(known.values())) == len(faces) == len(known) else {}
+
+    def unplaced(self, a, code, n, under):
+        """The place of a card that Master Duel lists without one. under: the materials found for the cards before it."""
+        field = self.tell.field
+        if a.get("own_deck_candidate"):  # it does not say where in the deck
+            return self.me, wire.DECK, n, 8
+        player, zone = (a.get("candidate_pile") or a.get("origin") or (1 - self.tell.me, None))[:2]
+        if zone is None or zone < 7:  # a monster's material: of the one that acts first
+            acts = tuple(((self.facts.get("activating") or {}).get("at") or ())[:2])
+            for at in sorted(((p, z) for p in (0, 1) for z in range(7)), key=lambda at: (at != (player, zone), at != acts, at[0] != self.tell.me, at)):
+                host = field.on(*at)
+                x = next((x for x in host.under if x.code == code and x not in under), None) if host else None
+                if x:
+                    under.append(x)
+                    return field.place(x)
+        location = PILES.get(zone) or (wire.EXTRA if self.tell.kind(code) & EXTRA else wire.DECK)
+        if location == wire.EXTRA and player != self.tell.me and code:
+            # A previous reveal pins the card to an SDK sequence. MD may
+            # put the same card at the end of the next display without a
+            # MOVE. Keep its SDK identity and use each copy only once.
+            card = field.hidden_extra(player, code, under)
+            if card:
+                under.append(card)
+                return field.place(card)
+        return self.tell.player(player), location, n, LIES.get(location, 8)
+
+    def hint(self):
+        """What cards are chosen for: a system text of YGOPro's or one of a card."""
+        kind, high, low, *text = map(int, self.frame["context"][2:8])
+        return high << 8 | low if kind == 1 else self.tell.cards.codes[text[0] << 8 | text[1]] * 16 + text[2] if kind == 3 else 0
+
+    def lines(self, k):
+        """The effects a card can be activated for, each as YGOPro's text of it and what Master Duel is to be told of it then. It
+        shows them once the card is opened: "opens" of the facts has those that are known before."""
+        x, code = self.aux[k], self.now.semantic[k][2]
+        if x[6] & 4:
+            return [(self.text(int(x[3]) << 8 | int(x[4]), int(x[5])), ())]
+        if x[6] & 2:
+            return [(SYSTEM[x[2] - FIRST], ())]
+        if self.convert.window:
+            asking = self.facts.get("asking") or {}
+            system = self.tell.system_description(asking.get("card", 0), asking.get("effect", 0))
+        else:
+            entry = self.actions[k]
+            word = (self.facts["texts"][k][0] if entry["api"] == "command" else entry.get("text_id", 0))
+            system = self.tell.system_description(word & 0xffff, (word >> 16) + 1)
+        if system:
+            return [(system, ())]
+        out = [(self.opened(code, text), (Step("option", text),)) for text in (self.facts.get("opens") or {}).get(str(self.now.seen[k]), ())
+               if text != UNUSED]
+        return out if len(out) > 1 and all(text is not None for text, _ in out) else [(0, ())]
+
+    def opened(self, code, text):
+        """YGOPro's text of an effect that Master Duel offers in a dialog, None for what is a line of one effect."""
+        convert, number, card = self.convert, text >> 16, self.tell.cards.md.get(text & 0xffff, 0)
+        if card and (number >= NUMBERED or str(card) in convert.branches):
+            return (self.tell.system_description(text & 0xffff, number + 1)
+                    or self.tell.text(convert.line(card, number) or convert.text(text & 0xffff, number + 1)))
+        return self.tell.text(convert.effect(code, SPOKEN[code][text])) if text in SPOKEN.get(code, ()) else None
+
+    def commands(self, op):
+        """The rows of an action as YGOPro's list has them: row, text, steps. An effect of a card is one of its own there."""
+        rows = [k for k, x in enumerate(self.ops) if x == op]
+        return [(k, *x) for k in rows for x in self.lines(k)] if op == ACTIVATE else [(k, 0, ()) for k in rows]
+
+    def listed(self, rows, form="", more=lambda k, text: ()):
+        out = [bytes([len(rows)])]
+        for k, text, _ in rows:
+            code, slot = self.now.semantic[k][2:4]
+            out.append(wire.pack("<I3B" + form, self.base(code), *self.at(slot, code)[:3], *more(k, text)))
+        return b"".join(out)
+
+    def phases(self):
+        return {int(x[2]): k for k, x in enumerate(self.menu) if x[2]}
+
+    # The questions -----------------------------------------------------------------------------------------------------
+    def idle(self):
+        lists, effects, phases = [self.commands(op) for op in IDLE], self.commands(ACTIVATE), self.phases()
+        self.say(wire.SELECT_IDLECMD, bytes([self.me]) + b"".join(map(self.listed, lists)) + self.listed(effects, "I", lambda k, text: (text,))
+                 + bytes([BATTLE in phases, END in phases, 0]))
+        return lambda r: self.command(r, [*lists, effects], {6: phases.get(BATTLE), 7: phases.get(END)})
+
+    def battle(self):
+        effects, phases = self.commands(ACTIVATE), self.phases()
+        attacks = [(k, 0, ()) for k, op in enumerate(self.ops) if op in (ATTACK, DIRECT)]
+        self.say(wire.SELECT_BATTLECMD, bytes([self.me]) + self.listed(effects, "I", lambda k, text: (text,))
+                 + self.listed(attacks, "B", lambda k, text: (self.ops[k] == DIRECT,)) + bytes([MAIN2 in phases, END in phases]))
+        return lambda r: self.command(r, [effects, attacks], {2: phases.get(MAIN2), 3: phases.get(END)})
+
+    @staticmethod
+    def command(response, lists, phases):
+        value = whole(response) & 0xffffffff
+        which, n = value & 0xffff, value >> 16
+        if phases.get(which) is not None:
+            return phases[which], ()
+        k, _, steps = lists[which][n]
+        return k, steps
+
+    def lies(self, code):
+        """Where the card of an effect is that Master Duel offers without a place: where the player sees one of that name, else out of sight."""
+        field, piles = self.tell.field, [(p, location) for location in (wire.GRAVE, wire.REMOVED, wire.HAND) for p in (0, 1)]
+        # A pending effect can be offered after its source returned to
+        # the Extra Deck. The player sees their own copies there. Keep
+        # the SDK's established sequence rather than assigning slot 0.
+        piles.append((self.me, wire.EXTRA))
+        # An effect can also be due after its monster has become an Xyz
+        # material. Preserve the host zone and the material's subindex,
+        # even if another copy is still in the Extra Deck.
+        materials = [x for host in field.zones.values() for x in host.under]
+        cards = [*field.zones.values(), *materials, *(x for at in piles for x in field.piles[at][::-1])]
+        places = [field.place(x) for x in cards if x.code and self.base(x.code) == self.base(code)]
+        away = self.me, wire.EXTRA if self.tell.kind(code) & EXTRA else wire.DECK, 0, 8
+        return min(places, key=lambda at: at[0] != self.me, default=away)
+
+    def times(self):
+        """What a time offers in its window comes with the time's name."""
+        if any("phase_item" in a for a in self.actions):
+            self.messages.append(wire.say(wire.HINT, "2BI", wire.TIME, self.me, TIMES[self.now.board.phase]))
+
+    def chain(self):
+        rows, asking = self.commands(ACTIVATE), self.facts.get("asking") or {}
+        alike = Counter(self.now.same.values())  # offers that say the same of themselves: one row of the frame, but entries of their own here
+        rows = [x for x in rows for _ in range(1 + alike[self.now.seen[x[0]]])]
+        kinds, triggers = [self.actions[k].get("phase_item") for k, *_ in rows], self.convert.window or self.now.data["prompt"] == "RunList"
+        out = [wire.pack("<3B2I", self.me, len(rows), TOGETHER if triggers else len(rows), 0, 0)]
+        must = [kind in DUE or self.now.seen[k] in self.facts.get("forced", ()) for (k, *_), kind in zip(rows, kinds)]
+        for (k, text, _), kind, forced in zip(rows, kinds, must):
+            code, slot = self.now.semantic[k][2:4]
+            if self.convert.window:  # one effect that is triggered while links wait
+                code, slot = self.convert.about, asking.get("at")
+            at = self.lies(code) if slot is None else self.at(slot, code)
+            out.append(wire.pack("<2BI4BI", MARK.get(kind, 0), forced or self.leave is None and not any(must), self.base(code), *at, text))
+        self.times()
+        self.say(wire.SELECT_CHAIN, b"".join(out))
+        return lambda r: (self.leave, ()) if whole(r) == -1 and self.leave is not None else rows[among(len(rows), r)][::2]
+
+    def effect(self):
+        """Whether to activate an effect that is triggered, alone and without a chain, or the one that waits for a phase."""
+        x, code = self.aux[self.ops.index(ACTIVATE)], self.convert.about
+        at = (self.now.data.get("asking") or self.facts.get("asking") or {}).get("at")
+        text = SYSTEM[x[2] - FIRST] if x[6] & 2 else 0 if self.facts["chain"] or self.now.data["prompt"] == "WaitInput" else TRIGGER
+        self.times()
+        self.say(wire.SELECT_EFFECTYN, wire.pack("<BI4BI", self.me, self.base(code), *(self.lies(code) if at is None else self.at(at, code)), text))
+        return self.either
+
+    def either(self, response):
+        return self.ops.index(ACTIVATE) if among(2, response) else self.leave, ()
+
+    def yes(self):
+        said = words(self.facts.get("asking"))
+        text = ASKED.get(said) or said >> 16 and self.tell.text(self.convert.text(said & 0xffff, (said >> 16) + 1)) or self.scripted(said) or USE
+        self.say(wire.SELECT_YESNO, wire.pack("<BI", self.me, text))
+        return self.either
+
+    def scripted(self, said):
+        """What the script of the card that acts asks with, where Master Duel asks in general words: of its strings those for what the
+        card does now, with these words, and the first of them it has not asked with. 0 for a card that does not ask."""
+        convert, asks, meant = self.convert, scripts()["asks"], scripts()["words"]
+        link = next((x for x in self.facts["chain"] if x["number"] == self.facts["resolving"]), None)
+        if link:
+            code, when, told, own = convert.whose(link), 2, convert.heard(link), convert.told_text(link)
+        else:
+            code, own = self.tell.cards.md.get((self.facts.get("activating") or {}).get("card", 0), 0), None
+            when, told = int(code > 0), convert.links.get(convert.begun, {})
+        rows, before = asks.get(str(code), ()), told.setdefault("asked", [])
+        for fits in (lambda x: x[1] == when, lambda x: own and x[2] == own[1] - 2, lambda x: said in meant.get(str(x[0]), ())):
+            rows = [x for x in rows if fits(x)] or rows
+        text = next((x[0] for x in rows if x[0] not in before), rows[-1][0] if rows else 0)
+        before.append(text)
+        return text
+
+    def option(self):
+        texts = [self.text(int(x[3]) << 8 | int(x[4]), int(x[5])) if x[6] & 4 else SYSTEM[x[2] - FIRST] if x[6] & 2 and x[2] >= FIRST else 0
+                 for x in self.aux]
+        self.say(wire.SELECT_OPTION, wire.pack(f"<2B{len(texts)}I", self.me, len(texts), *texts))
+        return lambda r: (among(len(texts), r), ())
+
+    def zone(self):
+        """One zone of those that are free; for a card that is placed by a command it can be taken back."""
+        rows, free, placing = {}, 0, self.facts.get("placing") or self.now.data.get("placing") or {}
+        for k, (_, op, _, _, _, api, args) in enumerate(self.now.semantic):
+            if api == "target":
+                player, (location, sequence) = self.tell.player(args[0]), spot(args[1])
+                rows[player, location, sequence], free = k, free | 1 << sequence + 8 * (location == wire.SZONE) + 16 * (player != self.me)
+        blocks = self.frame["msg"] == 24
+        hint = PURPOSE.get(words(self.facts.get("said")), ZONE) if blocks else self.tell.code(placing.get("card", 0))
+        self.say(wire.SELECT_DISFIELD if blocks else wire.SELECT_PLACE, wire.pack("<2BI", self.me, self.leave is None, ~free & 0xffffffff), hint)
+        return lambda r: (rows[tuple(r[:3])] if r[1] or self.leave is None else self.leave, ())
+
+    def position(self):
+        rows = {POSITIONS[x[18]]: k for k, x in enumerate(self.menu)}
+        placing = self.facts.get("placing") or self.now.data.get("placing") or {}
+        self.say(wire.SELECT_POSITION, wire.pack("<BIB", self.me, self.tell.code(placing.get("card", 0)), sum(rows)))
+        return lambda r: (rows[whole(r)], ())
+
+    def order(self):
+        """The first card of an order comes to lie above the others, in YGOPro as in Master Duel."""
+        rows = [k for k in range(len(self.ops)) if k not in (self.leave, self.finish)]
+        cards = [x[:4] for x in self.listing(rows)]
+        self.say(wire.SORT_CARD, bytes([self.me, len(cards)]) + b"".join(wire.pack("<I3B", *x) for x in cards))
+
+        def read(response):
+            ranks = list(range(len(rows))) if response[0] == 255 else list(response[:len(rows)])
+            if sorted(ranks) != list(range(len(rows))):
+                raise ValueError("an order")
+            return self.several([rows[ranks.index(n)] for n in range(len(rows))])
+        return read
+
+    # Cards ---------------------------------------------------------------------------------------------------------------
+    def cards(self):
+        """Master Duel asks for the cards of a choice one by one. How many they may be it says of a list, not on the field: there
+        the choice is the first card, and then, if it goes on, another one with those picked shown (SELECT_UNSELECT_CARD)."""
+        now, convert = self.now, self.convert
+        rows, bounds = [k for k in range(len(self.ops)) if k not in (self.leave, self.finish)], now.data["selection"]
+        if not convert.going:
+            self.places.clear()
+        if now.pendulum and not now.chosen and (now.pendulum == "hand" or "pendulum" in self.facts):
+            return self.together(rows)
+        cards, known = self.listing(rows), bool(bounds or convert.limit)
+        if not convert.going:
+            self.confirm(cards)
+        stage, hand = int(self.frame["context"][0]), self.frame["aux"][LIMITS:LIMITS + 4]
+        ends = self.finish if self.finish is not None else self.leave
+        low = high = 1
+        if bounds:
+            low, high = bounds["min"], bounds["max"]
+        elif convert.limit and hand[0]:
+            low = high = max(1, int(hand[3]))
+        attack = self.frame["msg"] == 15 and self.hint() == ATTACKED
+        if convert.going or not bounds and convert.summon and convert.summoned and not stage:
+            return self.another(rows, cards, bounds, ends)
+        if not bounds and convert.summon and not stage and not convert.limit:
+            return self.tributes(rows, cards)
+        low, high = max(1, low), min(high, len(rows))
+        self.say(wire.SELECT_CARD, bytes([self.me, (2 if attack else 1) * (ends is not None), low, high, len(rows)]) + self.shown(cards),
+                 DISCARD if convert.limit else self.hint())
+        return lambda r: (ends, ()) if whole(r) == -1 and ends is not None else self.several([rows[i] for i in self.picked(r, low, high, len(rows))], known)
+
+    @staticmethod
+    def picked(response, low, high, n):
+        """The cards of a response, of n: at least low of them and at most high."""
+        out = list(response[1:1 + response[0]])
+        if not low <= response[0] <= high or len(set(out)) != response[0] or max(out) >= n:
+            raise ValueError(f"{low} to {high} cards of {n}")
+        return out
+
+    def confirm(self, cards):
+        """A player is shown the cards it chooses from in the other one's deck or Extra Deck, or among those banished face-down, before it chooses:
+        YGOPro's scripts do that (Duel.ConfirmCards). Else the choice would be a blind one, as it names no card of the other player's."""
+        cards = [x for x in cards if x[0] and x[1] != self.me and x[2] in (wire.DECK, wire.EXTRA, wire.REMOVED) and x[4] & wire.OPEN != x[4]]
+        if cards:
+            extra = {x[3]: x[0] for x in cards if x[2] == wire.EXTRA}
+            if extra:
+                self.tell.field.reveal_extra(1 - self.tell.me, extra)
+            self.say(wire.CONFIRM_CARDS, bytes([self.me, 0, len(cards)]) + b"".join(wire.pack("<I3B", *x[:4]) for x in cards))
+
+    def shown(self, cards):
+        """Cards to choose from as YGOPro's server names them to a player: of the other one's it says the place alone (single_duel.cpp)."""
+        return b"".join(wire.pack("<I4B", x[0] if x[1] == self.me else 0, *x[1:]) for x in cards)
+
+    def several(self, rows, ends=True):
+        """The rows of the cards of one answer, in the order picked. ends: there are no more; else the player is asked, if there may be."""
+        steps = []
+        for k in rows[1:]:
+            _, _, code, _, dest, api, args = self.now.semantic[k]
+            steps.append(Step("card", (dest, code)) if api == "target" else Step("list", args[0]))
+        return rows[0], (*steps, Step("end")) if ends and self.now.semantic[rows[0]][5] != "list" else ()
+
+    def another(self, rows, cards, bounds, ends):
+        """A choice that goes on, or one whose cards the summon's procedure asks for one by one in YGOPro as well."""
+        now = self.now
+        before = [(slot, code) for _, slot, code in now.chosen] if now.data["prompt"] == "RunList" else [x[:0:-1] for x in self.convert.picks]
+        shown = [(self.base(code), *(self.places.get((slot, code)) or self.at(slot, code))) for slot, code in before]
+        if len(before) > now.before and bounds:  # with cards of this very list
+            low, high = now.before + bounds["min"], now.before + bounds["max"]
+        else:
+            low, high = len(before) + (self.finish is None), len(before) + (bounds["max"] if bounds and bounds["multi"] else len(rows))
+        body = [bytes([self.me, self.finish is not None, self.leave is not None and not before, low, high, len(rows)])]
+        self.say(wire.SELECT_UNSELECT_CARD, b"".join((*body, self.shown(cards), bytes([len(shown)]), self.shown(shown))), 0 if before else self.hint())
+        return lambda r: (ends, ()) if whole(r) == -1 and ends is not None else (rows[self.picked(r, 1, 1, len(rows))[0]], ())
+
+    def together(self, rows):
+        """The monsters of a Pendulum Summon. Master Duel lists those of the Extra Deck and then those of the hand; YGOPro has one choice
+        of them all, one after another (procedure.lua PendOperation). The second list is known before ("pendulum" of the facts): its
+        cards, and how many of them there may be after none, one, two ... of the first one's."""
+        now, ahead = self.now, self.facts.get("pendulum") or dict(cards=[], most=[0] * (self.now.data["selection"]["max"] + 1))
+        then = [(self.tell.code(card), tuple(slot)) for card, slot in ahead["cards"]]
+        cards, most, picked = self.listing(rows) + [(self.base(code), *self.at(slot, code)) for code, slot in then], ahead["most"], []
+        none, high = next(k for k, x in enumerate(now.semantic) if x[5] == "multi"), max(n + m for n, m in enumerate(most))
+
+        def allowed(group):
+            first = sum(i < len(rows) for i in group)
+            return first < len(most) and len(group) - first <= most[first]
+
+        def chosen():
+            first, rest = [rows[i] for i in picked if i < len(rows)], [i - len(rows) for i in picked if i >= len(rows)]
+            steps = [Step("list", now.semantic[k][6][0]) for k in first[1:]] + [Step("end")] * bool(first)
+            steps += [Step("then", (rest[0], then[rest[0]][0])), *(Step("list", i) for i in rest[1:]), Step("end")] if rest else [Step("then")]
+            return first[0] if first else none, tuple(steps)
+
+        def turn():
+            """The question of the next one. Once there can be none, what Master Duel is told."""
+            free = [i for i in range(len(cards)) if i not in picked and allowed([*picked, i])]
+            if not free:
+                return chosen()
+            body = [bytes([self.me, bool(picked), not picked, 1, high, len(free)])] + [wire.pack("<I4B", *cards[i]) for i in free]
+            body += [bytes([len(picked)])] + [wire.pack("<I4B", *cards[i]) for i in picked]
+            self.messages = []
+            self.say(wire.SELECT_UNSELECT_CARD, b"".join(body), 0 if self.asked else self.hint())
+            self.asked = True
+
+            def read(response):
+                if whole(response) == -1:
+                    return chosen()
+                i, = self.picked(response, 1, 1, len(free) + len(picked))
+                if i < len(free):
+                    picked.append(free[i])
+                else:  # one that was picked is taken back
+                    picked.pop(i - len(free))
+                return turn()
+            self.read = read
+        turn()
+        return self.read
+
+    def tributes(self, rows, cards):
+        """Of an ordinary Tribute Summon: as many as the monster's Level says."""
+        level = self.tell.cards.stats.get(self.convert.raised, (0,) * 4)[3] & 255
+        n = min(max(1, (level > 4) + (level > 6)), len(rows))
+        self.say(wire.SELECT_TRIBUTE, bytes([self.me, self.leave is not None, n, n, len(rows)])
+                 + self.shown([(*x[:4], 1) for x in cards]), PICKED)
+        return lambda r: (self.leave, ()) if whole(r) == -1 and self.leave is not None else self.several([rows[i] for i in self.picked(r, n, n, len(rows))])
+
+    # What to declare -----------------------------------------------------------------------------------------------------
+    def bits(self, msg, column):
+        rows = {1 << int(x[column]) - 1: k for k, x in enumerate(self.menu) if x[column]}
+        self.say(msg, wire.pack("<2BI", self.me, 1, sum(rows)))
+        return lambda r: (rows[whole(r)], ())
+
+    def race(self):
+        return self.bits(wire.ANNOUNCE_RACE, 20)
+
+    def attribute(self):
+        return self.bits(wire.ANNOUNCE_ATTRIB, 21)
+
+    def number(self):
+        numbers = [int.from_bytes(bytes(x[12:16]), "big") for x in self.aux]
+        self.say(wire.ANNOUNCE_NUMBER, wire.pack(f"<2B{len(numbers)}I", self.me, len(numbers), *numbers))
+        return lambda r: (among(len(numbers), r), ())
+
+    def name(self):
+        rows = {}
+        for k, row in enumerate(self.now.semantic):
+            if row[2] and len(rows) < MOST:
+                rows.setdefault(self.base(row[2]), k)
+        codes = [x for n, code in enumerate(rows) for x in ((code, CODE, OR) if n else (code, CODE))]
+        self.say(wire.ANNOUNCE_CARD, wire.pack(f"<2B{len(codes)}I", self.me, len(codes), *codes))
+        return lambda r: (rows[whole(r)], ())

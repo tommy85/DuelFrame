@@ -1,0 +1,144 @@
+"""Compile prompt traits from a YGOPro script tree and its localized strings.
+
+Run with the same project and effects file used for the public view. The
+catalogue is data, never an opponent deck list. No passcode is special.
+"""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+
+if __package__:
+    from .mf_runtime_md_effects import functions
+else:
+    from mf_runtime_md_effects import functions
+
+COMMENT = re.compile(r"--\[(=*)\[.*?\]\1\]|--[^\n]*", re.S)
+CALL = re.compile(r"Duel\.(?:SpecialSummon|SpecialSummonStep|SelectPosition)\s*\(")
+MASK = re.compile(r"POS_FACEUP_ATTACK\s*[+|]\s*POS_FACEDOWN_DEFENSE|POS_FACEDOWN_DEFENSE\s*[+|]\s*POS_FACEUP_ATTACK")
+
+
+def arguments(text, start):
+    depth = 0
+    for i in range(start, len(text)):
+        depth += (text[i] == "(") - (text[i] == ")")
+        if not depth:
+            return text[start + 1 : i]
+    return ""
+
+
+def ignition(script, code, effects):
+    """System dialog labels stand for different ignition effects. Identify
+    the lines by location, category and the script's description index."""
+    descriptions = {n: int(k) for n, k in re.findall(rf"(\w+):SetDescription\(aux\.Stringid\((?:id|{code}),(\d+)\)\)", script)}
+    numbers = {i: int(n) for n, i in effects.get("cards", {}).get(str(code), {}).items() if i is not None}
+    labels = {}
+    for name in re.findall(r"(\w+):SetType\(EFFECT_TYPE_IGNITION\)", script):
+        number = numbers.get(descriptions.get(name))
+        if not number:
+            continue
+        zone = re.search(rf"\b{name}:SetRange\(([^)]+)\)", script)
+        category = re.search(rf"\b{name}:SetCategory\(([^)]+)\)", script)
+        if not zone or not category:
+            continue
+        labels[zone[1], category[1]] = number
+    out = {}
+    for (zone, category), line in labels.items():
+        if zone == "LOCATION_HAND" and ("LOCATION_HAND+LOCATION_GRAVE", "CATEGORY_SPECIAL_SUMMON") in labels:
+            out.update(dict.fromkeys((415, 436, 412, 499), line))
+            out[449] = labels["LOCATION_HAND+LOCATION_GRAVE", "CATEGORY_SPECIAL_SUMMON"]
+        if zone == "LOCATION_MZONE" and "CATEGORY_TOKEN" in category and (zone, "CATEGORY_DESTROY") in labels:
+            out[471], out[412] = line, labels[zone, "CATEGORY_DESTROY"]
+    return out
+
+
+def detach_costs(script, code, effects):
+    """Bind each fixed cost to its own effect's text, independently of Lua definition order."""
+    options = effects.get("options", {}).get(str(code))
+    if options != {"0": 0, "1": 1} or code not in effects.get("branches", ()):
+        return
+    compact = re.sub(r"\s+", "", script)
+    bodies = functions(script)
+    costs = {}
+    for name, index in re.findall(rf"(\w+):SetDescription\(aux\.Stringid\((?:id|{code}),([01])\)\)", compact):
+        callbacks = re.findall(rf"\b{name}:SetCost\((?:\w+\.)?(\w+)\)", compact)
+        if len(callbacks) != 1 or index in costs:
+            return
+        body = re.sub(r"\s+", "", bodies.get(callbacks[0], ""))
+        payments = re.findall(r":RemoveOverlayCard\(tp,(\d+),\1,REASON_COST\)", body)
+        if len(payments) != 1 or body.count(":RemoveOverlayCard(") != 1:
+            return
+        costs[index] = int(payments[0])
+    if len(set(costs.values())) == 2:
+        return [costs["0"], costs["1"]]
+
+
+def traits(script, code, strings, effects):
+    script = COMMENT.sub("", script)
+    row = {}
+    if any(MASK.search(arguments(script, m.end() - 1)) for m in CALL.finditer(script)):
+        row["face_down"] = True
+    if "EFFECT_RITUAL_LEVEL" in script:
+        row["ritual_level"] = True
+    compact = re.sub(r"\s+", "", script)
+    if "notb2orDuel.SelectYesNo(" in compact and re.search(r"b2and\(op==0or[^\n]{0,220}?Duel\.SelectYesNo\(", compact):
+        row["sequential"] = True
+    if "LOCATION_HAND+LOCATION_ONFIELD" in compact:
+        for n in re.findall(r":SelectSubGroup\([^,]+,[^,]+,false,(\d+),\1\)", compact):
+            if all(f":FilterCount(Card.IsType,nil,TYPE_{kind})=={n}" in compact for kind in ("MONSTER", "SPELL", "TRAP")):
+                row["same_type"] = int(n)
+    if "EFFECT_TYPE_IGNITION" in compact:
+        if labels := ignition(compact, code, effects):
+            row["ignition"] = labels
+    if code in effects.get("either", ()):
+        if "Duel.Release(" in compact:
+            row["activation"] = "released", [0, 1]
+        elif "Duel.SelectTarget(" in compact:
+            row["activation"] = "targets", [0, 1]
+    if ":RemoveOverlayCard(" in compact and (costs := detach_costs(script, code, effects)):
+        row["activation"] = "materials", costs
+    if "Duel.SelectOption(" in compact:
+        ids = [(i, value) for i, value in enumerate(strings) if value]
+        for i, value in ids:
+            if "自己" in value and "卡组" in value and re.sub("自己", "对方", value) in strings:
+                row["options"] = {584: i, 585: strings.index(value.replace("自己", "对方"))}
+            if "给对方观看" in value and "EVENT_PHASE+PHASE_END" in compact:
+                omit = next((j for j, text in ids if text.startswith("破坏")), None)
+                if omit is not None:
+                    row["options"] = {493: i, 494: omit}
+        amounts = {int(m[1]): i for i, text in ids if (m := re.fullmatch(r"除外(\d+)张卡发动", text))}
+        if len(amounts) >= 2 and "REASON_COST" in compact:
+            row["amounts"] = amounts
+    return row
+
+
+def build(project, effects):
+    db = project / "cards.cdb"
+    with sqlite3.connect(db.resolve().as_uri() + "?mode=ro&immutable=1", uri=True) as con:
+        strings = {code: values for code, *values in con.execute("select id,str1,str2,str3,str4,str5,str6,str7,str8 from texts")}
+    scripts = hashlib.sha256()
+    found = {}
+    for f in sorted((project / "script").glob("c*.lua")):
+        raw = f.read_bytes()
+        scripts.update(f.name.encode() + hashlib.sha256(raw).digest())
+        if f.stem[1:].isdecimal():
+            code = int(f.stem[1:])
+            if row := traits(raw.decode("utf-8", "replace"), code, strings.get(code, []), effects):
+                found[code] = row
+    source = dict(cards=hashlib.sha256(db.read_bytes()).hexdigest(), scripts=scripts.hexdigest())
+    if source != effects["source"]:
+        raise ValueError("the scripts and effect catalogue do not have the same source")
+    return dict(schema="duelframe.traits/1", source=source, cards=found)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("project", type=Path)
+    p.add_argument("effects", type=Path)
+    p.add_argument("out", type=Path)
+    args = p.parse_args()
+    data = build(args.project, json.loads(args.effects.read_text("utf8")))
+    args.out.write_text(json.dumps(data, separators=(",", ":"), sort_keys=True) + "\n", encoding="utf8")
