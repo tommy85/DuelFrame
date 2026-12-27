@@ -76,6 +76,78 @@ class InterveningCopy(unittest.TestCase):
         self.assertFalse(s.stats)
 
 
+class ConsecutiveLists(unittest.TestCase):
+    def setUp(self):
+        s = self.shadow = Shadow.__new__(Shadow)
+        s.cursor = s.next = 0
+        s.stats = Counter()
+        self.pile = [20, 40, 60, 80, 100, 120]
+        s.pile = lambda p, z: self.pile
+        s.card = {20: 2, 40: 4, 60: 6, 80: 4, 100: 4, 120: 7}.__getitem__
+        self.locks = [["CardLockon", 0, 5 << 8 | 16, 0, 0] for _ in range(4)]
+        s.want = self.locks + [["ChainSet", 257, 8, 1, 5]]
+        s.public = SimpleNamespace(chain=[], activating=dict(uid=77, card=5))
+        self.chain = [dict(number=1, player=1, zone=8, card=5, targets=[[0, 16, 5]])]
+        self.board = [dict(player=0, locate=16, index=i, card_id=c) for i, c in enumerate([2, 6, 4, 4, 4, 7])]
+        packet = dict(frame=dict(board=dict(cards=self.board)), facts=dict(chain=self.chain))
+        s.asked = [dict(end=5, said=[packet])]
+        self.cards = [(4, 100, 16), (4, 40, 16), (4, 80, 16)]
+
+    def bind(self, ids=(80, 100, 80, 120)):
+        about = [*ids, 0]
+        self.shadow.repeated_lock(self.cards, self.locks, about)
+        return about
+
+    def test_a_public_pile_separates_three_copies_before_the_next_list(self):
+        self.assertEqual(self.bind(), [80, 100, 40, 120, 0])
+        self.assertEqual(self.bind((40, 80, 100, 120)), [40, 80, 100, 120, 0])
+        self.assertEqual(sum(self.shadow.stats.values()), 1)
+
+    def test_no_inference_without_the_complete_order_and_unique_chain(self):
+        initial = [80, 100, 80, 120, 0]
+        self.chain.append(self.chain[0].copy())
+        self.assertEqual(self.bind(), initial)
+        self.chain.pop()
+        self.chain[0]["targets"] = []
+        self.assertEqual(self.bind(), initial)
+        self.chain[0]["targets"] = [[0, 16, 5]]
+        self.board[0]["card_id"], self.board[1]["card_id"] = 6, 2
+        self.assertEqual(self.bind(), initial)
+        self.board[0]["card_id"], self.board[1]["card_id"] = 2, 6
+        self.board[-1]["card_id"] = 0
+        self.assertEqual(self.bind(), initial)
+
+    def test_unavailable_or_ambiguous_copies_are_not_bound(self):
+        for ids in ([80, 80, 80, 120], [80, 0, 80, 120], [80, 60, 80, 120]):
+            self.assertEqual(self.bind(ids), [*ids, 0])
+        self.cards.pop(1)
+        self.assertEqual(self.bind(), [80, 100, 80, 120, 0])
+        self.assertFalse(self.shadow.stats)
+
+    def test_an_earlier_chain_source_can_occupy_either_repeated_slot(self):
+        self.shadow.want[-1][3] = self.chain[0]["number"] = 2
+        self.shadow.public.chain.append(dict(number=1, uid=80, card=4))
+        self.chain.insert(0, dict(number=1, card=4, now=[0, 16, 4]))
+        self.assertEqual(self.bind(), [40, 100, 80, 120, 0])
+        self.chain[0]["now"][2] = 2
+        self.assertEqual(self.bind(), [80, 100, 40, 120, 0])
+        self.shadow.public.chain[0]["uid"] = 40
+        self.assertEqual(self.bind(), [40, 100, 80, 120, 0])
+        for spot in ([0, 16, 3], [1, 16, 2], None):
+            self.chain[0]["now"] = spot
+            self.assertEqual(self.bind(), [80, 100, 80, 120, 0])
+
+    def test_competing_sources_or_a_higher_link_do_not_fix_the_order(self):
+        self.chain.append(dict(number=2, card=4, now=[0, 16, 2]))
+        initial = [80, 100, 80, 120, 0]
+        self.assertEqual(self.bind(), initial)
+        self.shadow.want[-1][3] = self.chain[0]["number"] = 3
+        self.chain.insert(0, dict(number=1, card=4, now=[0, 16, 2]))
+        self.shadow.public.chain = [dict(number=1, uid=80, card=4), dict(number=2, uid=40, card=4)]
+        self.assertEqual(self.bind(), initial)
+        self.assertFalse(self.shadow.stats)
+
+
 class TargetGroup(unittest.TestCase):
     def setUp(self):
         s = self.shadow = Shadow.__new__(Shadow)

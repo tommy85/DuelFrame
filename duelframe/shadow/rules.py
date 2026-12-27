@@ -1526,6 +1526,24 @@ class Rules:
         exact = [i for i, x in enumerate(items) if tuple(x[:3]) == (old[first], pile[first], z)]
         return exact[0] if len(exact) == 1 else None
 
+    def source_locations(self, player, zone, pile, shown, now, sources):
+        """Bind surviving chain sources to their published pile slots."""
+        bound, occupants = {}, {}
+        for lower in sources:
+            item = now.get(lower["number"])
+            if not item or not (spot := item.get("now")):
+                continue
+            if not isinstance(spot, (tuple, list)) or len(spot) != 3 or any(type(x) is not int for x in spot):
+                return None
+            if tuple(spot[:2]) != (player, zone):
+                continue
+            uid, index = lower["uid"], spot[2]
+            if (not uid or pile.count(uid) != 1 or item.get("card") != lower["card"]
+                    or shown.get(index) != lower["card"] or self.card(uid) != lower["card"]
+                    or bound.setdefault(uid, index) != index or occupants.setdefault(index, uid) != uid):
+                return None
+        return bound, occupants
+
     def remaining_locks(self, offered):
         """Bind a group of promoted targets to public locations. A higher
         activation can promote one of them again. Once the group returns
@@ -1575,20 +1593,10 @@ class Rules:
                 target = resolved[1][self.cursor - start]
         if len(now) != len(question["said"][0]["facts"]["chain"]):
             return None
-        bound, occupants = {}, {}
-        for lower in self.public.chain:
-            item = now.get(lower["number"])
-            if not item or not (spot := item.get("now")):
-                continue
-            if not isinstance(spot, (tuple, list)) or len(spot) != 3 or any(type(x) is not int for x in spot):
-                return None
-            if tuple(spot[:2]) != (player, zone):
-                continue
-            uid, index = lower["uid"], spot[2]
-            if (not uid or pile.count(uid) != 1 or item.get("card") != lower["card"]
-                    or shown.get(index) != lower["card"] or self.card(uid) != lower["card"]
-                    or bound.setdefault(uid, index) != index or occupants.setdefault(index, uid) != uid):
-                return None
+        locations = self.source_locations(player, zone, pile, shown, now, self.public.chain)
+        if locations is None:
+            return None
+        bound, occupants = locations
         matches = [(player, zone, i) for i, uid in enumerate(pile)
                    if self.card(uid) == shown[target] and bound.get(uid, target) == target
                    and occupants.get(target, uid) == uid
@@ -1652,6 +1660,84 @@ class Rules:
         here = set(self.pile(*pile))
         options = [i for i, x in enumerate(xs) if x[1] in here and x[0] and (x[0] == top or x[0] in moved or x[0] in later)]
         return min(options, key=lambda i: (xs[i][0] != top, xs[i][0] not in later), default=None)
+
+    def repeated_lock(self, cards, locks, about):
+        """Separate repeated public targets spanning more than one list.
+        The pile after ChainSet shows the promoted group in order. A
+        repeated UID can stand for a missing copy only if every instance
+        of that name was offered and exactly one is unaccounted for.
+        """
+        count = len(locks)
+        uids = about[:count]
+        if (self.next >= len(self.asked) or len(uids) != count or not all(uids)
+                or len(set(uids)) != count - 1):
+            return
+        player, zone, top = locks[0][1] & 1, locks[0][2] & 255, locks[0][2] >> 8
+        end = self.cursor + count
+        q = self.asked[self.next]
+        if (zone != GRAVE or count > top + 1 or q["end"] != end + 1 or end >= len(self.want)
+                or self.want[end][0] != "ChainSet"):
+            return
+        _, owner, src, number, card = self.want[end]
+        packet = q["said"][0]
+        chain = packet.get("facts", {}).get("chain", ())
+        now = {x["number"]: x for x in chain}
+        if (not card or len(now) != len(chain) or set(now) != set(range(1, len(chain) + 1))
+                or number != len(chain) or number != len(self.public.chain) + 1):
+            return
+        link = now[number]
+        if (link.get("player") != owner & 1 or link.get("zone") != src or link.get("card") != card
+                or [player, zone, top] not in link.get("targets", ())):
+            return
+        pile = self.pile(player, zone)
+        shown = sorted((x["index"], x["card_id"]) for x in packet["frame"]["board"]["cards"]
+                       if (x["player"], x["locate"]) == (player, zone))
+        if (len(pile) != top + 1 or len(shown) != len(pile)
+                or any(i != index or not name for i, (index, name) in enumerate(shown))):
+            return
+        old = {u: self.card(u) for u in pile}
+        prefix, targets = [c for _, c in shown[:-count]], [c for _, c in shown[-count:]]
+        if len(old) != len(pile) or [old.get(u) for u in uids] != targets:
+            return
+        duplicate = next(i for i, u in enumerate(uids) if u in uids[:i])
+        name = targets[duplicate]
+        copies = {u for u, c in old.items() if c == name}
+        offered = {u for c, u, z in cards if c == name and z == zone}
+        unused = copies.difference(uids)
+        if copies != offered or len(copies) != targets.count(name) or len(unused) != 1:
+            return
+        remaining = set(pile) - set(uids) - unused
+        survivors = [u for u in pile if u in remaining]
+        if [old[u] for u in survivors] != prefix:
+            return
+        sources = list(self.public.chain)
+        if {x["number"] for x in sources} != set(now) - {number}:
+            return
+        if self.public.activating:
+            sources.append(dict(self.public.activating, number=number))
+        # All target events in the interval concern this one pile.
+        # A known source in it must still be visible at the next prompt.
+        for source in sources:
+            spot = now[source["number"]].get("now")
+            if source["uid"] in old and (not isinstance(spot, (tuple, list)) or tuple(spot[:2]) != (player, zone)):
+                return
+        locations = self.source_locations(player, zone, pile, dict(shown), now, sources)
+        if locations is None:
+            return
+        bound, occupants = locations
+        other = unused.pop()
+        # Either occurrence can be the earlier link's source. Its
+        # disclosed position takes precedence over the inferred order.
+        first = uids.index(uids[duplicate])
+        if (bound.get(other) == len(prefix) + first
+                or bound.get(uids[duplicate]) == len(prefix) + duplicate):
+            duplicate = first
+        uids[duplicate] = other
+        ordered = survivors + uids
+        if any(ordered[i] != u for i, u in occupants.items()):
+            return
+        about[duplicate] = other
+        self.stats["repeated pile target identified by surviving order"] += 1
 
     def bind_promoted_copies(self, cards, moves, about):
         """Keep the physical copies available at targeting time.
@@ -2513,6 +2599,8 @@ class Rules:
             # including when the two lists contain disjoint card types.
             locked = list(itertools.takewhile(lambda r: r[:4] == rows[0][:4], rows))
             resolved = [self.paired(self.cursor + k) for k in range(len(locked))]
+            if len(locked) > high and not any(resolved):
+                self.repeated_lock(cards, locked, about)
             if (1 < len(locked) <= high and not any(resolved)
                     and len(set(about[:len(locked)])) < len(locked) and self.next < len(self.asked)):
                 # Negating a link can leave its targets in the pile.
