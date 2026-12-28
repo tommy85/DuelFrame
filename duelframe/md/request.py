@@ -670,11 +670,29 @@ class Reader(State):
         return dict(raw, counts=counts, cards=cards), tuple((z, there[z]["card_id"]) for z in zones)
 
     def backs(self, rows, board, taken):
-        """The rows with a place for each of the other seat's face-down banished cards. A list shows their backs alone and
-        no player can tell them apart, so they are taken as they lie."""
-        free = (s for s in board.refs if s[:2] == (1 - board.me, BANISHED) and not board.codes[s] and s not in taken)
-        back = lambda a: a["api"] in ("list", "pick") and a.get("candidate_pile") == [1 - board.me, BANISHED]
-        return [dict(a, candidate_slot=next(free, None)) if back(a) else a for a in rows]
+        """A face-down field card is public by its zone alone. An anonymous
+        banished group uses the order of the backs in that pile."""
+        used = set(taken)
+        used.update(tuple(a["candidate_slot"]) for a in rows if a.get("candidate_slot"))
+        def concealed(s):
+            return (s in board.refs and board.codes.get(s) == 0
+                    and board.rows[board.refs[s] - 1][5] == POSITIONS.index(8))
+        free = (s for s in board.refs if s[:2] == (1 - board.me, BANISHED) and s not in used and concealed(s))
+        out = []
+        for action in rows:
+            at = action.get("candidate_pile")
+            if action["api"] in ("list", "pick") and at and not action.get("candidate_slot"):
+                if at == [1 - board.me, BANISHED]:
+                    action = dict(action, candidate_slot=next(free, None))
+                elif (not action["card_id"] and len(at) == 2 and all(type(v) is int for v in at)
+                      and at[0] == 1 - board.me and 0 <= at[1] < HAND):
+                    position = (*at, 0)
+                    need(position not in used and concealed(position),
+                         "a face-down field candidate must identify exactly one public slot")
+                    used.add(position)
+                    action = dict(action, candidate_slot=list(position))
+            out.append(action)
+        return out
 
     def whose(self, rows, facts):
         """Whether a list asks which card's effect is activated: that of the card just commanded, or of one that gives it an

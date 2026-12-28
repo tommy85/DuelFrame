@@ -2571,6 +2571,14 @@ class Rules:
             m = next(
                 (m for m, x in enumerate(xs) if field and m not in out and len(x) > 3 and x[3] == spot and (not card or x[0] == card)), None
             )  # what stands on the field is known by its place, whichever of its copies it is taken for
+            if (m is None and n == 0 and view == "CardMove" and field and spot[0] == self.me
+                    and not r[2] & (1 << 14) and u and u == self.uid(*spot) and r[4] and r[4] == self.card(u)):
+                # My face-down card appears as a back in the other
+                # player's list. Bind the immediate move by my public
+                # zone and the exact local instance, without naming it.
+                backs = [i for i, x in enumerate(xs) if not x[0] and x[1] == u and x[2] == spot[1]]
+                if len(backs) == 1:
+                    m = backs[0]
             if view == "CardLockon" and r[3] == 2 and spot[1] in self.public.shown:
                 # The index of a public reveal is stable until a card
                 # enters or leaves that pile. A later reveal can name the
