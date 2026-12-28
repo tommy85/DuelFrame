@@ -54,6 +54,8 @@ class Teller:
         self.over = 0  # the link that is over before Master Duel ends it
         self.skip = 0  # the row of the log up to which all is told
         self.amended = []  # where the duel reckoned from the events was not the one the request shows, since that was last looked at
+        self.moved = None
+        self.pile_serial = 0
 
     def code(self, card):
         """A card's passcode by Master Duel's number, that of the card itself where it is one with another artwork."""
@@ -74,6 +76,7 @@ class Teller:
         the client did not take an answer: those are told. board: the request's; attachments: the materials of the Xyz Monster
         whose zone is asked for (Converter.attachments), which are under it there and which Master Duel moves once it is placed."""
         self.facts, self.board, self.out, self.me = facts, board, [], board["my_player"]
+        self.moved = [] if not final and "pile_names" in facts else None
         new = done[max(0, self.told - at):]
         self.told = max(self.told, at + len(done))
         self.rows, self.made = [row for row, _ in new], [made for _, made in new]
@@ -92,6 +95,9 @@ class Teller:
         if not final:
             self.early(attachments, facts.get("placing") or {})
             self.refresh()
+            if self.moved is not None:
+                self.refresh_moved()
+            self.moved = None
         return self.out
 
     def run(self, k, same):
@@ -199,8 +205,17 @@ class Teller:
         named = mine or new[1] == GRAVE or up and new[1] not in (HAND, DECK) or new[1] == GONE
         self.say(wire.MOVE, "I4B4BI", x.code * named, *was, *now, reason)
         x.reason = reason
+        x.arrival = x.pile_name = 0
+        if new[1] == GRAVE or new[1] == BANISHED and up:
+            self.pile_serial += 1
+            x.arrival = self.pile_serial
         if new[1] >= HAND:
             x.now, x.counters, x.kinds, x.status = (0, 0), {}, {}, x.status & PROPER * (new[1] in (GRAVE, BANISHED))
+            if (self.moved is not None and was[:2] != now[:2]
+                    and now[1] in (wire.GRAVE, wire.REMOVED, wire.EXTRA)):
+                # Remember the *then* address, even if this pile is
+                # renumbered by subsequent events in the same interval.
+                self.moved.append((len(self.out), x, now, Card(x.code if named else 0, now[3], x.reason, x.status)))
         elif why & 255 == SPECIAL and material:
             x.status = PROPER
 
@@ -642,7 +657,7 @@ class Teller:
     def lie(self, p, zone, codes, down=()):
         """A hand or a pile, by the names of its cards in Master Duel's order. down: the places of those of the banished ones that lie face-down."""
         field, pile = self.field, self.field.pile(p, zone)
-        places = field.slots(p, zone, codes)
+        places = field.slots(p, zone, codes, down=down if self.moved is not None else None)
         if places is None:
             self.amended.append(f"player {p}, zone {zone}: the cards are {codes}, not {[x.code for x in pile]}")
             old, pile[:] = list(pile), []
@@ -680,12 +695,114 @@ class Teller:
         out = [wire.pack("<I", 4) if x is None else self.query(x, (player, location, k, x.position), more) for k, x in enumerate(cards)]
         self.out.append(wire.say(wire.UPDATE_DATA, "2B", player, location) + b"".join(out))
 
-    def query(self, x, at, more):
+    def pile_identities(self):
+        """Bind different effective names of same-print copies by the
+        public order of entry, even when MD promotes a targeted copy."""
+        visible = {(c["player"], c["locate"], c["index"]): c["card_id"] for c in self.board["cards"]
+                   if c["locate"] in (GRAVE, BANISHED) and c["face_up"] and c["card_id"]}
+        names, groups = {}, {}
+        for item in self.facts["pile_names"]:
+            if len(item) not in (5, 6) or any(type(v) is not int for v in item):
+                raise ValueError("invalid pile name")
+            p, z, i, printed, name, *serial = item
+            key = p, z, i
+            if visible.get(key) != printed or not printed:
+                raise ValueError("unexpected pile name for a concealed or missing card")
+            alias = self.code(name)
+            if key in names or not alias or serial and serial[0] <= 0:
+                raise ValueError("ambiguous public pile identity")
+            names[key] = alias, serial[0] if serial else 0
+        for key, mid in visible.items():
+            # A modern snapshot can have no BasicVal for a visible
+            # card. The only supported identity then is its printing.
+            names.setdefault(key, (self.code(mid), 0))
+            groups.setdefault((key[:2], self.code(mid)), []).append(key)
+        current = {}
+        previous, self.field.promoted = self.field.promoted, {}
+        mapped = set()
+        for ((p, z), code), keys in groups.items():
+            pile = self.field.pile(p, z)
+            slots = {k: self.slots[k] for k in keys}
+            by_entry = {pile[at[2]].arrival: at for at in slots.values() if pile[at[2]].arrival}
+            free, bound = list(slots.values()), {}
+            for key in keys:
+                _, entry = names[key]
+                if entry:
+                    if entry not in by_entry:
+                        raise ValueError("unmatched public pile entry")
+                    at = by_entry[entry]
+                    if at not in free:
+                        raise ValueError("repeated public pile entry")
+                    bound[key] = at
+                    free.remove(at)
+            remaining = [key for key in keys if key not in bound]
+            if len({names[k][0] for k in remaining}) > 1:
+                raise ValueError("different names on indistinguishable copies")
+            # Once a promoted copy is identified, changing its name
+            # back is not a shuffle. Keep its last known public place.
+            order = previous.get((self.player(p), spot(z)[0]), ())
+            for key in remaining[:]:
+                i = key[2]
+                if i < len(order):
+                    at = self.field.place(order[i])
+                    if at in free:
+                        bound[key] = at
+                        free.remove(at)
+                        remaining.remove(key)
+            bound.update(zip(remaining, free))
+            for key, at in bound.items():
+                card = pile[at[2]]
+                if card in current or card.code != code or not card.position & OPEN:
+                    raise ValueError("unexpected public pile instance")
+                self.slots[key] = at
+                if at[2] != key[2]:
+                    mapped.add((p, z))
+                current[card] = at, names[key][0]
+        for p, z in mapped:
+            pile = self.field.pile(p, z)
+            self.field.promoted[self.player(p), spot(z)[0]] = [
+                pile[self.slots[p, z, i][2]] for i in range(len(pile))]
+        return current
+
+    def refresh_moved(self):
+        """After a move, use its then-current address. Subsequent
+        name-only changes use the final public slot."""
+        current = self.pile_identities()
+        seen = set()
+        supplied = set()
+        for index, card, at, snapshot in reversed(self.moved):
+            p, loc, pos, stance = at
+            alias = current.get(card) if card not in seen else None
+            seen.add(card)
+            if p != self.player(self.me) and not stance & OPEN:
+                # A known card can become hidden again. Never send its
+                # old name, stats or the contents of the other pile.
+                segment = wire.pack("<3I4B", 16, 3, 0, *at)
+            elif snapshot.code in self.cards.stats:
+                use = alias and alias[0][:2] == at[:2] and snapshot.code == card.code and stance & OPEN
+                segment = self.query(snapshot, at, wire.SCALES | wire.LINKS, single=True,
+                                     pile_alias=alias[1] if use else None)
+                if use:
+                    supplied.add(card)
+            else:
+                continue
+            self.out.insert(index, wire.say(wire.UPDATE_CARD, "3B", p, loc, pos) + segment)
+        full = {tuple(m[1:3]) for m in self.out if m[0] == wire.UPDATE_DATA}
+        for card, (at, alias) in current.items():
+            changed = alias != (card.pile_name or card.code)
+            card.pile_name = alias
+            if changed and (card not in supplied or at[:2] in full):
+                data = self.query(card, at, wire.SCALES | wire.LINKS, single=True)
+                self.out.append(wire.say(wire.UPDATE_CARD, "3B", *at[:3]) + data)
+
+    def query(self, x, at, more, *, single=False, pile_alias=None):
         """What YGOPro's server tells of a card: nothing of one the seat may not see."""
         if at[0] != self.player(self.me) and not x.position & OPEN or x.code not in self.cards.stats:
             return wire.hidden(more)
         kind, attribute, race, level, attack, defense = self.cards.stats[x.code]
-        alias = x.code
+        alias = pile_alias or x.code
+        if not pile_alias and at[1] in (wire.GRAVE, wire.REMOVED) and x.position & OPEN and x.pile_name:
+            alias = x.pile_name
         if at[1] in (wire.MZONE, wire.SZONE) and x.position & OPEN:
             shown, state = x.state
             if "current_id" in state:
@@ -715,4 +832,4 @@ class Teller:
                 race = RACES.get(state["type"], race)
         place = int.from_bytes(bytes(at), "little")
         return wire.query(more, (x.code, place, alias, kind, 0 if xyz or link else rating, rating * xyz, attribute, race, *now, *base, x.reason, x.status),
-                          (level >> 24 & 255, level >> 16 & 255), (rating * link, defense * link))
+                          (level >> 24 & 255, level >> 16 & 255), (rating * link, defense * link), single=single)

@@ -394,6 +394,7 @@ class Seat:
         self.throws = []
         self.battle_steps = []
         self.copies = None
+        self.pile_serial, self.pile_entry = 0, {}
         self.met = set()  # the unique ids of cards this seat has seen or a list has named to it since its last free choice
         self.commanded = 0  # the unique id of the card it has just commanded to activate
         self.scales = False  # it has just commanded a Pendulum Summon
@@ -427,6 +428,11 @@ class Seat:
             uid = args[k] & 0xFFFF if half == "lo" else args[k] >> 16 if half == "hi" else args[k]
             args[k] = args[k] & ~0xFFFF if half == "lo" else args[k] & 0xFFFF if half == "hi" else 0
         if view == "CardMove":
+            self.pile_entry.pop(uid, None)
+            if at(c)[1] in (GRAVE, BANISHED) and seen(c):
+                self.pile_serial += 1
+                if uid:
+                    self.pile_entry[uid] = self.pile_serial
             known = own(b) or own(c) or seen(b) or seen(c)
             args[1:] = [
                 v & ~(255 << 6) if at(v)[1] == DECK or at(v)[1] == EXTRA and at(v)[0] != me and not at(v)[3] else v for v in (b, c)
@@ -765,6 +771,22 @@ class Seat:
             for i in range(board["counts"][p][EXTRA])
             if e("DuelGetCardFace", p, EXTRA, i) & 255
         ]
+        # Only exposed graveyard and banished cards have a public
+        # effective name here. In particular never query deck order.
+        pile_names = []
+        for x in board["cards"]:
+            p, z, i = x["player"], x["locate"], x["index"]
+            if z in (GRAVE, BANISHED) and x["face_up"] and x["card_id"]:
+                current = e.basic(p, z, i)[0]
+                if current > 0:
+                    row = [p, z, i, x["card_id"], current]
+                    # Bind every changed name, including a different
+                    # artwork of the same card. Never send a game UID.
+                    if current != x["card_id"]:
+                        arrival = self.pile_entry.get(e("DuelGetCardUniqueID", p, z, i))
+                        if arrival:
+                            row.append(arrival)
+                    pile_names.append(row)
         there = lambda p, z, i: z < HAND or i < board["counts"][p][z]  # the engine leaves the number of a card behind the end of a pile
         still = lambda t: there(*t["slot"]) and e("DuelGetCardUniqueID", *t["slot"]) == t["uid"]
         offered = {tuple(r["args"][:3]) for r in rows if r["api"] == "target"}
@@ -782,6 +804,7 @@ class Seat:
             blocked=blocked,
             hand=hand,
             extra=extra,
+            pile_names=pile_names,
             said=public.said,
             notice=public.notice,
             resolving=public.resolving,

@@ -24,6 +24,8 @@ class Card:
     counters: dict = field(default_factory=dict)  # by Master Duel's kinds
     kinds: dict = field(default_factory=dict)  # by those the numbers they were told under
     now: tuple = (0, 0)  # attack and defense
+    arrival: int = 0  # public entrance into a graveyard or face-up banished pile
+    pile_name: int = 0  # name in that pile only
 
 
 def spot(zone):
@@ -36,6 +38,7 @@ class Field:
         self.first = first  # Master Duel's number of the player who goes first, who is YGOPro's player 0
         self.zones, self.piles = {}, {(p, location): [] for p in (0, 1) for location in PILES.values()}
         self.left = {}  # the monster that left a zone last: its materials go after it, each on its own
+        self.promoted = {}  # public pile order when MD has raised one of several same-print cards
 
     def pile(self, player, zone):
         return self.piles[player ^ self.first, PILES[zone]]
@@ -58,6 +61,11 @@ class Field:
             index -= 1
         else:
             cards = self.pile(player, zone)
+            order = self.promoted.get((player ^ self.first, PILES[zone]))
+            if order is not None and 0 <= index < len(order) and order[index] in cards:
+                chosen = order[index]
+                if chosen.code == code or zone == 17 and not code and not chosen.position & OPEN:
+                    return chosen
             if zone == 15:
                 cards = cards[::-1]
         told = 0 <= index < len(cards) and not (zone in (14, 15) and not index)
@@ -92,6 +100,9 @@ class Field:
             del host.under[index]
         elif pile is not None:
             del pile[sequence]
+            order = self.promoted.get((player, location))
+            if order is not None and card in order:
+                order.remove(card)
         else:
             del self.zones[player, location, sequence]
             if card.under:
@@ -111,6 +122,9 @@ class Field:
             if location == EXTRA and position != OPEN:
                 at -= sum(x.position == OPEN for x in pile)
             pile.insert(at, card)
+            order = self.promoted.get((player, location))
+            if order is not None:
+                order.insert(at, card)
         return self.place(card)
 
     def attach(self, card, host):
@@ -119,10 +133,28 @@ class Field:
         host.under.append(card)
         return was, self.place(card)
 
-    def slots(self, player, zone, codes):
+    def slots(self, player, zone, codes, *, down=None):
         """The sequence of each of a pile's cards, given by their names in Master Duel's order, 0 for one without. None where they
         are not the cards that are there."""
         pile = self.pile(player, zone)
+        if zone == 17 and down and len(down) < len(codes):
+            # Promoting a public card can move it past a concealed copy
+            # of the same printing. Match each face before inferring flips.
+            slots = [None] * len(codes)
+            for up in (True, False):
+                source = [i for i, x in enumerate(pile) if bool(x.position & OPEN) == up]
+                target = [i for i in range(len(codes)) if (i not in down) == up]
+                order = self.match_slots([pile[i] for i in source], [codes[i] for i in target])
+                if order is None:
+                    break
+                for i, k in zip(target, order):
+                    slots[i] = source[k]
+            else:
+                return slots
+        return self.match_slots(pile, codes)
+
+    @staticmethod
+    def match_slots(pile, codes):
         if len(pile) != len(codes):
             return None
         if all(code in (0, x.code) or not x.code for code, x in zip(codes, pile)):

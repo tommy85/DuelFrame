@@ -246,7 +246,8 @@ static class Replay
     static readonly HashSet<string> Skipped = new() { "gate", "log_at" };
 
     internal static bool LegacyField(string path, string name, JsonElement wanted) =>
-        (name is "current_id" or "trap_form") && Regex.IsMatch(path, @"^facts\.field\[\d+\]$")
+        (name == "pile_names" && path == "facts" ||
+         (name is "current_id" or "trap_form") && Regex.IsMatch(path, @"^facts\.field\[\d+\]$"))
         && !wanted.TryGetProperty(name, out _);
 
     // Whether two values say the same, where a member left out says what null and false say. The first place they
@@ -298,6 +299,23 @@ static class Replay
     }
 
     static JsonElement Json(object? value) => JsonSerializer.SerializeToElement(value);
+
+#if DUELFRAME_DESKTOP
+    // The bridge may emit the frame at "earlier", before the step's
+    // matching "request". Preserve the schema of that exact request.
+    internal static bool HasPileNames(JsonElement ops, int start, int me)
+    {
+        for (int i = start; i < ops.GetArrayLength(); i++)
+        {
+            var op = ops[i];
+            if (op[0].GetString() != "request" || op[1].GetInt32() != me || !op[2].GetBoolean()) continue;
+            return op[3].ValueKind == JsonValueKind.Object
+                && op[3].TryGetProperty("facts", out var facts) && facts.ValueKind == JsonValueKind.Object
+                && facts.TryGetProperty("pile_names", out _);
+        }
+        return false;
+    }
+#endif
 
     static void Tick(Side side)
     {
@@ -361,9 +379,18 @@ static class Replay
             bool answered = false, compare = false, position = false, list = false, client = false;
             var did = new List<JsonElement>();
             step++;
-            foreach (var op in doc.RootElement.GetProperty("ops").EnumerateArray())
+            var ops = doc.RootElement.GetProperty("ops");
+            for (int opIndex = 0; opIndex < ops.GetArrayLength(); opIndex++)
             {
+                var op = ops[opIndex];
                 string kind = op[0].GetString()!;
+#if DUELFRAME_DESKTOP
+                if (kind is "earlier" or "request")
+                {
+                    int me = op[1].GetInt32();
+                    sides[me].Told.PileNames = HasPileNames(ops, opIndex, me);
+                }
+#endif
                 where = $"{Path.GetFileName(path)} step {step} {kind}";
                 if (kind == "event")
                 {

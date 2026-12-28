@@ -819,6 +819,8 @@ class Course:
         """Compare public field facts when supplied. An explicit change
         back to the printed identity still counts in modern journals."""
         frame, facts = self.plain(calculated)
+        if "pile_names" not in observed["facts"]:
+            facts.pop("pile_names", None)
         for row, other in zip(facts["field"], observed["facts"]["field"]):
             for key in ("current_id", "trap_form"):
                 if key not in other:

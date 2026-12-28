@@ -8,7 +8,7 @@ from struct import pack
 DECK, HAND, MZONE, SZONE, GRAVE, REMOVED, EXTRA, OVERLAY = (1 << k for k in range(8))  # where a card is
 OPEN, CLOSED = 5, 10  # how one lies that is no monster on the field: face-up, face-down; a monster: 1, 4 face-up, 8 face-down
 
-HINT, START, WIN, UPDATE_DATA = 2, 4, 5, 6
+HINT, START, WIN, UPDATE_DATA, UPDATE_CARD = 2, 4, 5, 6, 7
 SELECT_BATTLECMD, SELECT_IDLECMD, SELECT_EFFECTYN, SELECT_YESNO, SELECT_OPTION, SELECT_CARD, SELECT_CHAIN = range(10, 17)
 SELECT_PLACE, SELECT_POSITION, SELECT_TRIBUTE, SELECT_DISFIELD, SORT_CARD, SELECT_UNSELECT_CARD = 18, 19, 20, 24, 25, 26
 CONFIRM_DECKTOP, CONFIRM_CARDS, SHUFFLE_DECK, SHUFFLE_HAND, SHUFFLE_SET_CARD = 30, 31, 32, 33, 36
@@ -42,7 +42,9 @@ def hidden(more):
     return pack("<I", SIZE[more]) + bytes(SIZE[more] - 4)
 
 
-def query(more, words, scales, link):
+def query(more, words, scales, link, *, single=False):
     """words: the fields of TOLD, as they come."""
     last = (*(scales if more & SCALES else ()), *(link if more & LINKS else ()))
-    return pack(f"<2I8I4i2I{len(last)}I", SIZE[more], TOLD | more, *words, *last)
+    # RefreshSingle requests the full 0xf81fff mask. The extra bit
+    # carries no additional word in this version of the core.
+    return pack(f"<2I8I4i2I{len(last)}I", SIZE[more], TOLD | more | (0x100000 if single else 0), *words, *last)

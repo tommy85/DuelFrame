@@ -279,6 +279,14 @@ internal sealed class Told
         bool known;
         if (view == "CardMove")
         {
+#if DUELFRAME_DESKTOP
+            pileEntry.Remove(uid);
+            if (At(c).z is Grave or Banished && Seen(c))
+            {
+                pileSerial++;
+                if (uid != 0) pileEntry[uid] = pileSerial;
+            }
+#endif
             known = Own(b) || Own(c) || Seen(b) || Seen(c);
             // Not where in a pile it cannot look into.
             int Blind(int v) => At(v).z == Deck || (At(v).z == Extra && At(v).p != Me && At(v).up == 0) ? v & ~(255 << 6) : v;
@@ -402,6 +410,29 @@ internal sealed class Told
     // Beyond the frame ------------------------------------------------------------------------------------------------
 
 #if DUELFRAME_DESKTOP
+    // Counts visible entries only. A game UID never leaves this reader.
+    readonly Dictionary<int, int> pileEntry = new();
+    int pileSerial;
+    // The trace player can mark a pre-refresh journal for this request.
+    internal bool PileNames { get; set; } = true;
+
+    internal List<int[]> PublicPileNames(IEnumerable<Game.Card> cards)
+    {
+        var result = new List<int[]>();
+        foreach (var card in cards)
+        {
+            if (!card.face_up || card.card_id <= 0 || card.locate is not (Grave or Banished)) continue;
+            var basic = game.Basic(card.player, card.locate, card.index);
+            int current = game.Int(game.Read(basic, "CardID"));
+            if (current <= 0) continue;
+            var row = new[] { card.player, card.locate, card.index, card.card_id, current };
+            if (current != card.card_id && pileEntry.TryGetValue(Uid(card.player, card.locate, card.index), out int order))
+                row = row.Append(order).ToArray();
+            result.Add(row);
+        }
+        return result;
+    }
+
     internal void FieldIdentity(Dictionary<string, object?> row, Game.Card x, object v)
     {
         int p = x.player, z = x.locate;
@@ -518,6 +549,9 @@ internal sealed class Told
             }).ToArray(),
             ["players"] = game.Attached()
         };
+#if DUELFRAME_DESKTOP
+        if (PileNames) facts["pile_names"] = PublicPileNames(board.cards);
+#endif
         if (Asked is Game.Prompt asked)
         {
             facts["ask"] = new object[] { asked.Name, asked.A, asked.B, asked.C };

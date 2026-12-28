@@ -83,6 +83,34 @@ internal static class DesktopTests
         Expect(modernField);
         Check(Traced.IsThisTrapMonster(1, 3) == 0 && Traced.Missed["DuelIsThisTrapMonster"] == 1);
         Traced.Missed.Clear();
+        Traced.Calls["[\"basic\",1,16,2]"] = JsonSerializer.SerializeToElement(
+            new int[] { 54, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 });
+        Traced.Calls["[\"DuelGetCardUniqueID\",1,16,2]"] = JsonSerializer.SerializeToElement(876);
+        var visiblePile = fieldReader.PublicPileNames(new[] {
+            unit with { locate = 16, index = 2 }, unit with { locate = 17, face_up = false },
+            unit with { locate = 13 }, unit with { locate = 15 }, unit with { locate = 16, card_id = 0 }
+        });
+        Check(Traced.Missed.Count == 0 && visiblePile.Count == 1 &&
+              visiblePile[0].SequenceEqual(new[] { 1, 16, 2, 40, 54 }));
+        Traced.Calls["[\"DuelGetCardIDByUniqueID2\",876]"] = JsonSerializer.SerializeToElement(40);
+        fieldReader.Event("CardMove", 876, 1 | 3 << 1 | 1 << 14, 1 | 16 << 1 | 2 << 6 | 1 << 14, null);
+        Traced.Calls["[\"basic\",1,16,1]"] = JsonSerializer.SerializeToElement(
+            new int[] { 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 });
+        Traced.Calls["[\"DuelGetCardUniqueID\",1,16,1]"] = JsonSerializer.SerializeToElement(126);
+        var twoCopies = fieldReader.PublicPileNames(new[] { unit with { locate = 16, index = 2 },
+                                                          unit with { locate = 16, index = 1 } });
+        Check(twoCopies[0].SequenceEqual(new[] { 1, 16, 2, 40, 54, 1 })
+              && twoCopies[1].SequenceEqual(new[] { 1, 16, 1, 40, 40 }) && Traced.Missed.Count == 0);
+        var traceOps = JsonSerializer.SerializeToElement(new object[][] {
+            new object[] { "earlier", 0, false },
+            new object[] { "request", 1, true, new { facts = new { pile_names = Array.Empty<int[]>() } } },
+            new object[] { "request", 0, true, new { facts = new { } } },
+            new object[] { "earlier", 0, false },
+            new object[] { "request", 0, true, new { facts = new { pile_names = Array.Empty<int[]>() } } }
+        });
+        Check(!Replay.HasPileNames(traceOps, 0, 0) && Replay.HasPileNames(traceOps, 0, 1)
+              && !Replay.HasPileNames(traceOps, 2, 0) && Replay.HasPileNames(traceOps, 3, 0));
+        Traced.Calls.Clear();
         Fake.CurrentPhase = Fake.Phase.Battle;
         Fake.CurrentStep = 2;
         Fake.DamageStep = 2;
