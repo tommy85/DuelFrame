@@ -756,8 +756,14 @@ class Transport(unittest.TestCase):
 
     def test_modes_are_explicit(self):
         ctx = Mock()
-        for actual in [None, 0, 1, 2, 3, 6, 9, 10, 11]:
-            ctx.get_class().try_get().try_get.return_value = actual
+        ctx.get_class().get.return_value = None
+        self.assertFalse(local_mode(ctx,ROOM))
+        engine = ctx.get_class().get.return_value = Mock()
+        engine.get.return_value = None
+        with self.assertRaises(ValueError):
+            local_mode(ctx,ROOM)
+        for actual in [0, 1, 2, 3, 6, 9, 10, 11]:
+            engine.get.return_value = actual
             for wanted in (ROOM, SOLO, RANKED, 1):
                 self.assertEqual(local_mode(ctx, wanted), wanted in (10, 9, 3) and actual == wanted)
 

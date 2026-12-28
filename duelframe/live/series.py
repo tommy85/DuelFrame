@@ -170,6 +170,7 @@ class Series:
         self.room_transition = False
         self.next_poll = 0.0
         self.previous_match = None
+        self.room_visible = self.room_finished = False
         self.coin = None
         self.coin_conflict = False
         self.room_matched = False
@@ -284,7 +285,16 @@ class Series:
                 self.say("match screen", dict(view=ui.top_view, active=ui.in_duel, over=ui.duel_over,
                                                matched=self.matched, content=state[4], dialogs=state[5],
                                                buttons=state[6]))
+        in_room = (self.mode == ROOM and ui.top_view == "DuelClient" and "RoomViewController" in ui.content_stack
+                   and getattr(self, "room_matched", False))
+        if not in_room and self.mode == ROOM:
+            self.room_visible = self.room_finished = False
         if ui.in_duel or ui.duel_over or ui.top_view == "DuelClient":
+            if in_room:
+                if ui.in_duel and not ui.duel_over:
+                    self.room_visible = True
+                elif ui.duel_over and getattr(self,"room_visible",False) and result_button(ui) is not None:
+                    self.room_finished = True
             return
         matching = "PvpMenuMatchingViewController" + ("_Room" if self.mode == ROOM else "")
         if (self.mode in RANKED_MODES and ui.top_view in ("ColosseumInfoViewController", matching)

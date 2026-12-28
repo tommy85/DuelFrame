@@ -31,7 +31,10 @@ def play(player, net, series=None, started=None):
     while player.t.over is None:
         net.pump(0.025)
         if series is not None and not packets and not net.items:
-            series.toss()
+            if not getattr(net,"draining",False):
+                series.toss()
+            if (getattr(net,"draining",False) or getattr(series,"room_finished",False)) and net.confirm_empty_result():
+                raise RoomEnded("client event reader missed the room opening")
         player.hand.tend()
         while net.items and player.t.over is None:
             entry = net.items.popleft()
@@ -128,6 +131,7 @@ def room(args, deck, service, again=False, report=say):
         follower = Follower(shadow, deck, journal, say, duel=args.duel)
         remote = Remote(service, hand, journal)
         player = Player(Table(args.duel, deck, remote.public), follower, Frames(remote), hand, say)
+        net.opening_log = say
         net.start(hand.reader._pid)
         say("waiting for rematch" if again else "waiting for a new private Room duel" if args.mode == "room" else "等待手动进入排位首局",
             args.output, str(args.record))
@@ -161,7 +165,8 @@ def room(args, deck, service, again=False, report=say):
             stopped = args.stop.exists()
             cause = stop_cause(args.stop) if stopped else failure_code(error)
             say("interrupted", dict(seq=player.frames.seq, question=follower.open and follower.open["seq"],
-                                    pending=remote.pending, cause=cause, stopped=stopped, transport=dict(player.t.transport)))
+                                    pending=remote.pending, cause=cause, stopped=stopped, transport=dict(player.t.transport),
+                                    reader=net.opening_stage, stream=dict(net.counts)))
             journal(end=False, failed=repr(error), frames=player.frames.seq, client=dict(hand.counts),
                     stream=dict(net.counts), transport=dict(player.t.transport), pending_seq=follower.open and follower.open["seq"])
             if player.begun and player.t.over is None:
