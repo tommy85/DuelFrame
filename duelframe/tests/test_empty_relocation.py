@@ -1,0 +1,64 @@
+"""A position hint with no physical move must not create an SDK entity."""
+import unittest
+from types import SimpleNamespace
+
+from duelframe.room import wire
+from duelframe.room.field import Card, Field
+from duelframe.room.tell import Teller
+
+
+class Relocation(unittest.TestCase):
+    def setUp(self):
+        t = self.t = Teller(SimpleNamespace(md={77:17}, art={}))
+        t.field, t.out = Field(0), []
+        t.board = dict(counts=[[0]*18,[0]*18], cards=[])
+        t.applied_link = t.resolving = 2
+        t.running_link = (0,9,17)
+        t.rows = [["CardMove",65536,0,8,0], ["ChainEnd",0,9,2,77]]
+
+    def test_only_a_confirmed_empty_transition_is_silent(self):
+        t = self.t
+        t.CardMove(0, *t.rows[0][1:])
+        self.assertEqual(t.out, [])
+        self.assertIsNone(t.field.on(0,4))
+        self.assertTrue(t.empty_relocation(0,*t.rows[0][1:]))
+        for row, field, change in ((0,4,77), (0,1,0), (0,3,9), (0,2,16384), (1,3,1), (1,2,8)):
+            old = t.rows[row][field]
+            t.rows[row][field] = change
+            self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+            t.rows[row][field] = old
+
+    def test_anonymous_monsters_and_later_moves_remain_real(self):
+        t = self.t
+        for z in (0,4):
+            t.board["counts"][0][z] = 1
+            self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+            t.board["counts"][0][z] = 0
+            t.field.zones[0,wire.MZONE,z] = Card()
+            self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+            t.field.zones.clear()
+        t.rows.append(["CardMove",0,8,16416,77])
+        self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+
+    def test_require_a_known_active_link_and_unchanged_endpoints(self):
+        t = self.t
+        t.rows.extend([["PhaseChange",1,3,0,0], ["BattleAttack",513,0,2,0]])
+        self.assertTrue(t.empty_relocation(0,*t.rows[0][1:]))
+        for attack in (["BattleAttack",513,0,4,0], ["BattleAttack",0,1,2,0]):
+            t.rows.append(attack)
+            self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+            t.rows.pop()
+        t.running_link = (0,9,0)
+        t.rows[1][4] = 99
+        self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+        t.running_link = (0,9,17)
+        t.rows[1][4] = 77
+        for collection in (t.negated, t.disabled):
+            collection.add(2)
+            self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+            collection.clear()
+        t.board["counts"][0][0] = False
+        self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+        t.board["counts"][0][0] = 0
+        t.rows.insert(0, ["CardMove",0,8,16416,77])
+        self.assertFalse(t.empty_relocation(1,*t.rows[1][1:]))

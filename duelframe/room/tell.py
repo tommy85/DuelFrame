@@ -352,7 +352,37 @@ class Teller:
             raise ValueError("ambiguous public pile departure")
         return others[0]
 
+    def empty_relocation(self, k, reason, old, new, card):
+        """A declined optional relocation can report two empty zones.
+        An SDK move would create an unobserved face-down monster there."""
+        if (reason != ZONE << 16 or card or old == new or not 0 <= old < 10 or not 0 <= new < 10
+                or old & 1 != new & 1 or not self.resolving or self.resolving != self.applied_link
+                or self.resolving in self.disabled or self.resolving in self.negated
+                or not self.running_link or not self.running_link[2] or k+1 >= len(self.rows)):
+            return False
+        p = old & 1
+        view, owner, zone, n, source = self.rows[k+1]
+        if (view != "ChainEnd" or n != self.resolving or owner & 1 != p
+                or (p, zone, self.code(source)) != self.running_link
+                or any(row[0] not in ("Idle", "PhaseChange", "BattleAttack") for row in self.rows[k+2:])):
+            return False
+        zones = old >> 1, new >> 1
+        for kind, a, b, c, _ in self.rows[k+2:]:
+            if kind == "BattleAttack" and ((a & 1 == p and a >> 8 in zones) or (b == p and c in zones)):
+                return False
+        for kind, _, b, c, _ in reversed(self.rows[:k]):
+            if kind == "ChainStep":
+                break
+            if (kind in ("CardSwap", "MonstShuffle")
+                    or kind == "CardMove" and any(place(v)[0] == p and place(v)[1] in zones for v in (b,c))):
+                return False
+        return (all(type(self.board["counts"][p][z]) is int and self.board["counts"][p][z] == 0 for z in zones)
+                and not any(self.field.on(p, z) for z in zones)
+                and not any(x["player"] == p and x["locate"] in zones for x in self.board["cards"]))
+
     def CardMove(self, k, a, b, c, card):
+        if self.empty_relocation(k, a, b, c, card):
+            return
         self.move_card(k, a, b, c, card)
         # Keep the pre-move order until the departing object has been
         # identified. A returned copy starts another stay thereafter.
