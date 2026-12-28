@@ -950,7 +950,7 @@ class Course:
         seat = self.seat
         kind, rows = self.said["frame"]["subtype"], self.said["frame"]["choices"]
         if "unoffered" in r:
-            if view == "RunList" and b in d.DISPLAYS:
+            if view == "RunList" and d.display_list(b):
                 # Earlier recordings marked a row on a read-only view.
                 return []
             return [tuple(x) for x in r["calls"]]

@@ -65,6 +65,7 @@ LOW, HIGH = 40000, 3200000  # the two mutable parts of the work area on either s
 ACT_TYPE, DIALOG_RESULT = 15568, 15516
 LIST_INDEX, LIST_COUNT, LIST_MARKS = 15832, 15834, 17048
 DISPLAYS = (2, 3, 4, 5)  # Deck, Grave, Exclude, View
+FUSION_DISPLAY = 1  # Extra Deck inspection, only with a zero selection range
 CLOSE = 19  # DialogType.Close dismisses the view, preserving its result
 DLL_SHA256 = "3699498f96d0a6ccbdfe3c2c8d423936132d4c997a7ca325f6d3a759f3b7f997"
 HAND, EXTRA, DECK, GRAVE, BANISHED = 13, 14, 15, 16, 17
@@ -87,6 +88,14 @@ DECLINED = 452  # "Do not apply effect." A public resolution choice, not an acti
 AUTO = 139  # RunList: one of copies of one card, which the client takes by itself (ListType AutoSelect)
 NOTICES = {0, 1, 5, 14, 15, 16, 17, 18, 19}  # RunDialog kinds that ask nothing
 RESULTS = {1: "Win", 2: "Lose", 3: "Draw"}
+
+
+def display_list(kind, items=None):
+    if kind != FUSION_DISPLAY:
+        return kind in DISPLAYS
+    if items is not None and (items["min"] or items["max"] or items["multi"]):
+        raise ValueError("unexpected selectable Extra Deck display")
+    return True
 
 
 def battle_step(e):
@@ -208,7 +217,7 @@ class Engine:
         elif view == "RunDialog":
             if read(DIALOG_USER) != user or len(calls) != 1 or calls[0][0] != "DuelDlgSetResult":
                 raise ValueError("expected the current dialog's answer")
-        elif view == "RunList" and b in DISPLAYS:
+        elif view == "RunList" and display_list(b, self.list() if b == FUSION_DISPLAY else None):
             if calls:
                 raise ValueError("a display list has no selection")
         elif view == "RunList":
@@ -702,6 +711,8 @@ class Seat:
         self.copies = None
         items = self.e.list()
         low, high, multi, n = items["min"], items["max"], bool(items["multi"]), len(items["items"])
+        if display_list(kind, items):
+            return None
         if 140 <= kind <= 149:
             # A name to declare (ListType SelAll...): each card the engine lists, once. The engine's order is not sent: of
             # the own deck's cards (145) it is the deck's, top first. The rows are in the order of the cards' numbers, and
@@ -1088,7 +1099,7 @@ def auto_copy(e):
 def acknowledge(view, a, b):
     """Release a display or close notification without overwriting
     the native result, including the count of a multi-stage selection."""
-    if view == "RunList" and b in DISPLAYS or view == "RunDialog" and a == CLOSE:
+    if view == "RunList" and display_list(b) or view == "RunDialog" and a == CLOSE:
         return []
     if view == "RunDialog" and a in NOTICES:
         return [("DuelDlgSetResult", 1)]
@@ -1097,7 +1108,7 @@ def acknowledge(view, a, b):
 
 def unoffered(e, view, a, b, c, rng):
     """Inputs of the offline sampler and the private rules simulation."""
-    if view == "RunList" and b in DISPLAYS or view == "RunDialog" and a in NOTICES:
+    if view == "RunList" and display_list(b) or view == "RunDialog" and a in NOTICES:
         return acknowledge(view, a, b)
     if view == "RunList" and b == AUTO:
         return auto_copy(e)

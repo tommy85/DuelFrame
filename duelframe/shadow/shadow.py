@@ -664,13 +664,13 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 # Other ordering dialogs (top or bottom) share the
                 # "return these cards in order" instruction. Never
                 # treat an unrestricted deck search as this reveal.
-                if kind not in (8, 9) and (kind != 11 or (data["facts"].get("said") or {}).get("text") != 245):
+                if kind not in (8, 9) and (kind not in (10, 11) or (data["facts"].get("said") or {}).get("text") != 245):
                     continue
                 frame = data["frame"]
                 group, rows = frame.get("selection"), frame["choices"]
-                if kind == 11 and (request["ask"][1] != self.me or not group or group.get("picked") != []
-                                   or group.get("count") != len(rows) or len(rows) < 2
-                                   or any(r.get("args") != [n] for n, r in enumerate(rows))):
+                if kind in (10, 11) and (request["ask"][1] != self.me or not group or group.get("picked") != []
+                                         or group.get("count") != len(rows) or len(rows) < 2
+                                         or any(r.get("args") != [n] for n, r in enumerate(rows))):
                     continue
                 if (group and group["multi"] and group["min"] == group["max"] == len(rows)
                         and all(r.get("own_deck_candidate") and r["api"] == "pick" for r in rows)):

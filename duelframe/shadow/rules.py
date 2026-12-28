@@ -2803,7 +2803,7 @@ class Rules:
         e, him, (view, a, b, c, _) = self.e, self.him, self.waiting
         rows = self.rows()
         self.missing = self.short = self.none = None
-        if view == "RunList" and b in d.DISPLAYS:
+        if view == "RunList" and d.display_list(b):
             return [[]]
         do = lambda *x: [("DuelComDoCommand", *x)]
         say = lambda v: [("DuelDlgSetResult", v)]
