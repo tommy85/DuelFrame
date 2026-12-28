@@ -25,6 +25,7 @@ PAID = _labels("amounts")
 SPOKEN = _labels("ignition")
 SHOWN = {code: (what, tuple(counts)) for code, (what, counts) in _feature("activation").items()}
 OPTIONS = _labels("options")
+OPTION_LINES = _labels("option_lines")
 SCRIPTED = {}
 for _code, _texts in OPTIONS.items():
     for _label, _index in _texts.items():

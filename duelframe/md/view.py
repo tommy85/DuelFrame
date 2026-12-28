@@ -17,7 +17,7 @@ import numpy as np
 
 from ..layout import MESSAGES
 from ..strings import NUMBERS
-from ..traits import PAID, SCRIPTED, SHOWN, SOURCE, SPOKEN, WHOLE
+from ..traits import OPTION_LINES, PAID, SCRIPTED, SHOWN, SOURCE, SPOKEN, WHOLE
 from .request import (ATTACKED, ATTRIBUTES, COUNTED, DUE, ENDS, FUSED, MD_PHASE, NOWHERE, POSITIONS, RACES, SCALES, SUMMONS, ZONES, State, Unclear,
                       card_row, position, sentence, split16, words)
 
@@ -474,7 +474,7 @@ class Converter(State):
 
     def line(self, code, number):
         """(card, index + 2) of a line of a card's choice by its number, None for one the table does not have."""
-        lines = self.options.get(str(code), {})
+        lines = self.options.get(str(code), OPTION_LINES.get(code, {}))
         return self.wording(code, lines.get(number, lines.get(str(number))))
 
     def activates(self, a):
