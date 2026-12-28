@@ -1465,6 +1465,49 @@ class Rules:
             self.stats["target group bound by disclosed pile entries"] += 1
             return [offered[u] for u in selected]
 
+    def successive_target(self, cards, taken=()):
+        """A group of adjacent public locks can use one selector per
+        target. The already received chain packet gives the final suffix
+        even when the first lists offer cards from several piles."""
+        if taken or self.next >= len(self.asked):
+            return None
+        current = self.asked[self.next]
+        if not 0 <= self.cursor < current["end"] <= len(self.want):
+            return None
+        rows = self.want[self.cursor:current["end"]]
+        if (len(rows) < 2 or rows[-1][0] != "ChainSet" or not current.get("said")
+                or rows[0][0] != "CardLockon" or rows[0][3:] != [0, 0]
+                or any(r != rows[0] for r in rows[1:-1])):
+            return None
+        p, z, top = rows[0][1], rows[0][2] & 255, rows[0][2] >> 8
+        if p not in (0, 1) or z != GRAVE:
+            return None
+        start = self.cursor
+        while start and self.want[start-1] == rows[0]:
+            start -= 1
+        count, total = len(rows)-1, current["end"]-start-1
+        if not 2 <= total <= top+1:
+            return None
+        packet = current["said"][0]
+        link = self.arrival_link(packet, rows[-1])
+        if not link or link.get("targets") != [[p, z, top]]:
+            return None
+        pile = self.pile(p, z)
+        if len(pile) != top+1 or len(pile) != len(set(pile)):
+            return None
+        selected = self.promoted_entries(p, z, pile, packet, count)
+        if not selected:
+            return None
+        # An earlier promotion remains immediately before the still
+        # pending suffix, and can never be picked again.
+        prior = self.uids[start:self.cursor]
+        if (len(prior) != total-count or not all(prior) or len(set(prior)) != len(prior)
+                or prior and pile[-len(prior):] != prior or set(prior).intersection(selected)):
+            return None
+        uid = selected[0]
+        offered = [i for i, x in enumerate(cards) if tuple(x[:3]) == (self.card(uid), uid, z)]
+        return offered[0] if len(offered) == 1 else None
+
     def marked_exit(self, p, card, pile, events, packet, serials):
         """Identify one departure among other moves in the same interval.
         All surviving copies of this printing must have their old labels.
@@ -3880,6 +3923,10 @@ class Rules:
             if (indices := self.detached_materials(cards, low)) is not None:
                 self.stats["materials bound by current overlay depth"] += 1
                 return [d.submit(e, view, b, dict(api="multi", args=indices))]
+        if (b == 6 and not multi and low == high == 1 and rows and rows[0][0] == "CardLockon"
+                and (index := self.successive_target(cards, taken)) is not None):
+            self.stats["successive grave targets from public order"] += 1
+            return [d.submit(e, view, b, dict(api="list", args=[index]))]
         if b == 6 and not multi and (promoted := self.promoted_instance(cards, rows)) is not None:
             return [d.submit(e, view, b, dict(api="list", args=[promoted]))]
         if b == 39 and not multi and (revealed := self.revealed_material(cards, taken, rows, about)) is not None:

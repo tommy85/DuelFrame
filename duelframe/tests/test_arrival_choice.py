@@ -172,3 +172,53 @@ class ArrivalChoice(unittest.TestCase):
         self.assertEqual(s.entry_copy(1, GRAVE, 100, self.pile), 7)
         self.observation(GRAVE, [300, 100], [(1, 5)])
         self.assertIsNone(s.entry_copy(1, GRAVE, 100, self.pile))
+
+    def test_successive_lists_have_one_publicly_proven_target_each(self):
+        s = self.s
+        lock = ["CardLockon", 1, 528, 0, 0]
+        s.want = [lock, lock, ["ChainSet", 257, 16, 1, 44]]
+        facts = self.observation(GRAVE, [100, 300, 100], [(0, 5), (2, 2)])
+        s.asked[0]["end"] = 3
+        s.uids = []
+        # The first and second menus can include other piles as well.
+        rows = [(100, 9, GRAVE), (100, 7, GRAVE), (300, 11, GRAVE), (300, 17, OUT)]
+        self.assertEqual(s.successive_target(rows), 2)
+        self.assertIsNone(s.successive_target(rows, [11]))
+        s.asked[0]["end"] = 4
+        self.assertIsNone(s.successive_target(rows))
+        s.asked[0]["end"] = 3
+        s.cursor = 1
+        self.assertIsNone(s.successive_target(rows))
+        s.uids, s.cursor = [11], 1
+        self.assertEqual(s.successive_target(rows[:2]), 1)
+        self.assertIsNone(s.successive_target([rows[0], rows[-1]]))
+        self.assertIsNone(s.successive_target([rows[1], rows[1]]))
+        s.uids = [9]
+        self.assertIsNone(s.successive_target(rows))
+        s.uids = [11]
+        facts["chain"][0]["card"] = 45
+        self.assertIsNone(s.successive_target(rows))
+        facts["chain"][0]["card"] = 44
+        s.asked[0]["end"] = 2
+        self.assertIsNone(s.successive_target(rows))
+        s.asked[0]["end"] = 3
+        facts["pile_names"].clear()
+        self.assertIsNone(s.successive_target(rows))
+
+    def test_all_three_public_promotions_in_order(self):
+        s = self.s
+        self.pile[:] = [7, 11, 9, 13]
+        s.card = {7: 100, 9: 100, 11: 300, 13: 400}.__getitem__
+        s.seat.pile_entry[13] = 8
+        s.want = [["CardLockon", 1, 784, 0, 0]] * 3 + [["ChainSet", 257, 16, 1, 44]]
+        facts = self.observation(GRAVE, [400, 300, 100, 100], [(2, 2), (3, 5)])
+        s.asked[0]["end"] = 4
+        facts["chain"][0]["targets"] = [[1, GRAVE, 3]]
+        s.uids = []
+        for i, chosen in enumerate((11, 7, 9)):
+            s.cursor = i
+            menu = [(s.card(u), u, GRAVE) for u in self.pile[::-1] if u not in s.uids]
+            self.assertEqual(menu[s.successive_target(menu)][1], chosen)
+            self.pile.remove(chosen)
+            self.pile.append(chosen)
+            s.uids.append(chosen)
