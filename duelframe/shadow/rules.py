@@ -1333,6 +1333,89 @@ class Rules:
             return next(iter(candidates)) if len(candidates) == 1 else None
         return None
 
+    def entry_copy(self, p, z, card, pile):
+        """A changed name carries the public arrival number of its
+        original printing. An adjacent identical copy may otherwise
+        leave exactly the same visible order when removed or targeted."""
+        serials = getattr(getattr(self, "seat", None), "pile_entry", {})
+        if not serials or z not in (GRAVE, OUT) or not pile or self.next >= len(self.asked):
+            return None
+        q = self.asked[self.next]
+        events = self.want[self.cursor:q["end"]]
+        if not events or not q.get("said"):
+            return None
+        v, a, b, c, name = events[0]
+        leave = (v == "CardMove" and name == card and place(b) == (p, z, len(pile)-1)
+                 and place(c)[:2] != (p, z))
+        lock = (v == "CardLockon" and not c and name in (0, card)
+                and (a & 1, b & 255, b >> 8) == (p, z, len(pile)-1)
+                and len(events) == 2 and events[1][0] == "ChainSet")
+        if not (leave or lock):
+            return None
+        for view, x, y, t, _ in events[1:]:
+            if (view == "CardMove" and (p, z) in (place(y)[:2], place(t)[:2])
+                    or view == "CardLockon" and (x & 1, y & 255) == (p, z)
+                    or view == "CardHappen" and place(x)[:2] == (p, z)):
+                return None
+        packet = q["said"][0]
+        facts = packet.get("facts", {})
+        size = len(pile)-int(leave)
+        visible = {}
+        for x in packet["frame"]["board"]["cards"]:
+            if (x["player"], x["locate"]) != (p, z):
+                continue
+            i = x["index"]
+            if (type(i) is not int or i in visible or not 0 <= i < size or not x["card_id"]
+                    or z == OUT and not x.get("face_up")):
+                return None
+            visible[i] = x["card_id"]
+        if len(visible) != size:
+            return None
+        if lock:
+            _, owner, src, number, source = events[1]
+            chain = facts.get("chain", ())
+            if (not source or number != len(chain) or number != len(self.public.chain)+1
+                    or {x["number"] for x in chain} != set(range(1, number+1))):
+                return None
+            link = next(x for x in chain if x["number"] == number)
+            if (link.get("player") != owner & 1 or link.get("zone") != src or link.get("card") != source
+                    or link.get("state") != 0 or link.get("targets") != [[p, z, size-1]]):
+                return None
+        marks, occupied = {}, set()
+        for r in facts.get("pile_names", ()):
+            if not isinstance(r, (tuple, list)) or len(r) not in (5, 6) or any(type(x) is not int for x in r):
+                return None
+            if tuple(r[:2]) != (p, z):
+                continue
+            if r[2] in occupied or visible.get(r[2]) != r[3] or r[4] <= 0:
+                return None
+            occupied.add(r[2])
+            if len(r) == 6:
+                if r[5] <= 0 or r[5] in marks.values() or r[3] == r[4]:
+                    return None
+                marks[r[2]] = r[5]
+        marked = {i: value for i, value in marks.items() if visible[i] == card}
+        old = {u: serials.get(u) for u in pile if self.card(u) == card}
+        if (not marked or len(set(old.values())) != len(old) or not all(old.values())
+                or not set(marked.values()) <= set(old.values())):
+            return None
+        # For a move there must be a single missing arrival. For a
+        # target the last slot itself carries the selected arrival.
+        if leave:
+            missing = set(old.values()) - set(marked.values())
+            if len(missing) != 1:
+                return None
+            entry = missing.pop()
+        else:
+            entry = marked.get(size-1)
+        uid = next((u for u in old if old[u] == entry), None)
+        if not uid or z == OUT and self.up(p, pile.index(uid)) != (b >> 14 & 1 if leave else 1):
+            return None
+        after = [u for u in pile if u != uid] + ([uid] if lock else [])
+        if (len(after) == size and all(self.card(u) == visible[i] for i, u in enumerate(after))
+                and all(serials.get(after[i]) == value for i, value in marks.items())):
+            return uid
+
     def copies(self, xs, picks):
         """Of several copies of a card in a pile those are picked whose going leaves the others where the rows after that find them: the log names the
         place of the one that goes only after it has been put on the pile's end."""
@@ -1351,6 +1434,12 @@ class Rules:
             names = [self.card(u) for u in pile]
             if len(same) < 2:
                 continue
+            if len(picks) == 1 and (identified := self.entry_copy(p, z, card, pile)):
+                index = next((k for k in same if xs[k][1] == identified), None)
+                if index is not None:
+                    out[n] = index
+                    self.stats["copies bound by disclosed pile entry"] += 1
+                    continue
             if z == OUT:
                 # Selection promotes a card to the last slot. Its old
                 # index is lost, but the move still reports the source
