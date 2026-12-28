@@ -405,6 +405,77 @@ class PublicPiles(unittest.TestCase):
         s.arrivals.by_row.clear()
         self.assertIsNone(selection(s,menu,1,1,False,[]))
 
+    def test_revival_after_several_tributes_requires_a_vacated_or_empty_zone(self):
+        stays = {i:(i,0,GRAVE,100) for i in (10,12)}
+        rows = [["ChainRun",0,9,1,150],["ChainStep",0,9,0,150],["CardLockon",0,272,1,0],
+                ["CardMove",8<<16,slot(2),slot(GRAVE)+128,100],
+                ["CardMove",8<<16,slot(3),slot(GRAVE)+192,101],
+                ["CardMove",3<<16,slot(GRAVE)+64,slot(4),100],
+                ["RunSpSummon",slot(4),0,0,100],["CutinSuccess",0,0,5,100],["ChainEnd",0,9,1,150]]
+        zones = {2:20,3:22}
+        s = SimpleNamespace(him=0,cursor=2,next=0,asked=[dict(end=9)],want=rows,
+            seat=SimpleNamespace(stays=stays),waiting=("RunList",0,39,0,0),
+            arrivals=SimpleNamespace(by_row={5:stays[10]}),uid=lambda p,z,i:zones.get(z,0),
+            e=lambda op,p,z,*args:int(z in zones),pile=lambda p,z:[10,12] if z==GRAVE else [],
+            card=lambda u:101 if u==22 else 100,
+            public=SimpleNamespace(resolving=1,said=dict(text=285),chain=[dict(number=1,state=1,player=0,zone=9,card=150)]))
+        menu = [(100,12,GRAVE),(100,10,GRAVE)]
+        self.assertEqual(selection(s,menu,1,1,False,[]),[1])
+        zones[4] = 24
+        self.assertIsNone(selection(s,menu,1,1,False,[]))
+        rows[5][3] = rows[6][1] = slot(3)
+        self.assertEqual(selection(s,menu,1,1,False,[]),[1])
+        zones[2] = 21
+        self.assertIsNone(selection(s,menu,1,1,False,[]))
+        zones[2] = 20
+        for field,value in ((1,0),(2,slot(2)),(3,slot(GRAVE)+128),(4,100)):
+            old, rows[4][field] = rows[4][field],value
+            self.assertIsNone(selection(s,menu,1,1,False,[]))
+            rows[4][field] = old
+        s.asked[0]["end"] = 8
+        self.assertIsNone(selection(s,menu,1,1,False,[]))
+        s.asked[0]["end"] = 9
+        hand = [20,22]
+        s.pile = lambda p,z:[10,12] if z==GRAVE else hand if z==HAND else []
+        s.uid = lambda p,z,i:hand[i] if z==HAND else 0
+        s.e = lambda *args:0
+        rows[3][2] = rows[4][2] = slot(HAND,False)
+        self.assertEqual(selection(s,menu,1,1,False,[]),[1])
+        self.assertEqual(hand,[20,22])
+        rows[4][2] += 64
+        self.assertIsNone(selection(s,menu,1,1,False,[]))
+
+    def test_grave_equip_belongs_to_the_open_link_and_public_slot(self):
+        stays = {i:(i,0,GRAVE,100) for i in (10,12)}
+        rows = [["ChainRun",0,3,1,150],["ChainStep",0,3,0,150],
+                ["CardMove",0,slot(GRAVE)+64,slot(10),100],
+                ["CardEquip",10<<8,3<<8,0,100]]
+        link = dict(number=1,state=1,player=0,zone=3,card=150,uid=20)
+        s = SimpleNamespace(him=0,cursor=2,next=0,asked=[dict(end=4)],want=rows,
+            seat=SimpleNamespace(stays=stays),waiting=("RunList",0,6,0,0),
+            arrivals=SimpleNamespace(by_row={2:stays[10]}),uid=lambda p,z,i:20,
+            e=lambda op,p,z,*args:int(z==3),pile=lambda p,z:[10,12] if z==GRAVE else [],
+            card=lambda u:150 if u==20 else 100,
+            public=SimpleNamespace(resolving=1,said=dict(text=313,mix=[]),chain=[link]))
+        menu = [(100,12,GRAVE),(100,10,GRAVE)]
+        self.assertEqual(selection(s,menu,1,1,False,[]),[1])
+        for i,j in ((0,3),(1,1),(2,2),(2,3),(3,1),(3,2),(3,4)):
+            rows[i][j] ^= 1
+            self.assertIsNone(selection(s,menu,1,1,False,[]))
+            rows[i][j] ^= 1
+        rows[2][3],rows[3][1] = slot(12),12<<8
+        self.assertIsNone(selection(s,menu,1,1,False,[]))
+        rows[2][3],rows[3][1] = slot(10),10<<8
+        s.e = lambda *args:1
+        self.assertIsNone(selection(s,menu,1,1,False,[]))
+        s.e = lambda op,p,z,*args:int(z==3)
+        link["uid"] = 22
+        self.assertIsNone(selection(s,menu,1,1,False,[]))
+        s.uid = lambda *args:10
+        link["uid"] = 10
+        link["card"] = rows[0][4] = rows[1][4] = 100
+        self.assertIsNone(selection(s,menu,1,1,False,[]))
+
     @patch.dict("duelframe.shadow.piles.CARD_TYPES",{101:1})
     @patch("duelframe.shadow.piles.EXTRA_MONSTERS",frozenset({101}))
     def test_a_draw_can_follow_a_complete_extra_return_group(self):

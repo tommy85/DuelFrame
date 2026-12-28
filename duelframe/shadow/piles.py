@@ -199,37 +199,53 @@ def released_revival(s, cards, start, stop):
             or s.waiting != ("RunList",p,39,0,p)
             or (s.public.said or {}).get("text") != 285 or not s.public.resolving):
         return None
-    run, step, lock, release, move, summon, success, end = s.want[start-2:start+6]
+    run, step, lock = s.want[start-2:start+1]
     link = resolving_link(s.public,p)
     if not link:
         return None
     grave = s.pile(p,GRAVE)
-    before, after = place(release[2]),place(move[3])
-    target = current(s,start+2)
-    if (not target or not grave or len(set(grave)) != len(grave) or run != ["ChainRun",*link]
-            or step != ["ChainStep",link[0],link[1],0,link[3]] or end != ["ChainEnd",*link]
-            or lock != ["CardLockon",p,(len(grave)-1) << 8 | GRAVE,1,0]
-            or release[:2] != ["CardMove",8 << 16] or not release[4] or before[0] != p
-            or not release[3] >> 14 & 1 or place(release[3]) != (p,GRAVE,len(grave))
-            or move[:2] != ["CardMove",3 << 16] or place(move[2]) != (p,GRAVE,len(grave)-1)
+    if (not grave or not all(grave) or len(set(grave)) != len(grave) or run != ["ChainRun",*link]
+            or step != ["ChainStep",link[0],link[1],0,link[3]]
+            or lock != ["CardLockon",p,(len(grave)-1) << 8 | GRAVE,1,0]):
+        return None
+    paid, vacated, hand = set(),set(),None
+    at = start+1
+    while at < stop and s.want[at][:2] == ["CardMove",8 << 16]:
+        _,_,src,dst,name = s.want[at]
+        owner,z,i = place(src)
+        if (owner != p or not name or not dst >> 14 & 1
+                or place(dst) != (p,GRAVE,len(grave)+len(paid))):
+            return None
+        if z == HAND:
+            if hand is None:
+                hand = list(s.pile(p,HAND))
+                if (not all(hand) or len(set(hand)) != len(hand)
+                        or any(s.uid(p,HAND,j) != u for j,u in enumerate(hand))):
+                    return None
+            if i >= len(hand) or src >> 14 & 1:
+                return None
+            uid = hand.pop(i)
+        elif z < 7 and not i and z not in vacated and src >> 14 & 1 and s.e("DuelGetCardFace",p,z,0) & 255:
+            uid = s.uid(p,z,0)
+            vacated.add(z)
+        else:
+            return None
+        if not uid or uid & 1 != p or uid in grave or uid in paid or s.card(uid) != name:
+            return None
+        paid.add(uid)
+        at += 1
+    if not paid or at+4 > stop:
+        return None
+    move, summon, success, end = s.want[at:at+4]
+    after = place(move[3])
+    target = current(s,at)
+    if (not target or end != ["ChainEnd",*link] or move[:2] != ["CardMove",3 << 16]
+            or place(move[2]) != (p,GRAVE,len(grave)-1) or not move[2] & move[3] & (1 << 14)
             or after[0] != p or after[1] >= 7 or after[2]
-            or not move[2] & move[3] & (1 << 14) or s.arrivals.by_row[start+2][1:] != (p,GRAVE,move[4])
+            or after[1] not in vacated and s.e("DuelGetCardNum",p,after[1])
+            or s.arrivals.by_row[at][1:] != (p,GRAVE,move[4])
             or summon != ["RunSpSummon",move[3],0,0,move[4]]
             or success[:3] != ["CutinSuccess",p,0] or success[4] != move[4]):
-        return None
-    if before[1] == HAND:
-        # The public exit names the payment now. The summon cannot
-        # occupy an unrelated monster's zone or another player's field.
-        hand = s.pile(p,HAND)
-        if (before[2] >= len(hand) or not all(hand) or len(set(hand)) != len(hand)
-                or release[2] >> 14 & 1 or s.e("DuelGetCardNum",p,after[1])
-                or s.uid(*before) != hand[before[2]]):
-            return None
-    elif (before != after or not release[2] >> 14 & 1
-          or not s.e("DuelGetCardFace",*before) & 255):
-        return None
-    uid = s.uid(*before)
-    if not uid or uid in grave or s.card(uid) != release[4]:
         return None
     hits = [k for k,item in enumerate(cards) if item[1] == target]
     if len(hits) == 1 and tuple(cards[hits[0]][:3]) == (move[4],target,GRAVE):
@@ -475,6 +491,24 @@ def selected_departure(shadow, cards, start, stop, multi):
     if not multi and how == 3 << 16:
         if (place(new)[1] >= 7 or place(new)[2] or not new >> 14 & 1 or start+1 >= stop
                 or shadow.want[start+1] != ["RunSpSummon", new, 0, 0, name]):
+            return None
+    elif not multi and not how and zone == GRAVE:
+        # An equip instruction moves the exact listed copy, then names
+        # the same destination and its public host in CardEquip.
+        player, z, i = place(new)
+        if (start < 2 or start+2 > stop or (shadow.next and shadow.asked[shadow.next-1]["end"] > start-2)
+                or shadow.waiting != ("RunList",p,6,0,p) or shadow.him != p
+                or shadow.public.said != dict(text=313,mix=[])
+                or player != p or not 7 <= z <= 11 or i or not new >> 14 & 1
+                or top != len(shadow.pile(p,GRAVE))-1 or shadow.e("DuelGetCardNum",p,z)
+                or not (link := resolving_link(shadow.public,p)) or not 0 <= link[1] < 7
+                or shadow.want[start-2:start] != [["ChainRun",*link],["ChainStep",p*257,link[1],0,link[3]]]
+                or shadow.want[start+1] != ["CardEquip",p | z << 8,p | link[1] << 8,0,name]):
+            return None
+        host = shadow.public.chain[link[2]-1]
+        if (not host.get("uid") or host["uid"] in shadow.pile(p,GRAVE)
+                or shadow.uid(p,link[1],0) != host["uid"]
+                or not shadow.e("DuelGetCardFace",p,link[1],0) & 255 or shadow.card(host["uid"]) != link[3]):
             return None
     elif multi and how == 1 << 24 and zone == GRAVE:
         if (not start or start+3 > stop or top != len(shadow.pile(p, zone))-1
