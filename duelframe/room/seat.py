@@ -27,6 +27,40 @@ class Refused(ValueError):
     """What the player sent answers no question like the open one. That one stays open."""
 
 
+class Standing(md.Standing):
+    """Insert private notices before conversion changes public row numbering."""
+
+    def __init__(self, cards, late=False):
+        super().__init__(cards, late)
+        self.pending_notices, self.received_notices = {}, {}
+
+    def missed(self, event):
+        at, entry, card = event.get("log_at"), event.get("entry"), event.get("card_id")
+        if (type(at) is not int or at < 0 or type(entry) is not int or entry <= 0
+                or type(card) is not int or card <= 0):
+            raise ValueError("invalid missed effect notice")
+        key = at, entry
+        if key in self.received_notices:
+            if self.received_notices[key] != card:
+                raise ValueError("inconsistent missed effect notice")
+            return
+        self.received_notices[key] = card
+        self.pending_notices[key] = card
+
+    def conversion_rows(self, first, rows):
+        if not self.pending_notices:
+            return rows
+        result, used = [], 0
+        for (at, entry), mid in sorted(self.pending_notices.items(), key=lambda item: item[0][0]):
+            if not first <= at <= first + len(rows):
+                raise ValueError("missed effect outside the observed interval")
+            result.extend(rows[used:at-first])
+            result.append(["MissedEffect", 0, entry, 0, mid])
+            used = at - first
+        self.pending_notices.clear()
+        return result + rows[used:]
+
+
 class Seat(md.Seat):
     STAYS = Refused
 
@@ -39,7 +73,7 @@ class Seat(md.Seat):
         super().__init__(cards, main)
 
     def stand(self, late=False):
-        out = super().stand(late)
+        out = Standing(self.cards, late)
         out.rows, out.plan = self.teller.told, ()  # rows of the log gone through; what the last answer says of the questions after it
         out.places = {}  # of the cards of the choice that goes on
         out.reader.exact = False  # better a question of Master Duel's than none
@@ -147,6 +181,9 @@ class Seat(md.Seat):
     def settle(self, events):
         given = self.given and self.open
         super().settle(events)
+        for event in events:
+            if event["name"] == "MissedEffect":
+                self.standing.missed(event)
         if given:
             self.again, self.replies = [] if self.standing is given else self.replies, []
 

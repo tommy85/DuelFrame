@@ -413,6 +413,28 @@ internal sealed class Told
     // Counts visible entries only. A game UID never leaves this reader.
     readonly Dictionary<int, int> pileEntry = new();
     int pileSerial;
+
+    internal (int card, int entry, long at)? MissedEffect()
+    {
+        if (said == null || said["mix"] is not List<int[]> mix || mix.Count != 2
+            || mix[0][0] != 1 || mix[0][1] != 263 || mix[1][0] != InsCard || mix[1][1] <= 0)
+            return null;
+        int card = mix[1][1];
+        int found = 0;
+        for (int z = 0; z <= Banished; z++)
+        {
+            if (z >= Hand && z != Grave && z != Banished) continue;
+            int count = game.Number("GetCardNum", Me, z);
+            for (int i = 0; i < count; i++)
+            {
+                if (z != Grave && !game.Flag("GetCardFace", Me, z, i)) continue;
+                int uid = Uid(Me, z, i);
+                if (uid <= 0 || game.CardOf(uid) != card) continue;
+                if (z < Hand || found != 0 || !pileEntry.TryGetValue(uid, out found)) return null;
+            }
+        }
+        return found == 0 ? null : (card, found, logAt + log.Count);
+    }
     // The trace player can mark a pre-refresh journal for this request.
     internal bool PileNames { get; set; } = true;
 

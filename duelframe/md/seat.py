@@ -38,6 +38,9 @@ class Standing:
         """Whether the log goes on where the seat has heard it."""
         return self.heard is None or facts.get("log_at", self.heard) <= self.heard and facts.get("lost", 0) == self.lost
 
+    def conversion_rows(self, first, rows):
+        return rows
+
     def hear(self, facts):
         """The facts with the rows of their log that are new to the reader. The client tells rows again where no reply reached it, and
         asks a question again where its answer was not taken: the reader then hears those that came with it once more."""
@@ -46,8 +49,8 @@ class Standing:
             self.late = self.late or bool(facts.get("log_at")) or all(view != "DuelStart" for view, *_ in log)
             self.heard = facts.get("log_at", 0)
         at = facts.get("log_at", self.heard)
-        new, self.heard = log[self.heard - at:], -1
-        self.convert.hear(dict(facts, log=new))
+        first, new, self.heard = self.heard, log[self.heard - at:], -1
+        self.convert.hear(dict(facts, log=self.conversion_rows(first, new)))
         self.heard, self.lost, self.told = at + len(log), facts.get("lost", 0), self.told + new
         return dict(facts, log=self.told)
 

@@ -475,11 +475,32 @@ class Seat:
             self.log.append([view, a, b, 0, 0])
         if view in ASKING.values() and asked != self.me:
             return
+        if view == "RunDialog" and a == 0 and b == 1:
+            self.missed_effect()
         if view in ASKING.values():
             self.prompt, self.picks = (view, a, b, c), []
         if view in TOLD:
             known = view == "CardHappen" and b > 0 and b in self.shown
             self.events.append(dict(name=view, card_id=b) if known else dict(name=view))
+
+    def missed_effect(self):
+        """A missed trigger is a private notice, never a selection.
+        Resolve the displayed name only against our own public cards."""
+        mix = (self.public.said or {}).get("mix", ())
+        if len(mix) != 2 or mix[0] != [1, 263] or mix[1][0] != INS_CARD or not mix[1][1]:
+            return
+        mid, entry = mix[1][1], None
+        for z in (*range(HAND), GRAVE, BANISHED):
+            for i in range(self.e("DuelGetCardNum", self.me, z)):
+                if z != GRAVE and not self.e("DuelGetCardFace", self.me, z, i) & 255:
+                    continue
+                uid = self.e("DuelGetCardUniqueID", self.me, z, i)
+                if uid and self.e.card(uid) == mid:
+                    if z < HAND or entry is not None or uid not in self.pile_entry:
+                        return
+                    entry = self.pile_entry[uid]
+        if entry:
+            self.events.append(dict(name="MissedEffect", card_id=mid, entry=entry, log_at=self.told + len(self.log)))
 
     def board(self):
         e, me = self.e, self.me

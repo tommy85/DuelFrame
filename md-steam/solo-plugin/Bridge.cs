@@ -14,7 +14,7 @@ internal sealed class Bridge
     { Timeout = TimeSpan.FromSeconds(8), MaxResponseContentBufferSize = 4096 };
 
     internal sealed record Event(string name, int? choice = null, long? request = null, int? card_id = null,
-        string? result = null, int? finish = null);
+        string? result = null, int? finish = null, int? entry = null, long? log_at = null);
     // gy_command, ed_command, attack_targets: every request declares
     // md-gy-command/2, md-ed-command/2 and md-attack-targets/1 (see
     // Game.GyCommand, Game.EdCommand, Game.AttackTargets).
@@ -160,7 +160,14 @@ internal sealed class Bridge
     void Hear(string view, int a, int b, int c, Game.Prompt? asked)
     {
         if (told == null) return;
-        try { told.Event(view, a, b, c, asked); }
+        try
+        {
+            told.Event(view, a, b, c, asked);
+#if DUELFRAME_DESKTOP
+            if (asked != null && view == "RunDialog" && a == 0 && b == 1 && told.MissedEffect() is { } missed)
+                Append(new Event("MissedEffect", card_id: missed.card, entry: missed.entry, log_at: missed.at));
+#endif
+        }
         catch (Exception e)
         {
             told.Lost++;

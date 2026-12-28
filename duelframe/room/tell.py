@@ -116,6 +116,15 @@ class Teller:
             self.moved = None
         return self.out
 
+    def MissedEffect(self, k, a, entry, c, card):
+        """Use the address at the instant the game displayed this notice."""
+        code = self.code(card)
+        for z in (GRAVE, BANISHED):
+            for obj in self.field.pile(self.me, z):
+                if entry and obj.arrival == entry and code and obj.code == code and obj.position & OPEN:
+                    self.say(wire.MISSED_EFFECT, "4BI", *self.field.place(obj), code)
+                    return
+
     def run(self, k, same):
         """The rows from k on that same() is true of, which are told in one message."""
         rows = list(takewhile(lambda row: row[0] == self.rows[k][0] and same(row), self.rows[k:]))
