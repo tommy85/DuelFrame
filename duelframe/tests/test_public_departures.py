@@ -158,6 +158,36 @@ class Departures(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"arrival"):
             aims(rows,{(0,GRAVE):[]},(),departures={})
 
+    def test_only_the_first_of_two_promoted_targets_leaves(self):
+        state = Standing(Cards.load())
+        lock = ["CardLockon",0,GRAVE | 1 << 8,0,0]
+        rows = [["DuelStart",0,0,0,0],["CardMove",0,slot(0),slot(GRAVE),7],
+                ["CardMove",0,slot(1),slot(GRAVE,1),8],lock,lock,
+                ["CardMove",0,slot(GRAVE,1),slot(DECK,up=False),7]]
+        state.moved(dict(log_at=5,entry=1))
+        state.hear(dict(log_at=0,log=rows,pile_refs=[[3,1],[4,2],[5,1]]))
+        tail = state.convert.log[-3:]
+        self.assertEqual(tail[1].prior_card,8)
+        self.assertEqual(lock[-1],0)
+        final, departed = {},{}
+        aimed = aims(tail,{(0,GRAVE):[8]},(),departures=departed,final_slots=final)
+        self.assertEqual(aimed[1][0],8)
+        self.assertEqual(departed,{0:1})
+        self.assertEqual(final,{1:(0,GRAVE,0)})
+        with self.assertRaisesRegex(ValueError,"surviving public target"):
+            aims(tail,{(0,GRAVE):[8]},(),departures={},final_entries={(0,GRAVE,0):3})
+        tail[1].prior_card = 9
+        with self.assertRaisesRegex(ValueError,"surviving public target"):
+            aims(tail,{(0,GRAVE):[8]},(),departures={})
+        with self.assertRaisesRegex(ValueError,"inconsistent public target printing"):
+            aims(tail,{(0,GRAVE):[8]},(),departures={},final_entries={(0,GRAVE,0):2})
+        tail[1].prior_card = 8
+        tail[0][2] += 256
+        tail[1][2] += 256
+        tail[2][2] += 64
+        with self.assertRaisesRegex(ValueError,"surviving public target"):
+            aims(tail,{(0,GRAVE):[8,8]},(),departures={})
+
     def test_new_banished_copy_is_hidden_either_directly_or_after_its_arrival(self):
         for turned in (False,True):
             with self.subTest(turned=turned):

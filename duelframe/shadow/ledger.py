@@ -779,9 +779,24 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, dep
                     if not cid or cell[0] != cid or spot[1] == OUT and not cell[1]:
                         raise ValueError("inconsistent public activation")
                     identify(cell, entry)
+                elif (entry and (prior := getattr(rows[n], "prior_card", 0))
+                      and any(c is cell and serial != entry for c, serial in removed)):
+                    # Only one of a group may have left. Restoring it
+                    # at the promoted slot can cover a different target.
+                    # Use the survivor's own public printing and reject
+                    # any slot already tied to a different public stay.
+                    options = [c for c in xs if c[0] == prior and id(c) not in serials
+                               and (spot[1] == GRAVE or c[1])]
+                    if len(options) != 1 or cid and cid != prior:
+                        raise ValueError("ambiguous surviving public target")
+                    cell, = options
+                    identify(cell, entry)
                 elif (known := [c for c in mine if at(xs,c) >= 0 and (not entry or id(c) not in serials)]):
                     if not any(c is cell for c in known):
                         cell = max(known, key=lambda c: at(xs, c))
+                if (view == "CardLockon" and entry and (prior := getattr(rows[n], "prior_card", 0))
+                        and (cell[0] != prior or cid and cid != prior)):
+                    raise ValueError("inconsistent public target printing")
                 if (j := at(mine, cell)) >= 0:
                     del mine[j]
                 index = at(xs, cell)

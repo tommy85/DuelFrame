@@ -90,6 +90,7 @@ class Standing(md.Standing):
                         row = PublicMove(rows[at-start])
                         if kind == "CardLockon":
                             row.target_entry = move or 0
+                            row.prior_card = history.by_row[at][-1]
                         elif kind == "CardHappen":
                             row.source_entry = move or 0
                         else:
