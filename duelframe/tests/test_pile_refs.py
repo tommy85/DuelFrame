@@ -226,6 +226,36 @@ class PublicPiles(unittest.TestCase):
         self.assertEqual(second["facts"]["pile_refs"], [[8, 3]])
         self.assertNotIn("pile_refs", frames.post(dict(events=[], facts=dict(log_at=9, log=[])))["facts"])
 
+    def test_interleaved_highlights_use_the_public_exit_not_the_last_equal_card(self):
+        s = self.seat
+        for i, uid in enumerate((20, 22, 24)):
+            s.event("CardMove", uid, slot(i), slot(GRAVE)+64*i, None)
+        for top, uid in ((2, 24), (1, 20)):
+            s.event("CardLockon", 0, top << 8 | GRAVE, 1, None)
+            s.event("CardMove", uid, slot(GRAVE)+64*top, slot(DECK, False), None)
+        history = Arrivals()
+        history.read(0, s.log, s.pile_refs)
+        seat = SimpleNamespace(stays={u:(i+1,0,GRAVE,101) for i,u in enumerate((20,22,24))})
+        actor = SimpleNamespace(arrivals=history, seat=seat, cursor=3, next=0, asked=[dict(end=7)],
+                                want=s.log, pile=lambda p,z:[20,22,24], card=self.game.card)
+        cards = [(101,u,GRAVE) for u in (20,22,24)]
+        self.assertEqual(selection(actor, cards, 1, 2, True, []), [2,0])
+        self.assertIsNone(selection(actor, cards, 1, 1, True, []))
+        self.assertIsNone(selection(actor, cards, 1, 2, False, []))
+        self.assertIsNone(selection(actor, cards[1:], 1, 2, True, []))
+        self.assertIsNone(selection(actor, cards + cards[:1], 1, 2, True, []))
+        for i, col in ((5,1),(5,2),(5,3),(6,1),(6,2),(6,3),(6,4)):
+            s.log[i][col] ^= 1
+            self.assertIsNone(selection(actor, cards, 1, 2, True, []))
+            s.log[i][col] ^= 1
+        actor.asked[0]["end"] -= 1
+        self.assertIsNone(selection(actor, cards, 1, 2, True, []))
+        actor.asked[0]["end"] = 8
+        self.assertIsNone(selection(actor, cards, 1, 3, True, []))
+        s.log.append(["CardMove", 0, slot(GRAVE), slot(DECK, False), 101])
+        history.read(7, s.log[-1:], [[7, 2]])
+        self.assertIsNone(selection(actor, cards, 1, 3, True, []))
+
     def test_journal_checks_every_reference_in_the_posted_interval(self):
         for refs in ([[0, 1], [1, 2]], [[1, 2]], [[0, 1], [1, 1]], [[0, True], [1, 2]]):
             seen, frames = Observations(), Frames(lambda v:v)

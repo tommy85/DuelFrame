@@ -1,6 +1,6 @@
 """Public arrival numbers for the lifetime of an exposed pile card."""
 
-from .base import GRAVE, OUT
+from .base import DECK, GRAVE, OUT
 from .ledger import place
 
 
@@ -96,7 +96,11 @@ def selection(shadow, cards, low, high, multi, taken):
         return None
     start = shadow.cursor
     stop = shadow.asked[shadow.next]["end"]
-    if start >= stop or shadow.want[start][0] != "CardLockon" or shadow.want[start][3]:
+    if not 0 <= start < stop <= len(shadow.want) or shadow.want[start][0] != "CardLockon":
+        return None
+    if shadow.want[start][3] == 1:
+        return highlighted_returns(shadow, cards, low, high) if multi else None
+    if shadow.want[start][3]:
         return None
     result = []
     for n in range(start, stop):
@@ -116,3 +120,41 @@ def selection(shadow, cards, low, high, multi, taken):
             break
     if result and low <= len(result) <= high and (multi or low == high == 1):
         return result
+
+
+def highlighted_returns(shadow, cards, low, high):
+    """Each selected card is highlighted and then put back into its
+    owner's deck. Only a complete, publicly identified group qualifies."""
+    start, stop = shadow.cursor, shadow.asked[shadow.next]["end"]
+    if not 0 <= start < stop <= len(shadow.want):
+        return None
+    picks, used, sizes = [], set(), {}
+    at = start
+    while at < stop and shadow.want[at][0] == "CardLockon":
+        if at+1 >= stop or len(picks) == high:
+            return None
+        _, p, pos, kind, disclosed = shadow.want[at]
+        zone, top = pos & 255, pos >> 8
+        view, how, old, new, name = shadow.want[at+1]
+        if (p not in (0, 1) or zone not in (GRAVE, OUT) or kind != 1 or disclosed not in (0, name)
+                or view != "CardMove" or how or not name or place(old) != (p, zone, top)
+                or not exposed(old) or place(new)[:2] != (p, DECK)):
+            return None
+        if (p, zone) not in sizes:
+            sizes[p, zone] = len(shadow.pile(p, zone))
+        sizes[p, zone] -= 1
+        if top != sizes[p, zone]:
+            return None
+        uid = current(shadow, at+1)
+        if not uid or uid in used:
+            return None
+        matches = [i for i, item in enumerate(cards) if item[1] == uid]
+        if len(matches) != 1 or tuple(cards[matches[0]][:3]) != (name, uid, zone):
+            return None
+        used.add(uid)
+        picks.append(matches[0])
+        at += 2
+    if at < stop and shadow.want[at][0] == "CardMove":
+        return None  # the group can include a departure without a highlight
+    if len(picks) >= 2 and low <= len(picks) <= high:
+        return picks
