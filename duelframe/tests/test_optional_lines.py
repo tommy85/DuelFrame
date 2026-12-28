@@ -13,6 +13,30 @@ from duelframe.room.tell import Teller
 
 
 class ConditionalOptions(unittest.TestCase):
+    def test_lua_indexed_groups_require_a_single_unconditional_stop(self):
+        from tools.mf_runtime_md_traits import optional_lines, traits
+
+        def entry(i):
+            return f"ops[off]=aux.Stringid(id,{i})opval[off-1]={i}off=off+1"
+
+        script = ("localoff=1localops={}localopval={}"
+                  + "".join(f"ifb{i}then{entry(i)}end" for i in (1, 2)) + entry(3)
+                  + "localop=Duel.SelectOption(tp,table.unpack(ops))ifopval[op]==1then")
+        strings = ["Intro", "First", "Second", "什么都不做"]
+        self.assertEqual(optional_lines(script, strings, 55), [1, 2, 3])
+        for altered in (script.replace("id,2", "56,2"), script.replace("id,3", "id,1"),
+                        script.replace("off-1]=2", "off-1]=3"), script.replace("b1then", "b2then"),
+                        script.replace(entry(3), f"ifb3then{entry(3)}end"),
+                        script + "Duel.SelectOption(tp,1,2)", script.replace("ops[off]", "other[off]")):
+            self.assertIsNone(optional_lines(altered, strings, 55))
+        self.assertIsNone(optional_lines(script, strings[:-1] + ["Different"], 55))
+        self.assertEqual(traits(script, 55, strings, {}),
+                         {"option_lines": {0: 1, 1: 2}, "options": {452: 3}})
+        self.assertEqual(traits(script, 55, strings + ["自己卡组", "对方卡组"], {}),
+                         {"options": {584: 4, 585: 5}})
+        self.assertEqual(traits(script + "EVENT_PHASE+PHASE_END", 55, strings + ["给对方观看", "破坏"], {}),
+                         {"options": {493: 4, 494: 5}})
+
     def test_apply_both_uses_the_named_script_line(self):
         cards = Cards.load()
         view = Converter(cards, *tables())
@@ -73,6 +97,9 @@ class ConditionalOptions(unittest.TestCase):
             (11654067, [0, 1], [0, 1, 2]),
             (3635138, [1], [3, 4]),
             (54399598, [0, 1], [1, 2, 3]),
+            (897409, [0], [1, 3]),
+            (897409, [1], [2, 3]),
+            (897409, [0, 1], [1, 2, 3]),
         ):
             with self.subTest(code=code, rows=rows):
                 lines = [view.line(code, row) for row in rows] + [view.general(code, 452)]

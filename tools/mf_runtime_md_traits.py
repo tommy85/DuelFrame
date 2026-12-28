@@ -79,6 +79,31 @@ def detach_costs(script, code, effects):
 OPTION_ENDINGS = {"不处理效果": 452, "结束": 452, "什么都不做": 452, "选两方适用": 418}
 
 
+def indexed_options(compact, strings, code):
+    """Earlier scripts build the list and a parallel index table by
+    hand. Only accept an uninterrupted group of numbered branches
+    followed by one unconditional stop and a single direct selector."""
+    marker = "localoff=1localops={}localopval={}"
+    call = "localop=Duel.SelectOption(tp,table.unpack(ops))"
+    if compact.count(marker) != 1 or compact.count(call) != 1:
+        return None
+    body, sep, rest = compact.split(marker)[1].partition(call)
+    if not sep or not rest.startswith("ifopval[op]==1then"):
+        return None
+    item = re.compile(r"ops\[off\]=aux\.Stringid\((id|[1-9]\d*),(\d+)\)opval\[off-1\]=(\d+)off=off\+1")
+    entries = list(item.finditer(body))
+    if (len(entries) < 3 or len({m[1] for m in entries}) != 1 or entries[0][1] not in ("id", str(code))
+            or any(int(m[3]) != i for i, m in enumerate(entries, 1))):
+        return None
+    branches = "".join(f"ifb{i}then{m[0]}end" for i, m in enumerate(entries[:-1], 1))
+    lines = [int(m[2]) for m in entries]
+    if (body != branches + entries[-1][0] or lines != list(range(lines[0], lines[0]+len(lines)))
+            or any(i >= len(strings) or not strings[i] for i in lines)
+            or OPTION_ENDINGS.get(strings[lines[-1]]) != 452):
+        return None
+    return lines
+
+
 def optional_lines(compact, strings, code=None):
     """Map ordered choices and their closing system label to Lua strings.
 
@@ -89,9 +114,11 @@ def optional_lines(compact, strings, code=None):
     # A second selector or quoted Lua source makes the group ambiguous.
     # Only read a direct call, never a suffix of another table's name.
     marker = re.search(r"(?<![\w.:])aux\.SelectFromOptions\(", compact)
-    if (not marker or len(re.findall(r"Select(?:From)?Options?\(", compact)) != 1
+    if (len(re.findall(r"Select(?:From)?Options?\(", compact)) != 1
             or re.search(r"""['"]|\[=*\[""", compact)):
         return None
+    if not marker:
+        return indexed_options(compact, strings, code)
     body = arguments(compact, marker.end() - 1)
     # SelectFromOptions defaults the third value to the original
     # one-based position, even when earlier entries are unavailable.
@@ -151,9 +178,6 @@ def traits(script, code, strings, effects):
     if "EFFECT_RITUAL_LEVEL" in script:
         row["ritual_level"] = True
     compact = re.sub(r"\s+", "", script)
-    if str(code) not in effects.get("options", {}) and (lines := optional_lines(compact, strings, code)):
-        row["option_lines"] = dict(enumerate(lines[:-1]))
-        row["options"] = {OPTION_ENDINGS[strings[lines[-1]]]: lines[-1]}
     if "notb2orDuel.SelectYesNo(" in compact and re.search(r"b2and\(op==0or[^\n]{0,220}?Duel\.SelectYesNo\(", compact):
         row["sequential"] = True
     if "LOCATION_HAND+LOCATION_ONFIELD" in compact:
@@ -185,6 +209,12 @@ def traits(script, code, strings, effects):
         amounts = {int(m[1]): i for i, text in ids if (m := re.fullmatch(r"除外(\d+)张卡发动", text))}
         if len(amounts) >= 2 and "REASON_COST" in compact:
             row["amounts"] = amounts
+    # Preserve an existing paired option mapping as a unit. Never pair
+    # the new numbered rows with another selector's system labels.
+    if ("options" not in row and str(code) not in effects.get("options", {})
+            and (lines := optional_lines(compact, strings, code))):
+        row["option_lines"] = dict(enumerate(lines[:-1]))
+        row["options"] = {OPTION_ENDINGS[strings[lines[-1]]]: lines[-1]}
     return row
 
 
