@@ -11,7 +11,7 @@ import itertools
 import pickle
 
 from . import engine as d
-from . import pending
+from . import eligibility, pending
 from .base import (
     BATTLE_DESTINATION,
     BATTLE_EXIT_FLAG,
@@ -369,7 +369,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
 
     def name(self, uid, card):
         """Names a card in the engine, and in the states kept as they are gone back to."""
-        if self.card(uid) == card:
+        temporary = getattr(self, "temporary", None)
+        original = temporary.pop(uid) if temporary and uid in temporary else None
+        if original is None and self.card(uid) == card:
             return
         self.stats["cards named"] += 1
         self.names.append((uid, card))
@@ -1375,7 +1377,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             if not ended_externally and len(self.want) == self.cursor + 2 and self.public_forfeit(self.cursor):
                 self.stats["public forfeits"] += 1
                 ended_externally = True
-            over = self.act_() > 0
+            over = eligibility.evaluate(self, eligibility.constraints(self), self.act_) > 0
             new, e.events = e.events, []
             asked = None
             for k, a, b, c, commander, speaker in new:

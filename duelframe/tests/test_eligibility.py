@@ -1,0 +1,181 @@
+"""Public costs can establish eligibility without identifying a hidden card."""
+import ctypes as C
+from collections import Counter
+import struct
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock
+
+from duelframe.cards import Cards
+from duelframe.shadow import eligibility as checks
+from duelframe.shadow.base import (
+    DECK, DISTINCT_MONSTER, EXTRA, FUSION_LEVELS, GRAVE, HAND, IDS, LARGE, LOW, MONSTER, SLOTS, TRAP,
+)
+from duelframe.shadow.shadow import Shadow
+
+
+def slot(player, zone, index=0, face=False):
+    return player | zone << 1 | index << 6 | int(face) << 14
+
+
+class Conditions(unittest.TestCase):
+    def setUp(self):
+        self.s = s = Shadow.__new__(Shadow)
+        s.me, s.him, s.next, s.cursor = 0, 1, 0, 0
+        s.public = SimpleNamespace(shown={DECK: [{}, {}], EXTRA: [{}, {}]}, resolving=None, chain=[], activating=None)
+        s.e = Mock(return_value=0)
+        s.e.basic.return_value = [0] * 9 + [1]
+        s.excluded = {}
+        s.loose = lambda uid: uid in (5, 7, 11)
+        s.way = lambda u: 0
+        s.book = SimpleNamespace(must=lambda way: None)
+        s.pile = lambda p, z: {(1, DECK): [3, 5, 7], (1, EXTRA): [9, 11]}[p, z]
+        s.uid = lambda p, z, i: {(1, 9, 0): 17, (1, 1, 0): 15, (1, HAND, 0): 17,
+                                 (1, HAND, 1): 19}.get((p, z, i), 0)
+        s.card = {3: MONSTER, 5: MONSTER, 7: MONSTER, 9: LARGE, 11: LARGE, 15: 450, 17: 451, 19: 333}.get
+        self.effect = ["CardHappen", slot(1, 9, face=True), 451, 11 << 16, 451]
+        self.discard = ["CardMove", (1 << 24) | (10 << 16), slot(1, HAND, 1), slot(1, GRAVE), 333]
+        self.tribute = ["CardMove", (1 << 24) | (8 << 16), slot(1, 1, face=True), slot(1, GRAVE), 450]
+        self.link = ["ChainSet", 257, 9, 1, 451]
+        self.trace(self.effect, self.discard, self.link)
+
+    def trace(self, *rows):
+        self.s.want = list(rows)
+        self.s.asked = [dict(end=len(rows))]
+
+    def test_a_second_anonymous_slot_can_have_a_distinct_level_and_name(self):
+        catalog = Cards.load()
+        level = lambda mid: catalog.stats[catalog.md[mid]][3]
+        self.assertNotEqual(level(DISTINCT_MONSTER), level(MONSTER))
+        self.assertEqual(checks.constraints(self.s), {7: DISTINCT_MONSTER})
+        self.s.cursor = 1
+        self.assertFalse(checks.constraints(self.s))
+        self.s.public.activating = dict(uid=17)
+        self.assertEqual(checks.constraints(self.s), {7: DISTINCT_MONSTER})
+        self.s.excluded[1, 7] = {MONSTER}
+        self.assertFalse(checks.constraints(self.s))
+        self.s.excluded.clear()
+        self.s.public.shown[DECK][1][5] = 0
+        self.assertFalse(checks.constraints(self.s))
+
+    def test_a_face_up_tribute_can_be_checked_without_placing_a_real_extra_deck_card(self):
+        self.trace(["CardMove", 4 << 16, slot(1, HAND), self.effect[1], 451],
+                   self.effect, self.tribute, self.link)
+        self.assertFalse(checks.constraints(self.s))
+        self.s.e.side_effect = lambda op, p, zone, *args: int(op == "DuelGetCardFace" and zone < HAND)
+        self.assertEqual(checks.constraints(self.s), {11: FUSION_LEVELS[1]})
+        self.s.e.side_effect = lambda op, *args: int(op == "DuelGetCardFace")
+        self.assertFalse(checks.constraints(self.s))
+        self.s.e.side_effect = lambda op, p, zone, *args: int(op == "DuelGetCardFace" and zone < HAND)
+        self.tribute[4] += 1
+        self.assertFalse(checks.constraints(self.s))
+        self.tribute[4] -= 1
+        self.s.public.shown[EXTRA][1][11] = 0
+        self.assertFalse(checks.constraints(self.s))
+
+    def test_a_discard_after_activating_a_spell_uses_the_shorter_hand(self):
+        self.trace(["CardMove", 4 << 16, slot(1, HAND), self.effect[1], 451],
+                   self.effect, self.discard, self.link)
+        self.assertFalse(checks.constraints(self.s))
+        self.discard[2] = slot(1, HAND, 0)
+        self.assertEqual(checks.constraints(self.s), {7: DISTINCT_MONSTER})
+
+    def test_only_the_matching_public_source_cost_and_link_before_our_input(self):
+        for row, key, value in [(self.link, 1, 0), (self.link, 2, 8), (self.link, 3, 2),
+                                (self.link, 4, 999), (self.effect, 1, slot(1, 9)),
+                                (self.discard, 1, 10 << 16), (self.discard, 2, slot(0, HAND)),
+                                (self.discard, 2, slot(1, HAND, 200)), (self.discard, 4, 0),
+                                (self.discard, 3, slot(1, GRAVE, 99)), (self.discard, 3, slot(0, GRAVE))]:
+            with self.subTest(key=key, value=value):
+                old, row[key] = row[key], value
+                self.assertFalse(checks.constraints(self.s))
+                row[key] = old
+        self.s.asked[0]["end"] -= 1
+        self.assertFalse(checks.constraints(self.s))
+        self.s.asked[0]["end"] += 1
+        self.s.uid = lambda *a: 15
+        self.assertFalse(checks.constraints(self.s))
+
+    def test_no_other_activation_after_the_summon_or_duplicate_or_excluded_instance(self):
+        self.s.way = lambda u: int(u == 7)
+        self.s.book.ways = [[], [4]]
+        self.s.book.never = {4: {DISTINCT_MONSTER}}
+        self.assertFalse(checks.constraints(self.s))
+        self.s.book.never = {}
+        self.s.pile = lambda *a: [3, 5, 7, 7]
+        self.assertFalse(checks.constraints(self.s))
+        self.s.pile = lambda *a: [3, 5, 7]
+        self.trace(["RunSpSummon", slot(1, 1, face=True), 0, 0, 451], ["CutinSuccess", 1, 0, 0, 451],
+                   ["CardMove", 4 << 16, slot(1, HAND), self.effect[1], 451],
+                   self.effect, self.discard, self.link)
+        self.s.cursor = 1
+        self.assertFalse(checks.constraints(self.s))
+
+    def test_final_deck_comparison_excludes_only_free_placeholders(self):
+        s = self.s
+        s.public.chain = [dict(player=0, card=300, zone=10, number=1, state=1)]
+        s.public.resolving = 1
+        self.trace(["CardLockon", 0, DECK, 2, 22], ["CardLockon", 1, DECK, 2, 33],
+                   ["CardMove", 6 << 16, slot(0, DECK, face=True), slot(0, GRAVE), 22],
+                   ["CardMove", 11 << 16, slot(1, DECK, face=True), slot(1, HAND), 0],
+                   ["LifeDamage", 0, -100, 1, 0], ["LifeDamage", 0, -100, 0, 0],
+                   ["DeckShuffle", 0, 0, 0, 0], ["DeckShuffle", 1, 0, 0, 0], ["ChainEnd", 0, 10, 1, 300])
+        s.cursor = 6
+        self.assertEqual(checks.constraints(s), {5: TRAP, 7: TRAP})
+        s.public.shown[DECK][1][5] = 1
+        self.assertEqual(checks.constraints(s), {7: TRAP})
+        for i, key, value in [(1, 1, 0), (2, 4, 44), (3, 3, slot(0, HAND)), (4, 0, "Choice"),
+                              (5, 1, 1), (4, 2, 100), (5, 2, -200), (5, 3, 1), (7, 1, 0), (8, 4, 123)]:
+            old, s.want[i][key] = s.want[i][key], value
+            self.assertFalse(checks.constraints(s))
+            s.want[i][key] = old
+        s.public.chain[0]["state"] = 2
+        self.assertFalse(checks.constraints(s))
+        s.public.chain[0]["state"] = 1
+        s.public.chain.append(dict(s.public.chain[0]))
+        self.assertFalse(checks.constraints(s))
+        s.public.chain.pop()
+        s.asked[0]["end"] = 8
+        self.assertFalse(checks.constraints(s))
+
+    def test_restore_names_even_when_the_engine_moves_an_entry_or_raises(self):
+        s = self.s
+        data = C.create_string_buffer(LOW)
+        s.at, s.names = C.addressof(data), []
+        uid, initial, temporary = 5, MONSTER, DISTINCT_MONSTER
+        s.forms = {mid: (mid.to_bytes(2, "little"), 0) for mid in (initial, temporary)}
+        start, dest = SLOTS[DECK][1], SLOTS[HAND][1]
+        s.card = lambda u: struct.unpack_from("<H", data, IDS + u * 8)[0]
+        struct.pack_into("<H", data, IDS + uid * 8, initial)
+        struct.pack_into("<HBB", data, start, initial, uid & 1, uid >> 1)
+        def move():
+            self.assertEqual(s.card(uid), temporary)
+            data[dest:dest+4] = data[start:start+4]
+            data[start:start+4] = bytes(4)
+            raise RuntimeError("interrupted")
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            checks.evaluate(s, {uid: temporary}, move)
+        self.assertEqual(s.card(uid), initial)
+        self.assertEqual(struct.unpack_from("<H", data, dest)[0], initial)
+        self.assertEqual(data[start:start+4], bytes(4))
+        self.assertEqual(s.names, [])
+
+    def test_a_disclosure_during_a_temporary_check_wins_even_if_the_names_match(self):
+        s = self.s
+        data = C.create_string_buffer(LOW)
+        s.at, s.names, s.stats, s.say = C.addressof(data), [], Counter(), None
+        uid = 5
+        s.forms = {mid: (mid.to_bytes(2, "little"), 0) for mid in (MONSTER, DISTINCT_MONSTER, TRAP)}
+        s.card = lambda u: struct.unpack_from("<H", data, IDS + u * 8)[0]
+        for real in (DISTINCT_MONSTER, TRAP):
+            struct.pack_into("<H", data, IDS + uid * 8, MONSTER)
+            def reveal():
+                s.name(uid, real)
+                raise RuntimeError("after disclosure")
+            with self.assertRaisesRegex(RuntimeError, "after disclosure"):
+                checks.evaluate(s, {uid: DISTINCT_MONSTER}, reveal)
+            self.assertEqual(s.card(uid), real)
+            self.assertEqual(s.names[-1], (uid, real))
+        struct.pack_into("<H", data, IDS + uid * 8, MONSTER)
+        checks.evaluate(s, {uid: TRAP}, lambda: struct.pack_into("<H", data, IDS + uid * 8, DISTINCT_MONSTER))
+        self.assertEqual(s.card(uid), DISTINCT_MONSTER)

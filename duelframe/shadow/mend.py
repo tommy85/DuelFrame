@@ -2,7 +2,7 @@
 
 import struct
 
-from . import engine as d
+from . import eligibility, engine as d
 from .base import (
     DECK, EXTRA, FILLER, FUSIONS, GRAVE, HAND, IDS, LARGE, LEVEL_CLASSES, LEVELS, MATERIAL_ZONES, MONSTER,
     NODES, OUT, PLACEMENT, SLOTS, TRAP, Lost, card_slots,
@@ -14,7 +14,8 @@ class Mend:
     def open(self, p, usual):
         """The ways to answer his question, the likeliest first: the one that led on before, if they are the same ones as then."""
         self.offer = []
-        p.ways = self.ways()
+        private = eligibility.constraints(self) if self.waiting[0] == "WaitInput" and self.waiting[-1] == self.him else {}
+        p.ways = eligibility.evaluate(self, private, self.ways)
         p.offer = self.offer
         p.first = p.ways[0] if p.ways else None
         first, way = usual.get(self.sort(p), (None, None))

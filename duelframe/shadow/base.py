@@ -86,6 +86,21 @@ def level_classes(cards):
 
 
 LEVEL_CLASSES = level_classes(_catalogue)
+
+
+def fusion_levels(cards):
+    """Represent each possible Fusion Level by a catalogue entry.
+    Prefer a non-effect monster and exclude alternate illustrations."""
+    choices = {}
+    for mid, code in cards.md.items():
+        kind, _, _, level, *_ = cards.stats[code]
+        if code not in cards.art and kind in (0x41, 0x61) and level:
+            choices.setdefault(level, []).append((kind, mid))
+    return {level: min(group)[1] for level, group in choices.items()}
+
+
+FUSION_LEVELS = fusion_levels(_catalogue)
+DISTINCT_MONSTER = next((mid for mid in LEVEL_CLASSES.get(MONSTER, {}).values() if mid != MONSTER), None)
 del _catalogue
 SPELL, FIELD_SPELL, RAISED = (
     13,
