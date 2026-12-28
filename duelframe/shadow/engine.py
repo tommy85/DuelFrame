@@ -107,6 +107,15 @@ def declaration_menu(kind):
     return menu
 
 
+def service_frame(said):
+    """Timing evidence for the follower stays in its private journal.
+    Keep the source request intact for answer acknowledgement and replay."""
+    facts = said.get("facts")
+    if facts and "level_changes" in facts:
+        return dict(said,facts={k:v for k,v in facts.items() if k != "level_changes"})
+    return said
+
+
 def battle_step(e):
     """The public Battle Phase step and, only during damage, its subphase.
     The last damage value can remain set outside the Damage Step."""
@@ -425,6 +434,7 @@ class Seat:
         self.pile_prints = {}
         self.pile_refs = []
         self.inspections = []
+        self.level_snapshot, self.resolved_level, self.level_changes = None, None, []
         # The converter counts movements only. The shadow also assigns a
         # fresh number when a banished card becomes visible without moving.
         self.stay_count, self.stays = 0, {}
@@ -493,6 +503,14 @@ class Seat:
                 and self.sees(uid)
             )
         self.log.append([view, *args, self.e.card(uid) if known and uid else 0])
+        if view not in ("HandShuffle","DeckShuffle"):
+            self.resolved_level = None
+        if (view == "ChainEnd" and uid and self.level_snapshot == self.told+len(self.log)-1
+                and (prior := self.visible.get(uid))):
+            _,owner,z,number,mid = self.log[-1]
+            if (owner == (1-me)*257 and 0 <= z < 7 and number > 0 and mid
+                    and self.level_of(prior,1-me,z,mid)):
+                self.resolved_level = (self.told+len(self.log)-1,uid,1-me,z,number,mid,prior["level"])
         if view == "CardMove" and uid in self.pile_entry and self.log[-1][4]:
             self.pile_prints[uid] = (*at(c)[:2], self.log[-1][4])
         if view == "CardMove" or view == "CardFlipTurn" and at(a)[1] == BANISHED:
@@ -1095,7 +1113,28 @@ class Seat:
             own += uid == host
         return words if own and len(words) > own else []
 
-    def terminal(self, result, finish, *, log=(), at=None, throws=(), battle_steps=(), pile_refs=(), inspections=()):
+    @staticmethod
+    def level_of(card, p, z, mid):
+        if (card and card.get("face_up") is True and card.get("card_id") == mid
+                and (card.get("player"),card.get("locate"),card.get("index")) == (p,z,0)
+                and not card.get("rank") and type(card.get("level")) is int and 0 < card["level"] <= 255):
+            return card["level"]
+
+    def read_level(self):
+        """A source can disappear before this seat has another action.
+        The public observations on either side must describe the same
+        face-up monster. Never export a local instance identifier."""
+        self.level_snapshot = self.told+len(self.log)
+        saved,self.resolved_level = self.resolved_level,None
+        if saved:
+            at,uid,p,z,number,mid,before = saved
+            after = self.level_of(self.visible.get(uid),p,z,mid)
+            if (after and before != after and self.told <= at < self.level_snapshot
+                    and all(row[0] in ("HandShuffle","DeckShuffle") for row in self.log[at-self.told+1:])):
+                self.level_changes.append([at,p,z,number,mid,before,after])
+
+    def terminal(self, result, finish, *, log=(), at=None, throws=(), battle_steps=(), pile_refs=(), inspections=(),
+                 level_changes=()):
         """The last public events, including those with no subsequent question.
         Result and LP are in player order, not relative to the viewing seat."""
         end = dict(board=self.board(), result=result, finish=finish,
@@ -1107,10 +1146,13 @@ class Seat:
             end["pile_refs"] = [*pile_refs, *self.pile_refs]
         if inspections or self.inspections:
             end["inspections"] = [*inspections, *self.inspections]
+        if level_changes or self.level_changes:
+            end["level_changes"] = [*level_changes, *self.level_changes]
         return end
 
     def request(self, armed):
         board = self.board()
+        self.read_level()
         kind, rows, selection = self.menu(board) if armed else (0, [], None)
         frame = dict(board=board, window=self.prompt[0] if armed else "", subtype=kind, choices=rows, selection=selection, gate=None)
         if not armed and frame == self.last and not self.events:
@@ -1140,6 +1182,8 @@ class Seat:
                 out["facts"]["pile_refs"], self.pile_refs = self.pile_refs, []
             if self.inspections:
                 out["facts"]["inspections"], self.inspections = self.inspections, []
+            if self.level_changes:
+                out["facts"]["level_changes"], self.level_changes = self.level_changes, []
             out["facts"].update(self.ahead(frame, out["facts"]))
             self.told, self.log = self.told + len(self.log), []
         return out

@@ -60,7 +60,7 @@ class Observations:
             return False
         for key in (old["facts"].keys() | expected.keys()) - {
                 "log", "log_at", "ask", "texts", "placing", "opens", "forced", "pendulum", "throws",
-                "damage_steps", "battle_steps", "pile_refs", "inspections"}:
+                "damage_steps", "battle_steps", "pile_refs", "inspections", "level_changes"}:
             require(old["facts"].get(key) == expected.get(key), f"wrong facts before placement at {q['seq']}")
         for pos, x in self.questions:
             if pos < end or x["facts"]["ask"] != expected["ask"]:
@@ -99,6 +99,7 @@ class Observations:
             if x["frame"] != q["frame"] or facts["ask"] != expected["ask"]:
                 continue
             observed = {**facts, **x["prediction"].get("ahead", {})}
+            observed.pop("level_changes", None)
             if pos != end:
                 # A zone chosen on the HUD before sending the command
                 # can be confirmed immediately after the activation.

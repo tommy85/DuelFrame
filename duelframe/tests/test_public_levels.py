@@ -1,0 +1,150 @@
+"""A face-up monster can leave before the next actionable prompt."""
+from collections import Counter
+from contextlib import nullcontext
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock,patch
+
+from duelframe.shadow import engine as d
+from duelframe.live.player import Frames
+from duelframe.shadow.shadow import Shadow
+
+
+class LevelChanges(unittest.TestCase):
+    def setUp(self):
+        e = Mock(return_value=1)
+        e.card.return_value = 710
+        self.seat = d.Seat(e,d.Public(e),0,"test")
+        self.seat.told = 12
+        self.initial = dict(face_up=True,player=1,locate=3,index=0,level=4,rank=0,card_id=710)
+        self.seat.visible = {43:self.initial}
+        self.seat.menu = Mock(return_value=(1,[],None))
+        self.seat.facts = Mock(side_effect=lambda *args:{})
+        self.seat.ahead = Mock(return_value={})
+        self.seat.prompt = ("WaitInput",1,0,0)
+        self.seat.board = Mock(side_effect=lambda:dict(cards=list(self.seat.visible.values())))
+        self.seat.request(False)
+        self.sample = [12,1,3,1,710,4,1]
+
+    def end(self):
+        self.seat.note("ChainEnd",257,3,43<<16 | 1)
+
+    def test_unarmed_level_is_told_once_without_the_game_identifier(self):
+        s = self.seat
+        self.end()
+        s.note("HandShuffle",1,0,0)
+        s.visible = {43:dict(self.initial,level=1)}
+        self.assertIsNone(s.request(False)["facts"])
+        s.visible = {}
+        s.note("PhaseChange",1,3,0)
+        first = s.request(True)
+        self.assertEqual(first["facts"]["level_changes"],[self.sample])
+        self.assertNotIn("level_changes",s.request(True)["facts"])
+
+    def test_disappearing_or_different_object_does_not_supply_a_sample(self):
+        for changed in (dict(level=4),dict(level=0),dict(face_up=False),dict(player=0),
+                        dict(card_id=711),dict(locate=4),dict(index=1),dict(rank=4)):
+            self.setUp()
+            self.end()
+            self.seat.visible = {43:{**self.initial,"level":1,**changed}}
+            self.assertNotIn("level_changes",self.seat.request(True)["facts"])
+
+    def test_frame_boundary_keeps_the_journal_and_filters_the_sdk_post(self):
+        self.end()
+        s = self.seat
+        s.visible = {43:dict(self.initial,level=1)}
+        q = s.request(True)
+        posted = Frames(lambda x:x).post(q)
+        self.assertEqual(q["facts"]["level_changes"],[self.sample])
+        self.assertNotIn("level_changes",posted["facts"])
+        self.assertEqual(posted["facts"],d.service_frame(q)["facts"])
+        self.assertEqual(posted["frame"],q["frame"])
+        self.assertIs(d.service_frame(posted),posted)
+
+    def test_same_uid_cannot_cross_a_move_or_an_earlier_resolution(self):
+        for lost in (False,True):
+            self.setUp()
+            self.end()
+            if lost:
+                self.seat.note("TurnChange",0,0,0)
+            self.seat.visible = {43 if lost else 45:dict(self.initial,level=1)}
+            self.assertNotIn("level_changes",self.seat.request(True)["facts"])
+        for moved in (True,False):
+            self.setUp()
+            s = self.seat
+            if moved:
+                s.note("CardMove",43,16391,16417)
+                s.note("CardMove",43,16417,16391)
+            else:
+                self.end()
+            self.end()
+            s.visible = {43:dict(self.initial,level=1)}
+            self.assertNotIn("level_changes",s.request(True)["facts"])
+
+    def test_chain_offset_terminal_and_conflicting_metadata(self):
+        s = self.seat
+        self.end()
+        s.visible = {43:dict(self.initial,level=1)}
+        s.request(False)
+        end = s.terminal(1,1)
+        self.assertEqual(end["level_changes"],[self.sample])
+        sh = Shadow.__new__(Shadow)
+        sh.him,sh.want = 1,[None]*12
+        self.assertEqual(sh.observed_levels(end["log"],[self.sample]),{12:tuple(self.sample[1:])})
+        for i,value in enumerate([11,0,4,2,711,1,4]):
+            bad = self.sample.copy()
+            bad[i] = value
+            with self.assertRaises(ValueError):
+                sh.observed_levels(end["log"],[bad])
+        for bad in ([self.sample,self.sample],[[12,1]],[[True,*self.sample[1:]]]):
+            with self.assertRaises(ValueError):
+                sh.observed_levels(end["log"],bad)
+
+    def test_matching_level_requires_the_exact_live_instance_and_resolution(self):
+        self.end()
+        s = Shadow.__new__(Shadow)
+        s.him,s.me,s.stats,s.room = 1,0,Counter(),True
+        s.want,s.cursor,s.next = [None]*12+self.seat.log+[["HandShuffle",1,0,0,0]],12,0
+        s.asked = [dict(end=14,level_changes={12:tuple(self.sample[1:])})]
+        link = dict(uid=15,player=1,zone=3,number=1,state=1,card=710)
+        s.public = SimpleNamespace(chain=[link],resolving=1)
+        s.card = Mock(return_value=710)
+        s.uid = Mock(return_value=15)
+        s.e = Mock(return_value=1)
+        s.whose = Mock(return_value=0)
+        s.waiting = ("RunDialog",3,463,0,1)
+        def advance(engine,calls,seen):
+            self.assertEqual(calls,[("DuelDlgSetResult",1)])
+            seen.extend([("ChainEnd",257,3,15<<16 | 1),("HandShuffle",1,0,0),("RunDialog",4,1,3)])
+            return seen[-1]
+        with patch.object(d,"aside",return_value=nullcontext()),patch.object(d,"after",side_effect=advance):
+            s.e.basic.side_effect = [[0]*9+[4],[0]*9+[1]]
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+            s.e.basic.side_effect = [[0]*9+[4],[0]*9+[2]]
+            self.assertFalse(s.resolved_level())
+            s.public.chain.append(dict(number=2,state=1))
+            self.assertFalse(s.resolved_level())
+            s.public.chain.pop()
+            s.asked[0]["end"] = 13
+            s.e.basic.side_effect = [[0]*9+[4]]
+            self.assertFalse(s.resolved_level())
+            s.asked[0]["end"] = 14
+            s.want[-1][1] = 0
+            s.e.basic.side_effect = [[0]*9+[4]]
+            self.assertFalse(s.resolved_level())
+            s.want[-1][1] = 1
+            def reversed_events(engine,calls,seen):
+                result = advance(engine,calls,seen)
+                seen[0],seen[1] = seen[1],seen[0]
+                return result
+            s.e.basic.side_effect = [[0]*9+[4]]
+            with patch.object(d,"after",side_effect=reversed_events):
+                self.assertFalse(s.resolved_level())
+            def interrupted(engine,calls,seen):
+                seen.append(("ChainStep",257,3,710))
+                return advance(engine,calls,seen)
+            s.e.basic.side_effect = [[0]*9+[4],[0]*9+[1]]
+            with patch.object(d,"after",side_effect=interrupted):
+                self.assertFalse(s.resolved_level())
+            link["uid"] = 17
+            self.assertFalse(s.resolved_level())

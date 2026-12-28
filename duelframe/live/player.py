@@ -85,7 +85,7 @@ class Frames:
                 None,
             )
         said, self.events = dict(said, seq=self.seq, facts=facts, events=self.events + said["events"]), []
-        return self.ask(said)
+        return self.ask(d.service_frame(said))
 
 
 class Player:

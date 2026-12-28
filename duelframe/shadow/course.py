@@ -108,6 +108,7 @@ class Course:
         """The real duel's next question to me, and what was told before it. The shadow need not come to it as long as nothing is to be chosen there:
         what the log tells later makes the way easier to find."""
         rows, book = q["facts"]["log"], self.book
+        levels = self.observed_levels(rows,q["facts"].get("level_changes",()))
         # Earlier journals recorded only Damage Step activations.
         older = ((at, 3, sub) for at, sub in q["facts"].get("damage_steps", ()))
         timing = {}
@@ -129,12 +130,31 @@ class Course:
         if self.asked:
             self.picks(self.asked[-1]["said"])
         self.asked.append(dict(ask=q["facts"]["ask"], end=len(self.want) + len(rows), said=[q]))
+        if levels:
+            self.asked[-1]["level_changes"] = levels
         order, aimed, same = orders(q, len(self.want), self.me, book.piles())
         self.want += rows
         self.uids += [0] * len(rows)
         book.read(rows, order, aimed, same)
         book.lie(q["frame"]["board"], q["facts"]["hand"])
         self.asked[-1]["lies"] = [(p, z, i, s) for (p, z), xs in book.at.items() for i, s in enumerate(xs) if s]
+
+    def observed_levels(self, rows, observations):
+        levels = {}
+        last = len(self.want)-1
+        for sample in observations:
+            if (not isinstance(sample,(list,tuple)) or len(sample) != 7
+                    or any(type(x) is not int for x in sample)):
+                raise ValueError("invalid public level sample")
+            at,p,z,number,mid,before,after = sample
+            if (not last < at < len(self.want)+len(rows) or p != self.him or not 0 <= z < 7
+                    or not 0 < number < 65536 or not 0 < mid < 65536 or before == after
+                    or not 0 < before <= 255 or not 0 < after <= 255
+                    or rows[at-len(self.want)] != ["ChainEnd",p*257,z,number,mid]):
+                raise ValueError("inconsistent public level change")
+            levels[at] = tuple(sample[1:])
+            last = at
+        return levels
 
     def picks(self, said):
         """Which of the cards that lie banished face-down I picked: they look the same to me, but stand in the list as they lie."""

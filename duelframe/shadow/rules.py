@@ -575,6 +575,41 @@ class Rules:
                 return max(abs(rank - v) for v in levels) if rank else abs(sum(levels) - dll.DLL_CardGetLevel(card))
         return 0
 
+    def resolved_level(self):
+        """Validate the immediately observed level against one isolated
+        application of the optional level effect at this open link."""
+        if self.next >= len(self.asked):
+            return False
+        q = self.asked[self.next]
+        sample = q.get("level_changes",{}).get(self.cursor)
+        if not sample or self.cursor >= q["end"]:
+            return False
+        p,z,number,mid,before,after = sample
+        if (self.waiting != ("RunDialog",3,463,0,p) or p != self.him
+                or piles.resolving_link(self.public,p) != [p*257,z,number,mid]
+                or self.want[self.cursor] != ["ChainEnd",p*257,z,number,mid]
+                or not (uid := self.uid(p,z,0)) or self.card(uid) != mid
+                or not self.e("DuelGetCardFace",p,z,0) & 255):
+            return False
+        active = self.public.chain[number-1]
+        if (any(active.get(k) != v for k,v in dict(player=p,zone=z,number=number,
+                card=mid,uid=uid,state=1).items()) or self.e.basic(p,z,0)[9] != before):
+            return False
+        with d.aside(self.e):
+            seen = []
+            ask = d.after(self.e,[("DuelDlgSetResult",1)],seen)
+            if not ask or not seen or seen[-1] != ask or ask[:3] != ("RunDialog",4,1):
+                return False
+            rows = [x for x in seen[:-1] if x[0] != "CardUpdate"]
+            if (not rows or rows[0] != ("ChainEnd",p*257,z,uid<<16 | number)
+                    or self.cursor+len(rows) > q["end"]):
+                return False
+            for at,event in enumerate(rows[1:],self.cursor+1):
+                if event[0] not in ("HandShuffle","DeckShuffle") or self.want[at] != [*event,0]:
+                    return False
+            return (self.uid(p,z,0) == uid
+                    and self.e("DuelGetCardFace",p,z,0) & 255 and self.e.basic(p,z,0)[9] == after)
+
     def shown_(self, k):
         """The Levels (0) or the ATK (3) of the monsters here and on the board of my next question, by their place: what a number he chose came to."""
         if self.next >= len(self.asked):
@@ -4033,6 +4068,9 @@ class Rules:
                     return [say(cost)]
                 if b == 1 and not c and self.opposing_tribute(e.dialog()["mix"]):
                     self.stats["opposing tribute confirmed by public summon"] += 1
+                    return [say(1)]
+                if b == 463 and self.resolved_level():
+                    self.stats["public level change at resolution"] += 1
                     return [say(1)]
                 words = [v for k, v in e.dialog()["mix"] if k == 1][:1] if b == 1 else [b]
                 if b == 96 and self.end_step_announced():

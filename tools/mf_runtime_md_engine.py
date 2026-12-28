@@ -26,7 +26,7 @@ from duelframe.traits import WHOLE as RITUAL_LEVEL  # noqa: E402
 from duelframe.shadow import AHEAD, alike, needs  # noqa: E402
 from duelframe.shadow.client import Process  # noqa: E402
 from duelframe.shadow.engine import (ASKING, AUTO, COUNTED, DECK, EXTRA, FACTS, HAND, NOTICES, PILES, RESULTS, SCALES, TARGET, VIEWS,  # noqa: E402
-                                     Engine, Public, Seat, acknowledge, auto_copy, submit, unoffered)
+                                     Engine, Public, Seat, acknowledge, auto_copy, service_frame, submit, unoffered)
 
 
 def fused(facts):
@@ -116,6 +116,7 @@ class Room:
         self.battle_steps = []
         self.pile_refs = []
         self.inspections = []
+        self.level_changes = []
         self.sent, self.events = 0, []
         self.count = dict.fromkeys(("alone", "looks", "wrong", "unknown", "differs", "behind", "landed", "stood", "mismatch"), 0)
 
@@ -169,6 +170,9 @@ class Room:
         if self.inspections or "inspections" in facts:
             facts["inspections"] = self.inspections + facts.get("inspections", [])
             self.inspections = facts["inspections"] if row is not None else []
+        if self.level_changes or "level_changes" in facts:
+            facts["level_changes"] = self.level_changes + facts.get("level_changes", [])
+            self.level_changes = facts["level_changes"] if row is not None else []
         return dict(said, facts=dict(facts, texts=[x[:1] for x in facts["texts"]], log=log, log_at=at)), row
 
     def look(self, said):
@@ -217,7 +221,8 @@ class Room:
             e = self.seat.e
             result["terminal"] = self.seat.terminal(e("DuelGetDuelResult"), e("DuelGetDuelFinish"),
                                                    log=self.log, at=self.at, throws=self.throws, battle_steps=self.battle_steps,
-                                                   pile_refs=self.pile_refs, inspections=self.inspections)
+                                                   pile_refs=self.pile_refs, inspections=self.inspections,
+                                                   level_changes=self.level_changes)
             result["tail"] = self.follower.finish(result["terminal"])
         except Exception as err:
             result["tail_error"] = str(err)
@@ -246,6 +251,7 @@ def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, follower
         out.write(json.dumps(row, separators=(",", ":")) + "\n")
 
     def query(seat, said):
+        said = service_frame(said)
         return ask and ask(dict(said, deck_key=keys[seat.me]) if rooms else said)
 
     def send(seat, said, **more):
