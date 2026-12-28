@@ -763,13 +763,12 @@ class Transport(unittest.TestCase):
 
     def test_circular_queue(self):
         collection, array = Mock(), Mock()
-        collection.get.return_value = 3
-        collection.try_get.return_value = 3
-        collection.try_any.return_value = array
+        values = {"_size":3, "_head":3, "_array":array}
+        collection.get.side_effect = values.__getitem__
         array.array_len.return_value = 4
         array.at.side_effect = lambda x: x
         self.assertEqual(entries(collection), [3, 0, 1])
-        collection.get.return_value = 5
+        values["_size"] = 5
         with self.assertRaises(ValueError):
             entries(collection)
 

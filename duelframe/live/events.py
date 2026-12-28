@@ -11,6 +11,7 @@ import collections
 import base64
 import io
 import json
+import os
 from pathlib import Path
 import queue
 import subprocess
@@ -35,6 +36,10 @@ class RoomEnded(Exception):
     """The client is no longer in the selected duel."""
 
 
+class IncompleteQueue(ValueError):
+    """The client is publishing a new backing array or changing its contents."""
+
+
 def local_mode(ctx, mode):
     if mode not in (ROOM, SOLO, *RANKED_MODES):
         return False
@@ -45,32 +50,59 @@ def local_mode(ctx, mode):
 def entries(collection):
     """Copy the active portion of an IL2CPP list or circular queue in order."""
     n = collection.get("_size")
+    if type(n) is not int or not 0 <= n <= 16384:
+        raise ValueError("invalid duel queue size")
     if not n:
         return ()
-    if not 0 < n <= 16384:
-        raise ValueError("invalid duel queue size")
-    items = collection.try_any("_items", "_array")
+    try:
+        items = collection.get("_items")
+    except KeyError:
+        items = collection.get("_array")
+    else:
+        if items is None:
+            try:
+                items = collection.get("_array")
+            except KeyError:
+                pass
+    if items is None:
+        raise IncompleteQueue("duel queue has no backing store yet")
     capacity = items.array_len()
-    first = collection.try_get("_head", 0)
-    if not (0 <= first < capacity and n <= capacity):
-        raise ValueError("inconsistent duel queue")
-    return [items.at((first + i) % capacity) for i in range(n)]
+    try:
+        first = collection.get("_head")
+    except KeyError:
+        first = 0
+    if not (type(first) is int and type(capacity) is int and 0 <= first < capacity and n <= capacity):
+        raise IncompleteQueue("inconsistent duel queue")
+    active = [items.at((first + i) % capacity) for i in range(n)]
+    if any(ref is None for ref in active):
+        raise IncompleteQueue("missing duel queue item")
+    return active
 
 
-def read_event(ref, outgoing):
-    """Decode the same duel message the player is seeing or submitting."""
+def copy_event(ref, outgoing):
+    """Copy bytes without interpreting a potentially changing payload."""
     cmd = ref.get("memCmd")
     if not outgoing and cmd == LAST:
-        return ("last",)
+        return LAST, b"", None
     if cmd not in ((TIME, *ANSWERS) if outgoing else (DATA,)):
         return None
     body = ref.get("memBody")
     n = body.array_len() if body is not None else 0
     if not 0 <= n <= 1048576:
         raise ValueError("invalid client event length")
+    if not n and cmd != TIME:
+        raise IncompleteQueue("missing duel event body")
     data = body.c.bytes(body.a + 32, n) if n else b""
+    if len(data) != n:
+        raise IncompleteQueue("partial duel event body")
+    return cmd, data, None if outgoing else ref.get("memSerial")
+
+
+def read_event(raw, outgoing):
+    """Only interpret a snapshot after validating all queues."""
+    cmd, data, serial = raw
     if not outgoing:
-        return ("packet", data, ref.get("memSerial"))
+        return ("last",) if cmd == LAST else ("packet", data, serial)
     if not data:
         return None
     value, end = unpack(data)
@@ -116,11 +148,7 @@ class Snapshot:
         client = ctx.get_class("YgomSystem.Network.PvP").try_get("s_refPvP")
         if client is None:
             return []
-        if self.link != client.a:
-            self.revisions.clear()
-            self.previous.clear()
-            self.handoffs.clear()
-            self.link = client.a
+        replaced = self.link != client.a
         outgoing, incoming = [], []
         # A receipt observed in the same poll as the next question belongs
         # to the preceding question.
@@ -130,29 +158,58 @@ class Snapshot:
             if values is None:
                 continue
             version = (values.a, values.get("_version"))
-            if self.revisions.get(name) == version:
+            if not replaced and self.revisions.get(name) == version:
                 continue
             queues.append((name, values, version))
         ctx.remember_hot()
+        if replaced and not queues:
+            ctx.hot = []
+            return []
+        # A partial read cannot consume the revision of any of the
+        # queues. In particular, a receipt and its next question can be
+        # published together while the client changes a circular buffer.
+        staged = []
         for name, values, version in queues:
-            old = self.previous.get(name, set())
+            old = set() if replaced else self.previous.get(name, set())
             current = set()
-            for ref in entries(values):
-                if ref is None:
-                    continue
+            try:
+                refs = entries(values)
+            except IncompleteQueue:
+                ctx.hot = []
+                return []
+            records = []
+            for ref in refs:
                 sent = name == "send_queue"
                 identity = ref.a if sent else (ref.a, ref.get("memSerial"))
                 current.add(identity)
                 if identity in old:
                     continue
-                item = read_event(ref, sent)
+                try:
+                    item = copy_event(ref, sent)
+                except IncompleteQueue:
+                    ctx.hot = []
+                    return []
+                if item is not None:
+                    records.append((identity, item))
+            staged.append((name, version, current, records))
+        if (queues or replaced) and not ctx.validate_snapshot():
+            ctx.hot = []
+            return []
+        decoded = [(name, version, current, [(key, read_event(raw, name == "send_queue")) for key, raw in records])
+                   for name, version, current, records in staged]
+        if replaced:
+            self.revisions.clear()
+            self.previous.clear()
+            self.handoffs.clear()
+            self.link = client.a
+        for name, version, current, records in decoded:
+            for identity, item in records:
                 if item is None:
                     continue
-                if sent:
+                if name == "send_queue":
                     outgoing.append(item)
-                else:
-                    if self.received(name, identity):
-                        incoming.append(item)
+                elif self.received(name, identity):
+                    incoming.append(item)
             self.revisions[name], self.previous[name] = version, current
         return outgoing + incoming
 
@@ -258,8 +315,12 @@ def listen(pid, mode=ROOM):
     done = threading.Event()
 
     def closed():
-        sys.stdin.buffer.read(1)
-        done.set()
+        # Never hold Python's buffered stdin lock during interpreter
+        # shutdown if the main reader has already reported a failure.
+        try:
+            os.read(sys.stdin.fileno(), 1)
+        finally:
+            done.set()
 
     threading.Thread(target=closed, name="parent", daemon=True).start()
     reader, source = MasterDuelReader(), Snapshot(mode)
