@@ -64,12 +64,13 @@ def transfer(s, origin, target):
                     or hand[i] & 1 != p or s.card(hand[i]) != card or s.uid(p,HAND,i) != hand[i]):
                 return None
     elif (s.public.chain or s.public.activating or s.public.locked
-          or origin != GRAVE or s.waiting != ("RunList",p,42,0,p)
+          or origin != GRAVE or s.waiting not in (("RunList",p,42,0,p),("RunList",p,39,0,p))
           or s.e("DuelWhichTurnNow") != p or s.e("DuelGetCurrentPhase") not in (2,4)
-          or s.public.said != dict(text=70,mix=[]) or place(src)[:2] != (p,GRAVE)
+          or s.public.said != dict(text=70 if s.waiting[2] == 42 else 86,mix=[]) or place(src)[:2] != (p,GRAVE)
           or not src >> 14 & 1 or place(src)[2] >= len(initial)-len(group)
           or not (subject := current(s,at)) or subject in group or subject & 1 != p
-          or s.arrivals.by_row[at][1:] != (p,GRAVE,card) or card in EXTRA_MONSTERS):
+          or s.arrivals.by_row[at][1:] != (p,GRAVE,card) or card in EXTRA_MONSTERS
+          or [u for u in initial if u not in group][place(src)[2]] != subject):
         return None
     return group
 
@@ -98,8 +99,8 @@ def menu(s, cards, taken, low, high, multi):
         if not selected or len(selected) != low:
             return None
     elif not multi and low == 1 and s.waiting[2] == 39:
-        z = OUT
-        group = transfer(s,z,GRAVE)
+        z = OUT if s.public.resolving else GRAVE
+        group = transfer(s,z,GRAVE if z==OUT else OUT)
         if not group or len(taken) >= len(group) or list(taken) != group[:len(taken)]:
             return None
         selected = [group[len(taken)]]

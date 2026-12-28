@@ -29,7 +29,7 @@ class PaymentGroup(unittest.TestCase):
         rows = [["ChainRun",0,8,1,201],["ChainStep",0,8,0,201],
                 ["CardMove",0,slot(origin,3),slot(dest,1),101],
                 ["CardMove",0,slot(origin,2),slot(dest,2),102],
-                ["CardMove",3<<16,slot(zone,face=direct),slot(2),card],
+                ["CardMove",3<<16,slot(zone,int(direct),face=direct),slot(2),card],
                 ["RunSpSummon",slot(2),0,0,card],
                 ["CutinSuccess",0,0,0x805 if zone==EXTRA else 5,card],
                 ["ChainEnd",0,8,1,201]]
@@ -102,9 +102,22 @@ class PaymentGroup(unittest.TestCase):
         self.assertEqual(payments.menu(s,self.menu,[],2,2,True),[2,1])
         self.assertIsNone(payments.menu(s,self.menu,[],1,2,True))
         self.assertIsNone(payments.menu(s,self.menu,[],3,3,True))
+        s.want[4][2] -= 64
+        self.assertIsNone(payments.menu(s,self.menu,[],2,2,True))
+        s.want[4][2] += 64
         for row in (2,3,4):
             old = s.arrivals.by_row.pop(row)
             self.assertIsNone(payments.menu(s,self.menu,[],2,2,True))
             s.arrivals.by_row[row] = old
         s.asked[0]["end"] -= 1
         self.assertIsNone(payments.menu(s,self.menu,[],2,2,True))
+
+    def test_each_direct_banishing_prompt_uses_the_original_arrival(self):
+        s = self.prepare(direct=True)
+        s.waiting = ("RunList",0,39,0,0)
+        s.public.said = dict(text=86,mix=[])
+        self.assertEqual(payments.menu(s,self.menu,[],1,1,False),[2])
+        self.assertEqual(payments.menu(s,self.menu,[10],1,1,False),[1])
+        self.assertIsNone(payments.menu(s,self.menu,[12],1,1,False))
+        s.public.said = dict(text=70,mix=[])
+        self.assertIsNone(payments.menu(s,self.menu,[],1,1,False))

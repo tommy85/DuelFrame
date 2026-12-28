@@ -204,15 +204,25 @@ def collected_returns(s, cards, start, stop, low, high, multi, taken):
         move, summon, success = s.want[end:end+3]
         player,zone,index = place(move[2])
         target = place(move[3])
-        hand = s.pile(p,HAND)
-        if (move[:2] != ["CardMove",3<<16] or not move[4] or move[4] in EXTRA_MONSTERS
-                or (player,zone) != (p,HAND) or index >= len(hand) or len(set(hand)) != len(hand)
-                or not all(hand) or set(hand).intersection(pile) or hand[index] & 1 != p
-                or s.card(hand[index]) != move[4]
+        if (move[:2] != ["CardMove",3<<16] or not move[4] or move[4] in EXTRA_MONSTERS or player != p
                 or target[0] != p or target[1] >= 7 or target[2] or not move[3] >> 14 & 1
                 or s.e("DuelGetCardNum",p,target[1])
                 or summon != ["RunSpSummon",move[3],0,0,move[4]]
                 or success[:3] != ["CutinSuccess",p,0] or success[4] != move[4]):
+            return None
+        if zone == HAND:
+            hand = s.pile(p,HAND)
+            if (index >= len(hand) or len(set(hand)) != len(hand) or not all(hand)
+                    or set(hand).intersection(pile) or hand[index] & 1 != p or s.card(hand[index]) != move[4]):
+                return None
+        elif zone == z == GRAVE and kind == 39:
+            rest = [u for u in pile if u not in group]
+            if (CARD_TYPES.get(move[4]) != 1 or not move[2] >> 14 & 1 or index >= len(rest) or rest[index] & 1 != p
+                    or rest[index] != current(s,end)
+                    or s.arrivals.by_row[end][1:] != (p,GRAVE,move[4])
+                    or success[3] != 5):
+                return None
+        else:
             return None
     if list(taken) != group[:len(taken)]:
         return None
@@ -235,9 +245,13 @@ def grave_costs(s, cards, start, stop, low, high):
     p,z,index = place(effect[1])
     active = s.public.activating or {}
     uid = active.get("uid")
+    fixed = z == GRAVE and getattr(s.public,"said",None) == dict(text=70,mix=[])
+    if fixed and (not 2 <= low == high or 6+low >= 39 or s.waiting != ("RunList",p,6+low,0,p)
+                  or not uid or uid & 1 != p):
+        return None
     if (not uid or effect[0] != "CardHappen" or not effect[1] >> 14 & 1
             or p != s.him or z >= HAND and z != GRAVE or z < HAND and index
-            or s.waiting not in (("RunList",p,8,0,p),("RunList",p,9,0,p),("RunList",p,76,0,p))
+            or not fixed and s.waiting not in (("RunList",p,8,0,p),("RunList",p,9,0,p),("RunList",p,76,0,p))
             or not effect[4] or effect[4] != effect[2] or not effect[3] >> 16
             or (active.get("player"),active.get("zone"),active.get("card"),active.get("effect")) !=
                (p,z,effect[4],effect[3] >> 16)
@@ -258,6 +272,7 @@ def grave_costs(s, cards, start, stop, low, high):
         i = n-start
         member = current(s,n)
         if (i >= high or row[:2] != ["CardMove",1 << 24] or not row[4]
+                or fixed and (member is None or member & 1 != p)
                 or not member or member == uid or not row[2] & row[3] & (1 << 14)
                 or place(row[2]) != (p,GRAVE,len(grave)-1-i) or place(row[3]) != (p,OUT,base+i)
                 or s.arrivals.by_row[n][1:] != (p,GRAVE,row[4])):

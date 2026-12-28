@@ -92,3 +92,50 @@ class Collected(unittest.TestCase):
         self.assertEqual(piles.selection(s,menu,1,1,True,[]),[2])
         s.want[-1][3] = 2
         self.assertIsNone(piles.selection(s,menu,1,1,True,[]))
+
+    def test_the_summon_can_be_a_different_departure_from_the_same_pile(self):
+        s,menu = self.prepare(39)
+        s.want[4][2] = source(GRAVE,0)
+        s.want[4][4] = s.want[5][4] = s.want[6][4] = 101
+        s.arrivals.by_row[4] = s.seat.stays[14]
+        self.assertEqual(piles.selection(s,menu,1,1,False,[]),[2])
+        self.assertEqual(piles.selection(s,menu,1,1,False,[10]),[1])
+        with patch.dict(piles.CARD_TYPES,{101:2}):
+            self.assertIsNone(piles.selection(s,menu,1,1,False,[]))
+        s.want[4][2] = source(GRAVE,1)
+        self.assertIsNone(piles.selection(s,menu,1,1,False,[]))
+        s.want[4][2] = source(GRAVE,0)
+        s.arrivals.by_row[4] = s.seat.stays[10]
+        self.assertIsNone(piles.selection(s,menu,1,1,False,[]))
+
+    def test_a_fixed_grave_cost_must_match_its_size_and_leave_the_source(self):
+        s,menu = self.prepare(39)
+        uids = list(range(10,28,2))
+        s.pile = lambda p,z:uids if z==GRAVE else []
+        s.card = lambda u:101 if u!=26 else 102
+        s.seat.stays = {u:(u,0,GRAVE,s.card(u)) for u in uids}
+        s.arrivals.by_row = {i+1:s.seat.stays[u] for i,u in enumerate(uids[:7])}
+        s.arrivals.by_row[0] = s.seat.stays[26]
+        s.cursor = 1
+        s.waiting = ("RunList",0,13,0,0)
+        s.public.said = dict(text=70,mix=[])
+        s.public.activating = dict(player=0,zone=GRAVE,uid=26,card=102,effect=12)
+        s.want = [["CardHappen",source(GRAVE,8),102,12<<16,102]]
+        s.want.extend(["CardMove",1<<24,source(GRAVE,8-i),source(OUT,i),101] for i in range(7))
+        s.want.append(["ChainSet",0,GRAVE,1,102])
+        s.asked[0]["end"] = len(s.want)
+        menu = [(101,u,GRAVE)for u in reversed(uids[:-1])]
+        self.assertEqual(piles.selection(s,menu,7,7,True,[]),[7,6,5,4,3,2,1])
+        self.assertIsNone(piles.selection(s,menu,6,7,True,[]))
+        for kind in (8,9,76):
+            s.waiting = ("RunList",0,kind,0,0)
+            self.assertIsNone(piles.selection(s,menu,7,7,True,[]))
+        s.waiting = ("RunList",0,13,0,0)
+        uids[-1] = s.public.activating["uid"] = 27
+        s.seat.stays[27] = s.seat.stays[26]
+        s.card = lambda u:101 if u<26 else 102
+        self.assertIsNone(piles.selection(s,menu,7,7,True,[]))
+        uids[-1] = s.public.activating["uid"] = 26
+        del s.seat.stays[27]
+        s.arrivals.by_row[4] = s.seat.stays[26]
+        self.assertIsNone(piles.selection(s,menu,7,7,True,[]))
