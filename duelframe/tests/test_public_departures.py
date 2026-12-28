@@ -89,6 +89,8 @@ class Departures(unittest.TestCase):
         state.hear(dict(log_at=7, log=[]))
         observed = [r for r in state.convert.log if r[0] == "CardLockon"]
         self.assertEqual([r.target_entry for r in observed], [2,3])
+        self.assertEqual([r.arrival for r in state.convert.log if r[0] == "CardMove"], [1,2,3])
+        self.assertFalse(hasattr(rows[1], "arrival"))
         self.assertFalse(hasattr(lock, "target_entry"))
         with self.assertRaisesRegex(ValueError, "inconsistent"):
             state.hear(dict(next_q, pile_refs=[[5,1]]))
@@ -101,6 +103,130 @@ class Departures(unittest.TestCase):
         state.hear(next_q)
         self.assertEqual(state.heard, 7)
         self.assertEqual(sum(r[0]=="CardLockon" for r in state.convert.log), 2)
+
+    def test_public_transfer_preserves_both_numbers_when_replayed(self):
+        state = Standing(Cards.load())
+        rows = [["DuelStart",0,0,0,0], ["CardMove",0,slot(1),slot(GRAVE),7],
+                ["CardMove",0,slot(GRAVE),slot(BANISHED),7]]
+        batch = dict(log_at=0,log=rows,pile_refs=[[2,1]])
+        state.moved(dict(log_at=2,entry=1))
+        state.hear(batch)
+        state.hear(batch)
+        self.assertEqual([(r.entry,r.arrival) for r in state.convert.log if r[0]=="CardMove"],[(0,1),(1,2)])
+        self.assertFalse(hasattr(rows[-1],"entry"))
+
+    def test_new_copy_entering_after_selection_cannot_replace_the_departed_copy(self):
+        t = self.fixture()
+        a,b = Card(70,wire.OPEN,arrival=1),Card(80,wire.OPEN,arrival=2)
+        t.field.pile(0,GRAVE).extend((a,b))
+        t.board["counts"][0][GRAVE] = 1
+        t.board["cards"] = [dict(player=0,locate=GRAVE,index=0,face_up=True,card_id=8)]
+        locks = [PublicMove(["CardLockon",0,GRAVE | 1 << 8,0,0]) for _ in range(2)]
+        locks[0].target_entry, locks[1].target_entry = 1,2
+        extra = PublicMove(["CardMove",0,slot(1),slot(GRAVE,2),8])
+        extra.arrival = 3
+        t.rows = [*locks, extra]
+        for entry,code in ((1,7),(2,8)):
+            move = PublicMove(["CardMove",0,slot(GRAVE,3-entry),slot(DECK,up=False),code])
+            move.entry = entry
+            t.rows.append(move)
+        self.assertEqual(t.repeated_targets(0,locks),{0:a,1:b})
+        t.facts = dict(pile_names=[[0,GRAVE,0,8,8,3]])
+        self.assertEqual(t.repeated_targets(0,locks),{0:a,1:b})
+        extra[4] = 7
+        with self.assertRaisesRegex(ValueError,"arrival"):
+            t.repeated_targets(0,locks)
+        extra[4] = 8
+        t.facts["pile_names"][0][-1] = 1
+        with self.assertRaisesRegex(ValueError,"duplicate"):
+            t.repeated_targets(0,locks)
+
+    def test_reversed_arrival_uses_the_matching_departure_before_the_slot(self):
+        locks = [PublicMove(["CardLockon",0,GRAVE,0,0])]
+        locks[0].target_entry = 1
+        incoming = PublicMove(["CardMove",0,slot(1),slot(GRAVE,1),7])
+        incoming.arrival = 2
+        rows = [*locks,incoming]
+        for entry in (1,2):
+            move = PublicMove(["CardMove",0,slot(GRAVE,2-entry),slot(DECK,up=False),7])
+            move.entry = entry
+            rows.append(move)
+        departed = {}
+        aims(rows,{(0,GRAVE):[]},(),departures=departed)
+        self.assertEqual(departed,{0:1})
+        incoming.arrival = 3
+        with self.assertRaisesRegex(ValueError,"arrival"):
+            aims(rows,{(0,GRAVE):[]},(),departures={})
+
+    def test_new_banished_copy_is_hidden_either_directly_or_after_its_arrival(self):
+        for turned in (False,True):
+            with self.subTest(turned=turned):
+                state = Standing(Cards.load())
+                lock = ["CardLockon",0,BANISHED | 1 << 8,0,0]
+                rows = [["DuelStart",0,0,0,0],["CardMove",0,slot(0),slot(BANISHED),7],
+                        ["CardMove",0,slot(1),slot(BANISHED,1),8],lock,lock,
+                        ["CardMove",0,slot(2),slot(BANISHED,2,turned),8]]
+                refs = [[3,1],[4,2]]
+                if turned:
+                    rows.append(["CardFlipTurn",slot(BANISHED,2,False),0,0,0])
+                    refs.append([6,3])
+                state.hear(dict(log_at=0,log=rows,pile_refs=refs))
+                tail = state.convert.log[-(3+int(turned)):]
+                face = {(0,BANISHED,i):i<2 for i in range(3)}
+                final,departed = {},{}
+                result = aims(tail,{(0,BANISHED):[7,8,0]},(),face,final_slots=final,
+                              final_entries={(0,BANISHED,int(not turned)):1+int(not turned)},departures=departed)
+                self.assertEqual(result,{0:(7,True),1:(8,True)})
+                self.assertEqual(final,{0:(0,BANISHED,0),1:(0,BANISHED,1)})
+                self.assertEqual(departed,{})
+                self.assertEqual(rows[-1][-1],0 if turned else 8)
+
+    def test_first_of_two_targets_becomes_source_of_the_next_link(self):
+        state = Standing(Cards.load())
+        lock = ["CardLockon",0,GRAVE | 1 << 8,0,0]
+        rows = [["DuelStart",0,0,0,0],["CardMove",0,slot(0),slot(GRAVE),7],
+                ["CardMove",0,slot(1),slot(GRAVE,1),8],lock,lock,["ChainSet",0,2,1,8],
+                ["CardHappen",slot(GRAVE,1),7,12 << 16,7],["ChainSet",0,GRAVE,2,7]]
+        state.hear(dict(log_at=0,log=rows,pile_refs=[[3,1],[4,2],[6,1]]))
+        t = self.fixture()
+        a,b = Card(70,wire.OPEN,arrival=1),Card(80,wire.OPEN,arrival=2)
+        t.field.pile(0,GRAVE).extend((a,b))
+        t.board["counts"][0][GRAVE] = 2
+        t.board["cards"] = [dict(player=0,locate=GRAVE,index=i,face_up=True,card_id=code)
+                            for i,code in enumerate((8,7))]
+        t.facts["chain"] = [dict(number=1,targets=[[0,GRAVE,1]]),dict(number=2,targets=[])]
+        t.rows = state.convert.log[-5:]
+        self.assertEqual(t.rows[3].source_entry,1)
+        self.assertEqual(t.repeated_targets(0,t.rows[:2]),{0:a,1:b})
+
+    def test_reverse_flip_after_a_different_target_was_promoted(self):
+        state = Standing(Cards.load())
+        lock = ["CardLockon",0,BANISHED | 1 << 8,0,0]
+        rows = [["DuelStart",0,0,0,0],["CardMove",0,slot(0),slot(BANISHED),7],
+                ["CardMove",0,slot(1),slot(BANISHED,1),8],lock,lock,
+                ["CardFlipTurn",slot(BANISHED,0,False),0,0,0],
+                ["CardHappen",slot(BANISHED,1),8,12 << 16,8]]
+        state.hear(dict(log_at=0,log=rows,pile_refs=[[3,1],[4,2],[5,1],[6,2]]))
+        tail = state.convert.log[-4:]
+        faces = {(0,BANISHED,0):False,(0,BANISHED,1):True}
+        final,departed = {},{}
+        result = aims(tail,{(0,BANISHED):[0,8]},(),faces,final_slots=final,departures=departed)
+        self.assertEqual((result[0], result[1]), ((7,True),(8,True)))
+        self.assertEqual(departed,{0:1})
+        self.assertEqual(final[1],(0,BANISHED,1))
+        faces[0,BANISHED,2] = False
+        with self.assertRaisesRegex(ValueError,"inconsistent banished flip"):
+            aims(tail,{(0,BANISHED):[0,8,0]},(),faces,departures={})
+
+    def test_reverse_flip_needs_a_later_promotion_in_the_affected_pile(self):
+        turned = PublicMove(["CardFlipTurn",slot(BANISHED,0,False),0,0,0])
+        turned.entry,turned.prior_card = 1,7
+        end = {(0,BANISHED):[8,0],(1,BANISHED):[7,8],(0,GRAVE):[7,8]}
+        face = {(0,BANISHED,0):True,(0,BANISHED,1):False}
+        for extra in ([],[["CardHappen",slot(BANISHED,1)|1,8,12 << 16,8]],
+                      [["CardHappen",slot(GRAVE,1),8,12 << 16,8]]):
+            with self.assertRaisesRegex(ValueError,"inconsistent banished flip"):
+                aims([turned,*extra],end,(),face,departures={})
 
     def test_failed_reference_does_not_change_history_or_a_later_retransmission(self):
         state = Standing(Cards.load())

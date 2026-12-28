@@ -673,7 +673,7 @@ def orders(q, start, me, before=None):
     return order, aimed, same
 
 
-def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, departures=None):
+def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, departures=None, final_entries=None):
     """Back from the piles at the end over the rows: the card each row that names a place of a pile is about, and whether it lay face-up. faces: which
     do at the end, shown: by row the link it was aimed at for, chain: where what the links aim at lies at the end.
     final_slots, if supplied, records only the cells still in that pile at the snapshot."""
@@ -681,6 +681,17 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, dep
     if final_slots is not None:
         original = {z: tuple(xs) for z, xs in piles.items()}
     removed = []
+    identified, serials, displaced = {}, {}, {}
+
+    def identify(cell, serial):
+        if serial in identified or id(cell) in serials:
+            raise ValueError("duplicate public pile arrival")
+        identified[serial] = cell
+        serials[id(cell)] = serial
+
+    for (p, zone, index), entry in (final_entries or {}).items():
+        if entry and (p,zone) in piles and 0 <= index < len(piles[p,zone]):
+            identify(piles[p,zone][index], entry)
     left = {
         link: {pile: [piles[pile][i] for p, z, i in spots if (p, z) == pile and i < len(piles[pile])] for pile in piles}
         for link, spots in chain.items()
@@ -692,14 +703,57 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, dep
             frm, to = place(y), place(z)
             if to[1] in (GRAVE, OUT) and (xs := piles[to[:2]]):
                 i = min(to[2], len(xs) - 1)
-                if cid and xs[i][0] != cid:
+                if departures is not None and (getattr(rows[n], "arrival", 0) or to[1] == OUT):
+                    # A later promotion changes the slot, not the recorded
+                    # arrival. Never consume another numbered object, or a
+                    # public copy to undo a face-down arrival of that name.
+                    arrival = getattr(rows[n], "arrival", 0)
+                    up = to[1] == GRAVE or bool(z >> 14 & 1)
+                    if arrival and arrival in identified:
+                        i = at(xs, identified[arrival])
+                        if i < 0 or cid and xs[i][0] != cid or not up or to[1] == OUT and not xs[i][1]:
+                            raise ValueError("inconsistent public arrival and departure")
+                    else:
+                        possible = [k for k, cell in enumerate(xs)
+                                    if (not arrival and up or id(cell) not in serials)
+                                    and (to[1] == GRAVE or cell[1] is None or bool(cell[1]) == up)
+                                    and (not cid or cell[0] == cid or not cell[0])]
+                        if not possible:
+                            raise ValueError("inconsistent public arrival and departure")
+                        if i not in possible:
+                            i = possible[-1]
+                elif cid and xs[i][0] != cid:
                     i = next((k for k in range(len(xs) - 1, -1, -1) if xs[k][0] == cid), i)  # one that was used since lies behind it
                 xs.pop(i)
             if frm[1] in (GRAVE, OUT):
                 cell = (cid, y >> 14 & 1)
                 piles[frm[:2]].insert(frm[2], cell)
                 if departures is not None and getattr(rows[n], "entry", None):
+                    identify(cell, rows[n].entry)
                     removed.append((cell, rows[n].entry))
+        elif view == "CardFlipTurn" and departures is not None and place(x)[1] == OUT:
+            p, zone, index = place(x)
+            xs = piles[p,zone]
+            up = bool(x >> 14 & 1)
+            if index >= len(xs):
+                raise ValueError("inconsistent banished flip")
+            # A subsequent promotion can displace this slot. Only a
+            # single unbound object of the recorded face can replace it.
+            possible = [j for j, item in enumerate(xs) if id(item) not in serials
+                        and item[1] is not None and bool(item[1]) == up
+                        and (not cid or not item[0] or item[0] == cid)]
+            if index not in possible:
+                if (len(possible) != 1 or id(xs[index]) not in displaced
+                        or id(xs[possible[0]]) not in displaced):
+                    raise ValueError("inconsistent banished flip")
+                index, = possible
+            # A flip begins a different public stay. Only an earlier
+            # public observation may supply the former printing.
+            previous = getattr(rows[n], "prior_card", 0) if not up else 0
+            xs[index] = cell = (previous, not up)
+            if not up and (entry := getattr(rows[n], "entry", 0)):
+                identify(cell, entry)
+                removed.append((cell, entry))
         elif view in ("CardLockon", "CardHappen"):
             spot = (x & 1, y & 255, y >> 8) if view == "CardLockon" else place(x)
             if spot[1] in (GRAVE, OUT) and spot[2] < len(piles[spot[:2]]):  # it was put on the end when it was chosen: it lay further in before
@@ -715,19 +769,25 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, dep
                 # source first. The last reported slot then refers to a
                 # different object. Bind only a departure still present
                 # in this pile at this exact point in the reverse walk.
-                hits = []
-                if view == "CardLockon" and (entry := getattr(rows[n], "target_entry", 0)):
-                    hits = [c for c, serial in removed if entry == serial and at(xs, c) >= 0]
-                    if len(hits) > 1 or hits and (cid and cid != hits[0][0] or spot[1] == OUT and not hits[0][1]):
+                entry = getattr(rows[n], "target_entry" if view == "CardLockon" else "source_entry", 0)
+                mine = left.get(shown.get(n), {}).get(spot[:2], [])
+                if entry and entry in identified:
+                    cell = identified[entry]
+                    if at(xs,cell) < 0 or cid and cid != cell[0] or spot[1] == OUT and not cell[1]:
                         raise ValueError("inconsistent public target departure")
-                    if hits:
-                        cell = hits[0]
-                if not hits and (known := [c for c in left.get(shown.get(n), {}).get(spot[:2], ()) if at(xs, c) >= 0]):
+                elif view == "CardHappen" and entry:
+                    if not cid or cell[0] != cid or spot[1] == OUT and not cell[1]:
+                        raise ValueError("inconsistent public activation")
+                    identify(cell, entry)
+                elif (known := [c for c in mine if at(xs,c) >= 0 and (not entry or id(c) not in serials)]):
                     if not any(c is cell for c in known):
                         cell = max(known, key=lambda c: at(xs, c))
-                    mine = left[shown[n]][spot[:2]]
-                    del mine[at(mine, cell)]
-                xs.pop(at(xs, cell))
+                if (j := at(mine, cell)) >= 0:
+                    del mine[j]
+                index = at(xs, cell)
+                if departures is not None and spot[1] == OUT and index > 0:
+                    displaced.update((id(c), c) for c in xs[:index+1])
+                xs.pop(index)
                 xs.insert(0, cell)
                 aimed[n] = cell
     if final_slots is not None:

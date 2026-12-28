@@ -872,7 +872,8 @@ class Teller:
         events = self.rows[k:]
         shown, chain = target_links(events, self.facts.get("chain"))
         departed = {}
-        aimed = aims(events, end, (), faces, shown, chain, final_slots=final, departures=departed)
+        aimed = aims(events, end, (), faces, shown, chain, final_slots=final, departures=departed,
+                     final_entries=serials)
         for (p, slot), ns in groups.items():
             if len(ns) == 1:
                 continue

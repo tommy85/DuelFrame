@@ -32,6 +32,9 @@ class PublicMove(list):
     conversion, even when notices are interleaved or a row is deferred."""
     entry = 0
     target_entry = 0
+    arrival = 0
+    prior_card = 0
+    source_entry = 0
 
 
 class Standing(md.Standing):
@@ -73,15 +76,24 @@ class Standing(md.Standing):
             if fresh:
                 history = history.copy()
                 new = [(at, stamp) for at, stamp in refs.items() if at >= first]
-                history.read(first, fresh, new)
+                incoming, concealed = history.read(first, fresh, new)
                 rows = list(rows)
+                for at, movement in incoming.items():
+                    row = PublicMove(rows[at-start])
+                    row.arrival = movement
+                    rows[at-start] = row
                 for at, stamp in new:
                     kind, move = rows[at-start][0], history.movement.get(stamp)
                     if kind == "CardMove" and at in self.received_departures and self.received_departures[at] != move:
                         raise ValueError("inconsistent public departure")
-                    if kind == "CardLockon" and move:
+                    if kind in ("CardLockon","CardHappen","CardFlipTurn"):
                         row = PublicMove(rows[at-start])
-                        row.target_entry = move
+                        if kind == "CardLockon":
+                            row.target_entry = move or 0
+                        elif kind == "CardHappen":
+                            row.source_entry = move or 0
+                        else:
+                            row.prior_card, row.entry = concealed[at], move or 0
                         rows[at-start] = row
                 facts = dict(facts, log=rows)
         result = super().hear(facts)
@@ -140,6 +152,7 @@ class Standing(md.Standing):
                         or not (item[2] >> 1 & 31 == 16 or item[2] >> 1 & 31 == 17 and item[2] >> 14 & 1)):
                     raise ValueError("departure must reference a public pile")
                 item.entry = entry
+                item.arrival = getattr(rows[at-first], "arrival", 0)
                 rows[at-first] = item
             self.departures.clear()
         if not self.pending_events:

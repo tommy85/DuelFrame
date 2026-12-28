@@ -41,6 +41,7 @@ class Arrivals:
                     or not previous < n < start+len(rows)):
                 raise ValueError("invalid public pile reference")
             refs[n], previous = entry, n
+        incoming, concealed = {}, {}
         for n, row in enumerate(rows, start):
             view, a, b, c, name = row
             if n in refs:
@@ -56,6 +57,8 @@ class Arrivals:
                 origin = self.visible.get(entry)
                 if not origin or origin[:2] != zone or name and origin[2] != name:
                     raise ValueError("invalid public pile origin")
+                if view == "CardFlipTurn":
+                    concealed[n] = origin[2]
                 self.by_row[n] = (entry, *zone, 0 if view == "CardFlipTurn" else origin[2])
                 if view in ("CardMove", "CardFlipTurn"):
                     del self.visible[entry]
@@ -70,8 +73,10 @@ class Arrivals:
                 if view == "CardMove":
                     self.moves += 1
                     self.movement[self.count] = self.moves
+                    incoming[n] = self.moves
                 if name:
                     self.visible[self.count] = (*place(c if view == "CardMove" else a)[:2], name)
+        return incoming, concealed
 
 
 def current(shadow, n):
