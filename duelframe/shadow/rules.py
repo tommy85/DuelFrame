@@ -3467,6 +3467,24 @@ class Rules:
                 kind = None if through == 2 else k
         return out
 
+    def previous_commands(self, kind, sub):
+        """A silent phase action can remove itself without a log row.
+        An index in the next menu then denotes a different command."""
+        if kind in (4, 5):
+            self.offer = tuple(tuple(item) for item in self.e.list()["items"])
+        gone = []
+        for point in reversed(self.stack):
+            if point.cursor != self.cursor or point.why == "mine":
+                break
+            if point.why != f"WaitInput {kind} {sub}" or not point.n:
+                continue
+            calls = point.ways[point.n-1]
+            if (kind in (4, 5) and len(calls) == 1 and calls[0][:3] == ("DuelComDoCommand", self.him, d.NOWHERE)
+                    and point.offer != self.offer):
+                continue
+            gone.append(calls)
+        return gone
+
     def ways(self):
         """What the other player may answer to the open question by the log: each the calls that say it, the likeliest first."""
         e, him, (view, a, b, c, _) = self.e, self.him, self.waiting
@@ -3488,12 +3506,7 @@ class Rules:
                        and rows and rows[0][0] == "CardHappen" and not rows[0][1] >> 14 & 1 and not rows[0][3] >> 16)
             act = None if self.soon() and not replace else self.deed(free)
             calls = act and self.offered(act)
-            gone = []
-            for p in reversed(self.stack):
-                if p.cursor != self.cursor or p.why == "mine":
-                    break
-                if p.why == "WaitInput %d %d" % (a, b):
-                    gone.append(p.ways[p.n - 1])
+            gone = self.previous_commands(a, b)
             due = [x for x in self.owed() if x != calls and x not in gone]
             told = next((5 if r[0] == "TurnChange" else r[2] for r in rows if r[0] in ("PhaseChange", "TurnChange")), None) if a in (2, 3) else None
             ks = [k for k in (5, 3, 4) if e("DuelComGetMovablePhase") >> k & 1] if a in (2, 3) else []
