@@ -1,10 +1,12 @@
 """Alternate print and finish selection must agree with the game editor."""
 from collections import Counter
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 from duelframe.cards import Cards
 from duelframe.live.decks import (
-    EditorChanged, artwork, collection_motion, encode, grid_offset, print_counts, saved_prints, search_visible,
+    EditorChanged, artwork, collection_motion, encode, grid_offset, grid_owner, print_counts, saved_prints, search_visible,
 )
 
 
@@ -64,3 +66,16 @@ class Prints(unittest.TestCase):
         self.assertFalse(search_visible(before, "Hero", ready, "Hero", 24183))
         self.assertTrue(search_visible(before, "Hero", ready, "HERO", 3))
         self.assertTrue(search_visible(before, "光", (20, 2, 3), "光", 3))
+
+    def test_new_snapshot_is_bound_to_the_whole_editor(self):
+        listing = SimpleNamespace(c=object())
+        window = SimpleNamespace(a=93, c=listing.c, get=Mock())
+        draft = ([(301, 2)], [(93, 1)])
+        with patch("duelframe.live.decks.live_cards", return_value=draft):
+            grid_owner(window, 93, listing, draft)
+            with self.assertRaises(EditorChanged):
+                grid_owner(window, 96, listing, draft)
+            with self.assertRaises(EditorChanged):
+                grid_owner(window, 93, listing, ([(301,1)], [(93,1)]))
+            with self.assertRaises(EditorChanged):
+                grid_owner(window, 93, SimpleNamespace(c=object()), draft)

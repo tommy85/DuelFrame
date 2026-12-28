@@ -308,6 +308,14 @@ def search_visible(previous, keyword, current, query, displayed):
             and bool(keyword) and wording(keyword) == wording(query))
 
 
+def grid_owner(vc, window, cards, expected):
+    """A recycled collection cell is fine. A replaced editor or a
+    changed draft is not. Compare both lists, including the finishes."""
+    if (vc.a != window or vc.c is not cards.c
+            or live_cards(vc.get("m_DeckView"), with_finish=True) != expected):
+        raise EditorChanged("the draft or the active editor changed while scrolling")
+
+
 def contents(state):
     main, extra = ([x.cid for x in group for _ in range(x.count)] for group in (state.main_cards, state.extra_cards))
     if (len(main), len(extra)) != (state.main_count, state.extra_count):
@@ -413,6 +421,7 @@ def deck_manager(reader, actuator, stopped, report):
                 if (not self.confirming or size != 1 or ui.pid != self.bound.pid
                         or not confirm_button(ui, self.bound.action, self.button)):
                     raise EditorChanged("unexpected dialog in the editor")
+            return vc
 
         def _require_window(self):
             result = super()._require_window()
@@ -605,24 +614,25 @@ def deck_manager(reader, actuator, stopped, report):
                     remaining = abs(delta)
                     check_stop()
                     report("collection", card=target_cid, finish=premium, total=size, index=index, distance=delta)
+                    prints = live_cards(vc.get("m_DeckView"), with_finish=True)
+                    window = vc.a
                     validated = None
                     def confirm_grid():
                         nonlocal validated
                         if (not self.actuator.win.is_foreground(hwnd) or self.bound is None
                                 or self.actuator.win.pid != self.bound.pid):
                             raise EditorChanged("the active deck window changed while scrolling")
-                        # Recheck the exact bytes that established the
-                        # editor, the list version and this row in a single
-                        # batched snapshot. Never chase a changed reference.
-                        if validated is not None:
-                            if not validated.validate_snapshot():
-                                raise EditorChanged("the editor or target changed during scroll")
+                        # A repaint can replace view data without changing
+                        # the actual selection. If the cached proof expires,
+                        # establish a fresh one before sending any input.
+                        if validated is not None and validated.validate_snapshot():
                             return
-                        self.check_selected()
+                        current = self.check_selected()
                         if self.reader._ctx is not ctx:
                             raise EditorChanged("the editor reader changed during scroll")
-                        self.verify_search(vc)
-                        listing = vc.get("m_CardCollection")
+                        grid_owner(current, window, ordered, prints)
+                        self.verify_search(current)
+                        listing = current.get("m_CardCollection")
                         if (listing.a, listing.get("_version"), listing.get("_size")) != stamp:
                             raise EditorChanged("search results changed while scrolling")
                         expected = listing.get("_items").at(index)
