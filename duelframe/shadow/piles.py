@@ -98,11 +98,17 @@ def selection(shadow, cards, low, high, multi, taken):
     """Bind a selection only within the currently observed interval.
     Adjacent lists can share the same promoted slot. Stop at the first
     target outside this menu, and never change the legal count."""
-    if taken or shadow.next >= len(shadow.asked) or not cards:
+    if shadow.next >= len(shadow.asked) or not cards:
         return None
     start = shadow.cursor
     stop = shadow.asked[shadow.next]["end"]
     if not 0 <= start < stop <= len(shadow.want):
+        return None
+    if (shadow.want[start][0] == "CardLockon" and shadow.want[start][3] == 1
+            and getattr(shadow,"waiting",None) and shadow.waiting[0] == "RunList"
+            and (members := collected_returns(shadow,cards,start,stop,low,high,multi,taken))):
+        return members
+    if taken:
         return None
     if multi and shadow.want[start][:2] == ["CardMove",1 << 24] and high > 1:
         return grave_costs(shadow,cards,start,stop,low,high)
@@ -136,6 +142,87 @@ def selection(shadow, cards, low, high, multi, taken):
             break
     if result and low <= len(result) <= high and (multi or low == high == 1):
         return result
+
+
+def collected_returns(s, cards, start, stop, low, high, multi, taken):
+    """A single pile is highlighted first and then paid, in order.
+    The repeated highlight identifies only the top slot. The departure
+    identifies the exact instance, even for equal printed names."""
+    _,p,slot,_,_ = s.want[start]
+    z,top = slot & 255,slot >> 8
+    if p not in (0,1) or z not in (GRAVE,OUT) or low != high or not low:
+        return None
+    who, kind = s.him,s.waiting[2]
+    if s.waiting != ("RunList",who,kind,0,who) or kind not in (7,39,44):
+        return None
+    hint = s.public.said
+    if hint != dict(text=76 if kind == 44 else 78,mix=[]):
+        return None
+    pile = s.pile(p,z)
+    if not pile or top+1 != len(pile) or not all(pile) or len(set(pile)) != len(pile):
+        return None
+    at = start
+    while at < stop and s.want[at] == ["CardLockon",p,slot,1,0]:
+        at += 1
+    count = at-start
+    end = at+count
+    if not count or count > len(pile) or end >= stop:
+        return None
+    if multi:
+        if taken or kind == 39 or count != low:
+            return None
+    elif kind != 39 or low != 1 or len(taken) >= count:
+        return None
+    group = []
+    for i in range(count):
+        view,flags,src,dst,mid = s.want[at+i]
+        if (view != "CardMove" or flags != (0 if kind == 44 else 1 << 26)
+                or place(src) != (p,z,top-i) or not src >> 14 & 1 or dst != p | DECK << 1
+                or not mid or mid not in CARD_TYPES or mid in EXTRA_MONSTERS
+                or not (uid := current(s,at+i)) or uid in group or uid & 1 != p
+                or s.arrivals.by_row[at+i][1:] != (p,z,mid)):
+            return None
+        group.append(uid)
+    if kind == 7:
+        # A resolving effect can return an opposing grave card directly.
+        if (p == who or count != 1 or z != GRAVE or start < 2
+                or s.next and s.asked[s.next-1]["end"] > start-2
+                or not (link := resolving_link(s.public,who))
+                or s.want[start-2:start] != [["ChainRun",*link],["ChainStep",link[0],link[1],0,link[3]]]
+                or s.want[end] != ["ChainEnd",*link]):
+            return None
+    else:
+        if (p != who or s.public.resolving or s.public.chain or s.public.activating or s.public.locked
+                or s.e("DuelWhichTurnNow") != p or s.e("DuelGetCurrentPhase") not in (2,4)):
+            return None
+        if kind == 44:
+            if z != OUT or s.want[end] != ["DeckShuffle",p,0,0,0]:
+                return None
+            end += 1
+        if end+3 > stop:
+            return None
+        move, summon, success = s.want[end:end+3]
+        player,zone,index = place(move[2])
+        target = place(move[3])
+        hand = s.pile(p,HAND)
+        if (move[:2] != ["CardMove",3<<16] or not move[4] or move[4] in EXTRA_MONSTERS
+                or (player,zone) != (p,HAND) or index >= len(hand) or len(set(hand)) != len(hand)
+                or not all(hand) or set(hand).intersection(pile) or hand[index] & 1 != p
+                or s.card(hand[index]) != move[4]
+                or target[0] != p or target[1] >= 7 or target[2] or not move[3] >> 14 & 1
+                or s.e("DuelGetCardNum",p,target[1])
+                or summon != ["RunSpSummon",move[3],0,0,move[4]]
+                or success[:3] != ["CutinSuccess",p,0] or success[4] != move[4]):
+            return None
+    if list(taken) != group[:len(taken)]:
+        return None
+    picks = []
+    for uid in (group if multi else group[len(taken):len(taken)+1]):
+        hits = [i for i,x in enumerate(cards) if x[1] == uid]
+        if len(hits) != 1 or tuple(cards[hits[0]][:3]) != (s.card(uid),uid,z):
+            return None
+        picks.append(hits[0])
+    return picks
 
 
 def grave_costs(s, cards, start, stop, low, high):
