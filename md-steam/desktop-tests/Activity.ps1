@@ -24,14 +24,24 @@ function Save-TestView($Window,[string]$Name) {
         $image.Save((Join-Path $folder $Name),[Drawing.Imaging.ImageFormat]::Png)
     } finally { $image.Dispose() }
 }
+$settings = $type.GetField('SettingsFile',[Reflection.BindingFlags]'NonPublic, Static')
+$original = $settings.GetValue($null)
 foreach($lang in 'zh','en') {
     $folder = Join-Path $OutDir $lang
     [IO.Directory]::CreateDirectory($folder) | Out-Null
-    $studio = [Activator]::CreateInstance($type)
+    $studio = $null
     $worker = New-Object Diagnostics.Process
+    $testProfilePath = [IO.Path]::GetTempFileName()
     try {
-        (Read-Field prefs).English = ($lang -eq 'en')
-        Invoke-Studio ApplyLanguage
+        # The constructor sets both captions and the language selector.
+        # Keep the test profile active for the whole lifetime of the form.
+        [IO.File]::WriteAllText($testProfilePath, (@{English=($lang -eq 'en')} | ConvertTo-Json -Compress))
+        $settings.SetValue($null,$testProfilePath)
+        $studio = [Activator]::CreateInstance($type)
+        if ((Read-Field prefs).English -ne ($lang -eq 'en') -or
+            (Read-Field language).SelectedIndex -ne [int]($lang -eq 'en')) {
+            throw 'Incorrect startup language'
+        }
         Set-TestField child $worker
         Set-TestField running $folder
         Set-TestField logPath (Join-Path $folder 'client.log')
@@ -136,9 +146,19 @@ foreach($lang in 'zh','en') {
             Invoke-Studio ReleaseStopKey
         }
     } finally {
-        Invoke-Studio StopProgress
-        Set-TestField child $null
-        $studio.Dispose()
-        $worker.Dispose()
+        try {
+            if ($null -ne $studio) {
+                try {
+                    Invoke-Studio StopProgress
+                    Set-TestField child $null
+                } finally { $studio.Dispose() }
+            }
+        } finally {
+            try { $worker.Dispose() }
+            finally {
+                try { $settings.SetValue($null,$original) }
+                finally { [IO.File]::Delete($testProfilePath) }
+            }
+        }
     }
 }
