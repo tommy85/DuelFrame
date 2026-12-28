@@ -15,6 +15,7 @@ import math
 import sys
 import time
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .constants import (
@@ -31,9 +32,18 @@ from .il2cpp import OwnedContext, OwnedRef
 from .reader import MasterDuelReader
 from .state import DuelSnapshot, PendingPrompt, PromptOption
 from .ui_tree import UISnapshot
+from ..cards import Cards
 from ..live.focus import Suspended
 
 IS_WINDOWS = sys.platform == "win32"
+
+
+@lru_cache(maxsize=1)
+def _declaration_prints():
+    """Public catalogue identities, independent of both decks and display language."""
+    cards = Cards.load()
+    return {mid: cards.art.get(code, code) for mid, code in cards.md.items() if code}
+
 
 if IS_WINDOWS:
     from ctypes import wintypes
@@ -1183,7 +1193,7 @@ class MasterDuelActuator:
         return ""
 
     @staticmethod
-    def _declaration_index(panel, card_id, names=()):
+    def _declaration_index(panel, card_id, names=(), data=None):
         """A typed name must be unique. An enumerated name can have several copies."""
         grouped = panel.try_get("m_GroupedDataList")
         if not isinstance(grouped, OwnedRef):
@@ -1203,11 +1213,30 @@ class MasterDuelActuator:
             if type(cid) is not int or cid <= 0 or type(pos) is not int or pos < 0 or pos in rows:
                 return None
             rows[pos] = cid
-        matches = [pos for pos, cid in rows.items() if cid == card_id]
         if not names:
+            matches = [pos for pos, cid in rows.items() if cid == card_id]
             return matches[0] if len(matches) == 1 else None
-        # An enumerated declaration sends the card number only. Even
-        # when just one copy matches, the entire list must still agree.
+        # The HUD can show the owned artwork while the engine offers
+        # another printing. Bind each displayed row to its own engine
+        # index and keep the original number used for the response.
+        indices = [item.try_get("listIndexForEngine", -1) for item in entries]
+        if any(i != -1 for i in indices):
+            if (not isinstance(data, OwnedRef) or len(names) != count
+                    or any(type(i) is not int for i in indices) or sorted(indices) != list(range(count))):
+                return None
+            ids = data.try_get("itemIds")
+            if not isinstance(ids, OwnedRef) or ids.array_len() < count:
+                return None
+            engine = ids.as_array(count)
+            if len(engine) != count or any(type(cid) is not int or cid <= 0 for cid in engine):
+                return None
+            for pos, i in zip(rows, indices):
+                if rows[pos] != engine[i]:
+                    printed = _declaration_prints()
+                    if not printed.get(engine[i]) or printed[engine[i]] != printed.get(rows[pos]):
+                        return None
+                    rows[pos] = engine[i]
+        matches = [pos for pos, cid in rows.items() if cid == card_id]
         return min(matches) if matches and tuple(sorted(rows.values())) == names else None
 
     def _declaration_panel(self, source, *, typing=False):
@@ -1229,7 +1258,7 @@ class MasterDuelActuator:
             if (not isinstance(tmp, OwnedRef) or not tmp.try_get("m_AllowInput", False)
                     or not self.reader._component_is_active(inp, False)):
                 raise RuntimeError(tr("act.declare_no_input"))
-        return panel
+        return panel, data
 
     @staticmethod
     def _declared_selection(panel):
@@ -1245,8 +1274,8 @@ class MasterDuelActuator:
         return None
 
     def _check_declaration(self, source, card_id, index, selected):
-        panel = self._declaration_panel(source)
-        if (self._declaration_index(panel, card_id, source[5]) != index
+        panel, data = self._declaration_panel(source)
+        if (self._declaration_index(panel, card_id, source[5], data) != index
                 or self._declared_selection(panel) != selected):
             raise RuntimeError(tr("act.prompt_changed"))
         return panel
@@ -1255,12 +1284,12 @@ class MasterDuelActuator:
         from .screen import replace_text
 
         source = prompt.raw_data.get("declaration_source")
-        panel = self._declaration_panel(source)
+        panel, data = self._declaration_panel(source)
         selected = self._declared_selection(panel)
         group = panel.try_get("m_GroupedDataList")
         count = group and group.try_get("_size")
         if source[5] or selected or count == len(prompt.options):
-            index = self._declaration_index(panel, card_id, source[5])
+            index = self._declaration_index(panel, card_id, source[5], data)
             if index is not None:
                 return index
         if source[5] or selected != []:
@@ -1275,7 +1304,7 @@ class MasterDuelActuator:
             raise RuntimeError(tr("act.declare_no_input"))
 
         def check_input(typing=False):
-            current = self._declaration_panel(source, typing=typing)
+            current, _ = self._declaration_panel(source, typing=typing)
             field = current.try_any("m_InputFiled", "m_InputField")
             if (self._declared_selection(current) != [] or not self.reader._component_is_active(field, False)
                     or not typing and getattr(self._find_csl_input_button(current, field), "a", None) != button.a):
@@ -1286,7 +1315,8 @@ class MasterDuelActuator:
             raise RuntimeError(error)
         replace_text(self.win, hwnd, text, entered=0.15, submitted=0.55, check=lambda: check_input(True))
         steps.append(f"declare_search[{card_id}]")
-        index = self._declaration_index(self._declaration_panel(source), card_id)
+        current, _ = self._declaration_panel(source)
+        index = self._declaration_index(current, card_id)
         if index is None:
             raise RuntimeError(tr("act.declare_no_match", effective_text=text))
         return index
@@ -1425,7 +1455,7 @@ class MasterDuelActuator:
 
             if declare_cid:
                 ui_idx, item_label = opt_idx, str(declare_cid)
-                csl = self._declaration_panel(source)
+                csl, _ = self._declaration_panel(source)
                 confirm = bool(csl.try_get("m_UseDecideButton", False))
                 if confirm and self._declared_selection(csl) == [ui_idx]:
                     return self._confirm_declaration(hwnd, source, declare_cid, ui_idx, steps)

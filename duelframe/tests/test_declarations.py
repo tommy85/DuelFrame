@@ -231,6 +231,63 @@ class Window(unittest.TestCase):
         self.assertTrue(self.choose()[0])
         self.assertEqual(self.steps, ["ListItem[2:17]", "ListDecide"])
 
+    def art_names(self):
+        names = self.deck_names()
+        unused = list(range(len(names)))
+        rows = self.panel.try_get("m_GroupedDataList").as_list(len(names))
+        for row in rows:
+            i = next(i for i in unused if names[i] == row.try_get("cardid"))
+            unused.remove(i)
+            row.fields.update(listIndexForEngine=i)
+        return rows
+
+    @patch("duelframe.windows.actuator._declaration_prints", return_value={17: 71, 18: 81, 117: 71, 118: 81})
+    def test_other_prints_on_the_target_and_unrelated_rows_are_still_one_name(self, _):
+        rows = self.art_names()
+        for row in rows:
+            if row.try_get("cardid") in (17, 18):
+                row.fields["cardid"] += 100
+        self.after.side_effect = self.tick
+        self.assertTrue(self.choose()[0])
+        self.assertEqual(self.steps, ["ListItem[2:17]", "ListDecide"])
+
+    @patch("duelframe.windows.actuator._declaration_prints", return_value={17: 71, 117: 71})
+    def test_incomplete_or_conflicting_art_binding_never_uses_a_different_row(self, _):
+        rows = self.art_names()
+        self.after.side_effect = self.tick
+        for change in [dict(cardid=99), dict(listIndexForEngine=-1),
+                       dict(listIndexForEngine=rows[0].try_get("listIndexForEngine"))]:
+            with self.subTest(change=change):
+                old = dict(rows[2].fields)
+                rows[2].fields.update(change)
+                with self.assertRaises(RuntimeError):
+                    self.choose()
+                self.assertEqual(self.steps, [])
+                rows[2].fields.clear()
+                rows[2].fields.update(old)
+
+    @patch("duelframe.windows.actuator._declaration_prints", return_value={17: 71, 117: 71})
+    def test_swapped_indices_are_invalid_even_when_every_engine_row_is_present(self, _):
+        rows = self.art_names()
+        a, b = rows[0].fields, rows[2].fields
+        a["listIndexForEngine"], b["listIndexForEngine"] = b["listIndexForEngine"], a["listIndexForEngine"]
+        with self.assertRaises(RuntimeError):
+            self.choose()
+        self.assertEqual(self.steps, [])
+
+    @patch("duelframe.windows.actuator._declaration_prints", return_value={17: 71, 117: 71})
+    def test_changed_engine_index_is_checked_again_at_confirmation(self, _):
+        rows = self.art_names()
+        rows[2].fields.update(cardid=117)
+        def change(label):
+            if label == "ListDecide":
+                rows[2].fields.update(listIndexForEngine=rows[0].try_get("listIndexForEngine"))
+        self.before.side_effect = change
+        self.after.side_effect = self.tick
+        with self.assertRaises(RuntimeError):
+            self.choose()
+        self.assertEqual(self.steps, ["ListItem[2:17]"])
+
     def test_deck_order_can_change_without_changing_the_name(self):
         names = self.deck_names()
         self.before.side_effect = lambda *_: names.reverse()
