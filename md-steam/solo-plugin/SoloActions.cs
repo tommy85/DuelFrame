@@ -10,7 +10,7 @@ internal sealed partial class Game
 #if DUELFRAME_DESKTOP
     // An explicit, live desktop lease is required even for Solo in the desktop build.
     internal string DesktopMode = "solo";
-    internal bool DesktopOnline => DesktopMode is "room" or "ranked";
+    internal bool DesktopOnline => DesktopMode is "room" or "ranked" or "rating";
     internal Action<Choice, string, int>? Pointer;
     public bool Allowed
     {
@@ -19,9 +19,15 @@ internal sealed partial class Game
             if (DesktopMode == "solo") return Solo;
             if (!DesktopOnline || IsReplay) return false;
             var mode = Read(engine, "CachedGameMode");
-            // This is the standard ranked test only, never an event or cup.
-            return mode is string name ? name == (DesktopMode == "room" ? "Room" : "Rank")
-                : Convert.ToInt32(mode) == (DesktopMode == "room" ? 10 : 3);
+            // One lease identifies one exact queue, even when the UI
+            // shares its ranked control across Rank and Rate.
+            return DesktopMode switch
+            {
+                "room" => mode is string room ? room == "Room" : Convert.ToInt32(mode) == 10,
+                "ranked" => mode is string rank ? rank == "Rank" : Convert.ToInt32(mode) == 3,
+                "rating" => mode is string rate ? rate == "Rate" : Convert.ToInt32(mode) == 19,
+                _ => false
+            };
         }
     }
     bool CanReadPrompt(bool mine, bool rival, bool ready) => mine && ready && (DesktopOnline || !rival);

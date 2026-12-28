@@ -7,7 +7,7 @@ internal sealed record Lease(int pid, string session, string mode, string output
     internal bool Valid(int process) => process == pid && Guid.TryParseExact(session, "N", out _)
         && (control == null || Guid.TryParseExact(control, "N", out _))
         && (mode == "check" && output == "none" || mode == "solo" && output is "mouse" or "engine"
-            || mode is "room" or "ranked" && output == "engine");
+            || mode is "room" or "ranked" or "rating" && output == "engine");
 }
 
 // The Python application owns the lease. The plugin accepts no network

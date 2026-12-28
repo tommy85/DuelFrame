@@ -198,6 +198,9 @@ namespace DuelFrame
                     Write(T("下一局已就绪，正在核对匹配页面。", "Ready for the next duel. Checking the lobby."));
                     Waiting(T("正在核对匹配页面", "Checking the lobby"));
                 }
+                else if (body.StartsWith("ranked queue "))
+                    Write(body.EndsWith("rating") ? T("已识别巅峰赛。", "Rating Duels selected.")
+                        : T("已识别标准排位。", "Standard ranked duels selected."));
                 else if (body.StartsWith("turn preference "))
                     Write(body.EndsWith("second") ? T("轮到我方选择时选后攻。", "Go second when given the choice.")
                         : T("轮到我方选择时选先攻。", "Go first when given the choice."));
@@ -216,6 +219,8 @@ namespace DuelFrame
                         Write(T("已请求下一局。", "Requested the next duel."));
                         Waiting(T("匹配中，等待开局信息", "Matchmaking. Awaiting the opening"));
                     }
+                    else if (body.EndsWith("确认巅峰赛分数")) Write(T("已确认巅峰赛分数变化。", "Confirmed the rating change."));
+                    else if (body.EndsWith("返回巅峰赛")) Write(T("正在返回巅峰赛页面。", "Returning to Rating Duels."));
                     else Write(T("已确认结算页面。", "Confirmed the result screen."));
                 }
                 else if (body.StartsWith("终局已核对")) Write(T("等待结算并返回当前模式。", "Waiting to return to the current mode."));

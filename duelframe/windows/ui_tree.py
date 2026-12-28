@@ -274,6 +274,10 @@ class UISnapshot:
     signature: str = ""
     error: str = ""
     toss: Optional[str] = None
+    queue_kind: Optional[str] = None
+    rating_owned: Optional[bool] = None
+    rating_back: Optional[int] = field(default=None, repr=False)
+    rating_changing: bool = True
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -383,6 +387,49 @@ def read_ui_snapshot_from_ctx(
         top_vc_ref = content_refs[-1]
 
     if isinstance(top_vc_ref, OwnedRef):
+        # Several queues reuse the same screen. Read the active controller,
+        # never the menu entry advertising a different queue.
+        matching = "PvpMenuMatchingViewController"
+        ranked_parent = (snap.top_view == "DuelStartViewController" and not dialog_refs and len(content_refs) >= 2
+                         and snap.content_stack[-2] == matching)
+        if snap.top_view in ("ColosseumInfoViewController", matching) or ranked_parent:
+            field_name, classes = (
+                ("modeBehaviour", {"StandardBehaviour": "ranked", "RateBehaviour": "rating"})
+                if snap.top_view == "ColosseumInfoViewController" else
+                ("m_MatchingComponent", {"PvpMenuMatchingRank": "ranked", "PvpMenuMatchingRate": "rating"})
+            )
+            component = (content_refs[-2] if ranked_parent else top_vc_ref).try_get(field_name)
+            if isinstance(component, OwnedRef):
+                kind = component.class_name().split(".")[-1].split("+")[-1].split("/")[-1]
+                snap.queue_kind = classes.get(kind, "other")
+                if snap.top_view == "ColosseumInfoViewController" and snap.queue_kind in ("ranked", "rating"):
+                    expected = 19 if snap.queue_kind == "rating" else 3
+                    actual = component.try_get("gameMode")
+                    if actual is not None and actual != expected:
+                        snap.queue_kind = "other"
+                    elif actual == 19:
+                        # Only a single active, owned deck can attest that
+                        # Rating uses the shared main deck in this lobby.
+                        widget = component.try_get("colosseumDeckWidget")
+                        decks = widget.try_get("colosseumDecks") if isinstance(widget, OwnedRef) else None
+                        if isinstance(decks, OwnedRef):
+                            items = decks.as_array(16) if decks.class_name().endswith("[]") else decks.as_list(16)
+                            choices = [slot.try_get("buttonInfo") for slot in items if isinstance(slot, OwnedRef)]
+                            enabled = [info for info in choices if isinstance(info, OwnedRef)
+                                       and info.try_get("duelInteractable") is True]
+                            if len(enabled) == 1:
+                                info = enabled[0]
+                                snap.rating_owned = (info.try_get("isSetDeck") is True and info.try_get("cantUseDeck") is False
+                                                     and info.try_get("rentalState") == 0)
+                            elif any(isinstance(info, OwnedRef) and info.try_get("rentalState") not in (None, 0)
+                                     for info in choices):
+                                snap.rating_owned = False
+        elif snap.top_view == "ColosseumDuelResultViewController_Rate":
+            back = top_vc_ref.try_get("buttonBackArea")
+            if isinstance(back, OwnedRef):
+                snap.rating_back = back.a
+            snap.rating_changing = (top_vc_ref.try_get("is_initialised") is not True
+                                    or top_vc_ref.try_get("isPlayTween") is not False)
         mv = top_vc_ref.try_get("m_View")
         go = go_from_component(ctx, mv)
         if go:

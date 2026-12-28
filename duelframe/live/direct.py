@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from .events import ONLINE
+from .events import QUEUES
 from .focus import active, now
 from .link import Link
 from .simulation import simulation
@@ -13,7 +13,7 @@ from ..shadow.client import OutOfSync
 
 class Direct:
     def __init__(self, hand, folder=None, mode="room"):
-        if mode not in ONLINE or hand.mode != ONLINE[mode]:
+        if mode not in QUEUES or hand.mode != QUEUES[mode]:
             raise ValueError("the input and event modes must agree")
         self.mode = mode
         self.hand, self.net, self.reader = hand, hand.net, hand.reader

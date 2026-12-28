@@ -137,8 +137,8 @@ namespace DuelFrame
             {
                 note.Text = T("免责声明    使用前须取得 Konami 授权，本程序不授予或代为核验授权。",
                     "Disclaimer    You need Konami’s permission. This app cannot grant or verify it.")
-                    + Environment.NewLine + T("请全程在场。开始监听后手动进入标准排位首局，按 F8 停止操作和后续匹配。",
-                    "Stay present. Start the first Standard duel yourself. F8 stops input and rematches.");
+                    + Environment.NewLine + T("先进入标准排位或巅峰赛页面再监听。首局手动开始，全程在场，F8 停止连打。",
+                    "Open Standard or Rating before listening. Start manually and stay present. F8 stops play.");
                 return;
             }
             note.Text = (prefs.Solo

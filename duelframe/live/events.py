@@ -23,7 +23,12 @@ from .packets import ANSWERS, DATA, LAST, TIME, unpack
 ROOM = 10
 SOLO = 9
 RANKED = 3
+RATING = 19
+# Only the two public choices appear on the command line. The client
+# resolves the selected ranked lobby before opening a scoped reader.
 ONLINE = {"room": ROOM, "ranked": RANKED}
+QUEUES = {**ONLINE, "rating": RATING}
+RANKED_MODES = (RANKED, RATING)
 
 
 class RoomEnded(Exception):
@@ -31,7 +36,7 @@ class RoomEnded(Exception):
 
 
 def local_mode(ctx, mode):
-    if mode not in (ROOM, SOLO, RANKED):
+    if mode not in (ROOM, SOLO, *RANKED_MODES):
         return False
     engine = ctx.get_class("YgomGame.Duel.Engine").try_get("s_instance")
     return engine is not None and engine.try_get("gameMode") == mode
@@ -80,7 +85,7 @@ class Snapshot:
     """Events can appear in both receive queues in the same frame."""
 
     def __init__(self, mode=ROOM):
-        if mode not in ONLINE.values():
+        if mode not in QUEUES.values():
             raise ValueError("expected a live two-player mode")
         self.mode = mode
         self.revisions = {}
@@ -156,7 +161,7 @@ class Events:
     """Keep listening while the client animates or waits for an SDK answer."""
 
     def __init__(self, seconds, stop, mode=ROOM):
-        if mode not in ONLINE.values():
+        if mode not in QUEUES.values():
             raise ValueError("expected a live two-player mode")
         self.mode = mode
         self.stop, self.child = stop, None

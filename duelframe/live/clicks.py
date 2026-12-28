@@ -8,7 +8,7 @@ import time
 from collections import Counter
 from types import SimpleNamespace
 from ..shadow import engine as d
-from .events import ONLINE, ROOM, SOLO, RoomEnded, local_mode
+from .events import QUEUES, ROOM, SOLO, RoomEnded, local_mode
 from .focus import Focus, Suspended, active, now as active_time
 from .press import address, display_source, list_buttons, list_control, press
 from .simulation import Simulation, mouse_operation
@@ -330,7 +330,7 @@ class Clicks:
                 self.looked = time.monotonic()
                 if self.agree(self.prompt()) and sim:
                     return
-            required = (self.mode in ONLINE.values()
+            required = (self.mode in QUEUES.values()
                 and (worker.try_get("noOperationTimer", 0.0) > 20 or self.engine and time.monotonic() - self.moved >= 15)
                 and time.monotonic() - self.moved > 2)
             if sim:
@@ -449,7 +449,7 @@ class Clicks:
         state = dict(connected=snap.connected, duel=snap.in_duel, over=snap.duel_over,
                      inputting=snap.inputting, available=snap.input_available,
                      act=snap.current_act_type, view=snap.current_view, read_failure=snap.read_failure)
-        if (self.mode not in ONLINE.values() or self.room is None
+        if (self.mode not in QUEUES.values() or self.room is None
                 or self.target_act not in (8, 9) or not snap.in_duel or snap.duel_over):
             return state
         state["seat_matches"] = self.room.me == snap.my_team
@@ -486,7 +486,7 @@ class Clicks:
         room menu only if the live occupant matches the exact slot,
         UID and visible name. This runs again at the click boundary.
         """
-        if (self.mode not in ONLINE.values() or self.room is None or self.target_act not in (8, 9)
+        if (self.mode not in QUEUES.values() or self.room is None or self.target_act not in (8, 9)
                 or snap.current_act_type != self.target_act or snap.my_team != self.room.me or snap.duel_over):
             return
         for row in self.rows:
@@ -745,7 +745,7 @@ class Clicks:
     def confirm_list(self, prompt, kind):
         """The server and current native list must both ask for zero
         cards. Never close an optional selection on its title alone."""
-        if (self.mode not in ONLINE.values() or prompt.kind != "SELECT_LIST" or not d.display_list(kind)
+        if (self.mode not in QUEUES.values() or prompt.kind != "SELECT_LIST" or not d.display_list(kind)
                 or self.rows or prompt.raw_data.get("is_card_declare")):
             return False
         source = prompt.raw_data.get("display_source")
@@ -789,7 +789,7 @@ class Clicks:
         return result
 
     def turn_subject(self, zone, card, command):
-        if self.mode not in ONLINE.values() or not 0 <= zone < 7 or not card or command not in TURN:
+        if self.mode not in QUEUES.values() or not 0 <= zone < 7 or not card or command not in TURN:
             return None
         me = self.room.me
         uid = self.room.at(me, zone, 0)
@@ -926,7 +926,7 @@ class Clicks:
                 return one(lambda x: x.action_type == ("confirm" if api == "finish" else "cancel")) or (
                     dict(cancel=True) if api == "pass" else None
                 )
-            if (api == "target" and self.mode in ONLINE.values() and view == "WaitInput"
+            if (api == "target" and self.mode in QUEUES.values() and view == "WaitInput"
                     and a in (8, 9) and 0 <= args[1] < 7 and not args[2] and args[3] == BITS["Decide"]):
                 if p.act_type != a:
                     return None
@@ -952,7 +952,7 @@ class Clicks:
                 else None
             )
         if api == "command":  # shown on the field: a free choice, or a window's
-            if self.mode in ONLINE.values() and args[3] in TURN:
+            if self.mode in QUEUES.values() and args[3] in TURN:
                 if (view, a, kind, p.act_type) != ("WaitInput", 2, "IDLE", 2) or args[0] != me or args[2]:
                     return None
                 uid = self.turn_subject(args[1], row["card_id"], args[3])

@@ -11,11 +11,11 @@ import uuid
 
 from .activity import failure_code, stop_cause
 from .clicks import Clicks
-from .events import Events, ONLINE, RoomEnded
+from .events import Events, ONLINE, QUEUES, RoomEnded
 from .history import History, default_path
 from .player import Frames, Player
-from .series import Series
-from .session import Follower, Journal, Process, Remote, Service, active_deck, load_recipe, local_deck
+from .series import Series, ranked_lobby
+from .session import Follower, Journal, Process, Remote, Service, active_deck, compare_recipe, game_deck, load_recipe, local_deck
 from .steps import Steps
 from .table import RESULTS, Table
 
@@ -71,6 +71,12 @@ def play(player, net, series=None, started=None):
     )
 
 
+def bind_ranked(args, queue):
+    if queue not in ("ranked", "rating") or getattr(args, "original_queue", queue) != queue:
+        raise RuntimeError("排位队列已改变，自动连打已停止。")
+    args.original_queue = queue
+
+
 def room(args, deck, service, again=False, report=say):
     with ExitStack() as stack:
         service.steps = say = stack.enter_context(Steps(args.record, report))
@@ -79,17 +85,43 @@ def room(args, deck, service, again=False, report=say):
         stack.callback(net.close)
         hand = Clicks(net, say, mode=mode, simulate=getattr(args, "simulate_output", False))
         stack.callback(hand.reader.close)
-        if hand.a.read_ui().in_duel:
+        screen = hand.a.read_ui()
+        if screen.in_duel:
             raise RuntimeError("游戏已经在对局中。请在匹配前开始监听。")
-        if args.deck:
+        queue = args.mode
+        if args.mode == "ranked":
+            if not args.konami_authorized:
+                raise PermissionError("排位测试须先取得 Konami 授权。")
+            queue = ranked_lobby(screen)
+            bind_ranked(args, queue)
+            # The lobby can change during service setup. Capture a fresh
+            # binding before either the event stream or the plugin starts.
+            from ..cards import Cards
+
+            current = game_deck(hand.reader, hand.a, queue, queue=queue)
+            compare_recipe(deck, current, Cards.load())
+            deck = current
+            service.prepare(args.server, deck)
+            net.check()
+            bind_ranked(args, ranked_lobby(hand.a.read_ui()))
+            compare_recipe(deck, game_deck(hand.reader, hand.a, queue, queue=queue), Cards.load())
+            net.mode = hand.mode = QUEUES[queue]
+            say("ranked queue", queue)
+        elif args.deck:
             deck = local_deck(deck, hand.reader, hand.a, args.mode, say)
         series = Series(hand, say, args.second)
+        if args.mode == "ranked":
+            series.standard = True
+            def verify_deck(reader=hand.reader, actuator=hand.a):
+                current = game_deck(reader, actuator, queue, queue=queue)
+                compare_recipe(deck, current, Cards.load())
+            series.verify_deck = verify_deck
         if again and not args.continuous:
             raise ValueError("automatic rematch was not selected")
         if args.output == "engine":
             from .direct import Direct
 
-            hand = stack.enter_context(Direct(hand, args.link, args.mode))
+            hand = stack.enter_context(Direct(hand, args.link, queue))
         shadow = stack.enter_context(Process(args.game))
         journal = Journal(args.record)
         stack.callback(journal.close)
@@ -107,6 +139,8 @@ def room(args, deck, service, again=False, report=say):
                 args.history.report(args.duel, series.coin)
 
             result = play(player, net, series, opened)
+            if args.mode == "ranked":
+                result["queue"] = queue
             result["toss"] = series.coin
             args.history.report(args.duel, series.coin, RESULTS.get(player.t.over[0]))
             recorded = True
@@ -184,11 +218,17 @@ def main(argv=None):
     while not args.stop.exists():
         game += 1
         say("opening", dict(game=game, mode=args.mode, output=args.output, continuous=args.continuous))
-        deck = fixed if fixed is not None else active_deck(args.mode)
+        if fixed is not None:
+            deck = fixed
+        elif args.mode == "ranked":
+            deck = active_deck(args.mode, bind_queue=lambda kind: bind_ranked(args, kind))
+        else:
+            deck = active_deck(args.mode)
         service = Service(args.server, deck=deck)
         args.history = History(args.history_path, args.mode, service.deck_key)
         args.history.report()
-        service.prepare(args.server, deck)
+        if args.mode != "ranked":
+            service.prepare(args.server, deck)
         if args.stop.exists():
             break
         args.duel = uuid.uuid4().hex

@@ -90,9 +90,43 @@ def _fields(value, size):
     return value.as_dict(size) if hasattr(value, "as_dict") else {}
 
 
-def selected_id(data, mode):
+def selected_id(data, mode, *, screen=None):
     """The selected deck belongs to a mode, not to a player profile in general."""
-    if mode == "ranked":
+    if mode == "rating":
+        # Rating can offer a rental instead of the account's own deck.
+        # A rental must not silently use the Standard deck.
+        rate = _fields(data.get("RateDuel"), 100)
+        info = _fields(rate.get("deck_info"), 20)
+        if (not rate or info.get("possession") is False or getattr(screen, "rating_owned", None) is False
+                or any(row.get(key) not in (None, 0, "0", -1, "-1") for row in (rate, info)
+                       for key in ("rental_idx", "rental_id", "rental_deck_id"))):
+            return None
+        ids = [row["deck_id"] for row in (rate, info) if "deck_id" in row]
+        if ids:
+            if any(not str(i).isdecimal() or int(i) <= 0 for i in ids) or len({int(i) for i in ids}) != 1:
+                return None
+            return int(ids[0])
+        # For builds storing a single shared personal selection, require
+        # proof of a non-rental selection from the Rate controller and
+        # exactly one matching account entry, including its numeric ID.
+        if not getattr(screen, "rating_owned", False) or getattr(screen, "queue_kind", None) != "rating":
+            return None
+        account = _fields(data.get("Deck"), 50)
+        selected = account.get("maindeck_id")
+        buttons = [b for b in screen.buttons if b.go_path == "TemplateDeckButton/ButtonDeck"]
+        if len(buttons) != 1:
+            return None
+        labels = {v.strip() for v in (*buttons[0].texts, buttons[0].match_label) if v and v.strip()}
+        found = []
+        for key, item in _fields(account.get("list"), 100).items():
+            record = _fields(item, 40)
+            if str(record.get("name") or "").strip() in labels:
+                if str(record.get("deck_id", key)) != str(key):
+                    return None
+                found.append(str(key))
+        if found != [str(selected)]:
+            return None
+    elif mode == "ranked":
         selected = _fields(data.get("Deck"), 50).get("maindeck_id")
     elif mode in ("room", "solo"):
         info = _fields(_fields(data.get(mode.title()), 100).get("deck_info"), 20)
@@ -104,9 +138,9 @@ def selected_id(data, mode):
     return int(selected) if str(selected).isdecimal() and int(selected) else None
 
 
-def selected_recipe(data, cached, mode):
+def selected_recipe(data, cached, mode, *, screen=None):
     """Only read the local player's selected deck. Never use an opponent's data."""
-    selected = selected_id(data, mode)
+    selected = selected_id(data, mode, screen=screen)
     if selected is None:
         return None
     if mode in ("room", "solo"):
@@ -133,7 +167,7 @@ class DeckUnavailable(ValueError):
     """The local player has not selected or loaded a complete saved deck."""
 
 
-def game_deck(reader, actuator, mode, *, display=None):
+def game_deck(reader, actuator, mode, *, display=None, queue=None):
     """Read the selected deck from the game at each launch and each rematch.
 
     Only the selected mode and this user's saved deck cache are consulted.
@@ -142,19 +176,36 @@ def game_deck(reader, actuator, mode, *, display=None):
     from ..windows.deck import DeckManager
     from .decks import check_deck
 
+    screen = None
+    if mode in ("ranked", "rating"):
+        from .series import ranked_lobby
+
+        screen = actuator.read_ui()
+        selected = ranked_lobby(screen)
+        if (mode == "rating" and selected != mode) or (queue is not None and queue != selected):
+            raise DeckUnavailable("the ranked lobby changed during setup")
+        mode = selected
+
     manager = DeckManager(reader, actuator)
     ctx, error = manager._connect_ctx()
     if ctx is None:
         raise ConnectionError(error)
     data = manager._get_s_data(ctx)
-    did = selected_id(data, mode)
+    did = selected_id(data, mode, screen=screen)
     if not did:
         raise DeckUnavailable("no selected deck in this mode")
+    names = _fields(_fields(data.get("Deck"), 50).get("list"), 100)
+    name = _fields(names.get(str(did), names.get(did)), 40).get("name") or ""
+    if mode == "rating":
+        buttons = [b for b in screen.buttons if b.go_path == "TemplateDeckButton/ButtonDeck"]
+        if (len(buttons) != 1 or not name or str(name).strip() not in
+                {v.strip() for v in (*buttons[0].texts, buttons[0].match_label) if v}):
+            raise DeckUnavailable("the selected Rating deck does not match the current lobby")
     # Room and Solo can provide their own full list even with an empty
     # DeckList. The standard queue uses Deck.maindeck_id.
-    recipe = selected_recipe(data, {}, mode)
+    recipe = selected_recipe(data, {}, mode, screen=screen)
     if recipe is None:
-        recipe = selected_recipe(data, manager._read_deck_list_cache(data), mode)
+        recipe = selected_recipe(data, manager._read_deck_list_cache(data), mode, screen=screen)
     if recipe is None:
         raise DeckUnavailable("the selected deck contents have not loaded")
     cards = Cards.load()
@@ -162,13 +213,11 @@ def game_deck(reader, actuator, mode, *, display=None):
         raise DeckUnavailable("unknown game card")
     check_deck(recipe, cards)
     if display:
-        names = _fields(_fields(data.get("Deck"), 50).get("list"), 100)
-        name = _fields(names.get(str(did), names.get(did)), 40).get("name") or ""
         display(dict(event="active", name=str(name), main=len(recipe["m"]["ids"]), extra=len(recipe["e"]["ids"])))
     return recipe
 
 
-def active_deck(mode):
+def active_deck(mode, *, bind_queue=None):
     """Take one read-only snapshot. No deck navigation or input automation."""
     from contextlib import closing
     from ..windows.reader import MasterDuelReader
@@ -178,7 +227,14 @@ def active_deck(mode):
         def display(row):
             print(json.dumps(row, ensure_ascii=False), flush=True)
 
-        return game_deck(reader, MasterDuelActuator(reader), mode, display=display)
+        driver = MasterDuelActuator(reader)
+        if mode == "ranked" and bind_queue is not None:
+            from .series import ranked_lobby
+
+            kind = ranked_lobby(driver.read_ui())
+            bind_queue(kind)
+            return game_deck(reader, driver, mode, display=display, queue=kind)
+        return game_deck(reader, driver, mode, display=display)
 
 
 def compare_recipe(deck, selected, cards):
