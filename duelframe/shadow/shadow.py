@@ -11,7 +11,7 @@ import itertools
 import pickle
 
 from . import engine as d
-from . import eligibility, extra, pending
+from . import eligibility, extra, pending, piles
 from .base import (
     BATTLE_DESTINATION,
     BATTLE_EXIT_FLAG,
@@ -1341,9 +1341,19 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         """An unnamed card that is highlighted and leaves that exact
         hand slot has been accepted by the effect's eligibility check.
         Keep the identity unknown and all other cards in place."""
-        if at + 1 >= len(self.want):
+        if (self.next >= len(self.asked) or not 0 <= at < self.asked[self.next]["end"]-1
+                or self.asked[self.next]["end"] > len(self.want)):
             return 0
         mark, move = self.want[at:at + 2]
+        if (mark[0] == move[0] == "CardLockon" and mark[3] == 1 and at == self.cursor
+                and (proof := piles.material_group(self, opening=True))):
+            _, uid, index = proof
+            if (uid and self.loose(uid) and (at,uid) not in self.excluded
+                    and not self.e("DuelGetHandCardOpen",self.him,index) & 255):
+                way = self.way(uid)
+                if way and (self.book.must(way) or any(self.book.never.get(s) for s in self.book.ways[way])):
+                    return 0
+                return uid
         if (mark[0] != "CardLockon" or mark[1] & 1 != self.him or mark[2] & 255 != HAND or mark[3] != 1
                 or move[0] != "CardMove" or move[4] or place(move[2]) != (self.him, HAND, mark[2] >> 8)):
             return 0

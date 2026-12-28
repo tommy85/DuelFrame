@@ -780,10 +780,13 @@ class Parts(unittest.TestCase):
     def test_an_unnamed_payment_qualifies_only_its_disclosed_hand_slot(self):
         s = Shadow.__new__(Shadow)
         s.him, s.excluded = 1, {}
+        s.next, s.asked = 0, [dict(end=1)]
         s.uid = lambda p, z, i: 2 * i + 1
         s.free = lambda uid: uid == 5
         s.want = [["CardLockon", 1, 2 << 8 | base.HAND, 1, 0],
                   ["CardMove", 0, 2 << 6 | 27, 31, 0]]
+        self.assertEqual(s.anonymous_hand_cost(0), 0)
+        s.asked[0]["end"] = 2
         self.assertEqual(s.anonymous_hand_cost(0), 5)
         self.assertEqual(s.anonymous_hand_cost(1), 0)
         s.excluded[0, 5] = {1}

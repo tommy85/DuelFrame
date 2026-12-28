@@ -4300,6 +4300,10 @@ class Rules:
             return [d.submit(e, view, b, dict(api="list", args=[index]))]
         if b == 6 and not multi and (promoted := self.promoted_instance(cards, rows)) is not None:
             return [d.submit(e, view, b, dict(api="list", args=[promoted]))]
+        if (b == 39 and not multi and low == high == 1 and getattr(self, "arrivals", None)
+                and (member := piles.material(self, cards, taken)) is not None):
+            self.stats["successive materials bound to public arrivals"] += 1
+            return [d.submit(e, view, b, dict(api="list", args=[member]))]
         if b == 39 and not multi and (revealed := self.revealed_material(cards, taken, rows, about)) is not None:
             return [d.submit(e, view, b, dict(api="list", args=[revealed]))]
         if b == 39 and not multi and (ordered := self.ordered_grave_material(cards, taken, rows)) is not None:

@@ -1,6 +1,6 @@
 """Public arrival numbers for the lifetime of an exposed pile card."""
 
-from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, OUT
+from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, OUT
 from .ledger import place
 
 
@@ -129,6 +129,114 @@ def selection(shadow, cards, low, high, multi, taken):
             break
     if result and low <= len(result) <= high and (multi or low == high == 1):
         return result
+
+
+def material_group(shadow, *, opening=False):
+    """The same question can collect materials one at a time.
+    Use only exits from this interval, in the order actually paid."""
+    if shadow.next >= len(shadow.asked):
+        return None
+    start, stop = shadow.cursor, shadow.asked[shadow.next]["end"]
+    if not 0 <= start < stop <= len(shadow.want):
+        return None
+    p = shadow.him
+    hint = shadow.public.said or {}
+    at = start
+    highlighted = shadow.want[at][0] == "CardLockon"
+    if highlighted:
+        if (shadow.public.resolving or shadow.public.chain or hint.get("mix")
+                or hint.get("text") != 78 and (not opening or hint)):
+            return None
+        while at < stop and shadow.want[at][0] == "CardLockon":
+            at += 1
+        count = at - start
+    else:
+        mix = hint.get("mix", ())
+        link = shadow.public.resolving
+        if (opening or type(link) is not int or not 1 <= link <= len(shadow.public.chain)
+                or [x["number"] for x in shadow.public.chain if x.get("state")==1] != [link]
+                or shadow.public.chain[link-1].get("number") != link or shadow.public.chain[link-1].get("player") != p
+                or hint.get("text") != 1 or len(mix) != 2 or mix[0] != [1,12]
+                or len(mix[1]) != 2 or mix[1][0] != 8 or type(mix[1][1]) is not int):
+            return None
+        count = mix[1][1]
+    summon = at + count + int(highlighted)
+    if count < 2 or summon+3 > stop:
+        return None
+    grave = shadow.pile(p,GRAVE)
+    if not grave or not all(grave) or len(grave) != len(set(grave)):
+        return None
+    top = len(grave)-1
+    banish = place(shadow.want[at][3])[1] == OUT
+    if highlighted and (banish or shadow.want[summon-1] != ["DeckShuffle",p,0,0,0]):
+        return None
+    base = len(shadow.pile(p,OUT)) if banish else 0
+    group, hand_uid, hand_index = [], 0, None
+    for j in range(count):
+        view, how, old, new, name = shadow.want[at+j]
+        owner, zone, index = place(old)
+        if view != "CardMove" or how or owner != p:
+            return None
+        if zone == GRAVE:
+            if (index != top-j+bool(hand_uid) or not exposed(old) or name not in CARD_TYPES
+                    or not (uid := current(shadow,at+j))
+                    or shadow.arrivals.by_row[at+j][1:] != (p,GRAVE,name)):
+                return None
+            if highlighted and shadow.want[start+j] != ["CardLockon",p,top << 8 | GRAVE,1,0]:
+                return None
+            if banish:
+                if place(new) != (p,OUT,base+j) or not exposed(new):
+                    return None
+            elif new != p | (EXTRA if name in EXTRA_MONSTERS else DECK) << 1:
+                return None
+        elif (highlighted and zone == HAND and not hand_uid and not name and count >= 3 and new == p | DECK << 1
+              and shadow.want[start+j] == ["CardLockon",p,index << 8 | HAND,1,0]):
+            # The public hand index suffices. Do not assign a name.
+            hand = shadow.pile(p,HAND)
+            if (index >= len(hand) or len(hand) != len(set(hand))
+                    or not (uid := hand[index]) or uid in grave):
+                return None
+            hand_uid, hand_index = uid, index
+        else:
+            return None
+        if uid in group:
+            return None
+        group.append(uid)
+    move, announce, success = shadow.want[summon:summon+3]
+    _, _, src, dst, name = move
+    if (move[:2] != ["CardMove",3 << 16] or not name or place(dst)[0] != p
+            or place(dst)[1] >= 7 or place(dst)[2] or not dst >> 14 & 1
+            or announce != ["RunSpSummon",dst,0,0,name]
+            or success[:3] != ["CutinSuccess",p,0] or success[4] != name):
+        return None
+    if highlighted and place(src)[:2] == (p,HAND):
+        hand, index = shadow.pile(p,HAND), place(src)[2]
+        if (hand_uid or index >= len(hand) or len(hand) != len(set(hand)) or not hand[index] or hand[index] in grave
+                or shadow.card(hand[index]) != name):
+            return None
+    elif highlighted:
+        active = current(shadow,summon)
+        if (not active or active in group or not exposed(src)
+                or place(src)[:2] != (p,GRAVE) or shadow.arrivals.by_row[summon][1:] != (p,GRAVE,name)
+                or place(src)[2] >= len(grave) - sum(u in grave for u in group)):
+            return None
+    elif src != p | EXTRA << 1 or name not in EXTRA_MONSTERS:
+        return None
+    return group, hand_uid, hand_index
+
+
+def material(shadow, cards, taken):
+    if not (proof := material_group(shadow)):
+        return None
+    group, hand_uid, _ = proof
+    if len(taken) >= len(group) or list(taken) != group[:len(taken)]:
+        return None
+    expected = group[len(taken)]
+    indices = [i for i, item in enumerate(cards) if item[1] == expected]
+    if len(indices) == 1:
+        item = cards[indices[0]]
+        if item[2] == (HAND if expected == hand_uid else GRAVE) and item[0] == shadow.card(expected):
+            return indices[0]
 
 
 def selected_departure(shadow, cards, start, stop, multi):
