@@ -8,6 +8,7 @@ from duelframe.room.field import Card, Field
 from duelframe.room.seat import PublicMove, Standing
 from duelframe.room.tell import Teller
 from duelframe.shadow.engine import BANISHED, DECK, GRAVE, Seat
+from duelframe.shadow.ledger import aims, target_links
 
 
 def slot(zone, index=0, up=True):
@@ -193,3 +194,33 @@ class Departures(unittest.TestCase):
         t.CardMove(0,*row[1:])
         self.assertEqual(pile,[b,seen])
         self.assertEqual(t.last_piles,{})
+
+    def test_resolution_can_return_the_source_before_both_marked_targets(self):
+        for order in ((3, 1, 2), (2, 1, 3), (1, 2, 3)):
+            t = self.fixture()
+            a,b,c = Card(70,wire.OPEN,arrival=1), Card(70,wire.OPEN,status=8,arrival=2), Card(80,wire.OPEN,arrival=3)
+            t.field.pile(0,GRAVE).extend((a,b,c))
+            locks = [PublicMove(["CardLockon",0,GRAVE | 2 << 8,0,0]) for _ in range(2)]
+            locks[0].target_entry, locks[1].target_entry = 1,2
+            t.rows = locks + [["ChainSet",0,GRAVE,1,8],["ChainRun",0,GRAVE,1,8],["ChainStep",0,GRAVE,0,8]]
+            for i, entry in enumerate(order):
+                move = PublicMove(["CardMove",0,slot(GRAVE,2-i),slot(DECK,up=False),8 if entry==3 else 7])
+                move.entry = entry
+                t.rows.append(move)
+            self.assertEqual(t.repeated_targets(0,locks), {0:a,1:b})
+            locks[0][4] = 8
+            with self.assertRaisesRegex(ValueError,"inconsistent"):
+                t.repeated_targets(0,locks)
+
+    def test_departure_cannot_consume_a_surviving_target_of_the_same_link(self):
+        locks = [PublicMove(["CardLockon",0,GRAVE | 2 << 8,0,0]) for _ in range(3)]
+        locks[0].target_entry, locks[1].target_entry, locks[2].target_entry = 1,2,1
+        exit_row = PublicMove(["CardMove", 0, slot(GRAVE,2), slot(DECK,up=False), 7])
+        exit_row.entry = 2
+        rows = [*locks[:2], ["ChainSet",0,1,1,8], exit_row, ["CardMove",0,slot(0),slot(GRAVE,2),8],
+                locks[-1], ["ChainSet",0,2,2,8]]
+        shown, chain = target_links(rows,[dict(number=n,targets=[[0,GRAVE,2]]) for n in (1,2)])
+        final, departed = {}, {}
+        aims(rows, {(0,GRAVE):[8,8,7]}, (), shown=shown, chain=chain, final_slots=final, departures=departed)
+        self.assertEqual(departed, {1:2})
+        self.assertEqual(final, {0:(0,GRAVE,2),5:(0,GRAVE,2)})

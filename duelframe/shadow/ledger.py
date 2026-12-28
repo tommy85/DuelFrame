@@ -710,7 +710,19 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, dep
                     continue
                 if view == "CardHappen" and cid and cell[0] != cid:
                     cell = next((c for c in reversed(xs) if c[0] == cid), cell)
-                if known := [c for c in left.get(shown.get(n), {}).get(spot[:2], ()) if at(xs, c) >= 0]:
+                # Several previously promoted targets can leave in
+                # either order, and the resolving link may move its own
+                # source first. The last reported slot then refers to a
+                # different object. Bind only a departure still present
+                # in this pile at this exact point in the reverse walk.
+                hits = []
+                if view == "CardLockon" and (entry := getattr(rows[n], "target_entry", 0)):
+                    hits = [c for c, serial in removed if entry == serial and at(xs, c) >= 0]
+                    if len(hits) > 1 or hits and (cid and cid != hits[0][0] or spot[1] == OUT and not hits[0][1]):
+                        raise ValueError("inconsistent public target departure")
+                    if hits:
+                        cell = hits[0]
+                if not hits and (known := [c for c in left.get(shown.get(n), {}).get(spot[:2], ()) if at(xs, c) >= 0]):
                     if not any(c is cell for c in known):
                         cell = max(known, key=lambda c: at(xs, c))
                     mine = left[shown[n]][spot[:2]]
