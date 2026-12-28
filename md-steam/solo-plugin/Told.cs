@@ -414,6 +414,36 @@ internal sealed class Told
     readonly Dictionary<int, int> pileEntry = new();
     int pileSerial;
 
+    // A list without a selection may still disclose an entire group.
+    // Read only entries already printed by that display. No deck lookup.
+    internal (int zone, int link, int[] cards, long at)? DisplayedList(int owner, int kind)
+    {
+        if (owner is not (0 or 1) || kind is not (1 or 5) || resolving is not int number || number <= 0)
+            return null;
+        int zone = kind == 1 ? Extra : Deck;
+        int viewer = zone == Extra ? 1 - owner : owner;
+        var active = chain.Where(x => x.number == number && x.state == 1).ToArray();
+        if (active.Length != 1 || active[0].player != viewer || active[0].card <= 0 || (zone == Deck && owner != Me))
+            return null;
+        int count = game.Number("ListGetItemMax");
+        if (count <= 0 || count > 255 || count != game.Number("GetCardNum", owner, zone)
+            || game.Number("ListGetSelectMin") != 0 || game.Number("ListGetSelectMax") != 0 || game.Flag("ListIsMultiMode"))
+            return null;
+        var seen = new HashSet<int>();
+        var cards = new int[count];
+        for (int k = 0; k < count; k++)
+        {
+            int uid = game.Number("ListGetItemUniqueID", k);
+            if (uid <= 0 || (uid & 1) != owner || !seen.Add(uid) || game.Number("ListGetItemFrom", k) != zone
+                || (game.Number("ListGetItemAttribute", k) & 0x803f) != (zone == Extra ? 0x8010 : 4))
+                return null;
+            cards[k] = game.Number("ListGetItemID", k);
+            if (cards[k] <= 0) return null;
+        }
+        Array.Sort(cards);
+        return (zone, number, cards, logAt + log.Count);
+    }
+
     internal (int card, int entry, long at)? MissedEffect()
     {
         if (said == null || said["mix"] is not List<int[]> mix || mix.Count != 2

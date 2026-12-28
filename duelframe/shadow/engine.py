@@ -491,6 +491,8 @@ class Seat:
             # Master Duel's client takes the card by itself (EffectTaskRunList.RunList: ListSendIndex) and asks nobody:
             # the seat is told that a choice of the effect's was made, as the plugin tells it.
             self.log.append([view, a, b, 0, 0])
+        if view == "RunList" and a == asked and b in (FUSION_DISPLAY, 5):
+            self.displayed_list(a, b)
         if view in ASKING.values() and asked != self.me:
             return
         if view == "RunDialog" and a == 0 and b == 1:
@@ -500,6 +502,33 @@ class Seat:
         if view in TOLD:
             known = view == "CardHappen" and b > 0 and b in self.shown
             self.events.append(dict(name=view, card_id=b) if known else dict(name=view))
+
+    def displayed_list(self, owner, kind):
+        """Capture the explicit list at display time. Use only names
+        printed in that list, never query the hidden pile for names."""
+        link = self.public.resolving
+        if owner not in (0, 1) or not link:
+            return
+        active = [x for x in self.public.chain if x["number"] == link and x["state"] == 1]
+        zone = EXTRA if kind == FUSION_DISPLAY else DECK
+        viewer = 1-owner if zone == EXTRA else owner
+        if (len(active) != 1 or active[0]["player"] != viewer or not active[0]["card"]
+                or zone == DECK and owner != self.me):
+            return
+        data = self.e.list()
+        items = data["items"]
+        if (data["min"] or data["max"] or data["multi"] or not items or len(items) > 255
+                or len(items) != self.e("DuelGetCardNum", owner, zone)
+                or len({x[1] for x in items}) != len(items)):
+            return
+        flags = 0x8010 if zone == EXTRA else 4
+        if any(x[0] <= 0 or x[1] <= 0 or x[1] & 1 != owner or x[2] != zone or x[4] & 0x803f != flags
+               for x in items):
+            return
+        # A display gives the multiset. Its order is no evidence of a
+        # future draw. Only our client sees an inspection of our main deck.
+        self.events.append(dict(name="CardsShown", player=owner, zone=zone, link=link,
+                                cards=sorted(x[0] for x in items), log_at=self.told + len(self.log)))
 
     def missed_effect(self):
         """A missed trigger is a private notice, never a selection.

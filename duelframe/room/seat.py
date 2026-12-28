@@ -33,6 +33,22 @@ class Standing(md.Standing):
     def __init__(self, cards, late=False):
         super().__init__(cards, late)
         self.pending_notices, self.received_notices = {}, {}
+        self.pending_events, self.received_displays = [], {}
+
+    def displayed(self, event):
+        at, link, p, zone, names = (event.get(k) for k in ("log_at", "link", "player", "zone", "cards"))
+        if (not all(type(i) is int for i in (at, link, p, zone)) or at < 0 or p not in (0, 1)
+                or zone not in (14, 15) or not 1 <= link <= 255 or not isinstance(names, list)
+                or not 1 <= len(names) <= 255 or any(type(x) is not int or x <= 0 for x in names)):
+            raise ValueError("invalid card display")
+        key = at, link, p, zone
+        names = tuple(sorted(names))
+        if key in self.received_displays:
+            if self.received_displays[key] != names:
+                raise ValueError("inconsistent card display")
+            return
+        self.received_displays[key] = names
+        self.pending_events.extend((at, ["ListDisplay", p, zone, link << 8 | i, mid]) for i, mid in enumerate(names))
 
     def missed(self, event):
         at, entry, card = event.get("log_at"), event.get("entry"), event.get("card_id")
@@ -46,18 +62,20 @@ class Standing(md.Standing):
             return
         self.received_notices[key] = card
         self.pending_notices[key] = card
+        self.pending_events.append((at, ["MissedEffect", 0, entry, 0, card]))
 
     def conversion_rows(self, first, rows):
-        if not self.pending_notices:
+        if not self.pending_events:
             return rows
         result, used = [], 0
-        for (at, entry), mid in sorted(self.pending_notices.items(), key=lambda item: item[0][0]):
+        for at, row in sorted(self.pending_events, key=lambda item: item[0]):
             if not first <= at <= first + len(rows):
-                raise ValueError("missed effect outside the observed interval")
+                raise ValueError("display or missed effect outside the observed interval")
             result.extend(rows[used:at-first])
-            result.append(["MissedEffect", 0, entry, 0, mid])
+            result.append(row)
             used = at - first
         self.pending_notices.clear()
+        self.pending_events.clear()
         return result + rows[used:]
 
 
@@ -184,6 +202,8 @@ class Seat(md.Seat):
         for event in events:
             if event["name"] == "MissedEffect":
                 self.standing.missed(event)
+            elif event["name"] == "CardsShown":
+                self.standing.displayed(event)
         if given:
             self.again, self.replies = [] if self.standing is given else self.replies, []
 

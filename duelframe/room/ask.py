@@ -450,6 +450,12 @@ class Question:
         cards = [x for x in cards if x[0] and x[1] != self.me and x[2] in (wire.DECK, wire.EXTRA, wire.REMOVED) and x[4] & wire.OPEN != x[4]]
         if cards:
             extra = {x[3]: x[0] for x in cards if x[2] == wire.EXTRA}
+            display = getattr(self.tell, "extra_display", None)
+            if display and len(extra) == len(cards):
+                link, player, codes = display
+                if (self.tell.resolving == link and player == 1-self.me
+                        and all(0 <= i < len(codes) and codes[i] == code for i, code in extra.items())):
+                    return
             if extra:
                 self.tell.field.reveal_extra(1 - self.tell.me, extra)
             self.say(wire.CONFIRM_CARDS, bytes([self.me, 0, len(cards)]) + b"".join(wire.pack("<I3B", *x[:4]) for x in cards))

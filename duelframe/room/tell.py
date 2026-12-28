@@ -63,6 +63,7 @@ class Teller:
         self.declaring, self.declared = None, {}
         self.chain_cards, self.negated, self.disabled = {}, set(), set()
         self.pending_link = self.running_link = self.applied_link = None
+        self.extra_display = None
 
     def code(self, card):
         """A card's passcode by Master Duel's number, that of the card itself where it is one with another artwork."""
@@ -115,6 +116,33 @@ class Teller:
                 self.refresh_moved()
             self.moved = None
         return self.out
+
+    def ListDisplay(self, k, owner, zone, mark, card):
+        """Send a full inspection before any optional action. Do not
+        treat the displayed order as the order of a hidden deck."""
+        link = mark >> 8
+        rows = self.run(k, lambda r: r[1:3] == [owner, zone] and r[3] >> 8 == link)
+        viewer = 1-owner if zone == EXTRA_DECK else owner
+        if (zone not in (EXTRA_DECK, DECK) or zone == DECK and owner != self.me
+                or not link or self.resolving != link or not self.running_link
+                or self.running_link[0] != viewer or any(r[3] & 255 != i for i, r in enumerate(rows))):
+            return
+        pile = self.field.pile(owner, zone)
+        codes = sorted(self.code(r[4]) for r in rows)
+        if not codes or not all(codes) or len(codes) != len(pile):
+            return
+        player = self.player(owner)
+        if zone == EXTRA_DECK:
+            order = self.field.slots(owner, zone, codes)
+            if order is None:
+                raise ValueError("extra display disagrees with previously disclosed cards")
+            for code, i in zip(codes, order):
+                pile[i].code = code
+            codes = [x.code for x in pile]
+            self.extra_display = link, player, tuple(codes)
+        loc = wire.EXTRA if zone == EXTRA_DECK else wire.DECK
+        body = [v for i, code in enumerate(codes) for v in (code, player, loc, i)]
+        self.say(wire.CONFIRM_CARDS, "3B" + "I3B" * len(codes), self.player(viewer), 0, len(codes), *body)
 
     def MissedEffect(self, k, a, entry, c, card):
         """Use the address at the instant the game displayed this notice."""
@@ -216,6 +244,8 @@ class Teller:
 
     def CardMove(self, k, a, b, c, card):
         why, old, new, code = a >> 16, place(b), place(c), self.code(card)
+        if EXTRA_DECK in (old[1], new[1]):
+            self.extra_display = None
         # A copy can leave and come back during one interval. Even if
         # the object set is then the same, the old order has expired.
         for p, z, _ in (old, new):
@@ -546,6 +576,7 @@ class Teller:
         self.say(wire.CHAINED, "B", c)
 
     def ChainRun(self, k, a, b, c, card):
+        self.extra_display = None
         self.resolving, self.acting = c, self.code(card)
         self.pending_link = self.applied_link = None
         self.running_link = (a & 1, b, self.acting)
@@ -589,6 +620,7 @@ class Teller:
         self.over = c
 
     def ChainEnd(self, k, a, b, c, card):
+        self.extra_display = None
         self.declared.pop(c, None)
         if c == self.over:
             self.over = 0

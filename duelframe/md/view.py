@@ -717,6 +717,10 @@ class Converter(State):
                 row, self.ended = ("Ended", 0, 0, self.resolving, 0), self.resolving
             self.done.append([row, None])
             view, a, b, c, cid = row
+            if view == "ListDisplay":
+                # The SDK receives the confirmation at this point. A
+                # read-only list never changes pending command state.
+                continue
             if view == "Idle":
                 self.lapse()
                 continue
