@@ -2314,7 +2314,7 @@ class Rules:
         The selectable rows still refer to the UIDs at the start of the
         payment. Entry zero in the engine pile is the host monster.
         """
-        if count < 2 or count > len(items) or self.next >= len(self.asked):
+        if count < 1 or count > len(items) or self.next >= len(self.asked):
             return None
         end = self.cursor + count
         if end > self.asked[self.next]["end"] or end > len(self.want):
@@ -2339,6 +2339,50 @@ class Rules:
                 return None
             chosen.append(row)
         return chosen
+
+    def variable_detach(self, items, low, high):
+        """A variable Xyz cost ends before the first target, or the link
+        itself. The high bound is not the number of cards actually used."""
+        active, p = self.public.activating, self.him
+        if (not active or active["player"] != p or not 0 <= active["zone"] < 7
+                or not active["effect"] or self.public.resolving or self.public.locked
+                or self.public.said != dict(text=386,mix=[]) or not self.cursor
+                or self.next and self.asked[self.next-1]["end"] >= self.cursor
+                or self.next >= len(self.asked) or not 1 <= low < high <= len(items)):
+            return None
+        z, uid, card = active["zone"], active["uid"], active["card"]
+        host = self.pile(p,z)
+        if (not host or not uid or not card or host[0] != uid or self.card(uid) != card
+                or not self.e("DuelGetCardFace",p,z,0) & 255
+                or len(set(host)) != len(host) or not all(host)
+                or len({u for _,u,_ in items}) != len(items)
+                or any(u not in host[1:] or zone != z or self.card(u) != mid for mid,u,zone in items)):
+            return None
+        end = self.asked[self.next]["end"]
+        previous = self.want[self.cursor-1]
+        if (end > len(self.want) or previous[0] != "CardHappen" or place(previous[1]) != (p,z,0)
+                or not previous[1] >> 14 & 1 or previous[2:] != [card,active["effect"] << 16,card]):
+            return None
+        n = self.cursor
+        destinations = {}
+        while n < end and self.want[n][0] == "CardMove":
+            _, flags, source, dest, mid = self.want[n]
+            owner, pile, index = place(dest)
+            if (flags != 1 << 24 or not mid or place(source)[:2] != (p,z) or not place(source)[2]
+                    or pile not in (GRAVE,OUT) or not dest >> 14 & 1
+                    or index != len(self.pile(owner,pile)) + destinations.get((owner,pile),0)):
+                return None
+            destinations[owner,pile] = destinations.get((owner,pile),0)+1
+            n += 1
+        count = n - self.cursor
+        while n < end and self.want[n][0] == "CardLockon" and self.want[n][3] == 0:
+            n += 1
+        if (not low <= count <= high or n >= end
+                or self.want[n] != ["ChainSet",p*257,z,len(self.public.chain)+1,card]):
+            return None
+        indices = self.detached_materials(items,count)
+        if indices and all(items[i][1] & 1 == self.want[self.cursor+j][3] & 1 for j,i in enumerate(indices)):
+            return indices
 
     def overlay_member(self, subject, rows, left, taken):
         """The public material moves identify the whole group, in field
@@ -4373,9 +4417,13 @@ class Rules:
             if (indices := self.mixed_reveal(cards, rows, low)) is not None:
                 self.stats["mixed reveals bound by origin"] += 1
                 return [d.submit(e, view, b, dict(api="multi", args=indices))]
-            if (indices := self.detached_materials(cards, low)) is not None:
+            if low >= 2 and (indices := self.detached_materials(cards, low)) is not None:
                 self.stats["materials bound by current overlay depth"] += 1
                 return [d.submit(e, view, b, dict(api="multi", args=indices))]
+        if (multi and not taken and 72 <= b < 138 and low < high
+                and (indices := self.variable_detach(cards, low, high)) is not None):
+            self.stats["variable Xyz payment bound by public exits"] += 1
+            return [d.submit(e, view, b, dict(api="multi", args=indices))]
         if (b == 6 and not multi and low == high == 1 and rows and rows[0][0] == "CardLockon"
                 and (index := self.successive_target(cards, taken)) is not None):
             self.stats["successive grave targets from public order"] += 1
