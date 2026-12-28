@@ -210,14 +210,89 @@ class Ledger:
             self.swap(m, source, target)
         return bool(plan)
 
+    def shuffle_edges(self, m):
+        """Every legal history needs a matching across this boundary.
+
+        Other shuffles can change the identities preceding and following
+        these stays, but not which stays meet here. Use only necessary
+        conditions: two unnamed stays might gain a compatible name later.
+        """
+        stays = self.shuffles[m][1]
+        edges = {}
+        for s in stays:
+            way = self.ways[self.of[s]]
+            cut = way.index(s)
+            if not cut:
+                return None
+            prefix = way[cut-1]
+            edges[prefix] = [t for t in stays if prefix not in self.excluded.get(t, ())
+                             and (not (self.name[prefix] or self.name[t]) or self.sound([prefix,t]))]
+        if len(edges) != len(stays):
+            return None
+        return edges
+
+    @staticmethod
+    def covers(edges):
+        """An alternating path adds one distinct successor per prefix."""
+        taken = {}
+        def match(previous, seen):
+            for current in sorted(edges[previous], key=taken.__contains__):
+                if current in seen:
+                    continue
+                seen.add(current)
+                if current not in taken or match(taken[current], seen):
+                    taken[current] = previous
+                    return True
+            return False
+        return all(match(k,set()) for k in sorted(edges, key=lambda v: len(edges[v])))
+
+    def local_cycle(self, m, source, edges):
+        """A shortest cycle at one shuffle changes only its participants.
+        A fixed prefix receives a complete, already compatible suffix.
+        Build the plan without swapping any ledger or simulator object."""
+        cuts = {self.of[s]: self.cut(self.of[s], m) for s in self.shuffles[m][1]}
+        parent, pending = {source: None}, collections.deque([source])
+        while pending:
+            w = pending.popleft()
+            head = self.ways[w][:cuts[w]]
+            for stay in edges[head[-1]]:
+                other = self.of[stay]
+                if other == w or other in parent and other != source:
+                    continue
+                if not self.sound(head + self.ways[other][cuts[other]:]):
+                    continue
+                if other == source:
+                    plan = []
+                    while w != source:
+                        plan.append((m, parent[w], w))
+                        w = parent[w]
+                    return tuple(reversed(plan))
+                parent[other] = w
+                pending.append(other)
+        return ()
+
     def assignment(self, w):
-        """Find a shortest augmenting path through the recorded shuffles.
+        """Resolve one-shuffle cycles directly before connecting shuffles.
 
         Each edge leaves at most one unresolved history. A participant
         may occur again at an earlier shuffle, with its current suffix
         already assigned. The actual ledger is untouched until the path
         satisfies every disclosed name, type and exclusion.
         """
+        candidates = []
+        for stay in reversed(self.ways[w]):
+            m = self.mixed[stay]
+            if m is None:
+                continue
+            edges = self.shuffle_edges(m)
+            if edges is None:
+                continue
+            if not self.covers(edges):
+                return ()
+            if cycle := self.local_cycle(m, w, edges):
+                candidates.append(cycle)
+        if candidates:
+            return min(candidates, key=len)
         todo = collections.deque([(w, {}, {}, ())])
         reached = collections.defaultdict(list)
         while todo:
