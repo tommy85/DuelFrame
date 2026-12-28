@@ -11,6 +11,7 @@ Zero memory writes, zero DLL injection:
 from __future__ import annotations
 
 import ctypes
+import math
 import sys
 import time
 from dataclasses import dataclass, field
@@ -131,16 +132,15 @@ class UIActionResult:
         }
 
 
-def _vp_center(btn: Any) -> Optional[Tuple[float, float]]:
-    """Compute center (unity_x, unity_y) of a RectSelectionItem/SelectionButton's viewPoints."""
+def _vp_points(btn):
     if not isinstance(btn, OwnedRef):
-        return None
+        return []
     vp = btn.try_get("viewPoints")
     if not isinstance(vp, OwnedRef):
-        return None
+        return []
     arr = vp.as_array(8)
     if not arr:
-        return None
+        return []
     pts: List[Tuple[float, float]] = []
     for v in arr:
         if isinstance(v, OwnedRef):
@@ -148,12 +148,51 @@ def _vp_center(btn: Any) -> Optional[Tuple[float, float]]:
             y = v.try_get("y")
             if isinstance(x, (int, float)) and isinstance(y, (int, float)):
                 pts.append((float(x), float(y)))
+    return pts
+
+
+def _vp_center(btn: Any) -> Optional[Tuple[float, float]]:
+    """Compute center (unity_x, unity_y) of a RectSelectionItem/SelectionButton's viewPoints."""
+    pts = _vp_points(btn)
     if not pts or all(p == (0.0, 0.0) for p in pts):
         return None
     return (
         sum(p[0] for p in pts) / len(pts),
         sum(p[1] for p in pts) / len(pts),
     )
+
+
+def _hand_point(points, width, height):
+    """Clip the tilted card quad to the client, then pick a pixel strictly inside it."""
+    if len(points) != 4 or not all(math.isfinite(v) for p in points for v in p):
+        return None
+    polygon = points
+    for axis, edge, direction in ((0, 0, 1), (1, 0, 1), (0, width - 1, -1), (1, height - 1, -1)):
+        clipped = []
+        prev = polygon[-1]
+        for curr in polygon:
+            a, b = direction * (prev[axis] - edge), direction * (curr[axis] - edge)
+            if (a < 0) != (b < 0):
+                t = a / (a - b)
+                clipped.append(tuple(p + t * (q - p) for p, q in zip(prev, curr)))
+            if b >= 0:
+                clipped.append(curr)
+            prev = curr
+        if len(clipped) < 3:
+            return None
+        polygon = clipped
+    x, y = (round(sum(values) / len(polygon)) for values in zip(*polygon))
+    if _inside_card(points, width, height, x, y):
+        return x, y
+    return None
+
+
+def _inside_card(points, width, height, x, y):
+    if len(points) != 4 or not (0 <= x < width and 0 <= y < height):
+        return False
+    sides = [(b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])
+             for a, b in zip(points, (*points[1:], points[0]))]
+    return all(s > 0 for s in sides) or all(s < 0 for s in sides)
 
 
 def _extract_selection_button(obj: Any) -> Optional[OwnedRef]:
@@ -254,6 +293,12 @@ class Win32Controller:
     def input_available(self) -> bool:
         """False while Windows refuses cursor access (locked or disconnected desktop, sometimes a passing RDP glitch)."""
         return bool(_user32.GetCursorPos(ctypes.byref(wintypes.POINT())))
+
+    def cursor_position(self):
+        pt = wintypes.POINT()
+        if not _user32.GetCursorPos(ctypes.byref(pt)):
+            raise Suspended("cursor unavailable")
+        return pt.x, pt.y
 
     def move_to(self, wx: int, wy: int) -> None:
         self.require_foreground()
@@ -434,6 +479,7 @@ class MasterDuelActuator:
         post_wait: float = 0.25,
         button: str = "left",
         check: Optional[Callable[[], None]] = None,
+        hand: Optional[PromptOption] = None,
     ) -> Tuple[bool, str]:
         """Move to btn.viewPoints center, verify SelectorManager.currentPointedItem, then click."""
         if not self.win.input_available():
@@ -441,7 +487,11 @@ class MasterDuelActuator:
         if not self.win.ensure_foreground(hwnd):
             raise Suspended("game window is not active")
         _, _, cw, ch = self.win.get_client_geometry(hwnd)
-        center = _vp_center(btn)
+
+        def position():
+            return _vp_center(btn) if hand is None else _hand_point(_vp_points(btn), cw, ch)
+
+        center = position()
         # Brief wait if the button is currently sliding in via UI tween animation
         if center is None or not (0 <= center[0] <= cw and 0 <= center[1] <= ch):
             anim_deadline = time.monotonic() + 0.85
@@ -449,7 +499,7 @@ class MasterDuelActuator:
                 time.sleep(0.08)
                 try:
                     self._ctx().begin_snapshot()
-                    c2 = _vp_center(btn)
+                    c2 = position()
                     if c2 is not None and 0 <= c2[0] <= cw and 0 <= c2[1] <= ch:
                         center = c2
                         break
@@ -466,7 +516,7 @@ class MasterDuelActuator:
 
         # Try exact center first, then tiny micro-offsets in case of edge raycast overlap
         # (0, 0) again at the end: a passing overlay may have covered the button the first time
-        offsets = [(0, 0), (4, 0), (-4, 0), (0, -4), (0, 4), (0, 0)]
+        offsets = [(0, 0)] if hand is not None else [(0, 0), (4, 0), (-4, 0), (0, -4), (0, 4), (0, 0)]
         matched = False
         pointed = 0
         used_xy = (wx, wy)
@@ -479,7 +529,7 @@ class MasterDuelActuator:
                 time.sleep(0.04)
                 pointed = self._get_pointed_addr()
                 # Popups slide in: follow the button and only click once it has stopped moving
-                now_c = _vp_center(btn)
+                now_c = position()
                 if now_c is not None and 0 <= now_c[0] <= cw and 0 <= now_c[1] <= ch:
                     nx, ny, _, _ = self._unity_to_screen(hwnd, *now_c)
                     if abs(nx - wx) > 2 or abs(ny - wy) > 2:
@@ -504,17 +554,25 @@ class MasterDuelActuator:
         if button == "right":
             self.win.right_click()
             act_name = "rclick"
-        elif check:
+        elif check or hand is not None:
             def still_targeted():
-                check()
+                if check:
+                    check()
+                if hand is not None:
+                    self._check_hand_card(hand, btn)
                 if self._get_pointed_addr() != btn.a:
                     raise RuntimeError(tr("act.prompt_changed"))
+                if hand is not None:
+                    left, top, width, height = self.win.get_client_geometry(hwnd)
+                    px, py = self.win.cursor_position()
+                    if not _inside_card(_vp_points(btn), width, height, px - left, height - 1 - (py - top)):
+                        raise Suspended(tr("act.prompt_changed"))
             self.win.left_click(check=still_targeted)
             act_name = "click"
         else:
             self.win.left_click()
             act_name = "click"
-        self._last_click = None if check else (btn, label, time.monotonic())
+        self._last_click = None if check or hand is not None else (btn, label, time.monotonic())
         steps.append(
             f"{act_name}[{label}]@{used_xy[0]},{used_xy[1]}(hover={'ok' if matched else 'unverified'})"
         )
@@ -615,6 +673,17 @@ class MasterDuelActuator:
         if is_mine and pos_id == POS_HAND:
             return self._find_hand_button(dc, df, slot_index)
         return self._find_zone_button(df, is_mine=is_mine, pos_id=pos_id)
+
+    def _check_hand_card(self, opt, button):
+        """The fan can move while hovered. Require the original slot, card and live button."""
+        snap = self.reader.read_snapshot()
+        cards = [c for c in snap.boards[0].hand if c.index == opt.slot_index]
+        if (not snap.in_duel or snap.duel_over or len(cards) != 1 or opt.uid <= 0 or opt.cid <= 0
+                or (cards[0].uid, cards[0].cid) != (opt.uid, opt.cid)):
+            raise RuntimeError(tr("act.prompt_changed"))
+        dc, _, _, df = self._get_live_roots()
+        if getattr(self._find_hand_button(dc, df, opt.slot_index), "a", None) != button.a:
+            raise RuntimeError(tr("act.prompt_changed"))
 
     def _wait_input_ready(self, timeout_sec: float = 4.0) -> None:
         deadline = time.monotonic() + timeout_sec
@@ -792,14 +861,15 @@ class MasterDuelActuator:
             btn = self._find_card_button(dc, df, pos_id=pos_id, slot_index=opt.slot_index, is_mine=is_mine)
             if btn is None:
                 return False, tr("act.no_card_button", pos_id=pos_id, slot_index=opt.slot_index, is_mine=is_mine)
-            ok, err = self._click_button(hwnd, btn, f"Card({opt.label})", steps, post_wait=0.05)
+            hand = opt if pos_id == POS_HAND and is_mine else None
+            ok, err = self._click_button(hwnd, btn, f"Card({opt.label})", steps, post_wait=0.05, hand=hand)
             if not ok:
                 return False, err
 
             # Draw phase or direct single-action click may immediately advance without CardCommand popup
             if opt.action_type == "draw":
                 return True, ""
-            card_btn = btn
+            card_btn = btn if hand is None else None
 
         # Wait for CardCommand popup to open (or state to transition into SELECT_LIST / SELECT_PLACE)
         cmd_btn: Optional[OwnedRef] = None
@@ -910,10 +980,11 @@ class MasterDuelActuator:
             btn = self._find_card_button(dc, df, pos_id=opt.pos_id, slot_index=opt.slot_index, is_mine=is_mine)
             if btn is None:
                 return False, tr("act.no_target_button", pos_id=opt.pos_id, slot_index=opt.slot_index, is_mine=is_mine)
-            ok, err = self._click_button(hwnd, btn, f"Target({opt.label})", steps, post_wait=0.05)
+            hand = opt if opt.pos_id == POS_HAND and is_mine else None
+            ok, err = self._click_button(hwnd, btn, f"Target({opt.label})", steps, post_wait=0.05, hand=hand)
             if not ok:
                 return False, err
-            target_btn = btn
+            target_btn = btn if hand is None else None
 
         # Wait briefly for DecideOperation.cardCommand popup ("确认" cmd=12) and click it!
         confirm_btn: Optional[OwnedRef] = None
