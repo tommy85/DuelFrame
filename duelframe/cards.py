@@ -10,7 +10,9 @@ from functools import lru_cache
 from pathlib import Path
 
 TABLE = Path(__file__).with_name("cards.json")
-ALL_CARD_NAMES = 140  # ListType.SelAllCard, an unrestricted text search
+# Typed searches use the public catalogue. Other declaration types
+# enumerate a particular set of names supplied with the question.
+NAME_SEARCHES = {140: "card", 143: "monster", 147: "normal"}
 
 # Master Duel's monster Type numbers as YGOPro race bits. The standalone
 # shadow and the observation converter need the same public mapping.

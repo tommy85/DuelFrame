@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..cards import ALL_CARD_NAMES
+from ..cards import NAME_SEARCHES
 from .carddb import CardDB
 from .constants import (
     ACTIVATE_CONFIRM_MODES,
@@ -160,7 +160,7 @@ class MasterDuelReader:
         # supplied list by all its names and multiplicities. Do not
         # retain deck order or confuse a text search with enumeration.
         names = ()
-        if 140 <= api <= 149 and api != ALL_CARD_NAMES:
+        if 140 <= api <= 149 and api not in NAME_SEARCHES:
             count = data.try_get("itemMax", 0)
             if type(count) is not int or count < 0:
                 return None
@@ -190,7 +190,7 @@ class MasterDuelReader:
         field = panel.try_any("m_InputFiled", "m_InputField")
         decide = [panel.try_get(key) for key in ("m_DecideButton", "m_DecisionButton")]
         engine = data.try_get("listType")
-        count = 0 if engine == ALL_CARD_NAMES else data.try_get("itemMax", 0)
+        count = 0 if engine in NAME_SEARCHES else data.try_get("itemMax", 0)
         return dict(view=worker.try_get("currentViewType"), engine=engine,
                     inputting=bool(worker.try_get("inputting", False)),
                     items=count if type(count) is int else 0, grouped=size("m_GroupedDataList"),
@@ -211,7 +211,7 @@ class MasterDuelReader:
                 or not status["inputting"] or status["opening"] or status["closing"]):
             return False
         regular = status["visible"] and status["waiting"]
-        if source[2] == ALL_CARD_NAMES:
+        if source[2] in NAME_SEARCHES:
             # Only an active text control or visible current results
             # establish this panel. A cached physical list never can.
             return bool(status["search"] and (status["visible"] or status["confirm"])
@@ -439,7 +439,7 @@ class MasterDuelReader:
                     lt = lst.try_get("listType", 0)
                     if isinstance(lt, int):
                         list_type = lt
-                    im = 0 if list_type == ALL_CARD_NAMES else lst.try_get("itemMax", 0)
+                    im = 0 if list_type in NAME_SEARCHES else lst.try_get("itemMax", 0)
                     if isinstance(im, int):
                         list_max = im
 
@@ -1521,7 +1521,7 @@ class MasterDuelReader:
         lst_data = work.try_get("currentListData") if isinstance(work, OwnedRef) else None
         lst_type_i = lst_data.try_get("listType", 0) if isinstance(lst_data, OwnedRef) else 0
         lst_type_i = lst_type_i if isinstance(lst_type_i, int) else 0
-        lst_item_max = lst_data.try_get("itemMax", 0) if isinstance(lst_data, OwnedRef) and lst_type_i != ALL_CARD_NAMES else 0
+        lst_item_max = lst_data.try_get("itemMax", 0) if isinstance(lst_data, OwnedRef) and lst_type_i not in NAME_SEARCHES else 0
         lst_item_max = lst_item_max if isinstance(lst_item_max, int) else 0
 
         list_active = (
@@ -1532,7 +1532,7 @@ class MasterDuelReader:
         if lst_type_i >= 140:
             source = self.declaration_source(csl, lst_data)
             status = self.declaration_status(w, csl, lst_data)
-            if lst_type_i == ALL_CARD_NAMES or source and (status.get("search") or self.declaration_type(source[3], source[2])):
+            if lst_type_i in NAME_SEARCHES or source and (status.get("search") or self.declaration_type(source[3], source[2])):
                 list_active = self.declaration_ready(source, status)
         if list_active:
             prompt = self._build_list_prompt(snap, act, act_name, csl, lst_data, my_team, all_cards)
@@ -1776,7 +1776,7 @@ class MasterDuelReader:
         lst_uids: List[Any] = []
         lst_froms: List[Any] = []
         total_item_max = 0
-        if isinstance(lst_data, OwnedRef) and api_type != ALL_CARD_NAMES:
+        if isinstance(lst_data, OwnedRef) and api_type not in NAME_SEARCHES:
             imax = lst_data.try_get("itemMax", 0)
             if isinstance(imax, int) and imax > 0:
                 total_item_max = imax
@@ -1929,7 +1929,7 @@ class MasterDuelReader:
                 )
 
         # Fallback 2: inspect CardSelectionList.candidateCards
-        if not opts and isinstance(csl, OwnedRef) and api_type != ALL_CARD_NAMES:
+        if not opts and isinstance(csl, OwnedRef) and api_type not in NAME_SEARCHES:
             cand = csl.try_get("candidateCards")
             if isinstance(cand, OwnedRef):
                 items = cand.as_list(item_cap) if "List" in cand.class_name() else cand.as_array(item_cap)

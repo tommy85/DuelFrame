@@ -3998,17 +3998,15 @@ class Rules:
             if a in (11, 12):
                 return [say(k) for k in range(2)]
             return [d.unoffered(e, view, a, b, c, FIRST)]
-        if b == d.ALL_CARD_NAMES:
-            low, high, multi, xs = 1, 0, False, []
-        else:
-            items = e.list()
-            low, high, multi, xs = items["min"], items["max"], bool(items["multi"]), self.items()
-        if not multi and not xs and (low, high) == (1, 0) and (menu := d.declarations()[0].get(b)):
+        if b in d.NAME_SEARCHES:
+            menu = d.declaration_menu(b)
             if rows and rows[0][:3] == ["RunDialog", him, 5]:
                 name = rows[0][4]
                 if name and (name in menu[1] or self.first(name) in menu[1]):
                     return [say(name)]
             return []
+        items = e.list()
+        low, high, multi, xs = items["min"], items["max"], bool(items["multi"]), self.items()
         # An anonymous card can pass the first selection yet leave a
         # mandatory follow-up empty. Never send a fictitious index to
         # the engine, even for a list the client normally accepts itself.

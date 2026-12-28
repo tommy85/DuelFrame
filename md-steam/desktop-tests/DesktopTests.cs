@@ -225,8 +225,18 @@ internal static class DesktopTests
             Check(Fake.Calls == start + 1);
         }
         Fake.Bounds = (1, 1);
-        Check(game.NameOptions(143, new List<Game.Choice>()) == null);
+        Check(game.NameOptions(145, new List<Game.Choice>()) == null);
         Fake.ListIds = new[] { 70, 71, 72 };
+        foreach (var (type, kind) in new[] { (143, "monster"), (147, "normal") })
+        {
+            var rows = new List<Game.Choice>();
+            Check(game.NameOptions(type, rows)?.declaration == kind && rows.Count > 256);
+            Check(!rows.Any(x => Fake.ListIds.Contains(x.card_id)));
+            Fake.Expected = (uint)rows[0].card_id;
+            int calls = Fake.Calls;
+            game.Submit(rows[0], worker, "RunList", type);
+            Check(Fake.Calls == calls + 1);
+        }
         var unrestricted = new List<Game.Choice>();
         Check(game.NameOptions(140, unrestricted) is { declaration: "card", count: > 256 });
         var answer = unrestricted.First(x => !Fake.ListIds.Contains(x.card_id));

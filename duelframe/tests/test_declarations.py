@@ -202,9 +202,9 @@ class Declare(unittest.TestCase):
                 self.assertEqual(link.send.call_args_list[0].args[1]["index"], 7)
 
     def test_an_enumerated_declaration_or_an_empty_other_list_stays_distinct(self):
-        for args in (dict(kind=145), dict(low=0), dict(high=1), dict(multi=True)):
+        for args in (dict(kind=145), dict(kind=148,low=0), dict(kind=145,high=1), dict(kind=148,multi=True)):
             self.assertEqual(names_menu(**args), ([], None))
-        rows, selection = names_menu(items=[[31], [7], [31]])
+        rows, selection = names_menu(kind=145, items=[[31], [7], [31]])
         self.assertEqual([r["card_id"] for r in rows], [7, 31])
         self.assertNotIn("declaration", selection)
 
@@ -224,6 +224,27 @@ class Declare(unittest.TestCase):
         self.assertEqual(MasterDuelReader.declaration_source(ui,data)[5], ())
         data.fields["listType"] = 145
         self.assertEqual(MasterDuelReader.declaration_source(ui,data)[5], (7,11))
+
+    def test_typed_declaration_needs_the_matching_nonempty_predicate(self):
+        for menu in ({}, {147:("monster",[7],[1])}, {147:("normal",[],[1])}):
+            with patch("duelframe.shadow.engine.declarations",return_value=(menu,(),())):
+                with self.assertRaisesRegex(ValueError,"invalid declaration"):
+                    names_menu(kind=147, items=[[8]])
+
+    def test_monster_declarations_ignore_an_illegal_leftover_row(self):
+        for kind in (143,147):
+            label, names, _ = declarations()[0][kind]
+            stale = next(i for i in declarations()[0][140][1] if i not in names)
+            for low, high, multi in ((1,1,False),(3,3,True),(0,0,False)):
+                rows, selection = names_menu(kind=kind,low=low,high=high,multi=multi,items=[[stale]])
+                self.assertEqual(selection["declaration"],label)
+                self.assertEqual(tuple(r["card_id"] for r in rows),names)
+                self.assertNotIn(stale, names)
+            with self.assertRaisesRegex(ValueError,"catalogue choice"):
+                unoffered(Mock(), "RunList", 0, kind, 0, None)
+            ui = ref(42, m_ListType=19, m_InputFiled=ref(11))
+            data = ref(17, listType=kind, itemMax=1, itemIds=array([stale]))
+            self.assertEqual(MasterDuelReader.declaration_source(ui,data)[5],())
 
     def test_physical_row_count_cannot_open_an_unrestricted_search(self):
         status = dict(engine=140, view=56, inputting=True, opening=False, closing=False, items=1,
@@ -309,7 +330,7 @@ class Window(unittest.TestCase):
         self.work = ref(currentListData=ref(100, listType=143))
         a.reader._get_engine_work.return_value = self.work, None
         self.panel = ref(42, m_ListType=18, m_Open=True, m_IsWaitInput=True, m_UseDecideButton=True,
-                         m_InputFiled=ref(43, m_TMPInputFieldCache=ref(m_AllowInput=True)),
+                         m_InputFiled=ref(43, m_InputButtonCache=ref(44),m_TMPInputFieldCache=ref(m_AllowInput=True)),
                          m_GroupedDataList=group([ref(cardid=17, dataindex=2)]),
                          m_SelectedList=group([]), m_DecideButton=ref(40, _interactable=True))
         self.hud = ref(cardSelectionList=self.panel)
@@ -546,7 +567,7 @@ class Window(unittest.TestCase):
                     self.choose()
                 self.assertEqual(self.steps, ["declare_input_focused"])
 
-    def single_name(self, kind=143):
+    def single_name(self, kind=148):
         data = self.work.try_get("currentListData")
         data.fields.update(listType=kind, itemMax=1, itemIds=array([17]))
         self.prompt.raw_data.update(declaration_source=MasterDuelReader.declaration_source(self.panel, data))

@@ -13,7 +13,7 @@ import ctypes as C
 import hashlib
 from contextlib import contextmanager
 
-from ..cards import ALL_CARD_NAMES, declarations
+from ..cards import NAME_SEARCHES, declarations
 
 VIEWS = """Null DuelStart DuelEnd WaitFrame WaitInput PhaseChange TurnChange FieldChange CursorSet BgmUpdate BattleInit
 BattleSelect BattleAttack BattleRun BattleEnd LifeSet LifeDamage LifeReset HandShuffle HandShow HandOpen DeckShuffle DeckReset
@@ -97,6 +97,14 @@ def display_list(kind, items=None):
     if items is not None and (items["min"] or items["max"] or items["multi"]):
         raise ValueError("unexpected selectable Extra Deck display")
     return True
+
+
+def declaration_menu(kind):
+    """Validate the same predicate for either seat before binding a name."""
+    menu = declarations()[0].get(kind)
+    if kind not in NAME_SEARCHES or not menu or menu[0] != NAME_SEARCHES[kind] or not menu[1]:
+        raise ValueError("invalid declaration catalogue")
+    return menu
 
 
 def battle_step(e):
@@ -796,10 +804,14 @@ class Seat:
 
     def list(self, kind, add):
         self.copies = None
-        # SelAllCard opens a search box. The engine can retain the old
-        # physical selector, including unrelated hand or deck instances.
-        # Do not read that buffer for an unrestricted name declaration.
-        items = dict(min=1, max=0, multi=0, items=[]) if kind == ALL_CARD_NAMES else self.e.list()
+        # A search box can retain a physical selector from an earlier
+        # action, even when its only row is illegal for this question.
+        if kind in NAME_SEARCHES:
+            declaration, names, _ = declaration_menu(kind)
+            for k, card in enumerate(names):
+                add("list", (k,), card)
+            return dict(min=1, max=1, count=len(names), multi=False, picked=[], declaration=declaration)
+        items = self.e.list()
         low, high, multi, n = items["min"], items["max"], bool(items["multi"]), len(items["items"])
         if display_list(kind, items):
             return None
@@ -808,13 +820,6 @@ class Seat:
             # the own deck's cards (145) it is the deck's, top first. The rows are in the order of the cards' numbers, and
             # a row's argument is its place among them; the answer is the card's number.
             names = sorted({item[0] for item in items["items"]})
-            if not multi and (n, low, high) == (0, 1, 0) and (menu := declarations()[0].get(kind)):
-                # The search box has no enumerated rows while input is
-                # required. Neither player's deck constrains this filter.
-                declaration, names, _ = menu
-                for k, card in enumerate(names):
-                    add("list", (k,), card)
-                return dict(min=1, max=1, count=len(names), multi=False, picked=[], declaration=declaration)
             if not names or multi or names[0] <= 0 or n > 256:  # 256: what the plugin reads of a list (Menus.cs)
                 return None
             for k, card in enumerate(names):
@@ -1246,8 +1251,8 @@ def unoffered(e, view, a, b, c, rng):
         if a == 8:  # a Type, by its number, of those in c's mask
             return [("DuelDlgSetResult", rng.choice([k for k in range(1, 32) if c >> k & 1]))]
         return [("DuelDlgSetResult", rng.randrange(3) if a in (11, 12) else 0)]
-    if view == "RunList" and b == ALL_CARD_NAMES:
-        raise ValueError("an unrestricted declaration requires an explicit catalogue choice")
+    if view == "RunList" and b in NAME_SEARCHES:
+        raise ValueError("a typed declaration requires an explicit catalogue choice")
     items = e.list()
     if b >= 140:  # a declared name: a card's number, and no place in a list
         names = [item[0] for item in items["items"] if item[0] > 0]

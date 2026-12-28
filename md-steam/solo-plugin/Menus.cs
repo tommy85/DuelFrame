@@ -514,18 +514,11 @@ internal sealed partial class Game
 
     NameMenu? TypedMenu(int type)
     {
-#if !DUELFRAME_DESKTOP
-        if (type != 140) return null;
-#endif
-        if (type == 140)
-        {
-            if (!NameMenus.Value.TryGetValue(type, out var all) || all.Kind != "card" || all.Ids.Length == 0)
-                throw new InvalidOperationException("Missing unrestricted name catalogue");
-            return all;
-        }
-        if (!NameMenus.Value.TryGetValue(type, out var menu)) return null;
-        return !(bool)Call("ListIsMultiMode") && Number("ListGetItemMax") == 0
-            && Number("ListGetSelectMin") == 1 && Number("ListGetSelectMax") == 0 ? menu : null;
+        var kind = type switch { 140 => "card", 143 => "monster", 147 => "normal", _ => null };
+        if (kind == null) return null;
+        if (!NameMenus.Value.TryGetValue(type, out var menu) || menu.Kind != kind || menu.Ids.Length == 0)
+            throw new InvalidOperationException("Missing or mismatched name catalogue");
+        return menu;
     }
 
     internal Selection? NameOptions(int type, List<Choice> options)
