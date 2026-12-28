@@ -470,6 +470,46 @@ class Rules:
         real = self.asked[self.next] if self.next < len(self.asked) else None
         return real is not None and real["end"] <= self.cursor and tuple(real["ask"][:2]) != ("RunDialog", 2)
 
+    def battle_skipped(self):
+        """A requested Battle Phase can be consumed without a phase row.
+        Only an expired skip recorded on the turn player distinguishes
+        that transition from choosing End directly."""
+        if self.cursor >= len(self.want) or self.want[self.cursor][:3] != ["PhaseChange", self.him, 5]:
+            return False
+        k = self.next
+        while k < len(self.asked) and self.asked[k]["end"] == self.cursor:
+            k += 1
+        if k >= len(self.asked):
+            return False
+        question = self.asked[k]
+        if not self.cursor < question["end"] <= len(self.want) or not question["said"]:
+            return False
+        rows = self.want[self.cursor + 1:question["end"]]
+        if [r[:3] for r in rows] not in ([], [["TurnChange", self.me, 0]],
+                                         [["TurnChange", self.me, 0], ["PhaseChange", self.me, 0]]):
+            return False
+        after = question["said"][0]["facts"].get("players")
+        if after is None:
+            return False
+
+        def skips(effects):
+            # Attached effect kind 0x400 belongs to the player who
+            # must skip Battle. The source distinguishes stacked effects.
+            return collections.Counter(x[1] for x in effects if x[0] == self.him and x[2] == 0x400)
+
+        before = skips(d.player_effects(self.e))
+        if not all(before) or not skips(after) < before:
+            return False
+        # A restored simulation can have a stale attachment. Every
+        # observed prompt at this boundary must agree on the source(s).
+        while k and self.asked[k-1]["end"] == self.cursor:
+            k -= 1
+            for packet in self.asked[k]["said"]:
+                visible = packet["facts"].get("players")
+                if visible is None or skips(visible) != before:
+                    return False
+        return True
+
     def later_battle_window(self, at):
         """An effect used in the Damage or End Step may already be
         legal at attack declaration. The Battle Step can recur."""
@@ -2693,6 +2733,8 @@ class Rules:
             due = [x for x in self.owed() if x != calls and x not in gone]
             told = next((5 if r[0] == "TurnChange" else r[2] for r in rows if r[0] in ("PhaseChange", "TurnChange")), None) if a in (2, 3) else None
             ks = [k for k in (5, 3, 4) if e("DuelComGetMovablePhase") >> k & 1] if a in (2, 3) else []
+            if a == 2 and ks == [5, 3] and told == 5 and self.battle_skipped():
+                told = 3
             go = [[("DuelComMovePhase", k)] for k in ([told] if told in ks else ks)]
             if a == 3 and act and act[1] == (3,) and self.battle_steps:
                 # The End Step is entered only by leaving the free

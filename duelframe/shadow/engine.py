@@ -98,6 +98,15 @@ def battle_step(e):
         return step, subphase
 
 
+def player_effects(e):
+    """The public effects on the two players, in one snapshot."""
+    count = max(0, min(256, e("DuelGetAttachedEffectList", None)))
+    if not count:
+        return []
+    data = e.ints("DuelGetAttachedEffectList", 4 * count, C.c_ushort, ...)
+    return [data[i:i + 4] for i in range(0, 4 * count, 4)]
+
+
 class BasicVal(C.Structure):
     _fields_ = (
         [(n, C.c_short) for n in ("card", "effect")]
@@ -846,10 +855,7 @@ class Seat:
             ],
             locked=[t["slot"] for t in public.locked if still(t)],
             happened=[{k: v for k, v in h.items() if k != "uid"} for h in public.happened if h["turn"] == board["turn"]],
-            players=[
-                e.ints("DuelGetAttachedEffectList", 1024, C.c_ushort, ...)[4 * i : 4 * i + 4]
-                for i in range(max(0, min(256, e("DuelGetAttachedEffectList", None))))
-            ],
+            players=player_effects(e),
         )
         if self.prompt:
             view, a, b, c = self.prompt
