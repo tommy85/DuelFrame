@@ -226,6 +226,21 @@ internal static class DesktopTests
         }
         Fake.Bounds = (1, 1);
         Check(game.NameOptions(143, new List<Game.Choice>()) == null);
+        Fake.ListIds = new[] { 70, 71, 72 };
+        var unrestricted = new List<Game.Choice>();
+        Check(game.NameOptions(140, unrestricted) is { declaration: "card", count: > 256 });
+        var answer = unrestricted.First(x => !Fake.ListIds.Contains(x.card_id));
+        Fake.Expected = (uint)answer.card_id;
+        int callsBefore = Fake.Calls;
+        game.Submit(answer, worker, "RunList", 140);
+        Check(Fake.Calls == callsBefore + 1);
+        try
+        {
+            game.Submit(answer with { card_id = Fake.ListIds[0] }, worker, "RunList", 140);
+            throw new Exception("stale list card was accepted");
+        }
+        catch (InvalidOperationException) { }
+        Check(Fake.Calls == callsBefore + 1);
         Console.WriteLine($"{checkedCount} desktop plugin checks passed");
     }
 }

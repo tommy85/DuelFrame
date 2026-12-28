@@ -497,8 +497,7 @@ internal sealed partial class Game
         return 0;
     }
 
-#if DUELFRAME_DESKTOP
-    // Empty search menus share exactly the Python catalogue and order.
+    // Use exactly the Python catalogue and order for typed searches.
     sealed record NameMenu(string Kind, int[] Ids);
     static readonly Lazy<Dictionary<int, NameMenu>> NameMenus = new(() =>
     {
@@ -513,9 +512,21 @@ internal sealed partial class Game
                 x.Value.GetProperty("ids").EnumerateArray().Select(v => v.GetInt32()).ToArray()));
     });
 
-    NameMenu? TypedMenu(int type) =>
-        NameMenus.Value.TryGetValue(type, out var menu) && !(bool)Call("ListIsMultiMode") && Number("ListGetItemMax") == 0
-        && Number("ListGetSelectMin") == 1 && Number("ListGetSelectMax") == 0 ? menu : null;
+    NameMenu? TypedMenu(int type)
+    {
+#if !DUELFRAME_DESKTOP
+        if (type != 140) return null;
+#endif
+        if (type == 140)
+        {
+            if (!NameMenus.Value.TryGetValue(type, out var all) || all.Kind != "card" || all.Ids.Length == 0)
+                throw new InvalidOperationException("Missing unrestricted name catalogue");
+            return all;
+        }
+        if (!NameMenus.Value.TryGetValue(type, out var menu)) return null;
+        return !(bool)Call("ListIsMultiMode") && Number("ListGetItemMax") == 0
+            && Number("ListGetSelectMin") == 1 && Number("ListGetSelectMax") == 0 ? menu : null;
+    }
 
     internal Selection? NameOptions(int type, List<Choice> options)
     {
@@ -524,8 +535,6 @@ internal sealed partial class Game
         for (int i = 0; i < names.Length; i++) options.Add(new Choice("list", new[] { i }, names[i]));
         return new Selection(1, 1, names.Length, false, Array.Empty<int>(), declaration: menu.Kind);
     }
-#endif
-
     Selection? ListMenu(Prompt prompt, List<Choice> options, List<int> keys,
         Dictionary<int, Card> visible, Dictionary<int, int> materials, object? hud, Told? told = null)
     {
@@ -538,9 +547,7 @@ internal sealed partial class Game
         // are in the order of the cards' numbers, and a row's argument is its place among them.
         if (type >= 140 && type <= 149)
         {
-#if DUELFRAME_DESKTOP
             if (NameOptions(type, options) is Selection typed) return typed;
-#endif
             if ((bool)Call("ListIsMultiMode")) return null;
             int names = Number("ListGetItemMax");
             if (names < 0 || names > 256) return null;  // more than is read of a list: no rows, as the driver has none

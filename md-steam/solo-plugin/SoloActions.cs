@@ -145,7 +145,6 @@ internal sealed partial class Game
             // engine response (the engine takes the card's number as the dialog's
             // result: offline forks f12). ListSendIndex just reopens this prompt.
             var panel = Read(Read(worker, "duelHUD"), "cardSelectionList");
-#if DUELFRAME_DESKTOP
             if (TypedMenu(subtype) is NameMenu menu)
             {
                 if (!Enabled(panel, "IsActive") || choice.api != "list" || choice.args.Length != 1
@@ -156,7 +155,6 @@ internal sealed partial class Game
                 FinishInput(worker);
                 return;
             }
-#endif
             int listed = Bound(Number("ListGetItemMax"), 256);
             if (choice.api != "list" || !Enabled(panel, "IsActive") || choice.card_id <= 0 ||
                 !Enumerable.Range(0, listed).Any(i => Number("ListGetItemID", i) == choice.card_id))

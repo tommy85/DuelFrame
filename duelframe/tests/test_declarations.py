@@ -17,7 +17,7 @@ from duelframe.room import wire
 from duelframe.room.ask import Question
 from duelframe.room.field import Card, Field
 from duelframe.room.tell import Teller
-from duelframe.shadow.engine import Seat
+from duelframe.shadow.engine import Seat, unoffered
 from duelframe.windows.actuator import MasterDuelActuator
 from duelframe.windows.il2cpp import OwnedRef
 from duelframe.windows.reader import MasterDuelReader
@@ -207,6 +207,37 @@ class Declare(unittest.TestCase):
         rows, selection = names_menu(items=[[31], [7], [31]])
         self.assertEqual([r["card_id"] for r in rows], [7, 31])
         self.assertNotIn("declaration", selection)
+
+    def test_unrestricted_name_search_ignores_the_previous_physical_selector(self):
+        stale = [[7,31,15,0,4,0],[11,55,15,0,2052,0]]
+        rows, menu = names_menu(kind=140, high=1, items=stale)
+        self.assertEqual(menu["declaration"], "card")
+        self.assertEqual(tuple(row["card_id"] for row in rows), declarations()[0][140][1])
+        seat = Seat.__new__(Seat)
+        seat.e = Mock()
+        seat.e.list.side_effect = AssertionError("do not read stale physical rows")
+        seat.list(140, lambda *args:None)
+        with self.assertRaisesRegex(ValueError, "catalogue choice"):
+            unoffered(seat.e, "RunList", 0, 140, 0, None)
+        ui = ref(42, m_ListType=16, m_InputFiled=ref(11))
+        data = ref(17, listType=140, itemMax=2, itemIds=array([7,11]))
+        self.assertEqual(MasterDuelReader.declaration_source(ui,data)[5], ())
+        data.fields["listType"] = 145
+        self.assertEqual(MasterDuelReader.declaration_source(ui,data)[5], (7,11))
+
+    def test_physical_row_count_cannot_open_an_unrestricted_search(self):
+        status = dict(engine=140, view=56, inputting=True, opening=False, closing=False, items=1,
+                      visible=False, waiting=False, search=False, confirm=False, grouped=0)
+        source = (42, 17, 140, 16, 11, ())
+        self.assertFalse(MasterDuelReader.declaration_ready(source,status))
+        status.update(visible=True, waiting=True)
+        self.assertFalse(MasterDuelReader.declaration_ready(source,status))
+        status.update(search=True)
+        self.assertTrue(MasterDuelReader.declaration_ready(source,status))
+        status.update(search=False, grouped=1, confirm=True)
+        self.assertTrue(MasterDuelReader.declaration_ready(source,status))
+        status.update(visible=False)
+        self.assertFalse(MasterDuelReader.declaration_ready(source,status))
 
     def test_sdk_wire_uses_type_and_preserves_response_mapping_after_reordering(self):
         cards = Cards.load()

@@ -13,7 +13,7 @@ import ctypes as C
 import hashlib
 from contextlib import contextmanager
 
-from ..cards import declarations
+from ..cards import ALL_CARD_NAMES, declarations
 
 VIEWS = """Null DuelStart DuelEnd WaitFrame WaitInput PhaseChange TurnChange FieldChange CursorSet BgmUpdate BattleInit
 BattleSelect BattleAttack BattleRun BattleEnd LifeSet LifeDamage LifeReset HandShuffle HandShow HandOpen DeckShuffle DeckReset
@@ -791,7 +791,10 @@ class Seat:
 
     def list(self, kind, add):
         self.copies = None
-        items = self.e.list()
+        # SelAllCard opens a search box. The engine can retain the old
+        # physical selector, including unrelated hand or deck instances.
+        # Do not read that buffer for an unrestricted name declaration.
+        items = dict(min=1, max=0, multi=0, items=[]) if kind == ALL_CARD_NAMES else self.e.list()
         low, high, multi, n = items["min"], items["max"], bool(items["multi"]), len(items["items"])
         if display_list(kind, items):
             return None
@@ -1234,6 +1237,8 @@ def unoffered(e, view, a, b, c, rng):
         if a == 8:  # a Type, by its number, of those in c's mask
             return [("DuelDlgSetResult", rng.choice([k for k in range(1, 32) if c >> k & 1]))]
         return [("DuelDlgSetResult", rng.randrange(3) if a in (11, 12) else 0)]
+    if view == "RunList" and b == ALL_CARD_NAMES:
+        raise ValueError("an unrestricted declaration requires an explicit catalogue choice")
     items = e.list()
     if b >= 140:  # a declared name: a card's number, and no place in a list
         names = [item[0] for item in items["items"] if item[0] > 0]
