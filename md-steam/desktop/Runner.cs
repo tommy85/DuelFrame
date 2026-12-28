@@ -13,6 +13,7 @@ namespace DuelFrame
     {
         void Save()
         {
+            prefs.SimulateOutput = simulate.Checked;
             prefs.Deck = file.Text.Trim();
             prefs.Server = server.Text.Trim();
             prefs.Python = File.Exists(EmbeddedPython) ? EmbeddedPython : python.Text.Trim();
@@ -76,7 +77,7 @@ namespace DuelFrame
                 stopKey.ForeColor = Muted;
             }
             foreach (var button in actions.Concat(room).Concat(output)) button.Enabled = !busy;
-            foreach (Control control in new Control[] { language, file, server, python, engine, logs, recipe, replace, templates, replay, authorized, continuous })
+            foreach (Control control in new Control[] { language, file, server, python, engine, logs, recipe, replace, templates, replay, authorized, continuous, simulate })
                 control.Enabled = !busy;
             currentEditor.Enabled = !busy;
             replace.Enabled = !busy && !currentEditor.Checked;
@@ -168,6 +169,7 @@ namespace DuelFrame
                     if (ranked && !authorized.Checked)
                         throw new InvalidOperationException("请先确认本次测试已取得 Konami 授权。");
                     if (ranked) args.Add("--konami-authorized");
+                    if (simulate.Checked) args.Add("--simulate-output");
                     if (Mode != "solo") args.AddRange(new[] { "--turn", prefs.Second ? "second" : "first" });
                     if (Mode != "solo" && continuous.Checked) args.Add("--continuous");
                 }

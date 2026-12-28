@@ -14,6 +14,7 @@ import time
 from ..shadow import engine as d, needs
 from ..shadow.client import OutOfSync
 from .packets import CANCEL, COMMAND, LIST, PHASE, RESULT
+from .simulation import simulation
 
 OWN = 39  # the kind of the list of a pile's cards, once the pile was given the command
 
@@ -169,6 +170,8 @@ class Player:
         if view == "RunDialog" and a in d.NOTICES or view == "RunList" and b == d.AUTO:
             self.hand.notice(view, a)
             return
+        if timing := simulation(self.hand):
+            timing.begin()
         earlier, (placed, chosen), early = seat.earlier(), seat.placed or (0, None), self.early
         seat.prompt = earlier or seat.prompt
         if early and (view == "WaitInput" and a <= 6 or view == "RunDialog" and a == 4):

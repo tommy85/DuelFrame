@@ -7,6 +7,7 @@ import time
 from .events import ONLINE
 from .focus import active, now
 from .link import Link
+from .simulation import simulation
 from ..shadow.client import OutOfSync
 
 
@@ -17,6 +18,7 @@ class Direct:
         self.mode = mode
         self.hand, self.net, self.reader = hand, hand.net, hand.reader
         self.say = hand.say
+        self.simulation = simulation(hand)
         self.hand.engine = True
         self.hand.moved = time.monotonic()
         self.counts, self.seq = hand.counts, 0
@@ -109,6 +111,8 @@ class Direct:
                 and not (view == "RunDialog" and a == 4 and c == 0)
                 and (self.net.shown or now(self.hand) - start > 0.5 and self.hand.prompt() is not None)
             ):
+                if self.simulation and self.simulation.wait(self.hand):
+                    continue
                 self.hand.ours()
                 self.link.send("command", dict(seq=self.seq, view=view, a=a, b=b, c=c, row=action))
                 self.say("engine issued", self.seq)

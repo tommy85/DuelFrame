@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import time
 
 from .activity import failure_code, stop_cause
-from .clicks import Clicks
+from .clicks import Clicks, PendingClick
+from .simulation import mouse_operation, simulation
 from .events import SOLO, RoomEnded
 from .focus import Suspended, active, now
 from .link import Link
@@ -36,12 +37,15 @@ def pointer(hand, data):
     hand.rows = [row]
     deadline = now(hand) + hand.patience
     declaring = None
+    binding, attempts = None, 0
     while now(hand) < deadline:
         if not active(hand):
             time.sleep(0.05)
             continue
         hand.tend()
         prompt = hand.prompt()
+        if prompt and binding and not binding.same(prompt, attempts):
+            raise OutOfSync("the pending Solo control changed while suspended")
         if prompt and not hand.agree(prompt) and (move := hand.move(prompt, ask, [row])) is not None:
             if "declare_cid" in move:
                 source = prompt.raw_data.get("declaration_source")
@@ -49,6 +53,9 @@ def pointer(hand, data):
                     raise OutOfSync("Solo card declaration window changed")
                 declaring = source
             hand.ours()
+            if simulation(hand) and not binding:
+                binding = PendingClick(prompt, move, attempts)
+            attempts += 1
             try:
                 result = hand.execute(prompt, move)
             except Suspended:
@@ -185,7 +192,8 @@ def exchange(link, hand, service, journal, output, say, shadow=None, on_result=N
                 say("attached", "solo", output)
             hand.tend()
             if output == "mouse" and (action := link.read(f"mouse-{mouse}")) is not None:
-                pointer(hand, action)
+                with mouse_operation(hand):
+                    pointer(hand, action)
                 journal(mouse=mouse, action=action)
                 say("solo click", mouse)
                 mouse += 1
@@ -193,6 +201,9 @@ def exchange(link, hand, service, journal, output, say, shadow=None, on_result=N
             if said is None:
                 time.sleep(0.01)
                 continue
+            timing = simulation(hand)
+            if timing and said.get("armed") and timing.deadline is None:
+                timing.begin()
             if not duel:
                 duel = said["duel"]
             if said["duel"] != duel or said["seq"] != seq or said["frame"]["board"]["my_player"] != hand.room.me:
@@ -232,6 +243,14 @@ def exchange(link, hand, service, journal, output, say, shadow=None, on_result=N
                 journal(request=said)
             index = remote(said)
             if index is not None:
+                if timing:
+                    api = said["frame"]["choices"][index]["api"]
+                    if api == "draw":
+                        timing.deadline = None
+                    elif api != "pick":
+                        timing.wait(hand, online=False)
+                        hand.net.check()
+                        link.check()
                 pending = seq, index
             link.send(f"reply-{seq}", dict(duel=duel, seq=seq, index=index))
             seq += 1
@@ -258,7 +277,7 @@ def solo(args, deck, service, say):
     with ExitStack() as stack:
         service.steps = say = stack.enter_context(Steps(args.record, say))
         controls = Controls(args.stop, args.seconds)
-        hand = Clicks(controls, say, mode=SOLO)
+        hand = Clicks(controls, say, mode=SOLO, simulate=getattr(args, "simulate_output", False))
         stack.callback(hand.reader.close)
         link = stack.enter_context(Link(hand.reader._pid, "solo", args.output, args.link))
         link.connect(controls.check)

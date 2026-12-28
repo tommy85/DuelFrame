@@ -49,10 +49,14 @@ namespace DuelFrame
             note.TextAlign = ContentAlignment.MiddleLeft;
             note.ForeColor = Muted;
             note.Font = Face(14);
-            Place(p, continuous, 24, 238, 255, 29);
-            continuous.Text = "自动连打（首局手动开始）";
+            Place(p, continuous, 24, 238, 146, 29);
+            continuous.Text = "自动连打";
             continuous.ForeColor = Ink;
-            Place(p, authorized, 281, 238, 439, 29);
+            Place(p, simulate, 177, 238, 172, 29);
+            simulate.Text = "仿真输出";
+            simulate.ForeColor = Ink;
+            simulate.Checked = prefs.SimulateOutput;
+            Place(p, authorized, 354, 238, 366, 29);
             authorized.Text = "我已取得 Konami 对本次排位测试的授权";
             authorized.ForeColor = Color.FromArgb(153, 65, 14);
             authorized.CheckedChanged += delegate { UpdateListen(); };

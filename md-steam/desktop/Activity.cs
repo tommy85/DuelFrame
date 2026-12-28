@@ -251,6 +251,10 @@ namespace DuelFrame
                     Write(body.StartsWith("draw true ") ? T("已执行抽卡操作。", "Draw input issued.") : T("正在等待抽卡操作。", "Draw pending."), true);
                 else if (body.StartsWith("pointer moved "))
                     Write(T("已移动鼠标，保持对局活跃。", "Moved the pointer to keep the duel active."), true);
+                else if (body == "simulation enabled")
+                    Write(T("已启用仿真输出。", "Simulated output enabled."));
+                else if (body.StartsWith("response delay "))
+                    Write(T("仿真输出等待 ", "Simulated output delay ") + body.Substring("response delay ".Length) + T(" 毫秒。", " ms."), true);
                 else if (body.StartsWith("engine accepted "))
                     Write(T("桌面插件已接收指令，等待游戏回执。", "Plugin accepted the command. Waiting for game receipt."), true);
                 else if (body.StartsWith("each chance to respond "))

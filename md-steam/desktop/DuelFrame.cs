@@ -38,6 +38,7 @@ namespace DuelFrame
         public string Logs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DuelFrame", "runs");
         public bool Solo;
         public bool Direct;
+        public bool SimulateOutput;
         public bool Second;
         public bool English;
     }
@@ -69,7 +70,7 @@ namespace DuelFrame
         readonly Label activeDeck = new Label();
         readonly ComboBox language = new ComboBox();
         int pageIndex;
-        readonly CheckBox continuous = new CheckBox(), authorized = new CheckBox();
+        readonly CheckBox continuous = new CheckBox(), authorized = new CheckBox(), simulate = new CheckBox();
         Button listen;
         // Authorization and automatic rematches never enter settings.json.
         bool ranked;

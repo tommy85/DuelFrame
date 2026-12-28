@@ -490,6 +490,7 @@ class MasterDuelActuator:
         button: str = "left",
         check: Optional[Callable[[], None]] = None,
         hand: Optional[PromptOption] = None,
+        card: bool = False,
     ) -> Tuple[bool, str]:
         """Move to btn.viewPoints center, verify SelectorManager.currentPointedItem, then click."""
         if not self.win.input_available():
@@ -500,8 +501,22 @@ class MasterDuelActuator:
             raise Suspended("game window is not active")
         _, _, cw, ch = self.win.get_client_geometry(hwnd)
 
+        sample = getattr(self, "card_offset", None) if (hand is not None or card) and strict_hover else None
+        offset = sample() if sample else None
+
         def position():
-            return _vp_center(btn) if hand is None else _hand_point(_vp_points(btn), cw, ch)
+            if hand is None and offset is None:
+                return _vp_center(btn)
+            points = _vp_points(btn)
+            point = _hand_point(points, cw, ch)
+            if point is None or offset is None:
+                return point
+            # Reuse the same offset while following an animated button.
+            # On a clipped or narrow card only a proven interior pixel is valid.
+            x, y = round(point[0]), round(point[1])
+            if _inside_card(points, cw, ch, x + offset[0], y + offset[1]):
+                return x + offset[0], y + offset[1]
+            return (x, y) if _inside_card(points, cw, ch, x, y) else None
 
         center = position()
         # Brief wait if the button is currently sliding in via UI tween animation
@@ -528,7 +543,7 @@ class MasterDuelActuator:
 
         # Try exact center first, then tiny micro-offsets in case of edge raycast overlap
         # (0, 0) again at the end: a passing overlay may have covered the button the first time
-        offsets = [(0, 0)] if hand is not None else [(0, 0), (4, 0), (-4, 0), (0, -4), (0, 4), (0, 0)]
+        offsets = [(0, 0)] if hand is not None or offset is not None else [(0, 0), (4, 0), (-4, 0), (0, -4), (0, 4), (0, 0)]
         matched = False
         pointed = 0
         used_xy = (wx, wy)
@@ -566,7 +581,7 @@ class MasterDuelActuator:
         if button == "right":
             self.win.right_click()
             act_name = "rclick"
-        elif check or hand is not None:
+        elif check or hand is not None or offset is not None:
             def still_targeted():
                 if check:
                     check()
@@ -574,7 +589,7 @@ class MasterDuelActuator:
                     self._check_hand_card(hand, btn)
                 if self._get_pointed_addr() != btn.a:
                     raise RuntimeError(tr("act.prompt_changed"))
-                if hand is not None:
+                if hand is not None or offset is not None:
                     left, top, width, height = self.win.get_client_geometry(hwnd)
                     px, py = self.win.cursor_position()
                     if not _inside_card(_vp_points(btn), width, height, px - left, height - 1 - (py - top)):
@@ -584,7 +599,7 @@ class MasterDuelActuator:
         else:
             self.win.left_click()
             act_name = "click"
-        self._last_click = None if check or hand is not None else (btn, label, time.monotonic())
+        self._last_click = None if check or hand is not None or offset is not None else (btn, label, time.monotonic())
         steps.append(
             f"{act_name}[{label}]@{used_xy[0]},{used_xy[1]}(hover={'ok' if matched else 'unverified'})"
         )
@@ -874,7 +889,7 @@ class MasterDuelActuator:
             if btn is None:
                 return False, tr("act.no_card_button", pos_id=pos_id, slot_index=opt.slot_index, is_mine=is_mine)
             hand = opt if pos_id == POS_HAND and is_mine else None
-            ok, err = self._click_button(hwnd, btn, f"Card({opt.label})", steps, post_wait=0.05, hand=hand)
+            ok, err = self._click_button(hwnd, btn, f"Card({opt.label})", steps, post_wait=0.05, hand=hand, card=True)
             if not ok:
                 return False, err
 
@@ -915,7 +930,8 @@ class MasterDuelActuator:
                 if (
                     not (isinstance(cc, OwnedRef) and bool(cc.try_get("opening", False)))
                     and bool(worker.try_get("inputAvailable", False))
-                    and self._click_button(hwnd, card_btn, tr("act.reclick", step=f"Card({opt.label})"), steps, post_wait=0.05)[0]
+                    and self._click_button(hwnd, card_btn, tr("act.reclick", step=f"Card({opt.label})"), steps,
+                                           post_wait=0.05, hand=hand, card=True)[0]
                 ):
                     deadline = time.monotonic() + 1.8
                 card_btn = None
@@ -993,7 +1009,7 @@ class MasterDuelActuator:
             if btn is None:
                 return False, tr("act.no_target_button", pos_id=opt.pos_id, slot_index=opt.slot_index, is_mine=is_mine)
             hand = opt if opt.pos_id == POS_HAND and is_mine else None
-            ok, err = self._click_button(hwnd, btn, f"Target({opt.label})", steps, post_wait=0.05, hand=hand)
+            ok, err = self._click_button(hwnd, btn, f"Target({opt.label})", steps, post_wait=0.05, hand=hand, card=True)
             if not ok:
                 return False, err
             target_btn = btn if hand is None else None
@@ -1028,7 +1044,8 @@ class MasterDuelActuator:
                 if (
                     not (isinstance(dcc, OwnedRef) and bool(dcc.try_get("opening", False)))
                     and not bool(worker.try_get("inputBlockActivated", False))
-                    and self._click_button(hwnd, target_btn, tr("act.reclick", step=f"Target({opt.label})"), steps, post_wait=0.05)[0]
+                    and self._click_button(hwnd, target_btn, tr("act.reclick", step=f"Target({opt.label})"), steps,
+                                           post_wait=0.05, hand=hand, card=True)[0]
                 ):
                     deadline = time.monotonic() + 1.0
                 target_btn = None
@@ -1410,6 +1427,41 @@ class MasterDuelActuator:
         if not isinstance(csl, OwnedRef):
             return False, tr("act.no_card_list")
 
+        binding = prompt.raw_data.get("list_binding") if not declare_cid and not cancel else None
+        expected = ()
+        desired = ()
+        if binding:
+            desired = tuple(prompt.options[i].meta.get("ui_idx") for i in chosen_indices)
+            if any(type(i) is not int for i in desired):
+                desired = tuple(self._map_engine_to_ui_list_index(csl, i) for i in chosen_indices)
+            expected = binding[2]
+            if (len(set(desired)) != len(desired) or expected != desired[:len(expected)]
+                    or binding[0] != csl.a):
+                raise RuntimeError(tr("act.prompt_changed"))
+
+        def verify_list():
+            current = self.reader.read_snapshot().prompt
+            other = current and current.raw_data.get("list_binding")
+            if (not other or other[:2] != binding[:2] or other[3:] != binding[3:]
+                    or other[2] != expected):
+                raise RuntimeError(tr("act.prompt_changed"))
+            _, _, current_hud, _ = self._get_live_roots()
+            panel = current_hud.try_get("cardSelectionList")
+            if (not isinstance(panel, OwnedRef) or panel.a != binding[0] or panel.try_get("m_Closing", False)):
+                raise RuntimeError(tr("act.prompt_changed"))
+            return panel
+
+        def confirm_check(name, button):
+            if not binding:
+                return None
+            def guard():
+                panel = verify_list()
+                if (expected != desired or not panel.try_get("m_UseDecideButton", False)
+                        or getattr(panel.try_get(name), "a", None) != button.a
+                        or not button.try_get("_interactable", False) or not self.reader._component_is_active(button)):
+                    raise RuntimeError(tr("act.prompt_changed"))
+            return guard
+
         if cancel:
             close_btn = csl.try_get("m_CloseButton")
             if isinstance(close_btn, OwnedRef) and _vp_center(close_btn) is not None:
@@ -1426,10 +1478,11 @@ class MasterDuelActuator:
                 if isinstance(dbtn, OwnedRef):
                     c = _vp_center(dbtn)
                     if c is not None and 0 < c[0] < cw and 0 < c[1] < ch:
-                        return self._click_button(hwnd, dbtn, "ListDecide(0)", steps, post_wait=0.35)
+                        return self._click_button(hwnd, dbtn, "ListDecide(0)", steps, post_wait=0.35,
+                                                  check=confirm_check(bname, dbtn))
             return False, tr("act.list_confirm_failed")
 
-        scroll_check = None
+        scroll_check = verify_list if binding else None
         if declare_cid:
             if not prompt.raw_data.get("is_card_declare"):
                 return False, tr("act.list_no_search")
@@ -1628,11 +1681,19 @@ class MasterDuelActuator:
 
                 check_row()
                 result = self._click_button(hwnd, target_btn, f"ListItem[{ui_idx}:{item_label}]", steps,
-                                            post_wait=0.3, check=check_row)
+                                            post_wait=0.3, check=check_row, card=True)
                 if not result[0] or not confirm:
                     return result
                 return self._confirm_declaration(hwnd, source, declare_cid, ui_idx, steps)
-            ok, err = self._click_button(hwnd, target_btn, f"ListItem[{ui_idx}:{item_label}]", steps, post_wait=0.3)
+            def same_item():
+                current = verify_list()
+                table = self._read_list_item_table(current, prefer_vertical=is_vertical)
+                if (len(expected) >= len(desired) or desired[len(expected)] != ui_idx
+                        or getattr(table.get(ui_idx), "a", None) != target_btn.a):
+                    raise RuntimeError(tr("act.prompt_changed"))
+
+            ok, err = self._click_button(hwnd, target_btn, f"ListItem[{ui_idx}:{item_label}]", steps, post_wait=0.3,
+                                         card=True, check=same_item if binding else None)
             if not ok:
                 return False, err
             # Every entry must be ticked before confirming, else a shorter selection could be submitted
@@ -1644,12 +1705,15 @@ class MasterDuelActuator:
                 if not retry:
                     return False, tr("act.list_item_not_ticked", item_label=item_label)
                 ok, err = self._click_button(
-                    hwnd, target_btn, tr("act.reclick", step=f"ListItem[{ui_idx}:{item_label}]"), steps, post_wait=0.5
+                    hwnd, target_btn, tr("act.reclick", step=f"ListItem[{ui_idx}:{item_label}]"), steps,
+                    post_wait=0.5, card=True, check=same_item if binding else None
                 )
                 if not ok:
                     return False, err
                 if self._list_item_ticked(ui_idx) is False:
                     return False, tr("act.list_item_not_ticked", item_label=item_label)
+            if binding:
+                expected += (ui_idx,)
 
         # Click m_DecideButton or m_DecisionButton if the list uses a confirm button and is still awaiting decision
         time.sleep(0.15)
@@ -1670,10 +1734,14 @@ class MasterDuelActuator:
                         and bool(dbtn.try_get("_interactable", False))
                         and self.reader._component_is_active(dbtn)
                     ):
-                        ok, err = self._click_button(hwnd, dbtn, "ListDecide", steps, post_wait=0.1)
+                        ok, err = self._click_button(hwnd, dbtn, "ListDecide", steps, post_wait=0.1,
+                                                     check=confirm_check(bname, dbtn))
                         if not ok:
                             return False, err
                         break
+            else:
+                if binding and use_decide and csl.a == binding[0]:
+                    return False, tr("act.list_confirm_failed")
 
         return True, ""
 

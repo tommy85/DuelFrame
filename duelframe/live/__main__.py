@@ -77,7 +77,7 @@ def room(args, deck, service, again=False, report=say):
         mode = ONLINE[args.mode]
         net = Events(args.seconds, args.stop, mode)
         stack.callback(net.close)
-        hand = Clicks(net, say, mode=mode)
+        hand = Clicks(net, say, mode=mode, simulate=getattr(args, "simulate_output", False))
         stack.callback(hand.reader.close)
         if hand.a.read_ui().in_duel:
             raise RuntimeError("游戏已经在对局中。请在匹配前开始监听。")
@@ -151,6 +151,8 @@ def main(argv=None):
     parser.add_argument("--continuous", action="store_true", help="after the manual first duel, continue in this mode")
     parser.add_argument("--konami-authorized", action="store_true", help="confirm Konami authorization for this ranked test")
     parser.add_argument("--output", choices=("mouse", "engine"), default="mouse")
+    parser.add_argument("--simulate-output", action="store_true",
+                        help="vary response timing, idle cursor motion and card click positions")
     parser.add_argument("--server", default="http://127.0.0.1:19441")
     parser.add_argument("--deck", type=Path, help="CLI fixture override, otherwise use the game's active deck")
     parser.add_argument("--turn", choices=("first", "second"), help="when we win the toss, default first")

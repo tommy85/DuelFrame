@@ -211,6 +211,35 @@ class Window(unittest.TestCase):
         self.assertTrue(self.choose()[0])
         self.assertEqual(self.steps, ["ListItem[2:17]", "ListDecide"])
 
+    def test_selection_checks_each_tick_and_confirm_against_the_original_panel(self):
+        for problem in ("", "replace", "extra"):
+            with self.subTest(problem=problem):
+                self.setUp()
+                chosen = []
+                rows = tuple((i, i, i, 100+i, 20+i) for i in range(2))
+                def prompt():
+                    owner = 77 if problem == "replace" and chosen else self.panel.a
+                    ticks = chosen + ([9] if problem == "extra" and len(chosen) == 2 else [])
+                    binding = owner, 100, tuple(ticks), rows, "same"
+                    options = [SimpleNamespace(index=i, label="card", meta={"ui_idx": i}) for i in (0, 1)]
+                    return SimpleNamespace(options=options, min_select=2, raw_data={"list_binding":binding})
+                def tick(label):
+                    if label.startswith("ListItem"):
+                        chosen.append(len(chosen))
+                        self.panel.fields["m_SelectedList"] = group(chosen[:])
+                self.actor.reader.read_snapshot.side_effect = lambda: SimpleNamespace(prompt=prompt())
+                self.actor._list_item_ticked = Mock(return_value=True)
+                self.actor._read_list_item_table.return_value = {0: ref(120), 1: ref(121)}
+                self.after.side_effect = tick
+                with patch("duelframe.windows.actuator._vp_center", return_value=(300, 300)), patch("time.sleep"):
+                    if problem:
+                        with self.assertRaises(RuntimeError):
+                            self.actor._exec_select_list(1, prompt(), [0, 1], False, self.steps)
+                        self.assertNotIn("ListDecide", self.steps)
+                    else:
+                        self.assertTrue(self.actor._exec_select_list(1, prompt(), [0, 1], False, self.steps)[0])
+                        self.assertEqual(self.steps, ["ListItem[0:card]", "ListItem[1:card]", "ListDecide"])
+
     def deck_names(self):
         names = [11, 17, 17, 18, 18, 19, 20, 21, 22, 23, 24, 25, 26, 26]
         data = self.work.try_get("currentListData")

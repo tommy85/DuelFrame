@@ -11,6 +11,7 @@ from ..shadow import engine as d
 from .events import ONLINE, ROOM, SOLO, RoomEnded, local_mode
 from .focus import Focus, Suspended, active, now as active_time
 from .press import address, list_control, press
+from .simulation import Simulation, mouse_operation
 
 BITS = {
     n: k
@@ -63,6 +64,52 @@ def bind_list(prompt, panel):
         # Re-read by the actuator just before a click. Two menus with
         # the same names but different copies must not compare equal.
         prompt.signature += str(bindings)
+
+
+def list_binding(prompt, panel, data):
+    """Keep the displayed list, its choices and ticks together across a delay."""
+    selected = panel and panel.try_get("m_SelectedList")
+    ticks = ()
+    if selected:
+        count = selected.try_get("_size")
+        if type(count) is not int or count < 0:
+            raise Suspended("unreadable selection")
+        ticks = tuple(selected.as_list(count))
+        if len(ticks) != count or any(type(t) is not int for t in ticks):
+            raise Suspended("incomplete selection")
+    rows = tuple((o.index, o.meta.get("ui_idx"), o.meta.get("eng_idx"),
+                  o.uid, o.cid, o.meta.get("field_at")) for o in prompt.options)
+    return address(panel), address(data), ticks, rows
+
+
+class PendingClick:
+    """Keep the original control binding until a click has actually succeeded."""
+
+    def __init__(self, prompt, move, tries):
+        self.kind, self.signature, self.tries = prompt.kind, prompt.signature, tries
+        self.panel = getattr(prompt, "raw_data", {}).get("list_binding")
+        self.indices = ()
+        if self.panel and "indices" in move:
+            rows = self.panel[3]
+            self.indices = tuple(rows[i][1] for i in move["indices"])
+            if any(type(i) is not int for i in self.indices):
+                self.indices = ()
+
+    def same(self, prompt, tries):
+        if prompt.kind != self.kind:
+            return False
+        if prompt.signature == self.signature:
+            return True
+        if not self.indices or tries <= self.tries:
+            return False
+        # A partially completed multi-selection can survive a focus
+        # change. Allow exactly a prefix of this action's remaining ticks.
+        next_panel = getattr(prompt, "raw_data", {}).get("list_binding")
+        if not next_panel or next_panel[:2] != self.panel[:2] or next_panel[3:] != self.panel[3:]:
+            return False
+        old, new = self.panel[2], next_panel[2]
+        missing = tuple(i for i in self.indices if i not in old)
+        return len(new) > len(old) and new == old + missing[:len(new) - len(old)]
 
 
 class CheckedInput:
@@ -135,7 +182,9 @@ class CheckedInput:
 
 
 class Clicks:
-    def __init__(self, net, say, patience=40.0, mode=ROOM):
+    simulation = None
+
+    def __init__(self, net, say, patience=40.0, mode=ROOM, simulate=False):
         from ..windows.actuator import MasterDuelActuator
         from ..windows.reader import MasterDuelReader
 
@@ -152,6 +201,9 @@ class Clicks:
                 p = super()._build_list_prompt(snap, act, act_name, csl, lst_data, my_team, all_cards)
                 self.list_source = address(csl), address(lst_data)
                 bind_list(p, csl)
+                if hand.simulation:
+                    p.raw_data["list_binding"] = list_binding(p, csl, lst_data) + (p.signature,)
+                    p.signature += str(p.raw_data["list_binding"])
                 return p
 
         self.target_act = None
@@ -196,6 +248,10 @@ class Clicks:
 
         self.responding = False
         self.a = Actuator(self.reader)
+        if simulate:
+            self.simulation = Simulation()
+            self.a.card_offset = self.simulation.offset
+            self.say("simulation enabled")
         self.focus = Focus(self.a.win, self.reader._pid, self.net.check, say)
         self.a.win = CheckedInput(self.a.win, self.net.check, self.focus)
         (
@@ -227,6 +283,9 @@ class Clicks:
         self.net.check()
         if self.room is None or not active(self):
             return
+        sim = self.simulation
+        if sim and self.responding:
+            return  # an overlay is requesting another choice during a click
         if time.monotonic() - self.tended < 0.35:
             return
         self.tended = time.monotonic()
@@ -245,23 +304,35 @@ class Clicks:
                 ok, message = self.a._exec_draw(hwnd, steps)
                 self.counts["drawn" if ok else "draw pending"] += 1
                 self.say("draw", ok, message, steps)
+                if sim:
+                    sim.reschedule()
+                    return
             if time.monotonic() - self.looked > 1.0:
                 self.looked = time.monotonic()
-                self.agree(self.prompt())
-            if (
-                self.mode in ONLINE.values()
+                if self.agree(self.prompt()) and sim:
+                    return
+            required = (self.mode in ONLINE.values()
                 and (worker.try_get("noOperationTimer", 0.0) > 20 or self.engine and time.monotonic() - self.moved >= 15)
-                and time.monotonic() - self.moved > 2
-                and self.a.win.input_available()
-            ):
+                and time.monotonic() - self.moved > 2)
+            if sim and sim.busy:
+                return
+            if (required or sim and sim.clock() >= sim.next_motion) and self.a.win.input_available():
                 self.moved = time.monotonic()
                 x, y, w, h = self.a.win.get_client_geometry(hwnd)
                 self.a.win.ensure_foreground(hwnd)
-                # Move away and back even if already at the resting point.
-                for fraction in (0.90, 0.92, 0.90):
+                if sim:
+                    path = sim.idle_path((x, y, w, h))
+                    sim.reschedule()
+                else:
+                    path = [(x + int(w * f), y + int(h * 0.30)) for f in (0.90, 0.92, 0.90)]
+                for point in path:
                     self.ours()
-                    self.a.win.move_to(x + int(w * fraction), y + int(h * 0.30))
+                    if sim and self.a.win.get_client_geometry(hwnd) != (x, y, w, h):
+                        return
+                    self.a.win.move_to(*point)
                     time.sleep(0.05)
+                if not path:
+                    return
                 self.counts["moved"] += 1
                 self.say("pointer moved", self.counts["moved"])
         except Suspended:
@@ -350,7 +421,8 @@ class Clicks:
         """Clicks until the client has sent its answer to the question. What it has sent: (command, value), None if nothing has gone out."""
         self.target_act = ask[1] if ask[0] == "WaitInput" and ask[1] in (8, 9) else None
         try:
-            return self._drive(ask, rows, plan, want)
+            with mouse_operation(self):
+                return self._drive(ask, rows, plan, want)
         finally:
             self.target_act = None
 
@@ -406,7 +478,7 @@ class Clicks:
     def _drive(self, ask, rows, plan, want):
         self.rows, begun, tries, odd, was = rows, active_time(self), 0, set(), None
         command_sent = False
-        declaring, declared = None, False
+        declaring, submitted_list, delayed = None, False, None
         while True:
             if (got := self.answer()) is not None:
                 if not got:
@@ -422,7 +494,7 @@ class Clicks:
             now = active_time(self)
             if now - begun > self.patience:
                 raise TimeoutError(f"client did not accept the selected row at {ask}")
-            if declared:
+            if submitted_list:
                 self.net.pump(0.05)
                 continue
             self.tend()
@@ -435,6 +507,8 @@ class Clicks:
                 continue
             if self.advanced():
                 continue
+            if delayed is not None and not delayed.same(p, tries):
+                raise RuntimeError("the pending selection changed during the response delay")
             try:
                 agreed = self.agree(p)
             except Suspended:
@@ -461,6 +535,10 @@ class Clicks:
                 if not source or declaring is not None and source != declaring:
                     raise RuntimeError("card declaration window changed")
                 declaring = source
+            if self.simulation and delayed is None:
+                delayed = PendingClick(p, move, tries)
+                if self.simulation.wait(self):
+                    continue  # re-check focus, menu, game receipts and control identity
             self.ours()
             # Finding a zone can require a second SDK call. If a receipt
             # arrived during that call the old command must not run again.
@@ -476,8 +554,13 @@ class Clicks:
             finally:
                 self.responding = False
             was, at = p.signature, active_time(self)
+            if r.ok:
+                delayed = None
             command_sent |= command and r.ok
-            declared = declaring is not None and r.ok
+            # The tick list can change before the submit receipt. A
+            # confirmed list is never a second request for the same plan.
+            submitted_list = r.ok and (declaring is not None or self.simulation is not None
+                                       and ask[0] == "RunList" and p.kind == "SELECT_LIST" and "indices" in move)
             self.counts["clicked" if r.ok else "click failed"] += 1
             self.say(
                 "click",

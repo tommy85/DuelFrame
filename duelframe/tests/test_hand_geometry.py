@@ -28,8 +28,9 @@ class HandGeometry(unittest.TestCase):
                        [(float("nan"), 10)] * 4, [(5, 0), (10, 0), (10, -4), (5, -4)]):
             self.assertIsNone(_hand_point(points, 1280, 720))
 
-    def press(self, *, slot=10, uid=11, cid=100, target=38, hovered=38, moved=0, cursor=None, left=50):
+    def press(self, *, slot=10, uid=11, cid=100, target=38, hovered=38, moved=0, cursor=None, left=50, offset=None):
         actor = MasterDuelActuator.__new__(MasterDuelActuator)
+        actor.card_offset = offset
         actor.win, actor.reader = Mock(), Mock()
         actor.win.get_client_geometry.side_effect = [(50, 30, 1280, 720)] * 3 + [(left, 30, 1280, 720)]
         actor.win.cursor_position.side_effect = lambda: cursor or actor.win.move_to.call_args.args
@@ -53,6 +54,21 @@ class HandGeometry(unittest.TestCase):
 
     def test_point_is_in_client_coordinates_before_adding_window_offset(self):
         self.press()
+        x, y = _hand_point(self.right, 1280, 720)
+        self.assertEqual(self.sent, [(50 + x, 30 + 719 - y)])
+
+    def test_simulation_samples_once_and_revalidates_the_shifted_pixel(self):
+        offset = Mock(return_value=(2, -1))
+        self.press(offset=offset)
+        offset.assert_called_once_with()
+        x, y = _hand_point(self.right, 1280, 720)
+        self.assertEqual(self.sent, [(50 + x + 2, 30 + 719 - y + 1)])
+        with self.assertRaises(Suspended):
+            self.press(offset=offset, moved=-200)
+        self.assertEqual(self.sent, [])
+
+    def test_offset_outside_the_visible_card_keeps_the_proven_point(self):
+        self.press(offset=lambda: (250, 100))
         x, y = _hand_point(self.right, 1280, 720)
         self.assertEqual(self.sent, [(50 + x, 30 + 719 - y)])
 
