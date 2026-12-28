@@ -12,9 +12,9 @@ import re
 import sqlite3
 
 if __package__:
-    from .mf_runtime_md_effects import functions
+    from .mf_runtime_md_effects import effects as script_effects, functions
 else:
-    from mf_runtime_md_effects import functions
+    from mf_runtime_md_effects import effects as script_effects, functions
 
 COMMENT = re.compile(r"--\[(=*)\[.*?\]\1\]|--[^\n]*", re.S)
 CALL = re.compile(r"Duel\.(?:SpecialSummon|SpecialSummonStep|SelectPosition)\s*\(")
@@ -113,9 +113,39 @@ def optional_lines(compact, strings, code=None):
     return lines
 
 
+def activation_negations(script, code, effects):
+    """Compile only a specific response to EVENT_CHAINING on the preceding link."""
+    numbers = effects.get("cards", {}).get(str(code), {})
+    if not numbers or "NegateActivation" not in script:
+        return []
+    known, rules = functions(script), {}
+    for effect in script_effects(script):
+        if effect["Code"] not in ("EVENT_CHAINING", "EVENT_FREE_CHAIN", ""):
+            continue
+        if not re.search(r"EFFECT_TYPE_(?:ACTIVATE|QUICK|TRIGGER)", effect["Type"]):
+            continue
+        line = effect["string"]
+        if line is not None and line // 16 == code:
+            line %= 16
+        ids = [int(k) for k, v in numbers.items() if v == line]
+        if len(ids) != 1:
+            continue
+        operation = effect["Operation"].strip().split(".")[-1]
+        body = re.sub(r"\s+", "", known.get(operation, ""))
+        ok = (effect["Code"] == "EVENT_CHAINING" and "Duel.NegateActivation(ev)" in body
+              and not re.search(r"Duel\.Negate(?:Effect|RelatedChain)\(|EFFECT_DISABLE\b", body))
+        rules.setdefault(ids[0], set()).add(ok)
+    return sorted(n for n, flags in rules.items() if flags == {True})
+
+
 def traits(script, code, strings, effects):
     script = COMMENT.sub("", script)
     row = {}
+    # The MD event for a disabled link does not distinguish the
+    # activation from its effect. Only infer it for a single unambiguous
+    # operation on the preceding link, never a mixed script.
+    if numbers := activation_negations(script, code, effects):
+        row["negate_activation"] = numbers
     if any(MASK.search(arguments(script, m.end() - 1)) for m in CALL.finditer(script)):
         row["face_down"] = True
     if "EFFECT_RITUAL_LEVEL" in script:

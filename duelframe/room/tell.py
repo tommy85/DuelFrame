@@ -10,6 +10,7 @@ from __future__ import annotations
 from itertools import takewhile
 
 from ..cards import declarations
+from ..traits import NEGATE_ACTIVATION
 from ..md.request import ATTRIBUTES, LINK, RACES
 from ..md.seat import lookup
 from ..md.view import BANISHED, DECK, EXTRA_DECK, GRAVE, HAND, PENDULUM, TOKEN, place
@@ -60,6 +61,8 @@ class Teller:
         self.staying = set()
         self.last_piles = {}
         self.declaring, self.declared = None, {}
+        self.chain_cards, self.negated, self.disabled = {}, set(), set()
+        self.pending_link = self.running_link = self.applied_link = None
 
     def code(self, card):
         """A card's passcode by Master Duel's number, that of the card itself where it is one with another artwork."""
@@ -468,8 +471,10 @@ class Teller:
     def CardHappen(self, k, a, b, c, card):
         """An effect is activated; or a lasting one applies, which makes no link."""
         p, z, i = place(a)
+        origin = self.code(b or card)
+        self.pending_link = (p, z, origin, c >> 16) if origin and origin == self.code(card) else None
         source = self.field.on(p, z) if not i and z < HAND else None
-        if source and source.code == self.code(card) and source.code in declarations()[1]:
+        if self.pending_link and source and source.code == origin and source.code in declarations()[1]:
             self.declaring = (p, z, source, source.code, 0)
         else:
             self.declaring = None
@@ -512,6 +517,14 @@ class Teller:
         return self.cards.codes[text[0]] * 16 + text[1] - 2 if text and text[1] > 1 else 0
 
     def ChainSet(self, k, a, b, c, card):
+        if c == 1:
+            self.chain_cards.clear()
+            self.negated.clear()
+            self.disabled.clear()
+        location = (a & 1, b, self.code(card))
+        effect = self.pending_link[3] if self.pending_link and self.pending_link[:3] == location else None
+        self.chain_cards[c] = (*location, effect)
+        self.pending_link = None
         if link := self.made[k]:  # its activation was not told
             self.chaining(link, a & 1, b, 0, self.code(card))
         self.declared.pop(c, None)
@@ -525,6 +538,8 @@ class Teller:
 
     def ChainRun(self, k, a, b, c, card):
         self.resolving, self.acting = c, self.code(card)
+        self.pending_link = self.applied_link = None
+        self.running_link = (a & 1, b, self.acting)
         if info := self.declared.get(c):
             p, z, source, code, _ = info
             if ((p, z, code) != (a & 1, b, self.acting) or source.code != code
@@ -534,6 +549,9 @@ class Teller:
 
     def ChainStep(self, k, a, b, c, card):
         """Only scripts that set a card hint when resolving keep a marker."""
+        actor = (a & 1, b, self.code(card))
+        if actor == self.running_link == self.chain_cards.get(self.resolving, ())[:3]:
+            self.applied_link = self.resolving
         if info := self.declared.pop(self.resolving, None):
             p, z, source, code, name = info
             if ((a & 1, b) == (p, z) and source is self.field.on(p, z)
@@ -543,7 +561,18 @@ class Teller:
     def CardDisable(self, k, a, b, c, card):
         if c:
             self.declared.pop(c, None)
-            self.say(wire.CHAIN_DISABLED, "B", c)
+            if c in self.negated:
+                return
+            source, target = self.chain_cards.get(self.resolving), self.chain_cards.get(c)
+            if (self.resolving == self.applied_link == c + 1 and source and target and target[2]
+                    and self.resolving not in self.disabled and self.resolving not in self.negated
+                    and source[3] in NEGATE_ACTIVATION.get(source[2], ())
+                    and target[2] == self.code(card)):
+                self.negated.add(c)
+                self.say(wire.CHAIN_NEGATED, "B", c)
+            else:
+                self.disabled.add(c)
+                self.say(wire.CHAIN_DISABLED, "B", c)
 
     def Ended(self, k, a, b, c, card):
         """A link is over before the summon by the rules that it leads to."""
@@ -555,7 +584,14 @@ class Teller:
         if c == self.over:
             self.over = 0
             return
-        self.say(wire.CHAIN_SOLVED, "B", c)
+        # Native YGOPro starts processing a negated link but skips
+        # MSG_CHAIN_SOLVED for that link. Disabled effects still solve.
+        self.chain_cards.pop(c, None)
+        if c not in self.negated:
+            self.say(wire.CHAIN_SOLVED, "B", c)
+        self.negated.discard(c)
+        self.disabled.discard(c)
+        self.running_link = self.applied_link = None
         self.closing, self.resolving = c == 1, 0
 
     def close(self):
