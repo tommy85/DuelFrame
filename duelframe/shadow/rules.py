@@ -878,6 +878,21 @@ class Rules:
         names = [self.card(u) for u in pile]
         if names.count(card) < 2:
             return prior
+        if (z == GRAVE and rows[-1][0] == "ChainSet" and rows[-1][4] == card
+                and rows[-1][1] & 1 == p and rows[-1][2] == z
+                and place(rows[0][1]) == (p, z, len(pile)-1) and rows[0][4] == card
+                and all(r[0] == "CardLockon" and not r[3] and (r[1] & 1, r[2] & 255) != (p, z)
+                        for r in rows[1:-1])):
+            packet = ask["said"][0]
+            link = self.arrival_link(packet, rows[-1])
+            if (link and link.get("now") == [p, z, len(pile)-1]
+                    and link.get("effect") == rows[0][3] >> 16
+                    and sorted(link.get("targets", ())) ==
+                    sorted([r[1] & 1, r[2] & 255, r[2] >> 8] for r in rows[1:-1])):
+                chosen = self.promoted_entries(p, z, pile, packet, 1)
+                if chosen and self.card(chosen[0]) == card:
+                    self.stats["activation bound by disclosed pile entry"] += 1
+                    return chosen[0]
         board = ask["said"][0]["frame"]["board"]["cards"]
         if z == GRAVE and len(rows) > 2 and (remaining := self.before_revival(p, card, len(names), rows, board)) is not None:
             same = [u for i, u in enumerate(pile)
@@ -1333,33 +1348,10 @@ class Rules:
             return next(iter(candidates)) if len(candidates) == 1 else None
         return None
 
-    def entry_copy(self, p, z, card, pile):
-        """A changed name carries the public arrival number of its
-        original printing. An adjacent identical copy may otherwise
-        leave exactly the same visible order when removed or targeted."""
-        serials = getattr(getattr(self, "seat", None), "pile_entry", {})
-        if not serials or z not in (GRAVE, OUT) or not pile or self.next >= len(self.asked):
-            return None
-        q = self.asked[self.next]
-        events = self.want[self.cursor:q["end"]]
-        if not events or not q.get("said"):
-            return None
-        v, a, b, c, name = events[0]
-        leave = (v == "CardMove" and name == card and place(b) == (p, z, len(pile)-1)
-                 and place(c)[:2] != (p, z))
-        lock = (v == "CardLockon" and not c and name in (0, card)
-                and (a & 1, b & 255, b >> 8) == (p, z, len(pile)-1)
-                and len(events) == 2 and events[1][0] == "ChainSet")
-        if not (leave or lock):
-            return None
-        for view, x, y, t, _ in events[1:]:
-            if (view == "CardMove" and (p, z) in (place(y)[:2], place(t)[:2])
-                    or view == "CardLockon" and (x & 1, y & 255) == (p, z)
-                    or view == "CardHappen" and place(x)[:2] == (p, z)):
-                return None
-        packet = q["said"][0]
+    @staticmethod
+    def arrival_board(packet, p, z, size):
+        """A complete visible pile with unique arrival labels."""
         facts = packet.get("facts", {})
-        size = len(pile)-int(leave)
         visible = {}
         for x in packet["frame"]["board"]["cards"]:
             if (x["player"], x["locate"]) != (p, z):
@@ -1371,16 +1363,6 @@ class Rules:
             visible[i] = x["card_id"]
         if len(visible) != size:
             return None
-        if lock:
-            _, owner, src, number, source = events[1]
-            chain = facts.get("chain", ())
-            if (not source or number != len(chain) or number != len(self.public.chain)+1
-                    or {x["number"] for x in chain} != set(range(1, number+1))):
-                return None
-            link = next(x for x in chain if x["number"] == number)
-            if (link.get("player") != owner & 1 or link.get("zone") != src or link.get("card") != source
-                    or link.get("state") != 0 or link.get("targets") != [[p, z, size-1]]):
-                return None
         marks, occupied = {}, set()
         for r in facts.get("pile_names", ()):
             if not isinstance(r, (tuple, list)) or len(r) not in (5, 6) or any(type(x) is not int for x in r):
@@ -1394,6 +1376,211 @@ class Rules:
                 if r[5] <= 0 or r[5] in marks.values() or r[3] == r[4]:
                     return None
                 marks[r[2]] = r[5]
+        if marks:
+            return visible, marks
+
+    def arrival_link(self, packet, row):
+        _, owner, src, number, source = row
+        chain = packet.get("facts", {}).get("chain", ())
+        if (not source or number != len(chain) or number != len(self.public.chain)+1
+                or {x["number"] for x in chain} != set(range(1, number+1))):
+            return None
+        link = next(x for x in chain if x["number"] == number)
+        if (link.get("player") == owner & 1 and link.get("zone") == src
+                and link.get("card") == source and link.get("state") == 0):
+            return link
+
+    def promoted_entries(self, p, z, pile, packet, count, offered=None, prior=()):
+        """Recover the entire promoted suffix, retaining every survivor
+        in relative order. Only use current public arrival numbers."""
+        serials = getattr(getattr(self, "seat", None), "pile_entry", {})
+        if not serials or not 0 < count <= len(pile) or len(set(pile)) != len(pile):
+            return None
+        show = self.arrival_board(packet, p, z, len(pile))
+        if not show:
+            return None
+        visible, marks = show
+        positions = range(len(pile)-count, len(pile))
+        if not any(i in marks for i in positions):
+            return None
+        def matches(i, u):
+            return self.card(u) == visible[i] and (i not in marks or serials.get(u) == marks[i])
+
+        # Removing the targets leaves an ordered prefix. Its earliest
+        # and latest subsequence embeddings agree exactly when each
+        # survivor is forced, without enumerating any choice of copies.
+        def embed(indices, candidates):
+            it = iter(candidates)
+            return [next((u for u in it if matches(i, u)), None) for i in indices]
+
+        prefix = range(len(pile)-count)
+        left = embed(prefix, pile)
+        right = embed(reversed(prefix), reversed(pile))[::-1]
+        if None in left:
+            return None
+        available = set(pile) - set(left) if left == right else set(pile)
+        wanted = []
+        for i in positions:
+            fits = [u for u in available if matches(i, u) and (offered is None or u in offered)]
+            if len(fits) == 1:
+                chosen = fits[0]
+            elif i not in marks and len(prior) == count and prior[len(wanted)] in fits:
+                # The public serials constrain only labelled choices.
+                # Keep the existing selection for unlabelled duplicates.
+                chosen = prior[len(wanted)]
+            else:
+                return None
+            wanted.append(chosen)
+            available.remove(chosen)
+        promoted = set(wanted)
+        order = [u for u in pile if u not in promoted] + wanted
+        if (all(self.card(u) == visible[i] for i, u in enumerate(order))
+                and all(serials.get(order[i]) == value for i, value in marks.items())):
+            return wanted
+
+    def entry_targets(self, cards, locks, prior=()):
+        """A single response can finish a chain's group of identical locks.
+        The group may have started in an earlier selection window."""
+        if self.next >= len(self.asked) or len(locks) < 2:
+            return None
+        q = self.asked[self.next]
+        p, z, top = locks[0][1] & 1, locks[0][2] & 255, locks[0][2] >> 8
+        if (z != GRAVE or q["end"] != self.cursor + len(locks) + 1
+                or not q["said"] or self.want[q["end"]-1][0] != "ChainSet"):
+            return None
+        packet = q["said"][0]
+        link = self.arrival_link(packet, self.want[q["end"]-1])
+        if not link or link.get("targets") != [[p, z, top]]:
+            return None
+        pile = self.pile(p, z)
+        if len(pile) != top+1:
+            return None
+        offered = {u: i for i, (name, u, zone) in enumerate(cards)
+                   if zone == z and u in pile and self.card(u) == name}
+        if (len(offered) != len(cards) or prior and
+                (len(prior) != len(locks) or len(set(prior)) != len(prior) or not set(prior) <= offered.keys())):
+            return None
+        selected = self.promoted_entries(p, z, pile, packet, len(locks), offered, prior)
+        if selected and all(not r[4] or r[4] == self.card(u) for r, u in zip(locks, selected)):
+            self.stats["target group bound by disclosed pile entries"] += 1
+            return [offered[u] for u in selected]
+
+    def marked_exit(self, p, card, pile, events, packet, serials):
+        """Identify one departure among other moves in the same interval.
+        All surviving copies of this printing must have their old labels.
+        No guess about other selections or about a later interval is needed."""
+        zone = p, GRAVE
+        start = list(itertools.takewhile(lambda r: r[0] == "CardMove", events))
+        if not any(r[4] == card and place(r[2])[:2] == zone for r in start):
+            return None
+        old = {u: serials.get(u) for u in pile if self.card(u) == card}
+        if not all(old.values()) or len(set(old.values())) != len(old) or len(old) < 2:
+            return None
+        counts = collections.Counter(map(self.card, pile))
+        removed = 0
+        arrival = getattr(self.seat, "pile_serial", None)
+        later, additions = set(), []
+        size = len(pile)
+        for view, a, b, c, mid in events:
+            if view == "CardLockon" and not c and (a & 1, b & 255) == zone:
+                return None  # an unlabelled promotion would break the survivor order
+            if view == "CardHappen" and place(a)[:2] == zone:
+                if not mid or mid == card or place(a)[2] >= size:
+                    return None
+            if view != "CardMove":
+                continue
+            to = place(c)
+            if arrival is not None and (to[1] == GRAVE or to[1] == OUT and c >> 14 & 1):
+                arrival += 1
+            if place(b)[:2] == zone:
+                if (not mid or counts[mid] < 1 or place(b)[2] >= size or to[:2] == zone
+                        or mid == card and place(b)[2] != size-1):
+                    return None
+                size -= 1
+                counts[mid] -= 1
+                removed += mid == card
+            if to[:2] == zone:
+                if not mid or to[2] != size or mid == card and (not removed or arrival is None):
+                    return None
+                if mid == card:
+                    later.add(arrival)
+                additions.append((mid, arrival))
+                size += 1
+                counts[mid] += 1
+        if removed != 1:
+            return None
+        proof = self.arrival_board(packet, p, GRAVE, sum(counts.values()))
+        if not proof:
+            return None
+        visible, marks = proof
+        if collections.Counter(visible.values()) != counts:
+            return None
+        before = {serials[u]: self.card(u) for u in pile if u in serials}
+        if any(value in before and before[value] != visible[i] for i, value in marks.items()):
+            return None
+        kept = {marks.get(i) for i, name in visible.items() if name == card}
+        if not later <= kept or later & set(old.values()):
+            return None
+        kept -= later
+        missing = [u for u, entry in old.items() if entry not in kept]
+        if len(missing) != 1 or not kept < set(old.values()):
+            return None
+        # Removing other cards cannot invert the order of their surviving
+        # copies. Require the complete public result, including fresh
+        # appends, to embed in the original order minus this exact exit.
+        order = [(self.card(u), serials.get(u)) for u in pile if u != missing[0]] + additions
+        remaining = iter(order)
+        for i in range(size):
+            if not any(visible[i] == name and (i not in marks or marks[i] == stamp)
+                       for name, stamp in remaining):
+                return None
+        return missing[0]
+
+    def entry_copy(self, p, z, card, pile):
+        """A changed name carries the public arrival number of its
+        original printing. An adjacent identical copy may otherwise
+        leave exactly the same visible order when removed or targeted."""
+        serials = getattr(getattr(self, "seat", None), "pile_entry", {})
+        if not serials or z not in (GRAVE, OUT) or not pile or self.next >= len(self.asked):
+            return None
+        q = self.asked[self.next]
+        events = self.want[self.cursor:q["end"]]
+        if not events or not q.get("said"):
+            return None
+        packet = q["said"][0]
+        v, a, b, c, name = events[0]
+        leave = (v == "CardMove" and name == card and place(b) == (p, z, len(pile)-1)
+                 and place(c)[:2] != (p, z))
+        lock = (v == "CardLockon" and not c and name in (0, card)
+                and (a & 1, b & 255, b >> 8) == (p, z, len(pile)-1)
+                and len(events) == 2 and events[1][0] == "ChainSet")
+        other = any(view == "CardMove" and (p, z) in (place(y)[:2], place(t)[:2])
+                    or view == "CardLockon" and (x & 1, y & 255) == (p, z)
+                    or view == "CardHappen" and place(x)[:2] == (p, z)
+                    for view, x, y, t, _ in events[1:])
+        if not (leave or lock) or other:
+            if z == GRAVE and v == "CardMove":
+                return self.marked_exit(p, card, pile, events, packet, serials)
+            if (z == GRAVE and len(events) >= 5 and name in (0, card) and not c
+                    and (a & 1, b & 255, b >> 8) == (p, z, len(pile)-1)
+                    and [r[0] for r in events[:5]] ==
+                    ["CardLockon", "ChainSet", "ChainRun", "ChainStep", "CardMove"]
+                    and not self.public.chain and not getattr(self.public, "resolving", 0)
+                    and events[1][1:] == events[2][1:] and events[1][3] == 1 and events[1][4]
+                    and events[3][1:3] == events[1][1:3] and not events[3][3] and events[3][4]
+                    and (events[3][4] == events[1][4] or self.first(events[1][4]) == events[3][4])
+                    and events[4][4] == card and place(events[4][2]) == (p, z, len(pile)-1)):
+                return self.marked_exit(p, card, pile, events[4:], packet, serials)
+            return None
+        size = len(pile)-int(leave)
+        if lock:
+            link = self.arrival_link(packet, events[1])
+            if not link or link.get("targets") != [[p, z, size-1]]:
+                return None
+        proof = self.arrival_board(packet, p, z, size)
+        if not proof:
+            return None
+        visible, marks = proof
         marked = {i: value for i, value in marks.items() if visible[i] == card}
         old = {u: serials.get(u) for u in pile if self.card(u) == card}
         if (not marked or len(set(old.values())) != len(old) or not all(old.values())
@@ -1420,6 +1607,20 @@ class Rules:
         """Of several copies of a card in a pile those are picked whose going leaves the others where the rows after that find them: the log names the
         place of the one that goes only after it has been put on the pile's end."""
         out = list(picks)
+        serials = getattr(getattr(self, "seat", None), "pile_entry", {})
+        batch = None
+        if len(out) > 1 and serials and self.next < len(self.asked) and self.cursor < len(self.want):
+            q = self.asked[self.next]
+            rows = self.want[self.cursor:q["end"]]
+            if (len(rows) == len(out)+1 and rows[0][0] == "CardLockon" and not rows[0][3]
+                    and all(row[:4] == rows[0][:4] for row in rows[:-1])
+                    and all(len(x) == 3 for x in xs)):
+                if entries := self.entry_targets(xs, rows[:-1], [xs[i][1] for i in out]):
+                    return entries
+            if (len(rows) >= len(out) and q.get("said") and len(set(out)) == len(out)
+                    and all(r[0] == "CardMove" and r[4] == xs[i][0] and place(r[2])[1] == xs[i][2]
+                            for r, i in zip(rows, out))):
+                batch = rows, q["said"][0]
         for n, m in enumerate(picks):
             card, uid, z = xs[m][:3]
             same = [k for k, x in enumerate(xs) if x[0] == card and x[2] == z and (k == m or k not in out)]
@@ -1434,10 +1635,13 @@ class Rules:
             names = [self.card(u) for u in pile]
             if len(same) < 2:
                 continue
-            if len(picks) == 1 and (identified := self.entry_copy(p, z, card, pile)):
-                index = next((k for k in same if xs[k][1] == identified), None)
-                if index is not None:
-                    out[n] = index
+            identified = self.entry_copy(p, z, card, pile) if len(picks) == 1 else None
+            if batch and z == GRAVE and place(batch[0][n][2])[0] == p:
+                identified = self.marked_exit(p, card, pile, *batch, serials)
+            if identified:
+                hits = [k for k in same if xs[k][1] == identified]
+                if hits and not any(j != n and xs[k][1] == identified for j, k in enumerate(out)):
+                    out[n] = hits[0]
                     self.stats["copies bound by disclosed pile entry"] += 1
                     continue
             if z == OUT:
@@ -3715,6 +3919,8 @@ class Rules:
             # Reverse the whole group before restricting it to this list,
             # including when the two lists contain disjoint card types.
             locked = list(itertools.takewhile(lambda r: r[:4] == rows[0][:4], rows))
+            if not taken and low <= len(locked) <= high and (entries := self.entry_targets(cards, locked)):
+                return [d.submit(e, view, b, dict(api="multi", args=entries))]
             resolved = [self.paired(self.cursor + k) for k in range(len(locked))]
             if not taken and low <= len(locked) <= high and not any(resolved):
                 covered = self.covered_targets(cards, locked, rows)
