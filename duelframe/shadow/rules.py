@@ -1080,6 +1080,77 @@ class Rules:
                 and any(origins.get(u) in range(7) for u in properly)):
             return direct[0]
 
+    def shifted_grave_copy(self, player, card, names, rows):
+        """A later summon from a non-top slot can prove which copy left.
+
+        Returning promoted targets removes names but preserves the order
+        of the survivors. Bound how many departures precede the summoned
+        card, without assigning anonymous locks to individual copies.
+        """
+        locks = itertools.takewhile(lambda r: r[0] == "CardLockon" and not r[3], rows)
+        if not all(names) or not any((r[1] & 1, r[2] & 255) == (player, GRAVE) for r in locks):
+            return None
+        pile = player, GRAVE
+        old, added, gone = collections.Counter(names), collections.Counter(), collections.Counter()
+        size = len(names)
+        targets, sources = set(), set()
+        for pos, (view, a, b, c, name) in enumerate(rows, self.cursor):
+            if view in ("TurnChange", "PhaseChange", "CardSwap", "CardSet", "CardVanish"):
+                return None
+            if view == "CardLockon" and (a & 1, b & 255) == pile:
+                if c or b >> 8 != size - 1:
+                    return None
+                exit_row = self.paired(pos)
+                if not exit_row or exit_row <= pos or exit_row in targets:
+                    return None
+                targets.add(exit_row)
+            if view == "CardHappen" and place(a)[:2] == pile:
+                if not name or place(a)[2] != size - 1 or old[name] + added[name] - gone[name] != 1:
+                    return None
+                sources.add(name)
+            if view == "ChainEnd" and (targets or sources):
+                return None
+            if view != "CardMove":
+                continue
+            src, dst = place(b), place(c)
+            if dst[:2] == pile:
+                if targets or sources or not name or src[:2] == pile or dst[2] != size:
+                    return None
+                added[name] += 1
+                size += 1
+            if src[:2] != pile:
+                continue
+            if not name:
+                return None
+            if src[2] == size - 1 and dst[1] in (DECK, EXTRA):
+                gone[name] += 1
+                if gone[name] > old[name] + added[name]:
+                    return None
+                targets.discard(pos)
+                sources.discard(name)
+                size -= 1
+                continue
+            if (targets or sources or src[2] >= size - 1 or a >> 16 & 255 != 3 or dst[1] >= 7
+                    or name == card or added[name] or gone[card] != 1 or added[card]):
+                return None
+            # For each possible original position, compute the range of
+            # lost prefix entries. Keep only positions forced by *all*
+            # consistent interpretations of the later public rank.
+            candidates = set()
+            for j, anchor in enumerate(names):
+                if anchor != name:
+                    continue
+                before = collections.Counter(names[:j])
+                after = collections.Counter(names[j+1:]) + added
+                other = {v: n for v, n in gone.items() if v != card}
+                if any(n > before[v] + after[v] for v, n in other.items()):
+                    continue
+                lo = sum(max(0, n - after[v]) for v, n in other.items())
+                hi = sum(min(n, before[v]) for v, n in other.items())
+                candidates.update(i for i, v in enumerate(names) if v == card and lo <= j - src[2] - (i < j) <= hi)
+            return next(iter(candidates)) if len(candidates) == 1 else None
+        return None
+
     def copies(self, xs, picks):
         """Of several copies of a card in a pile those are picked whose going leaves the others where the rows after that find them: the log names the
         place of the one that goes only after it has been put on the pile's end."""
@@ -1124,6 +1195,14 @@ class Rules:
                     out[n] = hit
                     self.stats["copies identified by interrupted target"] += 1
                     continue
+            if z == GRAVE:
+                old = self.shifted_grave_copy(p, card, names, self.want[self.cursor:])
+                if old is not None:
+                    hit = next((i for i in same if xs[i][1] == pile[old]), None)
+                    if hit is not None:
+                        out[n] = hit
+                        self.stats["copies identified by a later grave position"] += 1
+                        continue
             if z == GRAVE and len(picks) == 1 and (direct := self.ritual_copy(p, card, pile)) is not None:
                 hit = next((i for i in same if xs[i][1] == direct), None)
                 if hit is not None:
@@ -1960,6 +2039,78 @@ class Rules:
         options = [i for i, x in enumerate(xs) if x[1] in here and x[0] and (x[0] == top or x[0] in moved or x[0] in later)]
         return min(options, key=lambda i: (xs[i][0] != top, xs[i][0] not in later), default=None)
 
+    def covered_targets(self, cards, locks, rows):
+        """The next link returned every target before this one resolved.
+
+        The two groups disclose the pile and multiplicities only. Use
+        the matching subset of the higher returns in stable order. Do
+        not assign guessed identities to the earlier public locks.
+        """
+        count = len(locks)
+        if count < 2 or count >= len(rows) or rows[count][0] != "ChainSet":
+            return None
+        player, zone, top = locks[0][1] & 1, locks[0][2] & 255, locks[0][2] >> 8
+        pile = self.pile(player, zone) if zone == GRAVE else []
+        if (not pile or len(pile) != top + 1 or 0 in pile or len(set(pile)) != len(pile)
+                or len({uid for _, uid, _ in cards}) != len(cards)):
+            return None
+        lower = rows[count][3]
+
+        def link(r):
+            return r[1] & 1, r[2], r[3], r[4]
+
+        def matches(start, run, step, end):
+            owner, slot, number, name = link(start)
+            return (number and name and link(start) == link(run) == link(end)
+                    and link(step) == (owner, slot, 0, name))
+
+        i = count + 1
+        if i >= len(rows) or rows[i][0] != "CardHappen":
+            return None
+        activation = rows[i]
+        i += 1
+        while i < len(rows) and rows[i][0] == "CardMove" and rows[i][1] >> 24 & 1:
+            if (player, zone) in (place(rows[i][2])[:2], place(rows[i][3])[:2]):
+                return None
+            i += 1
+        start = i
+        # Until the first higher lock, the snapshot still shows the
+        # original group's order, including after costs in other piles.
+        if self.next < len(self.asked) and self.asked[self.next]["end"] <= self.cursor + start:
+            return None
+        while i < len(rows) and rows[i][:4] == locks[0][:4]:
+            i += 1
+        higher = i - start
+        if (higher < count or higher > len(pile) or i + 3 + higher > len(rows)
+                or [r[0] for r in rows[i:i+3]] != ["ChainSet", "ChainRun", "ChainStep"]
+                or rows[i][3] != lower + 1 or place(activation[1])[:2] != (rows[i][1] & 1, rows[i][2])
+                or activation[4] != rows[i][4]):
+            return None
+        upper = rows[i:i+3]
+        i += 3
+        moves = rows[i:i+higher]
+        if any(r[0] != "CardMove" or r[1] or not r[4] or place(r[2]) != (player, zone, top - j)
+               or place(r[3])[:2] != (player, DECK) for j, r in enumerate(moves)):
+            return None
+        i += higher
+        if i < len(rows) and rows[i][:2] == ["DeckShuffle", player]:
+            i += 1
+        end = rows[i:i+4]
+        if ([r[0] for r in end] != ["ChainEnd", "ChainRun", "ChainStep", "ChainEnd"]
+                or not matches(*upper, end[0]) or not matches(rows[count], *end[1:])):
+            return None
+        if collections.Counter(r[4] for r in moves) - collections.Counter(map(self.card, pile)):
+            return None
+        picked = []
+        for move in reversed(moves):
+            hit = next((j for j, (name, uid, z) in enumerate(cards) if z == zone
+                        and name == move[4] and uid in pile and self.card(uid) == name and j not in picked), None)
+            if hit is not None:
+                picked.append(hit)
+                if len(picked) == count:
+                    return picked
+        return None
+
     def repeated_lock(self, cards, locks, about):
         """Separate repeated public targets spanning more than one list.
         The pile after ChainSet shows the promoted group in order. A
@@ -2172,6 +2323,18 @@ class Rules:
                 m = next(
                     (m for m, x in enumerate(xs) if v and x[1] == v and x[0] == card and m not in out), None
                 )  # it is not the last one of its pile, where one goes first that was aimed at: its place says which
+            if (m is None and view == "CardMove" and n == 0 and r[4] and spot[1] == GRAVE
+                    and place(r[3])[:2] == (spot[0], HAND)
+                    and u and self.card(u) == card and all(x[1] != u for x in xs)):
+                # A previous promotion may have taken the ledger's copy
+                # instead of its twin. A later row cannot reserve the
+                # only remaining matching candidate for itself.
+                pile = self.pile(*spot[:2])
+                matches = [j for j, x in enumerate(xs) if x[0] == card and x[2] == spot[1]
+                           and x[1] in pile and x[1] not in taken]
+                if (u not in pile and len(matches) == 1 and spot[2] == len(pile) - 1
+                        and xs[matches[0]][1] == pile[-1] and self.card(pile[-1]) == card):
+                    m = matches[0]
             if m is None:
                 m = next(
                     (
@@ -2900,6 +3063,10 @@ class Rules:
             # including when the two lists contain disjoint card types.
             locked = list(itertools.takewhile(lambda r: r[:4] == rows[0][:4], rows))
             resolved = [self.paired(self.cursor + k) for k in range(len(locked))]
+            if not taken and low <= len(locked) <= high and not any(resolved):
+                covered = self.covered_targets(cards, locked, rows)
+                if covered:
+                    return [d.submit(e, view, b, dict(api="multi", args=covered))]
             if len(locked) > high and not any(resolved):
                 self.repeated_lock(cards, locked, about)
             if (1 < len(locked) <= high and not any(resolved)
