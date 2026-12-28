@@ -283,7 +283,7 @@ class Course:
         told, log = seat.told, seat.log
         for put in (self.stats["landed"] > 0, False):
             seat.told, seat.log = told, log
-            (f1, x1), (f2, x2) = self.plain(self.request()), self.plain(q)
+            (f1, x1), (f2, x2) = self.comparable(self.request(), q), self.plain(q)
             bad = differ(f1, f2, "frame") + differ(x1, x2, "facts")
             if bad and put:
                 self.settle(q)
@@ -671,7 +671,7 @@ class Course:
                 if answered == 2:
                     self.lay(q, real["lies"])
                     state = self.keep("asked")
-                    mine = self.plain(self.request())
+                    mine = self.comparable(self.request(), q)
                     bad = differ(mine[0], wish[0], "frame") + differ(mine[1], wish[1], "facts")
                     if not bad:
                         self.back(state)
@@ -815,11 +815,20 @@ class Course:
         self.answered(calls)
         return 1
 
+    def comparable(self, calculated, observed):
+        """Older journals lack the public current name. Compare each
+        supplied name, including a change back to the printed name."""
+        frame, facts = self.plain(calculated)
+        for row, other in zip(facts["field"], observed["facts"]["field"]):
+            if "current_id" not in other:
+                row.pop("current_id", None)
+        return frame, facts
+
     def like(self, real):
         """All observable fields must match the current question."""
         if "plain" not in real:
             real["plain"] = self.plain(real["said"][0])
-        mine, wish = self.plain(self.said), real["plain"]
+        mine, wish = self.comparable(self.said, real["said"][0]), real["plain"]
         self.bad = differ(mine[0], wish[0], "frame") + differ(mine[1], wish[1], "facts")
         return not self.bad
 
@@ -849,7 +858,7 @@ class Course:
         choices = [rows[i] for i in indices]
         texts = [self.said["facts"]["texts"][i] for i in indices]
         filtered = dict(self.said, frame=dict(here, choices=choices), facts=dict(self.said["facts"], texts=texts))
-        if self.plain(filtered) != self.plain(observed):
+        if self.comparable(filtered, observed) != self.plain(observed):
             return None
         attack = next((i for i in range(self.cursor - 1, -1, -1)
                        if self.want[i][0] in ("BattleAttack", "BattleRun", "BattleEnd", "PhaseChange", "TurnChange")), None)

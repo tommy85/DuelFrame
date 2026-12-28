@@ -733,6 +733,10 @@ class Seat:
             )
             if x["face_up"]:
                 v = e.basic(p, z, 0)
+                # The printed ID belongs to the instance. The effective
+                # name of this face-up card belongs to this refresh only.
+                if v[0] > 0:
+                    row["current_id"] = v[0]
                 row.update(
                     type=v[6],
                     attribute=v[7],

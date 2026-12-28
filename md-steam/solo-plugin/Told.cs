@@ -425,6 +425,8 @@ internal sealed class Told
             if (x.face_up)
             {
                 var v = game.Basic(p, z, 0);
+                int currentId = game.Int(game.Read(v, "CardID"));
+                if (currentId > 0) row["current_id"] = currentId;
                 row["type"] = game.Int(game.Read(v, "Type"));
                 row["attribute"] = game.Int(game.Read(v, "Attr"));
                 row["race"] = game.Int(game.Read(v, "Element"));

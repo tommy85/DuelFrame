@@ -684,15 +684,22 @@ class Teller:
         if at[0] != self.player(self.me) and not x.position & OPEN or x.code not in self.cards.stats:
             return wire.hidden(more)
         kind, attribute, race, level, attack, defense = self.cards.stats[x.code]
+        alias = x.code
+        if at[1] in (wire.MZONE, wire.SZONE) and x.position & OPEN:
+            shown, state = x.state
+            if "current_id" in state:
+                current = state["current_id"]
+                if type(current) is not int or current <= 0 or not self.code(current):
+                    raise ValueError("unmapped face-up card name")
+                alias = self.code(current)
         printed = max(attack, 0), 0 if kind & LINK else max(defense, 0)
         rating, xyz, link, now, base = level & 255, bool(kind & XYZ), bool(kind & LINK), printed, printed
         if at[1] == wire.MZONE and x.position & OPEN:
-            shown, state = x.state
             now = x.now
             rating = (shown.get("rank") if xyz else shown.get("level")) or rating
             if "race" in state:
                 attribute = sum(bit for k, bit in ATTRIBUTES.items() if state["race"] >> k & 1) or attribute
                 race = RACES.get(state["type"], race)
         place = int.from_bytes(bytes(at), "little")
-        return wire.query(more, (x.code, place, x.code, kind, 0 if xyz or link else rating, rating * xyz, attribute, race, *now, *base, x.reason, x.status),
+        return wire.query(more, (x.code, place, alias, kind, 0 if xyz or link else rating, rating * xyz, attribute, race, *now, *base, x.reason, x.status),
                           (level >> 24 & 255, level >> 16 & 255), (rating * link, defense * link))
