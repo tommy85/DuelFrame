@@ -89,6 +89,127 @@ class WindowsClient(unittest.TestCase):
         self.assertEqual(hand.say.call_count, 3)
         self.assertEqual(hand.say.call_args.args[1], state)
 
+    def test_battle_menu_uses_both_public_instances_of_the_same_monster(self):
+        for me in (0, 1):
+            hand = Clicks.__new__(Clicks)
+            hand.mode, hand.target_act = ROOM, 3
+            room = hand.room = Room(me)
+            room.s.cards = [dict(uid=u, id=70, commands=1, flags=FACE) for u in (21,23)]
+            room.s.order = [dict(pos=me | z << 8, uid=u) for z,u in ((1,21),(3,23))]
+            snap = DuelSnapshot(current_act_type=3, phase=3, my_team=me, in_duel=True)
+            one = CardSnapshot(uid=21, cid=70, pos_id=1, commands=["Attack"])
+            other = CardSnapshot(uid=23, cid=70, pos_id=3)
+            snap.boards[0].mzone.update({1: one, 3: other})
+            cards = {21:one, 23:other}
+            hand.rows = [dict(api="command", args=[me, z, 0, 0], card_id=70) for z in (1,3)]
+            ask = ["WaitInput", 3, 0, 2]
+            reader = MasterDuelReader.__new__(MasterDuelReader)
+            reader.db = Mock()
+            reader.db.name_by_cid.return_value = "example"
+            def menu():
+                return reader._build_command_prompt(snap, 3, "Battle", me, cards, {})
+            self.assertIsNone(hand.move(menu(), ask, hand.rows[1:]))
+            hand.field_targets(snap, cards)
+            hand.field_targets(snap, cards)
+            self.assertEqual([one.commands, other.commands], [["Attack"], ["Attack"]])
+            prompt = snap.prompt = menu()
+            move = hand.move(prompt, ask, hand.rows[1:])
+            self.assertEqual(move, dict(index=1, field_attack=[me,3,23,70]))
+            hand.a = Mock()
+            hand.execute(prompt, move)
+            check = hand.a.execute.call_args.kwargs["sequence_check"]
+            self.assertEqual(check(snap), "")
+            other.face_up = False
+            self.assertTrue(check(snap))
+            other.face_up = True
+            other.uid = 21
+            self.assertTrue(check(snap))
+            other.uid = 23
+            for key, value in (("commands", 0), ("flags", 0), ("id", 100)):
+                old = room.s.cards[1][key]
+                room.s.cards[1][key] = value
+                other.commands.clear()
+                hand.field_targets(snap, cards)
+                self.assertFalse(other.commands)
+                self.assertTrue(check(snap))
+                room.s.cards[1][key] = old
+            for wrong in (dict(api="command",args=[1-me, 3, 0, 0],card_id=70),
+                          dict(api="command",args=[me, 3, 1, 0],card_id=70),
+                          dict(api="command",args=[me, 3, 0, 12],card_id=70)):
+                hand.rows = [wrong]
+                hand.field_targets(snap, cards)
+                self.assertFalse(other.commands)
+
+    def test_receipt_arriving_while_hovered_blocks_the_old_action(self):
+        controller = Mock()
+        pressed = []
+        def press(check):
+            check()
+            pressed.append(True)
+        controller.left_click.side_effect = press
+        delivered = Mock(return_value=False)
+        guarded = CheckedInput(controller, Mock(), advanced=delivered)
+        def verify():
+            delivered.return_value = True
+        with self.assertRaises(Suspended):
+            guarded.left_click(check=verify)
+        self.assertFalse(pressed)
+        delivered.return_value = False
+        guarded.left_click(check=Mock())
+        self.assertEqual(pressed, [True])
+
+    def test_checks_both_battle_buttons_at_the_actual_press(self):
+        def ref(key, **values):
+            r = il2cpp.OwnedRef(None, key, 0)
+            r.values, r.try_get = values, values.get
+            return r
+        for failure in ("", "wrong popup", "new card", "new attack", "changed command", "incomplete", "focus"):
+            with self.subTest(failure=failure):
+                actor = actuator.MasterDuelActuator.__new__(actuator.MasterDuelActuator)
+                actor.reader = Mock()
+                actor.reader.read_snapshot.return_value = DuelSnapshot(in_duel=True)
+                buttons = ref(1)
+                item = ref(2, command=0, button=ref(3))
+                buttons.as_array = lambda limit: [item]
+                panel = ref(4, opening=False, cmdPosition=3, cmdMax=1, buttons=buttons)
+                worker = ref(5, commandOperation=ref(6, cardCommand=panel))
+                actor._get_live_roots = lambda: (None, worker, ref(7), None)
+                actor._find_card_button = Mock(return_value=ref(8))
+                option = PromptOption(0, "attack", "monster", uid=23, pos_id=3, slot_index=0,
+                                      meta=dict(is_mine=True, cmd_bit="Attack"))
+                presses = []
+                def click(hwnd, button, label, steps, check, **opts):
+                    if label.startswith("Card"):
+                        if failure == "new card":
+                            actor._find_card_button.return_value = ref(9)
+                        check()
+                        presses.append("card")
+                        panel.values.update(opening=True, cmdPosition=1 if failure=="wrong popup" else 3)
+                    else:
+                        if failure == "new attack":
+                            item.values["button"] = ref(10)
+                        if failure == "changed command":
+                            item.values["command"] = 1
+                        if failure == "incomplete":
+                            panel.values["cmdMax"] = 2
+                        check()
+                        if failure == "focus":
+                            raise Suspended()
+                        presses.append("attack")
+                    return True, ""
+                actor._click_button = click
+                guard = Mock(return_value="")
+                with patch.object(actuator, "_vp_center", return_value=(10,10)):
+                    def submit():
+                        return actor._exec_card_command(1,option,[],retry=False,attack_check=guard)
+                    if failure in ("new card","new attack","changed command","incomplete","focus"):
+                        with self.assertRaises(Suspended if failure=="focus" else RuntimeError):
+                            submit()
+                    else:
+                        self.assertEqual(submit()[0], not failure)
+                self.assertEqual(presses, [] if failure=="new card" else ["card"] if failure else ["card","attack"])
+                self.assertEqual(guard.call_count, 1 if failure in ("new card","wrong popup") else 2)
+
     def test_face_up_field_target_uses_the_current_name_of_the_same_public_instance(self):
         for me in (0, 1):
             for player in (0, 1):

@@ -876,10 +876,36 @@ class MasterDuelActuator:
 
         return self._click_button(hwnd, target_btn, f"Phase[{target_phase}]", steps, post_wait=0.1)
 
-    def _exec_card_command(self, hwnd: int, opt: PromptOption, steps: List[str], *, retry: bool = True) -> Tuple[bool, str]:
+    def _exec_card_command(self, hwnd: int, opt: PromptOption, steps: List[str], *, retry: bool = True,
+                           attack_check=None) -> Tuple[bool, str]:
         cmd_bit_name = str(opt.meta.get("cmd_bit", ""))
         cmd_val = CMD_BITS.index(cmd_bit_name) if cmd_bit_name in CMD_BITS else -1
         is_mine = bool(opt.meta.get("is_mine", True))
+
+        def check_attack(button, popup=None):
+            snapshot = self.reader.read_snapshot()
+            if not snapshot.in_duel or snapshot.duel_over or attack_check(snapshot):
+                raise RuntimeError(tr("act.prompt_changed"))
+            client, busy, _, board = self._get_live_roots()
+            op = busy.try_get("commandOperation")
+            menu = op.try_get("cardCommand") if isinstance(op, OwnedRef) else None
+            opened = isinstance(menu, OwnedRef) and menu.try_get("opening", False)
+            if popup is None:
+                target = self._find_card_button(client, board, pos_id=opt.pos_id, slot_index=0, is_mine=True)
+                if opened or getattr(target, "a", None) != button.a:
+                    raise RuntimeError(tr("act.prompt_changed"))
+                return
+            if not opened or menu.a != popup or menu.try_get("cmdPosition") != opt.pos_id:
+                raise RuntimeError(tr("act.prompt_changed"))
+            count, buttons = menu.try_get("cmdMax"), menu.try_get("buttons")
+            if type(count) is not int or not 0 < count <= 8 or not isinstance(buttons, OwnedRef):
+                raise RuntimeError(tr("act.prompt_changed"))
+            items = buttons.as_array(8)[:count]
+            if len(items) != count or not all(isinstance(c, OwnedRef) and type(c.try_get("command")) is int for c in items):
+                raise RuntimeError(tr("act.prompt_changed"))
+            active = [getattr(c.try_get("button"), "a", None) for c in items if c.try_get("command") == cmd_val]
+            if active != [button.a]:
+                raise RuntimeError(tr("act.prompt_changed"))
 
         dc, worker, _, df = self._get_live_roots()
 
@@ -890,6 +916,8 @@ class MasterDuelActuator:
             cc_pos = cc.try_get("cmdPosition")
             cc_idx = cc.try_get("cmdIndex")
             if not (cc_pos == opt.pos_id and (opt.pos_id != POS_HAND or cc_idx == opt.slot_index)):
+                if attack_check:
+                    return False, tr("act.prompt_changed")
                 self._right_click_cancel(hwnd, steps, "close_stale_menu")
                 dc, worker, _, df = self._get_live_roots()
                 co = worker.try_get("commandOperation")
@@ -909,7 +937,8 @@ class MasterDuelActuator:
             if btn is None:
                 return False, tr("act.no_card_button", pos_id=pos_id, slot_index=opt.slot_index, is_mine=is_mine)
             hand = opt if pos_id == POS_HAND and is_mine else None
-            ok, err = self._click_button(hwnd, btn, f"Card({opt.label})", steps, post_wait=0.05, hand=hand, card=True)
+            ok, err = self._click_button(hwnd, btn, f"Card({opt.label})", steps, post_wait=0.05, hand=hand, card=True,
+                                         check=(lambda: check_attack(btn)) if attack_check else None)
             if not ok:
                 return False, err
 
@@ -927,6 +956,8 @@ class MasterDuelActuator:
             co = worker.try_get("commandOperation")
             cc = co.try_get("cardCommand") if isinstance(co, OwnedRef) else None
             if isinstance(cc, OwnedRef) and bool(cc.try_get("opening", False)):
+                if attack_check and cc.try_get("cmdPosition") != opt.pos_id:
+                    return False, tr("act.prompt_changed")
                 cmax = cc.try_get("cmdMax", 0)
                 cmax = cmax if isinstance(cmax, int) and cmax > 0 else 5
                 btns_ref = cc.try_get("buttons")
@@ -944,9 +975,11 @@ class MasterDuelActuator:
             # Check if clicking a pile (Extra/Grave/Removed) opened CardSelectionList directly
             csl = hud.try_get("cardSelectionList")
             if self.reader._is_csl_visible(csl):
+                if attack_check:
+                    return False, tr("act.prompt_changed")
                 steps.append("opened_selection_list_directly")
                 return True, ""
-            if retry and card_btn is not None and time.monotonic() >= reclick_at:
+            if retry and not attack_check and card_btn is not None and time.monotonic() >= reclick_at:
                 if (
                     not (isinstance(cc, OwnedRef) and bool(cc.try_get("opening", False)))
                     and bool(worker.try_get("inputAvailable", False))
@@ -960,7 +993,8 @@ class MasterDuelActuator:
         if cmd_btn is None:
             return False, tr("act.no_command_button", cmd_bit_name=cmd_bit_name)
 
-        return self._click_button(hwnd, cmd_btn, f"Cmd({cmd_bit_name})", steps, post_wait=0.1)
+        return self._click_button(hwnd, cmd_btn, f"Cmd({cmd_bit_name})", steps, post_wait=0.1,
+                                  check=(lambda: check_attack(cmd_btn, cc.a)) if attack_check else None)
 
     def _exec_select_place(self, hwnd: int, opt: PromptOption, steps: List[str]) -> Tuple[bool, str]:
         _, _, _, df = self._get_live_roots()
@@ -2505,7 +2539,11 @@ class MasterDuelActuator:
                                 hwnd, int(opt.meta["target_phase"]), steps
                             )
                         else:
-                            act_ok, act_err = self._exec_card_command(hwnd, opt, steps, retry=sequence_check is None)
+                            if sequence_check and opt.action_type == "attack":
+                                act_ok, act_err = self._exec_card_command(hwnd, opt, steps, retry=False,
+                                                                         attack_check=sequence_check)
+                            else:
+                                act_ok, act_err = self._exec_card_command(hwnd, opt, steps, retry=sequence_check is None)
                     elif prompt.kind == "SELECT_PLACE":
                         act_ok, act_err = self._exec_select_place(hwnd, opt, steps)
                     elif prompt.kind == "SELECT_STAND":

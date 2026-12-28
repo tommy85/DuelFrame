@@ -20,6 +20,7 @@ BITS = {
     )
 }
 TURN = {BITS[k]: k for k in ("TurnAtk", "TurnDef")}
+ATTACK_MASK = 1 << BITS["Attack"]
 
 
 def list_place(item):
@@ -116,8 +117,9 @@ class CheckedInput:
     """Check cancellation at the actual input boundary, including
     multi-click actions and draws. A started down/up pair stays atomic."""
 
-    def __init__(self, controller, check, focus=None):
+    def __init__(self, controller, check, focus=None, advanced=None):
         self.controller, self.check = controller, check
+        self.advanced = advanced
         self.focus, self.destination = focus, None
         self.delivery = None
 
@@ -168,6 +170,13 @@ class CheckedInput:
         self.before_button()
         if self.delivery is not None:
             return self.delivery()
+        if self.advanced and (verify := kwargs.get("check")):
+            def before_press():
+                verify()
+                self.ready()
+                if self.advanced():
+                    raise Suspended("battle response already received")
+            kwargs["check"] = before_press
         return self.controller.left_click(*args, **kwargs)
 
     def right_click(self, *args, **kwargs):
@@ -268,7 +277,8 @@ class Clicks:
             self.a.card_offset = self.simulation.offset
             self.say("simulation enabled")
         self.focus = Focus(self.a.win, self.reader._pid, self.net.check, say)
-        self.a.win = CheckedInput(self.a.win, self.net.check, self.focus)
+        self.a.win = CheckedInput(self.a.win, self.net.check, self.focus,
+                                  lambda: self.target_act == 3 and self.responding and self.advanced())
         (
             self.tended,
             self.moved,
@@ -450,28 +460,23 @@ class Clicks:
                      inputting=snap.inputting, available=snap.input_available,
                      act=snap.current_act_type, view=snap.current_view, read_failure=snap.read_failure)
         if (self.mode not in QUEUES.values() or self.room is None
-                or self.target_act not in (8, 9) or not snap.in_duel or snap.duel_over):
+                or self.target_act not in (3, 8, 9) or not snap.in_duel or snap.duel_over):
             return state
         state["seat_matches"] = self.room.me == snap.my_team
         targets = state["field"] = []
-        for row in self.rows:
-            if row.get("api") != "target" or len(row.get("args", ())) != 4:
-                continue
-            p, z, i, command = row["args"]
-            if p not in (0, 1) or not 0 <= z < 7 or i or command != BITS["Decide"]:
-                continue
+        for p, z, name, command in self.field_rows():
             uid = self.room.at(p, z, 0)
             card = snap.boards[int(p != self.room.me)].mzone.get(z)
             targets.append(dict(mine=p == self.room.me, zone=z, present=bool(card), public=bool(card and card.face_up),
                                 same=bool(uid and card and card.uid == uid), index_zero=bool(card and not card.index),
-                                native=bool(card and card.command_mask & (1 << BITS["Decide"])),
-                                offered=bool(card and "Decide" in card.commands),
-                                ready=self.field_matches(snap, p, z, uid, row.get("card_id"))))
+                                native=bool(card and card.command_mask & (1 << BITS[command])),
+                                offered=bool(card and command in card.commands),
+                                ready=self.field_matches(snap, p, z, uid, name)))
         return state
 
     def do(self, ask, rows, plan, want):
         """Clicks until the client has sent its answer to the question. What it has sent: (command, value), None if nothing has gone out."""
-        self.target_act = ask[1] if ask[0] == "WaitInput" and ask[1] in (8, 9) else None
+        self.target_act = ask[1] if ask[0] == "WaitInput" and ask[1] in (3, 8, 9) else None
         self.last_input_state = {}
         try:
             with mouse_operation(self):
@@ -480,30 +485,38 @@ class Clicks:
             self.last_input_state = None
             self.target_act = None
 
+    def field_rows(self):
+        """Only the current battle command or target menu authorizes a field button."""
+        attack = self.target_act == 3
+        command = "Attack" if attack else "Decide"
+        for row in self.rows:
+            if row.get("api") != ("command" if attack else "target") or len(row.get("args", ())) != 4:
+                continue
+            player, zone, index, op = row["args"]
+            if (player not in (0, 1) or not 0 <= zone < 7 or index or op != BITS[command]
+                    or attack and player != self.room.me):
+                continue
+            yield player, zone, row.get("card_id"), command
+
     def field_targets(self, snap, cards):
         """A replayed attack can target a newly arrived monster before
         the HUD updates its per-card command flags. Use the current
         room menu only if the live occupant matches the exact slot,
         UID and visible name. This runs again at the click boundary.
         """
-        if (self.mode not in QUEUES.values() or self.room is None or self.target_act not in (8, 9)
+        if (self.mode not in QUEUES.values() or self.room is None or self.target_act not in (3, 8, 9)
                 or snap.current_act_type != self.target_act or snap.my_team != self.room.me or snap.duel_over):
             return
-        for row in self.rows:
-            if row.get("api") != "target" or len(row.get("args", ())) != 4:
-                continue
-            player, zone, index, command = row["args"]
-            if player not in (0, 1) or not 0 <= zone < 7 or index or command != BITS["Decide"]:
-                continue
+        for player, zone, name, command in self.field_rows():
             uid = self.room.at(player, zone, 0)
             seat = int(player != self.room.me)
             card = cards.get(uid)
-            if (not card or "Decide" in card.commands or snap.boards[seat].mzone.get(zone) is not card
-                    or not self.field_matches(snap, player, zone, uid, row.get("card_id"))):
+            if (not card or command in card.commands or snap.boards[seat].mzone.get(zone) is not card
+                    or not self.field_matches(snap, player, zone, uid, name)):
                 continue
-            card.commands.append("Decide")
+            card.commands.append(command)
 
-    def field_name(self, player, zone, uid, printed, shown):
+    def field_name(self, player, zone, uid, printed, shown, mask=d.TARGET):
         """The HUD may show the current name of a face-up monster.
         Its printed ID still belongs to the same instance in the packet."""
         if not printed or not shown:
@@ -512,7 +525,7 @@ class Clicks:
             return True
         if (not uid or self.room.at(player, zone, 0) != uid or self.room.card(uid) != printed
                 or not self.room.DuelGetCardFace(player, zone, 0)
-                or not self.room.DuelComGetCommandMask(player, zone, 0) & d.TARGET):
+                or not self.room.DuelComGetCommandMask(player, zone, 0) & mask):
             return False
         values = self.room.basic(player, zone, 0)
         return bool(isinstance(values, (list, tuple)) and values and values[0] == shown)
@@ -520,14 +533,16 @@ class Clicks:
     def field_matches(self, snap, player, zone, uid, name):
         seat = int(player != self.room.me)
         card = snap.boards[seat].mzone.get(zone)
+        mask = ATTACK_MASK if self.target_act == 3 else d.TARGET
         return bool(uid and name and card and card.uid == uid
                     and card.controller == seat and card.pos_id == zone and not card.index and card.face_up
                     and snap.my_team == self.room.me and not snap.duel_over
-                    and self.target_act in (8, 9) and snap.current_act_type == self.target_act
+                    and self.target_act in (3, 8, 9) and snap.current_act_type == self.target_act
+                    and (self.target_act != 3 or player == self.room.me)
                     and self.room.at(player, zone, 0) == uid and self.room.card(uid) == name
                     and self.room.DuelGetCardFace(player, zone, 0)
-                    and self.room.DuelComGetCommandMask(player, zone, 0) & d.TARGET
-                    and self.field_name(player, zone, uid, name, card.cid))
+                    and self.room.DuelComGetCommandMask(player, zone, 0) & mask
+                    and self.field_name(player, zone, uid, name, card.cid, mask))
 
     def _drive(self, ask, rows, plan, want):
         self.rows, begun, tries, odd, was = rows, active_time(self), 0, set(), None
@@ -688,19 +703,24 @@ class Clicks:
     def execute(self, prompt, move):
         if "reposition" in move:
             return self.reposition(prompt, *move["reposition"])
-        if "field_target" in move:
-            player, zone, uid, name = move["field_target"]
+        if "field_target" in move or "field_attack" in move:
+            attack = "field_attack" in move
+            player, zone, uid, name = move["field_attack" if attack else "field_target"]
             shown = prompt.options[move["index"]].cid
 
             def same_target(snap):
                 current = snap.prompt
                 index = move["index"]
-                if (current is None or current.kind != "SELECT_TARGET" or current.act_type != self.target_act
+                if (current is None or current.kind != ("BATTLE" if attack else "SELECT_TARGET")
+                        or current.act_type != self.target_act or (self.target_act == 3) != attack
+                        or attack and current.signature != prompt.signature
                         or not 0 <= index < len(current.options)
                         or not self.field_matches(snap, player, zone, uid, name)):
                     return "field target changed"
                 option = current.options[index]
-                if (option.action_type != "target" or option.uid != uid or option.cid != shown
+                if (option.action_type != ("attack" if attack else "target")
+                        or attack and option.meta.get("cmd_bit") != "Attack"
+                        or option.uid != uid or option.cid != shown
                         or snap.boards[int(player != self.room.me)].mzone[zone].cid != shown
                         or option.pos_id != zone or option.slot_index
                         or option.meta.get("is_mine") != (player == self.room.me)):
@@ -952,6 +972,22 @@ class Clicks:
                 else None
             )
         if api == "command":  # shown on the field: a free choice, or a window's
+            if self.mode in QUEUES.values() and args[3] == BITS["Attack"]:
+                if ((view, a, kind, p.act_type) != ("WaitInput", 3, "BATTLE", 3)
+                        or self.target_act != 3 or args[0] != me or not 0 <= args[1] < 7 or args[2]):
+                    return None
+                uid = self.subject(args)
+                name = row.get("card_id")
+                matches = [x for x in o if x.action_type == "attack" and x.uid == uid]
+                if not uid or len(matches) != 1 or not name:
+                    return None
+                opt = matches[0]
+                if (opt.meta.get("cmd_bit") != "Attack" or opt.meta.get("is_mine") is not True
+                        or opt.pos_id != args[1] or opt.slot_index or not self.room.DuelGetCardFace(*args[:3])
+                        or self.room.card(uid) != name or not self.room.DuelComGetCommandMask(*args[:3]) & ATTACK_MASK
+                        or not self.field_name(me, args[1], uid, name, opt.cid, ATTACK_MASK)):
+                    return None
+                return dict(index=opt.index, field_attack=[me, args[1], uid, name])
             if self.mode in QUEUES.values() and args[3] in TURN:
                 if (view, a, kind, p.act_type) != ("WaitInput", 2, "IDLE", 2) or args[0] != me or args[2]:
                     return None
