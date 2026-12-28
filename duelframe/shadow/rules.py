@@ -588,7 +588,21 @@ class Rules:
         Stop at a second unknown promotion or a hidden movement."""
         grave = player, GRAVE
         top = player, GRAVE, size - 1
-        if place(events[0][1]) != top or events[0][4] != card:
+        first = events[0]
+        if first[0] == "CardLockon":
+            if first[:4] != ["CardLockon", player, (size - 1) << 8 | GRAVE, 1] or first[4] not in (0, card):
+                return None
+            index = 1
+            while index < len(events) and events[index][0] == "CardMove" and events[index][1] >> 16 & 255 == 8:
+                index += 1
+            if index + 1 >= len(events):
+                return None
+            move, summon = events[index:index+2]
+            if (move[0] != "CardMove" or move[1] >> 16 & 255 != 3 or place(move[2]) != top
+                    or move[4] != card or place(move[3])[1] >= 7 or place(move[3])[0] != player or place(move[3])[2]
+                    or summon != ["RunSpSummon", move[3], 0, 0, card]):
+                return None
+        elif first[0] != "CardHappen" or place(first[1]) != top or first[4] != card:
             return None
         shown = sorted((x["index"], x["card_id"]) for x in board
                        if (x["player"], x["locate"]) == grave)
@@ -945,6 +959,17 @@ class Rules:
         question = self.asked[self.next]
         removed, added = [], []
         events = self.want[self.cursor:question["end"]]
+        if (z == GRAVE and len(events) > 2 and events[0][0] == "CardLockon" and events[0][3] == 1
+                and events[1][0] == "CardMove" and events[1][1] >> 16 & 255 == 8
+                and place(events[1][3])[:2] == (p, GRAVE)):
+            # Targeting comes before Tributes join the graveyard. Undo
+            # those appends along with the public summon, then compare
+            # the complete order of the remaining cards.
+            board = question["said"][0]["frame"]["board"]["cards"]
+            other = self.before_revival(p, card, len(names), events, board)
+            if other is not None:
+                hits = [i for i, name in enumerate(names) if name == card and names[:i] + names[i+1:] == other]
+                return hits[0] if len(hits) == 1 else None
         for j, (view, a, b, c, cid) in enumerate(events):
             if view == "CardMove":
                 if place(c)[:2] == (p, z):
@@ -1881,6 +1906,16 @@ class Rules:
         player, zone = who & 1, location & 255
         if zone not in (GRAVE, OUT):
             return None
+        # A field target between two locks does not change their pile.
+        # Only project a single uninterrupted group with a matching
+        # public link. Other pile operations may reorder the cards.
+        mixed = (len(events) > 2 and events[-1][0] == "ChainSet"
+                 and all(row[0] == "CardLockon" and not row[3] and
+                         (row[:4] == events[0][:4] or 0 <= row[2] < HAND) for row in events[:-1])
+                 and any(row[2] < HAND for row in events[:-1]))
+        if mixed:
+            fields = [[row[1] & 1, row[2], 0] for row in events[:-1] if row[2] < HAND]
+            events = [row for row in events[:-1] if row[:4] == events[0][:4]] + [events[-1]]
         n = sum(1 for _ in itertools.takewhile(lambda row: row[:4] == events[0][:4], events))
         if len(events) not in (n + 1, n + 3) or events[n][0] != "ChainSet":
             return None
@@ -1904,6 +1939,7 @@ class Rules:
             now = {item["number"]: item for item in question["said"][0]["facts"].get("chain", ())}
             active = now.get(link[3], {})
             if (single and (zone != GRAVE or sum(self.card(u) == shown[target] for u in pile) != 1)
+                    or mixed and any(slot not in active.get("targets", ()) for slot in fields)
                     or not link[4] or active.get("card") != link[4]
                     or active.get("player") != (link[1] & 1) or active.get("zone") != link[2]
                     or max(now) != link[3]
@@ -1918,7 +1954,7 @@ class Rules:
                 target = resolved[1][self.cursor - start]
         if len(now) != len(question["said"][0]["facts"]["chain"]):
             return None
-        if single:
+        if single or mixed:
             locations = self.latest_source_locations(player, zone, pile, shown, now, link[3])
         else:
             locations = self.source_locations(player, zone, pile, shown, now, self.public.chain)
@@ -3019,6 +3055,15 @@ class Rules:
                 p.offer[call[1]] for call in p.ways[p.n - 1] if call[0] == "DuelListSetCardExData" and call[2] == 1 and call[1] < len(p.offer)
             ] + taken
         cards = [x[:3] for x in xs]
+        if (b == 39 and not multi and not taken and rows and rows[0][0] == "CardLockon"
+                and not rows[0][3] and rows[0][2] & 255 in (GRAVE, OUT)):
+            player, zone = rows[0][1] & 1, rows[0][2] & 255
+            pile = self.pile(player, zone)
+            slots = {(player, zone, pile.index(uid)): j for j, (name, uid, z) in enumerate(cards)
+                     if z == zone and uid and uid in pile and self.card(uid) == name}
+            if len(slots) == len(cards) and (target := self.remaining_locks(slots)) is not None:
+                self.stats["listed target bound by public pile order"] += 1
+                return [d.submit(e, view, b, dict(api="list", args=[slots[target]]))]
         if b == 9 and multi and low == high and not taken:
             if (indices := self.detached_materials(cards, low)) is not None:
                 self.stats["materials bound by current overlay depth"] += 1

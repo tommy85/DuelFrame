@@ -1,4 +1,6 @@
 """Ordering evidence across multiple public graveyard selections."""
+from collections import Counter
+from types import SimpleNamespace
 import unittest
 
 from duelframe.shadow.base import DECK, EXTRA, GRAVE, HAND, OUT
@@ -119,3 +121,64 @@ class GraveEvidence(unittest.TestCase):
         rows[0][3] &= ~1
         s.pile = lambda *a: [10]
         self.assertEqual(s.chosen(self.items, rows, [10, 2]), [])
+
+    def test_tribute_appended_after_the_lock_does_not_hide_the_departing_copy(self):
+        s = self.shadow
+        names = [15, 31, 15, 24]
+        s.want = [
+            ["CardLockon", 0, GRAVE | 3 << 8, 1, 0],
+            ["CardMove", 8 << 16, 2, grave(4), 8],
+            ["CardMove", 3 << 16, grave(3), 2, 15],
+            ["RunSpSummon", 2, 0, 0, 15],
+            ["CutinSuccess", 0, 0, 5, 15],
+            ["ChainEnd", 0, 9, 1, 12],
+            ["CardMove", 12 << 16, 18, grave(4), 12],
+        ]
+        public = [dict(player=0, locate=GRAVE, index=i, card_id=v) for i, v in enumerate([31, 15, 24, 8, 12])]
+        s.asked = [dict(end=len(s.want), said=[dict(frame=dict(board=dict(cards=public)))])]
+        self.assertEqual(s.departed_copy(0, GRAVE, 15, names), 0)
+        public[0]["card_id"], public[1]["card_id"] = 15, 31
+        self.assertEqual(s.departed_copy(0, GRAVE, 15, names), 2)
+        for i, k, bad in ((0, 1, 1), (0, 2, GRAVE), (0, 3, 0), (1, 4, 0),
+                          (1, 3, grave(2)), (2, 2, grave(1)), (6, 4, 16)):
+            original = s.want[i][k]
+            s.want[i][k] = bad
+            self.assertIsNone(s.departed_copy(0, GRAVE, 15, names))
+            s.want[i][k] = original
+        s.want[2][3] = s.want[3][1] = 2 | 1 << 6
+        self.assertIsNone(s.departed_copy(0, GRAVE, 15, names))
+
+    def test_field_target_between_two_locks_keeps_the_lower_source_bound(self):
+        s = self.shadow
+        pile = [2, 4, 6, 8, 10, 12]
+        s.pile = lambda p, z: pile if (p, z) == (0, GRAVE) else []
+        s.card = dict(zip(pile, (7, 8, 9, 10, 11, 8))).__getitem__
+        s.public = SimpleNamespace(chain=[dict(number=1, uid=10, card=11), dict(number=2, uid=12, card=8)],
+                                   activating=dict(player=0, zone=6, uid=14, card=12))
+        links = [
+            dict(number=1, card=11, now=[0, 16, 2]),
+            dict(number=2, card=8, now=[0, 16, 3]),
+            dict(number=3, player=0, zone=6, card=12, targets=[[1, 4, 0], [0, 16, 5]]),
+        ]
+        public = [dict(player=0, locate=GRAVE, index=i, card_id=v) for i, v in enumerate([9, 10, 11, 8, 8, 7])]
+        s.want = [target(5), ["CardLockon", 1, 4, 0, 0], target(5), ["ChainSet", 0, 6, 3, 12]]
+        s.asked = [dict(end=4, said=[dict(frame=dict(board=dict(cards=public)), facts=dict(chain=links))])]
+        options = {(0, GRAVE, i) for i in (0, 1, 3, 4, 5)}
+        self.assertEqual(s.remaining_locks(options), (0, GRAVE, 1))
+        self.assertIsNone(s.remaining_locks(options - {(0, GRAVE, 1)}))
+        s.him, s.me, s.stack, s.stats, s.say = 0, 1, [], Counter(), None
+        s.public.said = dict(text=94)
+        s.waiting = ("RunList", 0, 39, 0, 0)
+        s.whose = lambda n: 0
+        s.items = lambda: [[s.card(u), u, GRAVE] for u in [2, 8, 10, 4, 12]]
+        s.e = SimpleNamespace(list=lambda: dict(min=1, max=1, multi=False))
+        self.assertEqual(s.ways(), [[("DuelDlgSetResult", 1), ("DuelListSetCardExData", 3, 1),
+                                     ("DuelListSetIndex", 3)]])
+        for i, field, change in ((1, 0, "CardMove"), (1, 2, OUT), (1, 3, 2),
+                                 (2, 2, GRAVE), (3, 4, 4)):
+            original = s.want[i][field]
+            s.want[i][field] = change
+            self.assertIsNone(s.remaining_locks(options))
+            s.want[i][field] = original
+        links[1]["now"] = [0, 16, 0]
+        self.assertIsNone(s.remaining_locks(options))
