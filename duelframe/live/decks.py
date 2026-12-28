@@ -199,6 +199,18 @@ def grid_offset(index, size, columns, displayed):
     return index // columns - mid
 
 
+def collection_motion(index, size, columns, displayed, mounted, previous):
+    """Only scroll a coherent grid toward an off-screen print.
+    A position can precede both its card strip and its button by a frame."""
+    current = [k for k in displayed if type(k) is int and k >= 0]
+    if not current or index in current and not mounted:
+        return None
+    delta = grid_offset(index, size, columns, displayed)
+    if not delta or previous is not None and abs(delta) >= previous:
+        return None
+    return delta
+
+
 def contents(state):
     main, extra = ([x.cid for x in group for _ in range(x.count)] for group in (state.main_cards, state.extra_cards))
     if (len(main), len(extra)) != (state.main_count, state.extra_count):
@@ -395,6 +407,9 @@ def deck_manager(reader, actuator, stopped, report):
             self.pending_print = target_cid, premium
             remaining = None
             anchored = None
+            # A failed UI read must never authorize a wheel or a click.
+            # End an unresponsive observation at the editor's search deadline.
+            ready_by = max(self.search_until, time.monotonic() + 2)
             while True:
                 button = super()._find_collection_card_button(ctx, vc, target_cid, premium)
                 hwnd, error = self._require_window()
@@ -403,7 +418,8 @@ def deck_manager(reader, actuator, stopped, report):
                 _, _, _, height = self.actuator.win.get_client_geometry(hwnd)
                 # The collection keeps a row above and below the viewport
                 # mounted. Never click a card behind the search box.
-                if button is not None and 0.05 <= _vp_center(button)[1] / height <= 0.70:
+                center = _vp_center(button) if button is not None else None
+                if center is not None and 0.05 <= center[1] / height <= 0.70:
                     # A later copy may have a different finish and be
                     # off screen even when the first copy was visible.
                     self.scrolling = True
@@ -431,16 +447,17 @@ def deck_manager(reader, actuator, stopped, report):
                     else:
                         index = next((i for i, item in enumerate(ordered.as_list(size)) if isinstance(item, OwnedRef)
                                       and item.try_get("CardID") == target_cid and item.try_get("PremiumID") == premium), None)
-                if index is None:
-                    if time.monotonic() >= self.search_until:
-                        raise EditorChanged("the search results do not contain the selected card and finish")
+                delta = None
+                if index is not None:
+                    cells = pool.get("m_EntityDataIndexTable").as_dict(200)
+                    delta = collection_motion(index, size, pool.get("m_ConstraintCount"), list(cells.values()),
+                                              center is not None, remaining)
+                if delta is None:
+                    if time.monotonic() >= ready_by:
+                        raise EditorChanged("the selected printing was not bound to an actionable collection cell")
                     time.sleep(0.08)
                 else:
                     anchored = stamp, index
-                    cells = pool.get("m_EntityDataIndexTable").as_dict(200)
-                    delta = grid_offset(index, size, pool.get("m_ConstraintCount"), list(cells.values()))
-                    if not delta or remaining is not None and abs(delta) >= remaining:
-                        raise EditorChanged("collection did not approach the selected printing")
                     remaining = abs(delta)
                     check_stop()
                     report("collection", card=target_cid, finish=premium, total=size, index=index, distance=delta)
@@ -461,6 +478,7 @@ def deck_manager(reader, actuator, stopped, report):
                                steps=max(1, abs(delta)-1), after=0.55)
                     finally:
                         self.scroll_guard = None
+                    ready_by = time.monotonic() + 2
                 ctx, error = self._connect_ctx()
                 if ctx is None:
                     raise ConnectionError(error)

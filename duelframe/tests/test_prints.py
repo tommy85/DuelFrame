@@ -3,7 +3,7 @@ from collections import Counter
 import unittest
 
 from duelframe.cards import Cards
-from duelframe.live.decks import EditorChanged, artwork, encode, grid_offset, print_counts, saved_prints
+from duelframe.live.decks import EditorChanged, artwork, collection_motion, encode, grid_offset, print_counts, saved_prints
 
 
 class Prints(unittest.TestCase):
@@ -44,3 +44,11 @@ class Prints(unittest.TestCase):
         for values in ([], [-1], [31,32,34], [2,2], [3,100], [-2,2], [False]):
             with self.assertRaises(EditorChanged):
                 grid_offset(12,100,6,values)
+
+    def test_cell_refresh_is_never_a_scroll_instruction(self):
+        self.assertIsNone(collection_motion(0,1,6,[-1,0],False,None))
+        self.assertIsNone(collection_motion(0,1,6,[-1],False,None))
+        self.assertIsNone(collection_motion(26,200,6,list(range(36)),False,None))
+        self.assertIsNone(collection_motion(60,200,6,list(range(36)),False,8))
+        self.assertEqual(collection_motion(60,200,6,list(range(36)),False,9),8)
+        self.assertEqual(collection_motion(0,200,6,list(range(36)),True,3),-2)
