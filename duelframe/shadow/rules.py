@@ -613,10 +613,85 @@ class Rules:
             return None
         return origin
 
+    def set_link(self, effect, end):
+        """Only the next uninterrupted link can confirm this flip."""
+        current = self.public.chain
+        if (self.public.resolving or [item["number"] for item in current] != list(range(1, len(current)+1))
+                or any(item["state"] != 0 for item in current)):
+            return False
+        _, spot, _, _, name = self.want[effect]
+        p, z, _ = place(spot)
+        for row in self.want[effect+1:end]:
+            if row[0] == "ChainSet":
+                return row == ["ChainSet", p*257, z, len(current)+1, name]
+            if row[0] not in ("LifeDamage", "CardMove", "CardFlipTurn", "CardLockon", "RunDialog"):
+                return False
+        return False
+
+    def permitted_flip(self, at):
+        """A continuous permission is reported before the set card
+        actually activated. Only the second instance opens a link."""
+        if self.next >= len(self.asked) or at < 0 or self.public.resolving:
+            return None
+        end = self.asked[self.next]["end"]
+        if at+4 > end or end > len(self.want):
+            return None
+        giver, flip, effect = self.want[at:at+3]
+        player, zone, index = source = place(giver[1])
+        p, z, i = slot = place(flip[1])
+        if (giver[0] != "CardHappen" or player != self.him or zone >= HAND or index
+                or giver[1] >> 14 & 1 or not giver[4] or giver[2:] != [giver[4], 0, giver[4]]
+                or flip[0] != "CardFlipTurn" or flip[2:4] != [1, 0] or not flip[4] or not flip[1] >> 14 & 1
+                or p != player or not 7 <= z < HAND or z == zone or i
+                or effect[:3] != ["CardHappen", flip[1], flip[4]] or effect[4] != flip[4]
+                or not self.set_link(at+2, end)):
+            return None
+        first, second = self.uid(*source), self.uid(*slot)
+        if (not first or not second or first == second or self.card(first) != giver[4]
+                or not self.e("DuelGetCardFace", *source) & 255 or self.e("DuelGetCardFace", *slot) & 255
+                or flip[4] in self.excluded.get((at+1, second), ())
+                or self.card(second) != flip[4] and not self.free(second)):
+            return None
+        return slot, (3,), flip[4], 1
+
+    def own_activation_cost(self, mix, uid):
+        """Using the set card's own permission reveals a separate set
+        card as cost. A public grant in its place declines that prompt."""
+        if (not uid or len(mix) != 2 or mix[0] != [1, 738] or mix[1] != [5, self.card(uid)]
+                or self.next >= len(self.asked)):
+            return None
+        if grant := self.permitted_flip(self.cursor):
+            return 0 if self.uid(*grant[0]) == uid else None
+        end = self.asked[self.next]["end"]
+        if self.cursor+6 > end or end > len(self.want):
+            return None
+        flip, effect, reveal, lock, close = self.want[self.cursor:self.cursor+5]
+        p, z, i = source = place(flip[1])
+        other = place(reveal[1])
+        card = self.card(uid)
+        if (p != self.him or not 7 <= z < HAND or i or flip != ["CardFlipTurn", flip[1], 1, 0, card]
+                or not flip[1] >> 14 & 1 or not card or self.uid(*source) != uid
+                or effect[:3] != ["CardHappen", flip[1], card] or effect[4] != card
+                or reveal[0] != "CardFlipTurn" or reveal[2:4] != [1, 4] or not reveal[1] >> 14 & 1 or not reveal[4]
+                or other[0] != p or not 7 <= other[1] < HAND or other[2] or other == source
+                or lock != ["CardLockon", p, other[1], 2, reveal[4]]
+                or close != ["CardFlipTurn", 2*other[1]+p, 0, 4, 0]
+                or not effect[3] >> 16 or not self.set_link(self.cursor+1, end)):
+            return None
+        peer = self.uid(*other)
+        if (not peer or peer == uid or self.e("DuelGetCardFace", *source) & 255 or self.e("DuelGetCardFace", *other) & 255
+                or card in self.excluded.get((self.cursor, uid), ())
+                or reveal[4] in self.excluded.get((self.cursor+2, peer), ())
+                or self.card(peer) != reveal[4] and not self.free(peer)):
+            return None
+        return 1
+
     def deed(self, free):
         """What he does next by the log, if that is an act of his own: (the place of its card, the commands it may be, the card, the rows before it),
         or None. free: in a phase of his where he does what he likes, not in answer to something."""
         him, rows, was = self.him, self.rows(), self.was
+        if rows and rows[0][0] == "CardHappen" and not rows[0][3] and (grant := self.permitted_flip(self.cursor)):
+            return grant
         paid = False
         for n, (view, a, b, c, cid) in enumerate(rows):
             spot = place(a)
@@ -3560,6 +3635,8 @@ class Rules:
                 # instead can change the following response window.
                 return [say(1)]
             if a == 3:
+                if b == 1 and (cost := self.own_activation_cost(e.dialog()["mix"], c & 0xffff)) is not None:
+                    return [say(cost)]
                 words = [v for k, v in e.dialog()["mix"] if k == 1][:1] if b == 1 else [b]
                 if b == 96 and self.end_step_announced():
                     return [say(0)]
@@ -3635,6 +3712,11 @@ class Rules:
                 if act and self.battle_steps and self.later_battle_window(self.cursor + act[3]):
                     self.stats["early battle responses excluded"] += 1
                     return [say(0)]
+                if act and act[3] == 1 and self.permitted_flip(self.cursor) == act:
+                    timing = self.battle_steps.get(self.cursor+2)
+                    if timing is not None and timing != d.battle_step(e):
+                        return [say(0)]
+                    return [say(int(bool(c & 1 or c & 2 and self.public.chain)))]
                 if (act and not act[3] and c & 1 and not self.public.chain
                         and self.battle_steps.get(self.activation_at(self.cursor)) == (1, 0)
                         and d.battle_step(e) == (1, 0) and self.visible_activation(self.cursor, 1)):

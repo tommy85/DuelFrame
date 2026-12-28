@@ -1265,6 +1265,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         """A public flip or move from hand, effect announcement and
         matching link identify a previously hidden source. Confine the
         permission to that instance before building the response menu."""
+        if at < len(self.want) and self.want[at][0] == "CardHappen" and not self.want[at][3] and self.permitted_flip(at):
+            at += 1
         if at >= len(self.want) or self.want[at][0] not in ("CardFlipTurn", "CardMove"):
             return 0
         if not self.visible_activation(at) or self.e("DuelGetCurrentPhase") == 3:
