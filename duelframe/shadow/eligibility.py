@@ -212,6 +212,37 @@ def comparison_over(s, at, end):
     return start[1] in (0, 1)
 
 
+def after_equips(s, start, end, cost):
+    """Only actual attached cards can fall with the Tributed host.
+    Each returns to the graveyard of its own original owner."""
+    p,z,i = place(cost[2])
+    if (cost[:2] != ["CardMove",(1<<24) | (8<<16)] or not cost[2] & cost[3] & (1<<14)
+            or p != s.him or z >= 7 or i or not (host := s.uid(p,z,i))
+            or host & 1 != p or not s.e("DuelGetCardFace",p,z,i) & 255):
+        return None
+    attached = {u for u,v in s.public.equips.items() if v == host}
+    paid = set()
+    offsets = [0,0]
+    offsets[p] = 1
+    for n in range(start,end):
+        row = s.want[n]
+        if row[0] == "ChainSet":
+            return row if paid and paid == attached else None
+        _,_,old,new,mid = row
+        holder,slot,depth = place(old)
+        if (row[:2] != ["CardMove",6<<16] or not 7 <= slot <= 11 or depth or not mid
+                or not old & new & (1<<14) or not s.e("DuelGetCardFace",holder,slot,0) & 255
+                or not (uid := s.uid(holder,slot,0)) or uid == host or uid in paid or uid not in attached
+                or s.card(uid) != mid):
+            return None
+        owner = uid & 1
+        if place(new) != (owner,GRAVE,s.e("DuelGetCardNum",owner,GRAVE)+offsets[owner]):
+            return None
+        paid.add(uid)
+        offsets[owner] += 1
+    return None
+
+
 def payment(s, at, end):
     """Match the public fee to the announced field effect and link.
     Eligibility can be checked as the preceding phase or summon ends,
@@ -232,6 +263,14 @@ def payment(s, at, end):
         return None
     effect, cost, link = s.want[n:n+3]
     p, z, index = place(effect[1])
+    equipped = link[:2] == ["CardMove",6<<16]
+    if equipped:
+        if ((s.next and s.asked[s.next-1]["end"] > n) or end > len(s.want)
+                or not 7 <= z <= 11 or effect[2] != effect[4]):
+            return None
+        link = after_equips(s,n+2,end,cost)
+        if not link:
+            return None
     if (p != s.him or z >= HAND or index or not effect[1] >> 14 & 1 or not effect[3] >> 16
             or not effect[4] or cost[0] != "CardMove" or not cost[1] >> 24 & 1
             or place(cost[2])[0] != p or place(cost[3])[:2] != (p, GRAVE)
@@ -248,6 +287,9 @@ def payment(s, at, end):
         return None
     if n < s.cursor and (s.public.activating or {}).get("uid") != uid:
         return None
+    if equipped and n < s.cursor and s.public.activating != dict(
+            uid=uid,player=p,zone=z,card=effect[4],effect=effect[3]>>16):
+        return None
     payer_slot = place(cost[2])
     # The cost slot is reported after the spell has left the hand.
     if payer_slot[1] == HAND:
@@ -255,6 +297,9 @@ def payment(s, at, end):
     payer = s.uid(*payer_slot)
     if (not payer or payer == uid or not cost[4] or s.card(payer) != cost[4]
             or place(cost[3])[2] != s.e("DuelGetCardNum", p, GRAVE)):
+        return None
+    if (not equipped and cost[1] == (1<<24 | 8<<16) and payer_slot[1] < 7
+            and payer in getattr(s.public,"equips",{}).values()):
         return None
     return z, cost, effect[4] if effect[2] == effect[4] else None
 

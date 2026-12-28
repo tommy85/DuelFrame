@@ -178,6 +178,42 @@ class Conditions(unittest.TestCase):
         self.s.public.shown[EXTRA][1][11] = 0
         self.assertFalse(checks.constraints(self.s))
 
+    def test_equip_destruction_follows_its_own_host_and_graveyard(self):
+        s = self.s
+        self.tribute[3] = slot(1,GRAVE,face=True)
+        equip = ["CardMove",6<<16,slot(0,10,face=True),slot(0,GRAVE,face=True),454]
+        self.trace(self.effect,self.tribute,equip,self.link)
+        s.public.equips = {22:15}
+        uid,card = s.uid,s.card
+        s.uid = lambda p,z,i:22 if (p,z,i)==(0,10,0) else uid(p,z,i)
+        s.card = lambda u:454 if u==22 else card(u)
+        s.e.side_effect = lambda op,p,z,*args:int(op=="DuelGetCardFace" and z<HAND)
+        self.assertEqual(checks.constraints(s),{11:FUSION_LEVELS[1]})
+        for i,j in ((2,1),(2,2),(2,3),(2,4),(1,3),(3,3)):
+            s.want[i][j] ^= 1
+            self.assertFalse(checks.constraints(s))
+            s.want[i][j] ^= 1
+        s.public.equips = {22:17}
+        self.assertFalse(checks.constraints(s))
+        s.public.equips = {22:15,24:15}
+        self.assertFalse(checks.constraints(s))
+        s.public.equips = {22:15}
+        s.asked[0]["end"] -= 1
+        self.assertFalse(checks.constraints(s))
+        s.next,s.cursor = 1,1
+        s.asked = [dict(end=1),dict(end=4)]
+        s.public.activating = dict(player=1,zone=9,uid=17,card=451,effect=11)
+        self.assertFalse(checks.constraints(s))
+        s.asked[0]["end"] = 0
+        self.assertEqual(checks.constraints(s),{11:FUSION_LEVELS[1]})
+        for field in ("player","zone","uid","card","effect"):
+            s.public.activating[field] ^= 1
+            self.assertFalse(checks.constraints(s))
+            s.public.activating[field] ^= 1
+        del s.want[2]
+        s.asked[1]["end"] = 3
+        self.assertFalse(checks.constraints(s))
+
     def test_a_discard_after_activating_a_spell_uses_the_shorter_hand(self):
         self.trace(["CardMove", 4 << 16, slot(1, HAND), self.effect[1], 451],
                    self.effect, self.discard, self.link)
