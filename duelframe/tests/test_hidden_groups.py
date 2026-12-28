@@ -55,6 +55,22 @@ class HiddenGroup(unittest.TestCase):
         s.e = lambda k, p, z, *args: 1 if args else len(self.piles[z])
         self.assertIsNone(s.sent_from_deck(cards, rows, 3, 3))
 
+    def test_public_deck_sends_can_split_between_grave_and_banished(self):
+        cards = [(10,3,base.DECK),(20,5,base.DECK),(30,7,base.DECK)]
+        rows = [["CardMove",0,31,35 | 2 << 6 | 1 << 14,10],
+                ["CardMove",0,31,35 | 3 << 6 | 1 << 14,20],
+                ["CardMove",0,31,33 | 2 << 6 | 1 << 14,30],
+                ["DeckShuffle",1,0,0,0]]
+        self.assertEqual(self.s.sent_from_deck(cards,rows,3,3),[2,1,0])
+        for i,bit in ((0,14),(1,6),(2,7),(2,0),(1,15)):
+            rows[i][3] ^= 1 << bit
+            self.assertIsNone(self.s.sent_from_deck(cards,rows,3,3))
+            rows[i][3] ^= 1 << bit
+        self.piles[base.OUT].append(13)
+        for r, (z,i) in zip(rows,((base.OUT,3),(base.GRAVE,2),(base.OUT,4))):
+            r[3] = 1 | z << 1 | i << 6 | 1 << 14
+        self.assertEqual(self.s.sent_from_deck(cards,rows,3,3),[2,1,0])
+
     def test_initial_mandatory_pick_counts_towards_the_public_payment(self):
         s = self.s
         self.piles[base.DECK] = [3, 7]

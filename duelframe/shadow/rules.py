@@ -2786,8 +2786,8 @@ class Rules:
         return dict(api="pass", args=[]) if match is None else dict(api="list", args=[match])
 
     def sent_from_deck(self, cards, rows, low, high):
-        """A group sent from deck to grave is removed last selection
-        first. All names and the resulting consecutive slots are public.
+        """The last selection leaves first. Replacements can send
+        different members to different public piles. Check each depth.
         """
         if (not rows or high < 2 or (self.public.said or {}).get("text") != 58
                 or not cards or any(z not in (DECK, EXTRA) or not u or u & 1 != self.him for _, u, z in cards)
@@ -2796,18 +2796,25 @@ class Rules:
         group = list(itertools.takewhile(lambda r: r[0] == "CardMove", rows))
         if len(group) == len(rows) or not max(2, low) <= len(group) <= high:
             return None
-        first = self.e("DuelGetCardNum", self.him, GRAVE)
         zones = {place(row[2])[1] for row in group}
         if DECK not in zones or not zones <= {DECK, EXTRA}:
             return None
         piles = {z: self.pile(self.him, z) for z in zones}
         if (any(len(pile) != self.e("DuelGetCardNum", self.him, z) for z, pile in piles.items())
                 or len({u for pile in piles.values() for u in pile}) != sum(map(len, piles.values()))
-                or rows[len(group)][:2] != ["DeckShuffle", self.him]
-                or any(a or not name or b != (place(b)[1] << 1 | self.him)
-                       or place(c) != (self.him, GRAVE, first + i) or not c >> 14 & 1
-                       for i, (_, a, b, c, name) in enumerate(group))):
+                or rows[len(group)] != ["DeckShuffle", self.him,0,0,0]):
             return None
+        next_index = {}
+        for _, flags, src, dest, name in group:
+            owner, zone, index = place(dest)
+            if (owner != self.him or zone not in (GRAVE,OUT) or flags or not name
+                    or src != (place(src)[1] << 1 | self.him) or dest >> 14 != 1):
+                return None
+            if zone not in next_index:
+                next_index[zone] = self.e("DuelGetCardNum",self.him,zone)
+            if index != next_index[zone]:
+                return None
+            next_index[zone] += 1
         selected = []
         for _, _, source, _, name in reversed(group):
             zone = place(source)[1]
