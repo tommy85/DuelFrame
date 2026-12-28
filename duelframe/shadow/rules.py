@@ -29,6 +29,20 @@ class Rules:
     def rows(self, n=80):
         return self.want[self.cursor : self.cursor + n]
 
+    def flip_position(self, uid):
+        """The position dialog can concern an existing monster rather
+        than one about to move. Keep the position shown by this flip."""
+        if (not uid or self.next >= len(self.asked)
+                or not 0 <= self.cursor < self.asked[self.next]["end"] <= len(self.want)):
+            return None
+        view, address, up, why, card = self.want[self.cursor]
+        if view != "CardFlipTurn" or up != 1 or why or not address >> 14 & 1 or not card:
+            return None
+        p,z,i = place(address)
+        if (z < 7 and not i and self.uid(p,z,i) == uid and self.card(uid) == card
+                and not self.e("DuelGetCardFace",p,z,i) & 255):
+            return address
+
     def public_card_type(self, rows):
         """A type declaration can be followed by sending a whole group
         of that type from hand or field. Require every name up to ChainEnd."""
@@ -4078,7 +4092,9 @@ class Rules:
             if a == 10:
                 stances = d.STANCES.get(c >> 16, (0,))
                 v = goal(c & 0xFFFF)
-                if (rows and rows[0][0] == "CardFlipTurn" and not rows[0][2] and c & 0xFFFF
+                if (announced := self.flip_position(c & 0xFFFF)) is not None:
+                    v = announced
+                elif (rows and rows[0][0] == "CardFlipTurn" and not rows[0][2] and c & 0xFFFF
                         and self.uid(*place(rows[0][1])) == c & 0xFFFF):
                     v = rows[0][1]
                 stance = (
