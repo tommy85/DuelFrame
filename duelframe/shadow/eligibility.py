@@ -7,6 +7,7 @@ The ledger, saved answers and both players' observable state are unchanged.
 import ctypes as C
 
 from ..cards import RACES
+from . import piles
 from .base import (
     CARD_TYPES, DECK, DISTINCT_MONSTER, EXTRA, FUSION_LEVELS, GRAVE, HAND, LARGE, LOW, MONSTER,
     EXTRA_MONSTERS, FUSION_GROUPS, OUT, PRINTED, SERIES, SYNCHROS, TRAP, TUNERS,
@@ -171,7 +172,7 @@ def prior_fusion(s, at, end):
     return None
 
 
-def promoted_pile(s, packet, lock, after):
+def promoted_pile(s, packet, lock, after, row):
     """An activation target is moved to the top of its public pile.
     A later prompt can also contain cards newly appended to that pile."""
     p = s.him
@@ -183,7 +184,8 @@ def promoted_pile(s, packet, lock, after):
         return None
     pile = [s.card(uid) for uid in members]
     size = len(pile)
-    if not size or lock != ["CardLockon", p, (size - 1) << 8 | zone, 0, 0]:
+    if (not size or not all(members) or len(set(members)) != size
+            or lock != ["CardLockon", p, (size - 1) << 8 | zone, 0, 0]):
         return None
     appended = []
     for view, a, b, c, name in after:
@@ -210,9 +212,41 @@ def promoted_pile(s, packet, lock, after):
             or [k for k, _ in visible] != list(range(len(visible)))):
         return None
     target = visible[size-1][1]
-    if pile.count(target) != 1:
-        return None
-    i = pile.index(target)
+    history = getattr(s,"arrivals",None)
+    if history and row in history.by_row:
+        if history.by_row[row][1:] != (p,zone,target):
+            return None
+        uid = piles.current(s,row)
+        if not uid or uid not in members:
+            return None
+        i = members.index(uid)
+        # The movement counter excludes face-up flips. Check the
+        # independent serial recorded by each snapshot, including when
+        # two copies still have the same printing after promotion.
+        order = members[:i] + members[i+1:] + [uid]
+        slots, numbers = set(), set()
+        for item in packet["facts"].get("pile_names",()):
+            if not isinstance(item,(tuple,list)) or len(item) not in (5,6):
+                return None
+            if tuple(item[:2]) != (p,zone):
+                continue
+            k, printed = item[2:4]
+            if (type(k) is not int or k in slots or not 0 <= k < len(visible)
+                    or visible[k][1] != printed):
+                return None
+            slots.add(k)
+            if len(item) == 5:
+                continue
+            serial = item[5]
+            if (type(serial) is not int or serial <= 0 or serial in numbers
+                    or k < size and s.seat.pile_entry.get(order[k]) != serial
+                    or k >= size and serial in s.seat.pile_entry.values()):
+                return None
+            numbers.add(serial)
+    else:
+        if pile.count(target) != 1:
+            return None
+        i = pile.index(target)
     if [code for _, code in visible] != pile[:i] + pile[i+1:] + [target] + appended:
         return None
     return i, target
@@ -303,7 +337,7 @@ def xyz_target(s, at, end):
         return None
     chain = packet["facts"]["chain"]
     after = s.want[start+3:end]
-    target = promoted_pile(s, packet, lock, after)
+    target = promoted_pile(s, packet, lock, after, start+1)
     if not target:
         return None
     field = [x for x in board["cards"] if (x["player"], x["locate"]) == (player, zone)]

@@ -64,6 +64,28 @@ class TargetGate(unittest.TestCase):
         s.loose = lambda uid: False
         self.assertFalse(checks.constraints(s))
 
+    def test_two_equal_printings_still_require_the_observed_public_target(self):
+        s = self.s
+        s.card = {3:41,5:55,7:LARGE,9:55}.get
+        self.visible[0]["card_id"] = 55
+        self.assertFalse(checks.constraints(s))
+        labels = {5:(6,1,GRAVE,55),9:(7,1,GRAVE,55)}
+        s.seat = SimpleNamespace(stays=labels,pile_entry={5:3,9:4})
+        s.arrivals = SimpleNamespace(by_row={1:labels[5]})
+        self.assertEqual(checks.constraints(s),{7:888})
+        self.packet["facts"]["pile_names"] = [[1,GRAVE,1,55,56,4]]
+        self.assertFalse(checks.constraints(s))
+        self.packet["facts"]["pile_names"][0][5] = 3
+        self.assertEqual(checks.constraints(s),{7:888})
+        s.cursor,s.public.activating = 1,dict(uid=3)
+        self.assertEqual(checks.constraints(s),{7:888})
+        for stamp in ((8,1,GRAVE,55),(6,0,GRAVE,55),(6,1,OUT,55),(6,1,GRAVE,56)):
+            s.arrivals.by_row[1] = stamp
+            self.assertFalse(checks.constraints(s))
+        s.arrivals.by_row[1] = labels[5]
+        labels[9] = labels[5]
+        self.assertFalse(checks.constraints(s))
+
     def test_banished_target_must_be_public_before_and_after_promotion(self):
         s = self.s
         s.pile = lambda p,z: {OUT:[5,9], EXTRA:[7]}[z]
@@ -101,6 +123,16 @@ class TargetGate(unittest.TestCase):
         s.asked[0]["end"] = len(s.want)
         self.visible.append(dict(player=1,locate=GRAVE,index=2,card_id=57,face_up=True))
         self.assertEqual(checks.constraints(s), {7: 888})
+        labels = {5:(6,1,GRAVE,55),9:(7,1,GRAVE,56)}
+        s.seat = SimpleNamespace(stays=labels,pile_entry={5:3,9:4})
+        s.arrivals = SimpleNamespace(by_row={1:labels[5]})
+        pairs = self.packet["facts"]["pile_names"] = [[1,GRAVE,1,55,56,3]]
+        for bad in ([1,GRAVE,2,57,58,3],[1,GRAVE,2,57,58,4],[1,GRAVE,1,55,55]):
+            pairs.append(bad)
+            self.assertFalse(checks.constraints(s))
+            pairs.pop()
+        pairs.append([1,GRAVE,2,57,58,5])
+        self.assertEqual(checks.constraints(s),{7:888})
         for orphan in (["ChainRun",257,3,99,41], ["ChainStep",257,3,0,41],
                        ["CardDisable",0,0,1,41], ["ChainEnd",257,3,1,41]):
             s.want.append(orphan)
