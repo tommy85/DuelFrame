@@ -1753,7 +1753,7 @@ class DeckManager:
         return None
 
     def _find_collection_card_button(
-        self, ctx: OwnedContext, vc: OwnedRef, target_cid: int
+        self, ctx: OwnedContext, vc: OwnedRef, target_cid: int, premium: Optional[int] = None
     ) -> Optional[OwnedRef]:
         """Locate a visible CardStrip's m_ImageCardButton for target_cid in m_ActiveEntityList."""
         cv = vc.try_get("m_CollectionView")
@@ -1779,7 +1779,8 @@ class DeckManager:
             if cs is None:
                 continue
             bd = cs.try_get("m_BaseData")
-            if isinstance(bd, OwnedRef) and bd.try_get("CardID") == target_cid:
+            if (isinstance(bd, OwnedRef) and bd.try_get("CardID") == target_cid
+                    and (premium is None or bd.try_get("PremiumID") == premium)):
                 btn = cs.try_get("m_ImageCardButton")
                 if isinstance(btn, OwnedRef) and _vp_center(btn) is not None:
                     return btn
@@ -2976,6 +2977,10 @@ class DeckManager:
             if ok_rc and after_cnt > before_cnt:
                 added += 1
                 continue
+            if getattr(self, "goal", None) is not None:
+                # The detail pane has its own finish selector. A missing
+                # receipt cannot authorize adding a different printing.
+                break
 
             # Fallback: left-click to select in DetailView -> click m_AddCardButton
             ok_lc, err_lc = self._click_selection_btn(

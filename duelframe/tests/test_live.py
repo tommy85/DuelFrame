@@ -328,7 +328,7 @@ class Decks(unittest.TestCase):
 
     def test_ydk_roundtrip_and_missing_copies(self):
         deck, missing = artwork(encode([10, 10, 10, 20], [30]), {10: 1, 40: 1, 50: 1, 30: 1}, self.cards)
-        self.assertEqual(deck["m"]["ids"], [10, 40, 50, 20])
+        self.assertEqual(deck["m"]["ids"], [40, 10, 50, 20])
         self.assertEqual(missing, {2: 1})
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "牌表.ydk"

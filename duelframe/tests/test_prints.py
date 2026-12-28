@@ -1,0 +1,46 @@
+"""Alternate print and finish selection must agree with the game editor."""
+from collections import Counter
+import unittest
+
+from duelframe.cards import Cards
+from duelframe.live.decks import EditorChanged, artwork, encode, grid_offset, print_counts, saved_prints
+
+
+class Prints(unittest.TestCase):
+    def setUp(self):
+        self.catalogue = Cards([(9,17,1,1,4,0,0), (20,17,1,1,4,0,0)], artworks=[(10,9)],
+                               md=[(30,9), (61,9), (11,20), (70,10)], md_artworks=[(61,30)])
+
+    def test_variants_even_if_their_game_ids_are_larger(self):
+        c = self.catalogue
+        original = encode([30,30,30], [])
+        selected, missing = artwork(original, {61:1, 70:1, 30:3}, c)
+        self.assertEqual(selected, encode([61,70,30], []))
+        self.assertEqual(missing, {})
+        self.assertEqual(c.md_key(original), c.md_key(selected))
+        self.assertEqual(artwork(encode([61,61], []), {30:1}, c), (encode([30,61], []), {9:1}))
+        self.assertEqual(artwork(encode([30], [61]), {61:1,30:1}, c), (encode([61],[30]),{}))
+
+    def test_finish_is_chosen_within_each_printing(self):
+        selected, _ = artwork(encode([30]*3, [11]), {61:1,30:4,11:2}, self.catalogue)
+        have = {61:dict(tn=1,p_n=1), 30:dict(tn=4,n=2,p1n=1,p_p2n=1), 11:dict(tn=2,p_p1n=1,n=1)}
+        self.assertEqual(print_counts(selected, have), {(61,1):1,(30,3):1,(30,2):1,(11,2):1})
+        self.assertEqual(print_counts(encode([30]*3,[]), {30:dict(tn=1,p2n=1)}), {(30,3):1,(30,1):2})
+        for row in (dict(n=1,tn=2), dict(tn=1,n=-1,p1n=2), dict(tn=2,n=1,p2n=True)):
+            with self.assertRaises(ValueError):
+                print_counts(encode([30],[]), {30:row})
+
+    def test_saved_r_array_has_the_same_shape_as_the_card_list(self):
+        deck = dict(m=dict(ids=[30,61,30],r=[2,1,3]),e=dict(ids=[11],r=[3]))
+        self.assertEqual(saved_prints(deck), Counter({(61,1):1,(30,2):1,(30,3):1,(11,3):1}))
+        for array in ([1,2], [1,2,4], None, [1,False,3]):
+            deck["m"]["r"] = array
+            with self.assertRaises(EditorChanged):
+                saved_prints(deck)
+
+    def test_virtual_list_uses_index_not_search_text_or_scroll_time(self):
+        self.assertEqual(grid_offset(2444,3293,6,[-1,*range(1524,1560)]),151)
+        self.assertEqual(grid_offset(0,100,6,list(range(72,100))),-14)
+        for values in ([], [-1], [31,32,34], [2,2], [3,100], [-2,2], [False]):
+            with self.assertRaises(EditorChanged):
+                grid_offset(12,100,6,values)

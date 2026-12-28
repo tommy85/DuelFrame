@@ -52,8 +52,28 @@ def generate(project, data, source):
                 references=[[code,*v] for code,v in sorted(names.items()) if v], relation_source=scripts.hexdigest())
 
 
+def illustrations(data, path):
+    """Use the client's original printing map even when both artworks
+    share one passcode, or the alternative has the larger game ID."""
+    raw = path.read_bytes()
+    if sha256(raw).hexdigest() != data["source"]["md"]["md-alt-art-links.json"]:
+        raise ValueError("alternate printing table differs from this catalogue")
+    art = json.loads(raw)
+    fields = [art["columns"].index(x) for x in ("alt_md_id", "GetOriginalID", "base_passcode")]
+    ids, out = dict(data["md"]), {}
+    for row in art["rows"]:
+        alternate, base, code = (row[i] for i in fields)
+        if alternate not in ids and base not in ids:
+            continue
+        if (alternate == base or alternate in out or base in out or alternate in out.values()
+                or ids.get(alternate) != code or ids.get(base) != code):
+            raise ValueError("inconsistent MD printing or missing original")
+        out[alternate] = base
+    return sorted(out.items())
+
+
 def render(data):
-    keys = {"cards", "artworks", "md", "materials", "material_names", "placements", "series", "references"}
+    keys = {"cards", "artworks", "md", "materials", "material_names", "placements", "series", "references", "md_artworks"}
     def field(k,v):
         if k not in keys:
             return json.dumps(v)
@@ -65,6 +85,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("project", "table", "effects", "output"):
         parser.add_argument(key, type=Path)
+    parser.add_argument("--artworks", type=Path, help="md-alt-art-links.json from the same public card catalogue")
     args = parser.parse_args()
     contents = generate(args.project, json.loads(args.table.read_bytes()), json.loads(args.effects.read_bytes())["source"])
+    if args.artworks:
+        contents["md_artworks"] = illustrations(contents, args.artworks)
     args.output.write_text(render(contents), encoding="utf8")

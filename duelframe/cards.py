@@ -40,7 +40,8 @@ def previous_monster_names():
 
 
 class Cards:
-    def __init__(self, cards, artworks=(), md=(), materials=(), material_names=(), placements=(), series=(), references=()):
+    def __init__(self, cards, artworks=(), md=(), materials=(), material_names=(), placements=(), series=(), references=(),
+                 md_artworks=()):
         """cards: in the order of their numbers, each one's passcode, type, attribute, race, level, attack and defense, as
         YGOPro's database has them; artworks: the passcodes of other artworks, each with that of its card; md: Master Duel's
         numbers of the cards, each with the passcode."""
@@ -48,6 +49,10 @@ class Cards:
         self.numbers = {code: n for n, code in enumerate(self.codes)}
         self.stats = {code: tuple(row) for code, *row in cards}
         self.art, self.md = dict(artworks), dict(md)
+        self.md_artworks = dict(md_artworks)
+        if any(variant not in self.md or normal not in self.md or normal in self.md_artworks
+               or self.md[variant] != self.md[normal] for variant, normal in self.md_artworks.items()):
+            raise ValueError("invalid MD illustration mapping")
         self.materials = tuple(map(tuple, materials))
         self.material_names = tuple(map(tuple, material_names))
         self.placements = tuple(map(tuple, placements))
@@ -59,7 +64,8 @@ class Cards:
     def load(cls, path=TABLE):
         data = json.loads(Path(path).read_text())
         return cls(data["cards"], data["artworks"], data["md"], data.get("materials", ()),
-                   data.get("material_names", ()), data.get("placements", ()), data.get("series", ()), data.get("references", ()))
+                   data.get("material_names", ()), data.get("placements", ()), data.get("series", ()), data.get("references", ()),
+                   data.get("md_artworks", ()))
 
     def idx(self, code):
         """The number of the card with this passcode, 0 for one that is not in the table."""

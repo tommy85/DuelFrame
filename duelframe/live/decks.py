@@ -24,7 +24,7 @@ def sections(deck):
     return tuple(tuple(sorted(deck[k]["ids"])) for k in ("m", "e"))
 
 
-def live_cards(view):
+def live_cards(view, *, with_finish=False):
     """Both lists and every ID must be readable, including on an empty draft."""
     from ..windows.il2cpp import OwnedRef
     if not isinstance(view, OwnedRef) or view.try_get("isLoading", False):
@@ -40,6 +40,11 @@ def live_cards(view):
         values = [x.try_get("CardID") for x in cards if isinstance(x, OwnedRef)]
         if len(values) != length or any(type(cid) is not int or cid <= 0 for cid in values):
             raise EditorChanged("incomplete section of the editor")
+        if with_finish:
+            finishes = [x.try_get("PremiumID") for x in cards]
+            if any(type(p) is not int or p not in (1, 2, 3) for p in finishes):
+                raise EditorChanged("unreadable finish in the editor")
+            values = list(zip(values, finishes))
         result.append(values)
     return tuple(result)
 
@@ -109,7 +114,8 @@ def export(deck, cards):
 
 
 def artwork(deck, owned, cards):
-    """Fill each copy independently. Several artworks can share a passcode."""
+    """Prefer an owned alternate print, then the requested or ordinary
+    print. All copies of the same artwork draw from one inventory."""
     by_code = defaultdict(list)
     for mid, code in sorted(cards.md.items()):
         by_code[cards.art.get(code, code)].append(mid)
@@ -120,7 +126,10 @@ def artwork(deck, owned, cards):
         for original in deck[part]["ids"]:
             code = cards.md[original]
             base = cards.art.get(code, code)
-            mid = next((x for x in [original, *by_code[base]] if left[x] > 0), None)
+            def order(x):
+                alternate = x in cards.md_artworks or cards.md[x] in cards.art
+                return not alternate, x != original, x
+            mid = min((x for x in by_code[base] if left[x] > 0), key=order, default=None)
             if mid is None:
                 missing[base] += 1
                 mid = original
@@ -128,6 +137,66 @@ def artwork(deck, owned, cards):
                 left[mid] -= 1
             selected[part].append(mid)
     return encode(selected["m"], selected["e"]), dict(missing)
+
+
+def print_counts(deck, owned):
+    """MD PremiumID 3, 2 and 1. Count protected and regular copies
+    separately from rarity. Missing copies in a template use normal foil."""
+    goal = Counter()
+    for mid, need in Counter(i for section in sections(deck) for i in section).items():
+        row = owned.get(mid, {})
+        supply = {}
+        for premium, key in ((3, "p2n"), (2, "p1n"), (1, "n")):
+            fields = row.get(key, 0), row.get("p_"+key, 0)
+            if any(type(n) is not int or n < 0 for n in fields):
+                raise ValueError("invalid finish count")
+            supply[premium] = sum(fields)
+        if sum(supply.values()) != row.get("tn", 0):
+            raise ValueError("incomplete finish information for the selected card")
+        for premium, count in supply.items():
+            take = min(count, need)
+            if take:
+                goal[mid, premium] = take
+                need -= take
+        if need:
+            goal[mid, 1] += need
+    return goal
+
+
+def saved_prints(deck):
+    """Read the parallel card and finish lists in a saved deck."""
+    from .session import _fields
+
+    counts = Counter()
+    for section in ("m", "e"):
+        part = _fields(deck.get(section), 10)
+        def column(key):
+            values = part.get(key)
+            if hasattr(values, "as_list"):
+                length = values.try_get("_size")
+                values = values.as_list(100)
+                if length != len(values):
+                    raise EditorChanged("partial saved deck")
+            if not isinstance(values, list) or any(type(x) is not int for x in values):
+                raise EditorChanged("missing saved print data")
+            return values
+        ids, finishes = column("ids"), column("r")
+        if len(ids) != len(finishes) or any(n not in (1, 2, 3) for n in finishes):
+            raise EditorChanged("inconsistent saved print data")
+        counts.update(zip(ids, finishes))
+    return counts
+
+
+def grid_offset(index, size, columns, displayed):
+    """Positive means down. Unity leaves retired rows at index -1."""
+    if (any(type(v) is not int for v in (index, size, columns)) or columns <= 0 or not 0 <= index < size
+            or any(type(v) is not int or not -1 <= v < size for v in displayed)):
+        raise EditorChanged("invalid collection indices")
+    positions = sorted(v for v in displayed if v >= 0)
+    if not positions or positions != list(range(positions[0], positions[-1]+1)):
+        raise EditorChanged("the collection is still changing")
+    mid = (positions[0] // columns + positions[-1] // columns) // 2
+    return index // columns - mid
 
 
 def contents(state):
@@ -153,7 +222,8 @@ def check_deck(deck, cards):
 def deck_manager(reader, actuator, stopped, report):
     """Use verified clicks. While editing one recipe, read the
     current deck after each change without reloading the entire collection."""
-    from ..windows.deck import DeckCardEntry, DeckEditorState, DeckManager, RegulationRules, _vp_center
+    from ..windows.deck import DeckCardEntry, DeckEditorState, DeckManager, _vp_center
+    from ..windows.il2cpp import OwnedRef
     from ..windows.screen import scroll
     from .clicks import CheckedInput
 
@@ -162,9 +232,19 @@ def deck_manager(reader, actuator, stopped, report):
             raise InterruptedError("the user stopped the import")
 
     class EditorInput(CheckedInput):
+        def wheel(self, wx, wy, delta, steps=1, step_delay=0.04, *, check=None):
+            def bound_step():
+                if check:
+                    check()
+                if manager.scroll_guard:
+                    manager.scroll_guard()
+                    check_stop()
+            return super().wheel(wx, wy, delta, steps, step_delay, check=bound_step)
+
         def before_button(self):
             super().before_button()
             manager.check_selected()
+            manager.check_print()
             if manager.bound is not None and (self.controller.pid != manager.bound.pid
                     or not manager.button or actuator._get_pointed_addr() != manager.button):
                 raise EditorChanged("the selected window or button changed")
@@ -185,6 +265,12 @@ def deck_manager(reader, actuator, stopped, report):
         bound = None
         button = None
         confirming = False
+        goal = None
+        pending_print = None
+        adding = False
+        saving = False
+        save_slot = None
+        scroll_guard = None
 
         def _read_live_deck_cids(self, vc):
             return live_cards(vc.try_get("m_DeckView")) if self.strict else super()._read_live_deck_cids(vc)
@@ -192,7 +278,6 @@ def deck_manager(reader, actuator, stopped, report):
         def check_selected(self):
             if self.bound is None:
                 return
-            from ..windows.il2cpp import OwnedRef
             ctx, _ = self._connect_ctx(self.bound.pid)
             if ctx is None:
                 raise EditorChanged("the game is no longer available")
@@ -237,12 +322,45 @@ def deck_manager(reader, actuator, stopped, report):
         def _click_selection_btn(self, hwnd, btn, label, *args, **kwargs):
             check_stop()
             self.button = btn.a
+            self.adding = label.startswith(("AddCard(", "SelectForAdd("))
+            self.saving = label == "SaveDeck" or label.startswith("SaveDialog(")
             self.confirming = label.startswith(("ConfirmReset(", "SaveDialog("))
             try:
                 self.check_selected()
                 return super()._click_selection_btn(hwnd, btn, label, *args, **kwargs)
             finally:
-                self.button, self.confirming = None, False
+                self.button, self.confirming, self.adding, self.saving = None, False, False, False
+
+        def active_prints(self, slot):
+            ctx, error = self._connect_ctx()
+            if not ctx:
+                raise EditorChanged(error)
+            vc = self._find_deck_editor_vc(ctx)
+            if not vc or vc.try_get("m_DeckID") != slot:
+                raise EditorChanged("the editor slot changed")
+            return self.read_prints(vc)
+
+        @staticmethod
+        def read_prints(vc):
+            main, extra = live_cards(vc.try_get("m_DeckView"), with_finish=True)
+            return Counter(main + extra)
+
+        def check_print(self):
+            if self.saving and self.goal is not None:
+                if (self.save_slot is None or self.active_prints(self.save_slot) != self.goal
+                        or self.actuator._get_pointed_addr() != self.button):
+                    raise EditorChanged("deck printings changed before save")
+            if not self.adding or self.goal is None:
+                return
+            ctx, _ = self._connect_ctx()
+            vc = self._find_deck_editor_vc(ctx) if ctx else None
+            if not vc or vc.try_get("m_DeckID") != self.batch or not self.pending_print:
+                raise EditorChanged("the editor changed before adding a card")
+            card, premium = self.pending_print
+            btn = super()._find_collection_card_button(ctx, vc, card, premium)
+            if (not btn or btn.a != self.button or self.actuator._get_pointed_addr() != self.button
+                    or self.read_prints(vc)[card, premium] >= self.goal[card, premium]):
+                raise EditorChanged("the selected card or finish changed")
 
         def _act_add_card(self, *args, **kwargs):
             self.search_until = 0
@@ -268,11 +386,17 @@ def deck_manager(reader, actuator, stopped, report):
             return result
 
         def _find_collection_card_button(self, ctx, vc, target_cid):
-            visited = set()
+            if self.batch is None or self.goal is None:
+                return super()._find_collection_card_button(ctx, vc, target_cid)
+            have = self.read_prints(vc)
+            premium = next((n for n in (3, 2, 1) if have[target_cid,n] < self.goal[target_cid,n]), None)
+            if premium is None:
+                raise EditorChanged("the requested printing is already complete")
+            self.pending_print = target_cid, premium
+            remaining = None
+            anchored = None
             while True:
-                button = super()._find_collection_card_button(ctx, vc, target_cid)
-                if self.batch is None:
-                    return button
+                button = super()._find_collection_card_button(ctx, vc, target_cid, premium)
                 hwnd, error = self._require_window()
                 if hwnd is None:
                     raise RuntimeError(error)
@@ -280,25 +404,63 @@ def deck_manager(reader, actuator, stopped, report):
                 # The collection keeps a row above and below the viewport
                 # mounted. Never click a card behind the search box.
                 if button is not None and 0.05 <= _vp_center(button)[1] / height <= 0.70:
+                    # A later copy may have a different finish and be
+                    # off screen even when the first copy was visible.
+                    self.scrolling = True
                     return button
                 if not getattr(self, "scrolling", False):
                     return None
                 if stopped():
                     raise InterruptedError("the user stopped the import")
-                if time.monotonic() < self.search_until:
+                # Search can match descriptions, sometimes thousands of
+                # results. Use the game's filtered list and its virtual
+                # grid indices, not names or the order of recycled cells.
+                area = vc.get("m_CollectionView").get("m_CardListArea")
+                pool = area.get("entityPoolController")
+                ordered = vc.get("m_CardCollection")
+                size = pool.get("m_DataCount")
+                if not isinstance(ordered, OwnedRef) or type(size) is not int or not 0 <= size <= 100000:
+                    raise EditorChanged("invalid collection")
+                index = None
+                if ordered.get("_size") == size:
+                    stamp = (ordered.a, ordered.get("_version"), size)
+                    if anchored is not None:
+                        if stamp != anchored[0]:
+                            raise EditorChanged("collection order changed while scrolling")
+                        index = anchored[1]
+                    else:
+                        index = next((i for i, item in enumerate(ordered.as_list(size)) if isinstance(item, OwnedRef)
+                                      and item.try_get("CardID") == target_cid and item.try_get("PremiumID") == premium), None)
+                if index is None:
+                    if time.monotonic() >= self.search_until:
+                        raise EditorChanged("the search results do not contain the selected card and finish")
                     time.sleep(0.08)
                 else:
-                    rows = self._read_visible_collection(ctx, vc, RegulationRules(), {}, {}, {})
-                    signature = tuple((x.cid, round(x.y / 10)) for x in rows)
-                    if not rows or signature in visited:
-                        return None
-                    visited.add(signature)
-                    # Common words in a card name can match dozens of
-                    # descriptions. Traverse actual pages until the exact
-                    # ID appears or the collection stops moving.
-                    direction = 1 if button is not None and _vp_center(button)[1] / height > 0.70 else -1
+                    anchored = stamp, index
+                    cells = pool.get("m_EntityDataIndexTable").as_dict(200)
+                    delta = grid_offset(index, size, pool.get("m_ConstraintCount"), list(cells.values()))
+                    if not delta or remaining is not None and abs(delta) >= remaining:
+                        raise EditorChanged("collection did not approach the selected printing")
+                    remaining = abs(delta)
                     check_stop()
-                    scroll(self.actuator.win, hwnd, 0.84, 0.57, direction * 2, steps=1, after=0.4)
+                    report("collection", card=target_cid, finish=premium, total=size, index=index, distance=delta)
+                    def confirm_grid():
+                        self.check_selected()
+                        if (not self.actuator.win.is_foreground(hwnd) or self.bound is None
+                                or self.actuator.win.pid != self.bound.pid):
+                            raise EditorChanged("the active deck window changed while scrolling")
+                        listing = vc.get("m_CardCollection")
+                        if (listing.a, listing.get("_version"), listing.get("_size")) != stamp:
+                            raise EditorChanged("search results changed while scrolling")
+                        expected = listing.get("_items").at(index)
+                        if expected.get("CardID") != target_cid or expected.get("PremiumID") != premium:
+                            raise EditorChanged("the target changed while scrolling")
+                    self.scroll_guard = confirm_grid
+                    try:
+                        scroll(self.actuator.win, hwnd, 0.84, 0.57, -2 if delta > 0 else 2,
+                               steps=max(1, abs(delta)-1), after=0.55)
+                    finally:
+                        self.scroll_guard = None
                 ctx, error = self._connect_ctx()
                 if ctx is None:
                     raise ConnectionError(error)
@@ -342,6 +504,7 @@ class Editor:
         self.m, self.folder, self.report, self.stopped = manager, Path(folder), report, stopped
         self.cards = Cards.load()
         self.draft = None
+        self.goal = None
 
     def context(self):
         ctx, error = self.m._connect_ctx()
@@ -353,10 +516,12 @@ class Editor:
         original = load_deck(path)
         check_deck(original, self.cards)
         ctx, data = self.context()
-        owned = {i: v.get("tn", 0) for i, v in self.m._read_owned_details(ctx, data).items()}
+        details = self.m._read_owned_details(ctx, data)
+        owned = {i: v.get("tn", 0) for i, v in details.items()}
         if not owned:
             raise RuntimeError("the collection is not available")
         deck, missing = artwork(original, owned, self.cards)
+        self.goal = self.m.goal = print_counts(deck, details)
         if self.cards.md_key(deck) != self.cards.md_key(original):
             raise ValueError("the chosen artwork changed the deck")
         self.report(
@@ -405,6 +570,8 @@ class Editor:
             raise EditorChanged("open the intended deck in the editor first")
         before = contents(state)
         data = [ui.pid, state.deck_id, state.deck_name, state.regulation_id, sections(before), sections(deck)]
+        if self.goal is not None:
+            data += [sorted(self.m.active_prints(state.deck_id).items()), sorted(self.goal.items())]
         stamp = hashlib.sha256(json.dumps(data, separators=(",", ":")).encode()).hexdigest()
         if expected is not None and expected != stamp:
             raise EditorChanged("the editor or YDK changed since the preview")
@@ -470,6 +637,16 @@ class Editor:
             active = self.m.get_editor_state()
             if not active.in_editor or active.deck_id in existing or active.main_count or active.extra_count:
                 raise RuntimeError("expected a new empty deck")
+        if not current and self.goal is not None:
+            # A name or slot request must also remain bound to its
+            # original editor through the final save confirmation.
+            self.pid = summary.pid
+            if not self.pid or self.m.reader._pid != self.pid:
+                raise EditorChanged("the game changed while opening the selected deck")
+            self.m.strict = True
+            self.m.reader.editor_pid = self.pid
+            self.draft = self.m.bound = Draft(self.pid, active, name, deck)
+            self.m.check_selected()
         if active.deck_name != name:
             self.edit("rename_deck", name=name)
         # Pass MD IDs explicitly. Passwords with leading zeroes otherwise
@@ -483,11 +660,13 @@ class Editor:
         if active.main_count + active.extra_count:
             have = Counter(x for part in "me" for x in contents(active)[part]["ids"])
             want = Counter(x for part in "me" for x in deck[part]["ids"])
-            if sum((have - want).values()) > sum((have & want).values()):
+            different_foil = self.goal is not None and any(
+                want[mid] for mid, _ in self.m.active_prints(active.deck_id) - self.goal)
+            if different_foil or sum((have - want).values()) > sum((have & want).values()):
                 self.edit("reset_deck", confirm=True)
-                if current:
+                if self.draft is not None:
                     self.draft.start = ((), ())
-        if current:
+        if self.draft is not None:
             self.draft.action = "ready"
             self.m.check_selected()
         self.edit("sync_deck", cards=spec, confirm=True, allow_unowned=allow_missing)
@@ -496,10 +675,15 @@ class Editor:
             not after.in_editor
             or after.deck_id != active.deck_id
             or after.deck_name != name
-            or self.cards.md_key(contents(after)) != self.cards.md_key(deck)
+            or sections(contents(after)) != sections(deck)
+            or self.goal is not None and self.m.active_prints(active.deck_id) != self.goal
         ):
             raise RuntimeError("the editor contents differ from the YDK, save cancelled")
-        self.edit("save")
+        self.m.save_slot = active.deck_id
+        try:
+            self.edit("save")
+        finally:
+            self.m.save_slot = None
         # Read the saved deck list, independently of the still-open editor.
         summary = self.m.get_account_summary(pid=self.pid) if current else self.m.get_account_summary()
         if current:
@@ -515,8 +699,13 @@ class Editor:
         ]
         _, data = self.context()
         cache = self.m._read_deck_list_cache(data)
-        if len(ids) != 1 or ids[0] not in cache or self.cards.md_key(encode(*cache[ids[0]])) != self.cards.md_key(deck):
+        if len(ids) != 1 or ids[0] not in cache or sections(encode(*cache[ids[0]])) != sections(deck):
             raise RuntimeError("could not verify the saved deck in the client's deck list")
+        if self.goal is not None:
+            from .session import _fields
+            record = _fields(data.get("DeckList"), 100).get(str(ids[0]))
+            if saved_prints(_fields(record, 20)) != self.goal:
+                raise EditorChanged("saved artwork or finish differs from the import")
         self.folder.mkdir(parents=True, exist_ok=True)
         key = self.cards.md_key(deck)
         (self.folder / (key + ".json")).write_text(json.dumps(encode(*cache[ids[0]])), "utf8")
