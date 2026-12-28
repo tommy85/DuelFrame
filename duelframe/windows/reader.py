@@ -142,6 +142,17 @@ class MasterDuelReader:
         return None, ""
 
     @staticmethod
+    def declaration_source(panel, data):
+        if not isinstance(panel, OwnedRef) or not isinstance(data, OwnedRef):
+            return None
+        field = panel.try_any("m_InputFiled", "m_InputField")
+        api = data.try_get("listType", 0)
+        ui = panel.try_get("m_ListType", 0)
+        if not panel.a or not data.a or type(api) is not int or api <= 0:
+            return None
+        return panel.a, data.a, api, ui, getattr(field, "a", None)
+
+    @staticmethod
     def _btn_visible_on_screen(btn: Any) -> bool:
         """True if a SelectionButton's viewPoints quad has positive y (not slid off-screen below)."""
         if not isinstance(btn, OwnedRef):
@@ -1876,6 +1887,10 @@ class MasterDuelReader:
             raw_data["current_param"] = cur_param_txt
         if count_mode is not None:
             raw_data["count_mode"] = count_mode
+        if is_card_declare:
+            source = self.declaration_source(csl, lst_data)
+            raw_data["declaration_source"] = source
+            raw_sig += f":{source}"
 
         return PendingPrompt(
             signature=hashlib.md5(raw_sig.encode()).hexdigest()[:16],

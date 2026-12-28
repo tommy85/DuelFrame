@@ -1,0 +1,233 @@
+"""Typed names use the public monster predicate and exact card identities."""
+from collections import Counter
+import json
+import struct
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from duelframe.cards import Cards, monster_names
+from duelframe.live.clicks import Clicks
+from duelframe.live.session import Service
+from duelframe.live.solo import exchange
+from duelframe.md.server import LARGEST
+from duelframe.room import wire
+from duelframe.room.ask import Question
+from duelframe.shadow.engine import Seat
+from duelframe.windows.actuator import MasterDuelActuator
+from duelframe.windows.il2cpp import OwnedRef
+from duelframe.windows.reader import MasterDuelReader
+from duelframe.windows.screen import replace_text
+
+
+def ref(address=8, **fields):
+    obj = OwnedRef(None, address, 0)
+    obj.fields = fields
+    obj.try_get = fields.get
+    obj.try_any = lambda *keys, default=None: next((fields[k] for k in keys if k in fields), default)
+    return obj
+
+
+def group(entries):
+    items = ref()
+    items.array_len = lambda: len(entries)
+    data = ref(_size=len(entries), _items=items)
+    data.as_list = lambda limit: entries[:limit]
+    return data
+
+
+def names_menu(kind=143, low=1, high=0, multi=False, items=()):
+    seat = Seat.__new__(Seat)
+    seat.e = SimpleNamespace(list=lambda: dict(min=low, max=high, multi=multi, items=items))
+    rows = []
+    def add(api, args, card):
+        rows.append(dict(api=api, args=list(args), card_id=card, text_id=0))
+    return rows, seat.list(kind, add)
+
+
+class Declare(unittest.TestCase):
+    def test_exact_catalogue_without_physical_order_or_printing_duplicates(self):
+        cards = Cards.load()
+        names = monster_names()
+        rows, selection = names_menu()
+        self.assertLess(len(json.dumps(rows).encode()), LARGEST)
+        self.assertEqual([r["card_id"] for r in rows], list(names))
+        self.assertEqual(selection["count"], len(names))
+        self.assertEqual(selection["declaration"], "monster")
+        self.assertEqual(list(names), sorted(names))
+        codes = [cards.art.get(cards.md[mid], cards.md[mid]) for mid in names]
+        self.assertEqual(len(codes), len(set(codes)))
+        self.assertTrue(all(cards.stats[code][0] & 0x4001 == 1 for code in codes))
+        self.assertGreater(len(codes), 256)
+
+    def test_complete_solo_http_body_without_a_local_engine_in_both_output_modes(self):
+        rows, selection = names_menu()
+        managed = [dict(row, own_deck_candidate=False, candidate_slot=None) for row in rows]
+        board = dict(my_player=0, turn_player=0, turn=2, phase=2, lp=[8000, 8000],
+                     counts=[[0] * 18 for _ in range(2)], cards=[])
+        frame = dict(board=board, choices=managed, selection=selection, window="RunList", subtype=143, gate="HUD")
+        q = dict(duel="solo", seq=1, frame=frame, armed=True, events=[], facts_version=9,
+                 facts=dict(ask=["RunList", 0, 143, 0], log_at=10, log=[]))
+        self.assertGreater(len(json.dumps(q).encode()), LARGEST)
+        end = dict(q, seq=2, armed=False, frame=dict(frame, choices=[]), events=[
+            dict(name="Submitted", request=1, choice=7), dict(name="Outcome", result="Win"), dict(name="Detached")])
+        for mode in ("engine", "mouse"):
+            link = Mock()
+            events = {"ready": dict(me=0, mode="solo"), "frame-1": q, "frame-2": end}
+            link.read.side_effect = lambda name: events.pop(name, None)
+            hand = Mock(counts=Counter(), room=None)
+            hand.hold.side_effect = lambda ready, seconds: Clicks.hold(hand, ready, seconds)
+            with patch("duelframe.live.session.HTTPConnection") as http:
+                conn = http.return_value
+                conn.getresponse.return_value.status = 200
+                conn.getresponse.return_value.read.side_effect = [
+                    b'{"duel":"solo","seq":1,"index":7}', b'{"duel":"solo","seq":2,"index":null}']
+                exchange(link, hand, Service("http://localhost", timeout=3), Mock(), mode, Mock())
+                payload = conn.request.call_args_list[0].args[2]
+                self.assertLess(len(payload.encode()), LARGEST)
+                self.assertEqual(json.loads(payload)["frame"]["choices"], rows)
+                self.assertEqual(link.send.call_args_list[0].args[1]["index"], 7)
+
+    def test_an_enumerated_declaration_or_an_empty_other_list_stays_distinct(self):
+        for args in (dict(kind=145), dict(low=0), dict(high=1), dict(multi=True)):
+            self.assertEqual(names_menu(**args), ([], None))
+        rows, selection = names_menu(items=[[31], [7], [31]])
+        self.assertEqual([r["card_id"] for r in rows], [7, 31])
+        self.assertNotIn("declaration", selection)
+
+    def test_sdk_wire_uses_type_and_preserves_response_mapping_after_reordering(self):
+        cards = Cards.load()
+        rows, selection = names_menu()
+        rows.reverse()
+        question = Question.__new__(Question)
+        question.me, question.messages, question.actions = 1, [], rows
+        question.tell = SimpleNamespace(cards=cards)
+        question.now = SimpleNamespace(data=dict(prompt="RunList", subtype=143, selection=selection),
+                                       semantic=[(142, 0, cards.md[r["card_id"]]) for r in rows])
+        accept = question.name()
+        self.assertEqual(question.messages, [bytes.fromhex("8e01020100000002010040")])
+        code = cards.md[rows[-1]["card_id"]]
+        self.assertEqual(accept(struct.pack("<I", code)), (len(rows)-1, ()))
+        with self.assertRaises(ValueError):
+            accept(bytes(4))
+        semantic = question.now.semantic
+        semantic[0], semantic[1] = semantic[1], semantic[0]
+        with self.assertRaises(ValueError):
+            question.name()
+        semantic[0], semantic[1] = semantic[1], semantic[0]
+        rows[1]["card_id"] = rows[0]["card_id"]
+        with self.assertRaises(ValueError):
+            question.name()
+        self.assertEqual(question.messages[0][0], wire.ANNOUNCE_CARD)
+
+    def test_exact_name_in_filtered_results_and_no_first_row_default(self):
+        hand = Clicks.__new__(Clicks)
+        hand.room = SimpleNamespace(me=0)
+        option = dict(api="list", args=[376], card_id=17)
+        prompt = SimpleNamespace(kind="SELECT_LIST", options=[], raw_data=dict(is_card_declare=True))
+        self.assertIsNone(hand.move(prompt, ("RunList", 0, 143, 0), [option]))
+        prompt.raw_data["declaration_source"] = (42, 100, 145, 18, 43)
+        self.assertIsNone(hand.move(prompt, ("RunList", 0, 143, 0), [option]))
+        self.assertIsNone(hand.move(prompt, ("RunList", 1, 145, 0), [option]))
+        self.assertEqual(hand.move(prompt, ("RunList", 0, 145, 0), [option]), dict(declare_cid=17))
+        prompt.raw_data["declaration_source"] = (42, 100, 143, 19, 43)
+        self.assertEqual(hand.move(prompt, ("RunList", 0, 143, 0), [option]), dict(declare_cid=17))
+        prompt.raw_data["is_card_declare"] = False
+        self.assertIsNone(hand.move(prompt, ("RunList", 0, 143, 0), [option]))
+
+    def test_unique_bidirectional_mapping_in_all_filtered_results(self):
+        def index(entries, card=17):
+            return MasterDuelActuator._declaration_index(ref(m_GroupedDataList=group(entries)), card)
+        many = [ref(cardid=100+i, dataindex=i) for i in range(50)]
+        target = ref(cardid=17, dataindex=65)
+        self.assertEqual(index([*many, target]), 65)
+        self.assertIsNone(index(many))
+        self.assertIsNone(index([target, *many, ref(cardid=17, dataindex=51)]))
+        self.assertIsNone(index([target, ref(cardid=12, dataindex=65)]))
+        self.assertIsNone(index([None, target]))
+        partial = group([target])
+        partial.fields["_size"] = 2
+        self.assertIsNone(MasterDuelActuator._declaration_index(ref(m_GroupedDataList=partial), 17))
+
+    def test_disappearing_input_cancels_typing_and_releases_control(self):
+        check = Mock(side_effect=[None, RuntimeError("changed")])
+        with patch("duelframe.windows.screen._key") as key, patch("time.sleep"):
+            with self.assertRaisesRegex(RuntimeError, "changed"):
+                replace_text(Mock(), 1, "test", entered=0, submitted=0, check=check)
+            self.assertEqual([(x.args[1], x.kwargs) for x in key.call_args_list], [(17, {}), (17, {"up": True})])
+
+
+class Window(unittest.TestCase):
+    def setUp(self):
+        self.actor = a = MasterDuelActuator.__new__(MasterDuelActuator)
+        a.reader, a.win = Mock(), Mock()
+        a.win.get_client_geometry.return_value = (0, 0, 800, 600)
+        self.work = ref(currentListData=ref(100, listType=143))
+        a.reader._get_engine_work.return_value = self.work, None
+        self.panel = ref(42, m_ListType=18, m_Open=True, m_IsWaitInput=True, m_UseDecideButton=True,
+                         m_InputFiled=ref(43, m_TMPInputFieldCache=ref(m_AllowInput=True)),
+                         m_GroupedDataList=group([ref(cardid=17, dataindex=2)]),
+                         m_SelectedList=group([]), m_DecideButton=ref(40, _interactable=True))
+        self.hud = ref(cardSelectionList=self.panel)
+        self.worker = ref(currentViewType=56)
+        a._get_live_roots = Mock(return_value=(None, self.worker, self.hud, None))
+        a._read_list_item_table = Mock(return_value={2: ref(35)})
+        a._is_csl_vertical = Mock(return_value=True)
+        source = MasterDuelReader.declaration_source(self.panel, self.work.try_get("currentListData"))
+        self.prompt = SimpleNamespace(raw_data=dict(is_card_declare=True, declaration_source=source),
+                                      options=[SimpleNamespace(cid=17)], min_select=1)
+        self.steps = []
+        self.before, self.after = Mock(), Mock()
+
+        def click(hwnd, button, label, steps, *, check, **kwargs):
+            self.before(label)
+            check()
+            self.steps.append(label)
+            self.after(label)
+            return True, ""
+        a._click_button = click
+
+    def choose(self):
+        with patch("duelframe.windows.actuator._vp_center", return_value=(300, 300)), patch("time.sleep"):
+            return self.actor._exec_select_list(1, self.prompt, [], False, self.steps, 17)
+
+    def tick(self, *args):
+        self.panel.fields["m_SelectedList"] = group([2])
+
+    def test_only_the_original_declaration_can_be_confirmed(self):
+        self.after.side_effect = self.tick
+        self.assertTrue(self.choose()[0])
+        self.assertEqual(self.steps, ["ListItem[2:17]", "ListDecide"])
+
+    def test_no_confirm_for_the_next_window_even_if_its_index_matches(self):
+        def swap(*args):
+            self.tick()
+            self.work.fields["currentListData"] = ref(101, listType=143)
+        self.after.side_effect = swap
+        with self.assertRaises(RuntimeError):
+            self.choose()
+        self.assertEqual(self.steps, ["ListItem[2:17]"])
+
+    def test_auto_submit_does_not_touch_the_following_panel(self):
+        self.panel.fields["m_UseDecideButton"] = False
+        self.after.side_effect = lambda *args: self.hud.fields.update(cardSelectionList=ref(45))
+        self.assertTrue(self.choose()[0])
+        self.assertEqual(self.steps, ["ListItem[2:17]"])
+
+    def test_changed_row_or_window_at_press(self):
+        for change in [dict(m_ListType=10), dict(m_IsWaitInput=False, m_Closing=True),
+                       dict(m_GroupedDataList=group([ref(cardid=99, dataindex=2)]))]:
+            with self.subTest(change=list(change)):
+                old = dict(self.panel.fields)
+                self.before.side_effect = lambda *args: self.panel.fields.update(change)
+                with self.assertRaises(RuntimeError):
+                    self.choose()
+                self.assertEqual(self.steps, [])
+                self.panel.fields.update(old)
+
+    def test_already_selected_must_still_match_at_confirmation(self):
+        self.tick()
+        self.before.side_effect = lambda *args: self.panel.fields.update(m_SelectedList=group([2, 3]))
+        with self.assertRaises(RuntimeError):
+            self.choose()
+        self.assertEqual(self.steps, [])

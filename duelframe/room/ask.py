@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import NamedTuple
 
+from ..cards import monster_names
 from ..md.request import CANCEL, DIRECT, DUE, LINK, POSITIONS, SPECIAL, XYZ
 from ..md.view import ACTIVATE, ATTACK, EXTRA_DECK, LIMITS, NUMBERED, PURPOSE, SPOKEN, UNUSED, words
 from ..strings import FIRST, SYSTEM
@@ -509,6 +510,33 @@ class Question:
         return lambda r: (among(len(numbers), r), ())
 
     def name(self):
+        query = self.now.data
+        if (query.get("selection") or {}).get("declaration") == "monster":
+            names = monster_names()
+            bounds = dict(min=1, max=1, count=len(names), multi=False, picked=[], declaration="monster")
+            actions = sorted(self.actions, key=lambda x: x["args"])
+            if (query.get("prompt") != "RunList" or query.get("subtype") != 143 or query["selection"] != bounds
+                    or len(actions) != len(names) or any(v["api"] != "list" or v["args"] != [i]
+                    or v["card_id"] != names[i] for i, v in enumerate(actions))):
+                raise ValueError("the monster declaration does not match the public catalogue")
+            # Duel.AnnounceCard(tp, TYPE_MONSTER, OPCODE_ISTYPE).
+            if len(self.now.semantic) != len(names):
+                raise ValueError("incomplete monster declaration menu")
+            indices = {}
+            for k, (action, row) in enumerate(zip(self.actions, self.now.semantic)):
+                code = self.base(self.tell.cards.md[action["card_id"]])
+                if self.base(row[2]) != code or code in indices:
+                    raise ValueError("monster declaration code differs from its action")
+                indices[code] = k
+            self.say(wire.ANNOUNCE_CARD, wire.pack("<2B2I", self.me, 2, 1, 0x40000102))
+
+            def accept(response):
+                code = self.base(whole(response))
+                if code not in indices:
+                    raise ValueError("undeclarable monster in response")
+                return indices[code], ()
+
+            return accept
         rows = {}
         for k, row in enumerate(self.now.semantic):
             if row[2] and len(rows) < MOST:

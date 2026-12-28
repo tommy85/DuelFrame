@@ -123,12 +123,15 @@ class CheckedInput:
             return True
         return self.controller.ensure_foreground(*args, **kwargs)
 
-    def wheel(self, wx, wy, delta, steps=1, step_delay=0.04):
+    def wheel(self, wx, wy, delta, steps=1, step_delay=0.04, *, check=None):
         for i in range(max(1, int(steps))):
             if i:
                 time.sleep(step_delay)
             self.ready()
-            self.controller.wheel(wx, wy, delta, steps=1)
+            if check:
+                self.controller.wheel(wx, wy, delta, steps=1, check=check)
+            else:
+                self.controller.wheel(wx, wy, delta, steps=1)
 
 
 class Clicks:
@@ -388,6 +391,7 @@ class Clicks:
     def _drive(self, ask, rows, plan, want):
         self.rows, begun, tries, odd, was = rows, active_time(self), 0, set(), None
         command_sent = False
+        declaring, declared = None, False
         while True:
             if (got := self.answer()) is not None:
                 if not got:
@@ -403,6 +407,9 @@ class Clicks:
             now = active_time(self)
             if now - begun > self.patience:
                 raise TimeoutError(f"client did not accept the selected row at {ask}")
+            if declared:
+                self.net.pump(0.05)
+                continue
             self.tend()
             if not self.net.shown and now - begun < 6:
                 self.net.pump(0.02)
@@ -434,6 +441,11 @@ class Clicks:
                     self.say("on the screen is something else", ask, plan, self.told(p), self.held())
                 self.net.pump(0.05)
                 continue
+            if "declare_cid" in move:
+                source = p.raw_data.get("declaration_source")
+                if not source or declaring is not None and source != declaring:
+                    raise RuntimeError("card declaration window changed")
+                declaring = source
             self.ours()
             # Finding a zone can require a second SDK call. If a receipt
             # arrived during that call the old command must not run again.
@@ -450,6 +462,7 @@ class Clicks:
                 self.responding = False
             was, at = p.signature, active_time(self)
             command_sent |= command and r.ok
+            declared = declaring is not None and r.ok
             self.counts["clicked" if r.ok else "click failed"] += 1
             self.say(
                 "click",
@@ -475,6 +488,8 @@ class Clicks:
                 ),
             )
             if not r.ok:
+                if declaring is not None and any(step.startswith("declare_search[") for step in r.steps):
+                    raise RuntimeError(r.message)
                 was = None
                 self.net.pump(0.2)
 
@@ -676,12 +691,11 @@ class Clicks:
                 # Use the panel-specific capture path, never a right click.
                 return dict(empty=True)
             if view == "RunList" and b >= 140:
-                k = one(lambda x: x.cid == row["card_id"])
-                return (
-                    dict(indices=[k["index"]])
-                    if k
-                    else dict(index=0, search_text=self.reader.db.name_by_cid(row["card_id"]))
-                )  # a card's name: in the list, else typed
+                source = p.raw_data.get("declaration_source")
+                if (not p.raw_data.get("is_card_declare") or api != "list" or not row["card_id"]
+                        or not source or source[2] != b or a != me):
+                    return None
+                return dict(declare_cid=row["card_id"])
             if api in ("list", "multi", "blind"):
                 at = [next((x.index for x in o if x.meta.get("eng_idx") == i), None) for i in args]
                 if None in at:

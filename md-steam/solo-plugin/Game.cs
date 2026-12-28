@@ -166,7 +166,8 @@ internal sealed partial class Game
     // the service cannot tell apart; answered by the bridge only behind
     // UserData/MirrorForce.material-copies. Never serialized.
     public sealed record Selection(int min, int max, int count, bool multi, int[] picked,
-        [property: JsonIgnore] Copies? copies = null);
+        [property: JsonIgnore] Copies? copies = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? declaration = null);
     // answer: the first rows in MD's order; items, cards: every row offered.
     public sealed record Copies(Choice answer, int[] items, int[] cards);
     public sealed record Frame(Board board, string window, int subtype, List<Choice> choices,

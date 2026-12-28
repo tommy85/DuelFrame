@@ -265,9 +265,11 @@ class Win32Controller:
         if _user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_INPUT)) != 1:
             raise OSError("Windows did not accept the input event")
 
-    def _click(self, press, release, hold_sec):
+    def _click(self, press, release, hold_sec, check=None):
         down = _INPUT(type=0, mi=_MOUSEINPUT(0, 0, 0, press, 0, 0))
         up = _INPUT(type=0, mi=_MOUSEINPUT(0, 0, 0, release, 0, 0))
+        if check:
+            check()
         self.require_foreground(pointer=True)
         self.send(down)
         try:
@@ -275,19 +277,21 @@ class Win32Controller:
         finally:
             self.send(up)
 
-    def left_click(self, hold_sec: float = 0.05) -> None:
-        self._click(_MOUSEEVENTF_LEFTDOWN, _MOUSEEVENTF_LEFTUP, hold_sec)
+    def left_click(self, hold_sec: float = 0.05, *, check=None) -> None:
+        self._click(_MOUSEEVENTF_LEFTDOWN, _MOUSEEVENTF_LEFTUP, hold_sec, check)
 
     def right_click(self, hold_sec: float = 0.05) -> None:
         self._click(_MOUSEEVENTF_RIGHTDOWN, _MOUSEEVENTF_RIGHTUP, hold_sec)
 
-    def wheel(self, wx: int, wy: int, delta: int, steps: int = 1, step_delay: float = 0.04) -> None:
+    def wheel(self, wx: int, wy: int, delta: int, steps: int = 1, step_delay: float = 0.04, *, check=None) -> None:
         self.move_to(wx, wy)
         time.sleep(0.03)
         wheel_amount = (int(delta) * 120) & 0xFFFFFFFF
         n = max(1, int(steps))
         for i in range(n):
             inp = _INPUT(type=0, mi=_MOUSEINPUT(0, 0, wheel_amount, _MOUSEEVENTF_WHEEL, 0, 0))
+            if check:
+                check()
             self.require_foreground(pointer=True)
             self.send(inp)
             if i + 1 < n:
@@ -429,6 +433,7 @@ class MasterDuelActuator:
         strict_hover: bool = True,
         post_wait: float = 0.25,
         button: str = "left",
+        check: Optional[Callable[[], None]] = None,
     ) -> Tuple[bool, str]:
         """Move to btn.viewPoints center, verify SelectorManager.currentPointedItem, then click."""
         if not self.win.input_available():
@@ -499,10 +504,17 @@ class MasterDuelActuator:
         if button == "right":
             self.win.right_click()
             act_name = "rclick"
+        elif check:
+            def still_targeted():
+                check()
+                if self._get_pointed_addr() != btn.a:
+                    raise RuntimeError(tr("act.prompt_changed"))
+            self.win.left_click(check=still_targeted)
+            act_name = "click"
         else:
             self.win.left_click()
             act_name = "click"
-        self._last_click = (btn, label, time.monotonic())
+        self._last_click = None if check else (btn, label, time.monotonic())
         steps.append(
             f"{act_name}[{label}]@{used_xy[0]},{used_xy[1]}(hover={'ok' if matched else 'unverified'})"
         )
@@ -1097,33 +1109,138 @@ class MasterDuelActuator:
             pass
         return ""
 
-    def _resolve_declare_search_text(self, query: str) -> Tuple[str, str]:
-        """Resolve search text for CardDeclare input (translate CN -> EN when game UI is non-Chinese)."""
-        q = (query or "").strip()
-        if not q:
-            return "", ""
-        if q.isascii() and not q.isdigit():
-            return q, ""
-        lang = self._read_client_lang()
-        is_zh = lang.lower().startswith("zh")
-        if is_zh and not q.isdigit():
-            return q, f"search_lang({lang})"
-        try:
-            matches = self.db.search(q, limit=1)
-            if matches and matches[0].cid > 0:
-                cid = matches[0].cid
-                if is_zh:
-                    name = self.db.name_in("zh", cid) or matches[0].name
-                    return name, f"resolve_cid[{q}->{name}]"
-                en_fn = getattr(self.db, "en_name_by_cid", None)
-                if callable(en_fn):
-                    en_name = en_fn(cid)
-                    if isinstance(en_name, str) and en_name.strip():
-                        clean_en = en_name.strip()
-                        return clean_en, f"translate_search[{q}->{clean_en}](lang={lang or 'en'})"
-        except Exception:
-            pass
-        return q, ""
+    @staticmethod
+    def _declaration_index(panel, card_id):
+        """Use the actual filtered UI index, never a partial text match."""
+        grouped = panel.try_get("m_GroupedDataList")
+        if not isinstance(grouped, OwnedRef):
+            return None
+        count, items = grouped.try_get("_size"), grouped.try_get("_items")
+        if type(count) is not int or not isinstance(items, OwnedRef) or not 0 < count <= items.array_len():
+            return None
+        entries = grouped.as_list(count)
+        if len(entries) != count:
+            return None
+        # The reader's short preview is not evidence of uniqueness.
+        index, seen = None, set()
+        for item in entries:
+            if not isinstance(item, OwnedRef):
+                return None
+            cid, pos = item.try_get("cardid"), item.try_get("dataindex")
+            if type(cid) is not int or cid <= 0 or type(pos) is not int or pos < 0 or pos in seen:
+                return None
+            seen.add(pos)
+            if cid == card_id:
+                if index is not None:
+                    return None
+                index = pos
+        return index
+
+    def _declaration_panel(self, source, *, typing=False):
+        """Bind the window and engine request across changes to the search results."""
+        _, worker, hud, _ = self._get_live_roots()
+        panel = hud.try_get("cardSelectionList")
+        engine = self._ctx().get_class("YgomGame.Duel.Engine").try_get("s_instance")
+        work, _ = self.reader._get_engine_work(engine)
+        data = work and work.try_get("currentListData")
+        if (not source or MasterDuelReader.declaration_source(panel, data) != source
+                or worker.try_get("duelOver", False) or panel.try_get("m_Opening", False)
+                or panel.try_get("m_Closing", False) or not self.reader._is_csl_visible(panel)
+                or not (panel.try_get("m_IsWaitInput", False) or worker.try_get("currentViewType") == 56)):
+            raise RuntimeError(tr("act.prompt_changed"))
+        inp = panel.try_any("m_InputFiled", "m_InputField")
+        if typing:
+            tmp = inp and inp.try_get("m_TMPInputFieldCache")
+            if (not isinstance(tmp, OwnedRef) or not tmp.try_get("m_AllowInput", False)
+                    or not self.reader._component_is_active(inp, False)):
+                raise RuntimeError(tr("act.declare_no_input"))
+        return panel
+
+    @staticmethod
+    def _declared_selection(panel):
+        selected = panel.try_get("m_SelectedList")
+        if not isinstance(selected, OwnedRef):
+            return None if panel.try_get("m_UseDecideButton", False) else []
+        count = selected.try_get("_size")
+        if type(count) is not int or count not in (0, 1):
+            return None
+        rows = selected.as_list(count)
+        if len(rows) == count and all(type(v) is int for v in rows):
+            return rows
+        return None
+
+    def _check_declaration(self, source, card_id, index, selected):
+        panel = self._declaration_panel(source)
+        if (self._declaration_index(panel, card_id) != index
+                or self._declared_selection(panel) != selected):
+            raise RuntimeError(tr("act.prompt_changed"))
+        return panel
+
+    def _search_declaration(self, hwnd, prompt, card_id, steps):
+        from .screen import replace_text
+
+        source = prompt.raw_data.get("declaration_source")
+        panel = self._declaration_panel(source)
+        selected = self._declared_selection(panel)
+        group = panel.try_get("m_GroupedDataList")
+        count = group and group.try_get("_size")
+        if selected or count == len(prompt.options):
+            index = self._declaration_index(panel, card_id)
+            if index is not None:
+                return index
+        if selected != []:
+            raise RuntimeError(tr("act.prompt_changed"))
+        text = self._game_name(card_id)
+        if not text:
+            raise RuntimeError(tr("act.declare_no_match", effective_text=str(card_id)))
+        inp = panel.try_any("m_InputFiled", "m_InputField")
+        button = self._find_csl_input_button(panel, inp) if isinstance(inp, OwnedRef) else None
+        if button is None:
+            raise RuntimeError(tr("act.declare_no_input"))
+
+        def check_input(typing=False):
+            current = self._declaration_panel(source, typing=typing)
+            field = current.try_any("m_InputFiled", "m_InputField")
+            if (self._declared_selection(current) != [] or not self.reader._component_is_active(field, False)
+                    or not typing and getattr(self._find_csl_input_button(current, field), "a", None) != button.a):
+                raise RuntimeError(tr("act.prompt_changed"))
+
+        ok, error = self._click_button(hwnd, button, "DeclareInput", steps, check=check_input)
+        if not ok:
+            raise RuntimeError(error)
+        replace_text(self.win, hwnd, text, entered=0.15, submitted=0.55, check=lambda: check_input(True))
+        steps.append(f"declare_search[{card_id}]")
+        index = self._declaration_index(self._declaration_panel(source), card_id)
+        if index is None:
+            raise RuntimeError(tr("act.declare_no_match", effective_text=text))
+        return index
+
+    def _confirm_declaration(self, hwnd, source, card_id, index, steps):
+        """Only confirm this exact tick on the original declaration."""
+        panel = self._check_declaration(source, card_id, index, [index])
+        for key in ("m_DecideButton", "m_DecisionButton"):
+            button = panel.try_get(key)
+            if not isinstance(button, OwnedRef) or _vp_center(button) is None:
+                continue
+
+            def check():
+                current = self._check_declaration(source, card_id, index, [index])
+                if (not current.try_get("m_UseDecideButton", False)
+                        or getattr(current.try_get(key), "a", None) != button.a
+                        or not button.try_get("_interactable", False) or not self.reader._component_is_active(button)):
+                    raise RuntimeError(tr("act.prompt_changed"))
+
+            check()
+            return self._click_button(hwnd, button, "ListDecide", steps, post_wait=0.1, check=check)
+        return False, tr("act.list_confirm_failed")
+
+    def _game_name(self, card_id):
+        from .deck import DeckManager
+
+        if not hasattr(self, "_content"):
+            self._content = DeckManager(self.reader, self)
+        # The in-game catalogue has the name in the current UI language.
+        return self._content._ensure_game_names(self._ctx(), self._read_client_lang()).get(card_id, "")
 
     def _find_csl_input_button(self, csl: OwnedRef, inp: OwnedRef) -> Optional[OwnedRef]:
         if _vp_center(inp) is not None:
@@ -1179,7 +1296,7 @@ class MasterDuelActuator:
         chosen_indices: List[int],
         cancel: bool,
         steps: List[str],
-        search_text: Optional[str] = None,
+        declare_cid: int = 0,
         *, retry: bool = True,
     ) -> Tuple[bool, str]:
         _, _, hud, _ = self._get_live_roots()
@@ -1195,10 +1312,9 @@ class MasterDuelActuator:
             return True, ""
 
         _, _, cw, ch = self.win.get_client_geometry(hwnd)
-        search_q = (search_text or "").strip()
 
         # min_select == 0 (SelUpTo): explicit empty selection -> directly click DecideButton
-        if not search_q and len(chosen_indices) == 0 and prompt.min_select == 0:
+        if not declare_cid and len(chosen_indices) == 0 and prompt.min_select == 0:
             for bname in ("m_DecideButton", "m_DecisionButton"):
                 dbtn = csl.try_get(bname)
                 if isinstance(dbtn, OwnedRef):
@@ -1207,76 +1323,16 @@ class MasterDuelActuator:
                         return self._click_button(hwnd, dbtn, "ListDecide(0)", steps, post_wait=0.35)
             return False, tr("act.list_confirm_failed")
 
-        # CardDeclare search input (m_InputFiled)
-        refreshed_targets: Optional[List[Tuple[int, str]]] = None
-        if search_q:
-            inp = csl.try_get("m_InputFiled")
-            if not isinstance(inp, OwnedRef):
-                inp = csl.try_get("m_InputField")
-            if not isinstance(inp, OwnedRef):
+        scroll_check = None
+        if declare_cid:
+            if not prompt.raw_data.get("is_card_declare"):
                 return False, tr("act.list_no_search")
+            source = prompt.raw_data.get("declaration_source")
+            declared_index = self._search_declaration(hwnd, prompt, declare_cid, steps)
+            chosen_indices = [declared_index]
 
-            effective_text, lang_note = self._resolve_declare_search_text(search_q)
-            if lang_note:
-                steps.append(lang_note)
-
-            # Note: csl.m_InputCancelButton is a full-screen SelectionButtonUntouchable overlay (do NOT click it!).
-            # Click the actual InputFieldWidget button, then clear with CTRL+A + BACKSPACE and type search text.
-            inp_btn = self._find_csl_input_button(csl, inp) if isinstance(csl, OwnedRef) and isinstance(inp, OwnedRef) else None
-            if inp_btn is None:
-                return False, tr("act.declare_no_input")
-
-            ok_inp, err_inp = self._click_button(
-                hwnd, inp_btn, "DeclareInput", steps, strict_hover=False, post_wait=0.25
-            )
-            if not ok_inp:
-                return False, err_inp
-
-            # Verify TMP_InputField actually entered edit mode (m_AllowInput==True); retry click once if needed
-            _, _, hud_chk, _ = self._get_live_roots()
-            csl_chk = hud_chk.try_get("cardSelectionList") if isinstance(hud_chk, OwnedRef) else None
-            inp_chk = csl_chk.try_any("m_InputFiled", "m_InputField", default=None) if isinstance(csl_chk, OwnedRef) else None
-            tmp_chk = inp_chk.try_get("m_TMPInputFieldCache") if isinstance(inp_chk, OwnedRef) else None
-            if isinstance(tmp_chk, OwnedRef) and not bool(tmp_chk.try_get("m_AllowInput", False)):
-                inp_btn2 = self._find_csl_input_button(csl_chk, inp_chk)
-                if inp_btn2 is not None:
-                    self._click_button(hwnd, inp_btn2, "DeclareInputRetry", steps, strict_hover=False, post_wait=0.25)
-
-            from .screen import replace_text
-
-            replace_text(self.win, hwnd, effective_text, entered=0.15, submitted=0.55)
-            steps.append(f"declare_search[{effective_text}]")
-
-            # Wait up to ~2.5s for 10,000+ card DB filter results to populate
-            refreshed_targets = []
-            for _ in range(20):
-                _, _, hud, _ = self._get_live_roots()
-                csl = hud.try_get("cardSelectionList")
-                if not isinstance(csl, OwnedRef):
-                    break
-                is_vert_now = self._is_csl_vertical(csl, prompt)
-                gdl_ref = csl.try_get("m_GroupedDataList")
-                gdl = gdl_ref.as_list(60) if isinstance(gdl_ref, OwnedRef) else []
-                if gdl:
-                    for gi, gd in enumerate(gdl):
-                        if not isinstance(gd, OwnedRef):
-                            continue
-                        di = gd.try_get("dataindex", gi)
-                        di = di if isinstance(di, int) else gi
-                        cid = gd.try_get("cardid", 0)
-                        lbl = self.db.name_by_cid(cid) if isinstance(cid, int) and cid > 0 else tr("prompt.item", number=di)
-                        refreshed_targets.append((di, lbl))
-                    break
-                tbl_now = self._read_list_item_table(csl, prefer_vertical=is_vert_now)
-                if tbl_now:
-                    refreshed_targets = [(k, tr("act.filter_result", number=i)) for i, k in enumerate(sorted(tbl_now.keys()))]
-                    break
-                time.sleep(0.12)
-
-            if not refreshed_targets:
-                return False, tr("act.declare_no_match", effective_text=effective_text)
-            if not chosen_indices:
-                chosen_indices = [0]
+            def scroll_check():
+                return self._check_declaration(source, declare_cid, declared_index, [])
 
         def _safe_x_bounds(csl_obj: OwnedRef) -> Tuple[float, float]:
             al = _vp_center(csl_obj.try_get("m_ArrowLeft"))
@@ -1291,14 +1347,13 @@ class MasterDuelActuator:
             if not isinstance(csl, OwnedRef):
                 return False, tr("act.list_closed")
 
-            if refreshed_targets is not None:
-                if not (0 <= opt_idx < len(refreshed_targets)):
-                    return False, tr(
-                        "act.filter_out_of_range",
-                        opt_idx=opt_idx,
-                        refreshed_targets_count=len(refreshed_targets) - 1,
-                    )
-                ui_idx, item_label = refreshed_targets[opt_idx]
+            if declare_cid:
+                ui_idx, item_label = opt_idx, str(declare_cid)
+                csl = self._declaration_panel(source)
+                confirm = bool(csl.try_get("m_UseDecideButton", False))
+                if confirm and self._declared_selection(csl) == [ui_idx]:
+                    return self._confirm_declaration(hwnd, source, declare_cid, ui_idx, steps)
+                scroll_check()
             else:
                 if not (0 <= opt_idx < len(prompt.options)):
                     return False, tr("act.list_out_of_range", opt_idx=opt_idx, options_count=len(prompt.options) - 1)
@@ -1312,7 +1367,7 @@ class MasterDuelActuator:
             # Skip if already selected
             sel_ref = csl.try_get("m_SelectedList")
             sel_list = sel_ref.as_list(64) if isinstance(sel_ref, OwnedRef) else []
-            if ui_idx in sel_list:
+            if not declare_cid and ui_idx in sel_list:
                 steps.append(f"list_item[{ui_idx}]_already_selected")
                 continue
 
@@ -1397,7 +1452,7 @@ class MasterDuelActuator:
                         su_x, su_y = cw * 0.5, ch * 0.5
                     wx, wy, _, _ = self._unity_to_screen(hwnd, su_x, su_y)
                     self.win.require_foreground(hwnd)
-                    self.win.wheel(wx, wy, delta=wheel_delta, steps=2)
+                    self.win.wheel(wx, wy, delta=wheel_delta, steps=2, check=scroll_check)
                     steps.append(f"list_vscroll(delta={wheel_delta})")
                     time.sleep(0.28)
                     continue
@@ -1450,13 +1505,27 @@ class MasterDuelActuator:
                 notches = max(1, min(60, round(abs(gap) / (cw * 0.0256))))
                 wx, wy, _, _ = self._unity_to_screen(hwnd, (left_safe + right_safe) / 2, shown[near][1])
                 self.win.require_foreground(hwnd)
-                self.win.wheel(wx, wy, delta=-1 if gap > 0 else 1, steps=notches, step_delay=0.02)
+                self.win.wheel(wx, wy, delta=-1 if gap > 0 else 1, steps=notches, step_delay=0.02, check=scroll_check)
                 steps.append(f"list_hscroll({notches if gap > 0 else -notches})")
                 time.sleep(0.25)
 
             if target_btn is None:
                 return False, tr("act.list_item_not_found", ui_idx=ui_idx, item_label=item_label)
 
+            if declare_cid:
+                def check_row():
+                    current = scroll_check()
+                    table = self._read_list_item_table(current, prefer_vertical=is_vertical)
+                    if (bool(current.try_get("m_UseDecideButton", False)) != confirm
+                            or getattr(table.get(ui_idx), "a", None) != target_btn.a):
+                        raise RuntimeError(tr("act.prompt_changed"))
+
+                check_row()
+                result = self._click_button(hwnd, target_btn, f"ListItem[{ui_idx}:{item_label}]", steps,
+                                            post_wait=0.3, check=check_row)
+                if not result[0] or not confirm:
+                    return result
+                return self._confirm_declaration(hwnd, source, declare_cid, ui_idx, steps)
             ok, err = self._click_button(hwnd, target_btn, f"ListItem[{ui_idx}:{item_label}]", steps, post_wait=0.3)
             if not ok:
                 return False, err
@@ -2073,7 +2142,7 @@ class MasterDuelActuator:
         cancel: bool = False,
         wait_next: bool = True,
         timeout_sec: float = 12.0,
-        search_text: Optional[str] = None,
+        declare_cid: int = 0,
         expect_signature: str = "",
         sequence_check: Optional[Callable[[DuelSnapshot], str]] = None,
     ) -> ActionResult:
@@ -2121,22 +2190,21 @@ class MasterDuelActuator:
 
         try:
             if prompt.kind == "SELECT_LIST":
-                search_q = (search_text or "").strip() or None
                 if cancel or index == -1:
                     chosen_label = tr("act.label_cancel_list")
                     act_ok, act_err = self._exec_select_list(hwnd, prompt, [], True, steps)
                 else:
                     chosen = list(indices) if indices is not None else ([index] if index is not None else [])
                     allow_empty = (indices is not None and len(indices) == 0 and prompt.min_select == 0)
-                    if not chosen and not allow_empty and not search_q:
+                    if not chosen and not allow_empty and not declare_cid:
                         return ActionResult(
                             ok=False,
                             message=tr("act.list_needs_index"),
                             prompt_kind=prompt.kind,
                             snapshot=snap,
                         )
-                    if search_q:
-                        chosen_label = tr("act.label_declare", search_q=search_q) + (f" #{chosen}" if chosen else "")
+                    if declare_cid:
+                        chosen_label = tr("act.label_declare", search_q=str(declare_cid))
                     elif allow_empty:
                         chosen_label = tr("act.label_select_none")
                     else:
@@ -2144,7 +2212,7 @@ class MasterDuelActuator:
                             prompt.options[i].label if 0 <= i < len(prompt.options) else f"#{i}" for i in chosen
                         )
                     act_ok, act_err = self._exec_select_list(
-                        hwnd, prompt, chosen, False, steps, search_text=search_q, retry=sequence_check is None
+                        hwnd, prompt, chosen, False, steps, declare_cid=declare_cid, retry=sequence_check is None
                     )
             elif prompt.kind == "SELECT_TARGET" and indices is not None and not cancel:
                 chosen = list(indices)
@@ -2237,6 +2305,8 @@ class MasterDuelActuator:
                     else:
                         act_ok, act_err = False, tr("act.unsupported_kind", kind=prompt.kind)
         except Exception as exc:
+            if declare_cid and isinstance(exc, Suspended):
+                raise
             return ActionResult(
                 ok=False,
                 message=tr("act.exception", exc=exc),

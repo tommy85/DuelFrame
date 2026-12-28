@@ -16,9 +16,11 @@ def _key(win, value, *, up=False, unicode=False):
     win.send(_INPUT(type=1, ki=_KEYBDINPUT(vk, scan, flags, 0, 0)))
 
 
-def _press(win, hwnd, value, *, unicode=False):
+def _press(win, hwnd, value, *, unicode=False, check=None):
     # Releasing a key always completes a successful press, including on
     # cancellation. A focus change prevents any subsequent key-down.
+    if check:
+        check()
     win.require_foreground(hwnd)
     _key(win, value, unicode=unicode)
     try:
@@ -28,29 +30,31 @@ def _press(win, hwnd, value, *, unicode=False):
         _key(win, value, up=True, unicode=unicode)
 
 
-def replace_text(win, hwnd, text, *, entered, submitted):
+def replace_text(win, hwnd, text, *, entered, submitted, check=None):
     """Replace the focused input field. Never refocus between keystrokes."""
     if not text or any(ord(c) < 32 or ord(c) == 127 for c in text):
         raise ValueError("Expected single-line game text")
     if not win.is_foreground(hwnd):
         raise Suspended("game window is not active")
+    if check:
+        check()
     win.require_foreground(hwnd)
     _key(win, 0x11)  # Ctrl
     try:
         time.sleep(0.015)
-        _press(win, hwnd, 0x41)  # A
+        _press(win, hwnd, 0x41, check=check)  # A
     finally:
         _key(win, 0x11, up=True)
     time.sleep(0.08)
-    _press(win, hwnd, 0x08)  # Backspace
+    _press(win, hwnd, 0x08, check=check)  # Backspace
     time.sleep(0.08)
     for char in text:
         units = char.encode("utf-16-le")
         for i in range(0, len(units), 2):
-            _press(win, hwnd, int.from_bytes(units[i:i+2], "little"), unicode=True)
+            _press(win, hwnd, int.from_bytes(units[i:i+2], "little"), unicode=True, check=check)
         time.sleep(0.01)
     time.sleep(entered)
-    _press(win, hwnd, 0x0D)  # Enter
+    _press(win, hwnd, 0x0D, check=check)  # Enter
     time.sleep(submitted)
 
 

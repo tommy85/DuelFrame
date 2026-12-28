@@ -35,6 +35,7 @@ def pointer(hand, data):
     ask = (view, hand.room.me, kind, 0) if view == "RunList" else (view, kind, 0, 0)
     hand.rows = [row]
     deadline = now(hand) + hand.patience
+    declaring = None
     while now(hand) < deadline:
         if not active(hand):
             time.sleep(0.05)
@@ -42,6 +43,11 @@ def pointer(hand, data):
         hand.tend()
         prompt = hand.prompt()
         if prompt and not hand.agree(prompt) and (move := hand.move(prompt, ask, [row])) is not None:
+            if "declare_cid" in move:
+                source = prompt.raw_data.get("declaration_source")
+                if not source or declaring is not None and source != declaring:
+                    raise OutOfSync("Solo card declaration window changed")
+                declaring = source
             hand.ours()
             try:
                 result = hand.execute(prompt, move)
@@ -53,6 +59,20 @@ def pointer(hand, data):
             return
         time.sleep(0.025)
     raise TimeoutError(f"no matching Solo prompt for {view}/{kind}")
+
+
+def public_choices(frame):
+    """Drop managed defaults on both Solo paths, keeping meaningful empty slots."""
+    rows = []
+    for item in frame["choices"]:
+        row = dict(item)
+        if row["api"] not in ("list", "pick", "blind") or frame.get("subtype", 0) >= 140:
+            if not row.get("own_deck_candidate"):
+                row.pop("own_deck_candidate", None)
+            if row.get("candidate_slot") is None and "phase_item" not in row:
+                row.pop("candidate_slot", None)
+        rows.append(row)
+    return rows
 
 
 class SoloShadow:
@@ -89,19 +109,7 @@ class SoloShadow:
             raise OutOfSync("expected a complete Solo opening and current desktop plugin")
         if self.seat.open is not None:
             raise OutOfSync("the previous Solo decision has no receipt")
-        # The managed serializer writes defaults for optional fields.
-        # Remove UI diagnostics and align the absent values with the
-        # public engine schema. Never send plugin-local keys to the model.
-        rows = []
-        for item in frame["choices"]:
-            row = dict(item)
-            if row["api"] not in ("list", "pick", "blind") or frame["subtype"] >= 140:
-                if not row.get("own_deck_candidate"):
-                    row.pop("own_deck_candidate", None)
-                if row.get("candidate_slot") is None and "phase_item" not in row:
-                    row.pop("candidate_slot", None)
-            rows.append(row)
-        visible = dict(said, frame=dict(frame, gate=None, choices=rows))
+        visible = dict(said, frame=dict(frame, gate=None, choices=public_choices(frame)))
         self.seat.question(visible)
         wanted = self.seat.got.get("needs", ())
         ahead = self.seat.reply(visible, wanted) if wanted else {}
@@ -188,6 +196,9 @@ def exchange(link, hand, service, journal, output, say, shadow=None):
                 raise OutOfSync("unexpected terminal observation during play")
             if shadow is not None:
                 said = shadow.observe(said, local)
+            else:
+                frame = said["frame"]
+                said = dict(said, frame=dict(frame, choices=public_choices(frame)))
             if terminal is not None and not terminal.get("lost") and terminal.get("log"):
                 said = dict(said, closing={k: terminal[k] for k in ("log", "log_at")})
             for row in (said.get("facts") or said.get("closing") or {}).get("log", ()):

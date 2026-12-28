@@ -6,9 +6,26 @@ from __future__ import annotations
 
 import hashlib
 import json
+from functools import lru_cache
 from pathlib import Path
 
 TABLE = Path(__file__).with_name("cards.json")
+
+
+@lru_cache(maxsize=1)
+def monster_names():
+    """Master Duel name choices for a free-text monster declaration.
+
+    The catalogue contains all printings. Give each passcode one stable
+    public name, without consulting the contents of either player's deck.
+    """
+    cards = Cards.load()
+    names = {}
+    for mid, code in sorted(cards.md.items()):
+        base = cards.art.get(code, code)
+        if cards.stats.get(base, (0,))[0] & 0x4001 == 1:  # monster, excluding tokens
+            names.setdefault(base, mid)
+    return tuple(names.values())
 
 
 class Cards:

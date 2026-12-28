@@ -10,6 +10,7 @@
     <MelonDir Condition="'$(MelonDir)'==''">$(GameDir)/MelonLoader/net6</MelonDir>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../duelframe/cards.json" LogicalName="DuelFrame.Cards" />
     <Reference Include="MelonLoader" HintPath="$(MelonDir)/MelonLoader.dll" Private="false" />
     <Compile Include="../solo-plugin/Game.cs;../solo-plugin/SoloActions.cs;../solo-plugin/Menus.cs;../solo-plugin/Bridge.cs;../solo-plugin/Told.cs"/>
   </ItemGroup>

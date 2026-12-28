@@ -3043,6 +3043,12 @@ class Rules:
             return [d.unoffered(e, view, a, b, c, FIRST)]
         items = e.list()
         low, high, multi, xs = items["min"], items["max"], bool(items["multi"]), self.items()
+        if b == 143 and not multi and not xs and (low, high) == (1, 0):
+            if rows and rows[0][:3] == ["RunDialog", him, 5]:
+                name = rows[0][4]
+                if name and self.first(name) in d.monster_names():
+                    return [say(name)]
+            return []
         # An anonymous card can pass the first selection yet leave a
         # mandatory follow-up empty. Never send a fictitious index to
         # the engine, even for a list the client normally accepts itself.

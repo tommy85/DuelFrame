@@ -8,6 +8,7 @@
     <DefineConstants>$(DefineConstants);DUELFRAME_DESKTOP</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../duelframe/cards.json" LogicalName="DuelFrame.Cards" />
     <Compile Include="../solo-plugin/Game.cs;../solo-plugin/SoloActions.cs;../solo-plugin/Menus.cs;../solo-plugin/Bridge.cs;../solo-plugin/Told.cs"/>
     <Compile Include="../solo-tests/Smoke.cs;../solo-tests/Replay.cs;../desktop-plugin/Exchange.cs"/>
   </ItemGroup>

@@ -13,6 +13,8 @@ import ctypes as C
 import hashlib
 from contextlib import contextmanager
 
+from ..cards import monster_names
+
 VIEWS = """Null DuelStart DuelEnd WaitFrame WaitInput PhaseChange TurnChange FieldChange CursorSet BgmUpdate BattleInit
 BattleSelect BattleAttack BattleRun BattleEnd LifeSet LifeDamage LifeReset HandShuffle HandShow HandOpen DeckShuffle DeckReset
 DeckFlipTop GraveTop CardLockon CardMove CardSwap CardFlipTurn CardCheat CardSet CardVanish CardBreak CardExplosion CardExclude
@@ -669,6 +671,13 @@ class Seat:
             # the own deck's cards (145) it is the deck's, top first. The rows are in the order of the cards' numbers, and
             # a row's argument is its place among them; the answer is the card's number.
             names = sorted({item[0] for item in items["items"]})
+            if kind == 143 and not multi and (n, low, high) == (0, 1, 0):
+                # SelAllMonst2 asks for a typed name. The engine has
+                # no enumerated rows, even while input is required.
+                names = monster_names()
+                for k, card in enumerate(names):
+                    add("list", (k,), card)
+                return dict(min=1, max=1, count=len(names), multi=False, picked=[], declaration="monster")
             if not names or multi or names[0] <= 0 or n > 256:  # 256: what the plugin reads of a list (Menus.cs)
                 return None
             for k, card in enumerate(names):

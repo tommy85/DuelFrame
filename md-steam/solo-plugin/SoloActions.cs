@@ -139,6 +139,18 @@ internal sealed partial class Game
             // engine response (the engine takes the card's number as the dialog's
             // result: offline forks f12). ListSendIndex just reopens this prompt.
             var panel = Read(Read(worker, "duelHUD"), "cardSelectionList");
+#if DUELFRAME_DESKTOP
+            if (TypedMonster(subtype))
+            {
+                if (!Enabled(panel, "IsActive") || choice.api != "list" || choice.args.Length != 1
+                    || choice.args[0] < 0 || choice.args[0] >= MonsterNames.Value.Length
+                    || MonsterNames.Value[choice.args[0]] != choice.card_id)
+                    throw new InvalidOperationException("Unverified monster name");
+                Call("DialogSetResult", (uint)choice.card_id);
+                FinishInput(worker);
+                return;
+            }
+#endif
             int listed = Bound(Number("ListGetItemMax"), 256);
             if (choice.api != "list" || !Enabled(panel, "IsActive") || choice.card_id <= 0 ||
                 !Enumerable.Range(0, listed).Any(i => Number("ListGetItemID", i) == choice.card_id))

@@ -120,6 +120,30 @@ internal static class DesktopTests
             new Exchange.Command(2, "RunList", 1, 6, 0, new Game.Choice("multi", indices)), prompt, list);
         Check(Multi(0, 2) != null);
         Check(Multi(0, 0) == null && Multi(1) == null && Multi() == null);
+        Fake.CachedGameMode = "Room";
+        Fake.ListIds = Array.Empty<int>();
+        Fake.Bounds = (1, 0);
+        Fake.Multi = false;
+        worker.IsActive = true;
+        var names = new List<Game.Choice>();
+        Check(game.MonsterOptions(145, names) == null);
+        var selection = game.MonsterOptions(143, names);
+        Check(selection is { declaration: "monster", multi: false } && selection.count == names.Count);
+        Check(names.Count > 256 && names.Select(x => x.card_id).SequenceEqual(names.Select(x => x.card_id).Distinct().OrderBy(x => x)));
+        var chosen = names[^1];
+        Fake.Expected = (uint)chosen.card_id;
+        var before = Fake.Calls;
+        game.Submit(chosen, worker, "RunList", 143);
+        Check(Fake.Calls == before + 1);
+        try
+        {
+            game.Submit(chosen with { args = new[] { 0 } }, worker, "RunList", 143);
+            throw new Exception("different declaration row was accepted");
+        }
+        catch (InvalidOperationException) { }
+        Check(Fake.Calls == before + 1);
+        Fake.Bounds = (1, 1);
+        Check(game.MonsterOptions(143, new List<Game.Choice>()) == null);
         Console.WriteLine($"{checkedCount} desktop plugin checks passed");
     }
 }
