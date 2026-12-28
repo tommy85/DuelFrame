@@ -1565,6 +1565,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             if self.cursor not in self.pushed and e("DuelComGetCommandMask", p, z, i) >> 3 & 1:
                 able = self.uid(p, z, i - (z in d.PILES))
         ended_externally = False
+        payment_at,comparison = self.cursor,{}
         if calls is None:
             # Our SDK may have picked a zone before a position or one
             # card of a multi-pick. No complete command left that panel.
@@ -1594,7 +1595,11 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             if (self.waiting and self.waiting[:2] == ("WaitInput", 1) and self.waiting[-1] == self.him
                     and calls == [("DuelComDoCommand", self.him, DECK, 0, 13)]):
                 self.disclose_draw()
-            e.respond(self.waiting, calls)
+            # The simulator marks the chosen hand slot open between
+            # two private checks. Bind its anonymous class before that
+            # transition, then discard it before the first disclosure.
+            comparison = eligibility.comparison_payment(self,calls)
+            eligibility.evaluate(self,comparison,lambda:e.respond(self.waiting,calls))
         self.waiting = None
         self.due = None
         self.turned.clear()
@@ -1681,7 +1686,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             if not ended_externally and len(self.want) == self.cursor + 2 and self.public_forfeit(self.cursor):
                 self.stats["public forfeits"] += 1
                 ended_externally = True
-            over = eligibility.evaluate(self, eligibility.constraints(self), self.act_) > 0
+            classes = comparison if comparison and at == payment_at else eligibility.constraints(self)
+            over = eligibility.evaluate(self, classes, self.act_) > 0
             new, e.events = e.events, []
             asked = None
             for k, a, b, c, commander, speaker in new:

@@ -87,6 +87,19 @@ def xyz_classes(cards):
 SERIES, XYZ_RANKS, XYZ_LISTED, XYZ_PRODUCTS = xyz_classes(_catalogue)
 PRINTED = {mid: _catalogue.stats[_catalogue.art.get(code, code)][:4]
            for mid, code in _catalogue.md.items() if _catalogue.art.get(code, code) in _catalogue.stats}
+
+
+def comparison_traits(stats):
+    """The high bytes of the Level column can contain Pendulum Scales."""
+    _,attribute,race,level,attack,defence = stats[:6]
+    return attribute,race,level & 255,attack,defence
+
+
+MONSTER_TRAITS = {mid:comparison_traits(_catalogue.stats[_catalogue.art.get(code,code)])
+                  for mid,code in _catalogue.md.items()
+                  if mid in PRINTED and PRINTED[mid][0] & 1 and mid not in EXTRA_MONSTERS}
+NORMAL_TRAITS = {mid:traits for mid,traits in sorted(MONSTER_TRAITS.items())
+                 if PRINTED[mid][0] == 0x11 and _catalogue.md[mid] not in _catalogue.art}
 FUSION_GROUPS = {}
 for _mid, (_kind, _attribute, _race, _level) in sorted(PRINTED.items()):
     if _kind & 0x41 == 0x41 and _catalogue.md[_mid] not in _catalogue.art:

@@ -5,15 +5,179 @@ The ledger, saved answers and both players' observable state are unchanged.
 """
 
 import ctypes as C
+from functools import lru_cache
 
 from ..cards import RACES
-from . import piles
+from . import engine as d, piles
 from .base import (
     CARD_TYPES, DECK, DISTINCT_MONSTER, EXTRA, FUSION_LEVELS, GRAVE, HAND, LARGE, LOW, MONSTER,
     EXTRA_MONSTERS, FUSION_GROUPS, OUT, PRINTED, SERIES, SYNCHROS, TRAP, TUNERS,
-    XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS,
+    MONSTER_TRAITS, NORMAL_TRAITS, XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS,
 )
 from .ledger import place
+
+
+def one_trait(a,b):
+    """Exactly one of Attribute, Type, Level, ATK and DEF in common."""
+    return len(a) == len(b) == 5 and sum(x==y for x,y in zip(a,b)) == 1
+
+
+@lru_cache(maxsize=None)
+def comparison_class(traits):
+    """A normal representative used only during a private eligibility
+    check. The printed name is never bound to the hand or to the log."""
+    return next((mid for mid,values in NORMAL_TRAITS.items() if one_trait(values,traits)),None)
+
+
+def two_disclosures(s, at, end, *, added=False):
+    """One deck card is shown and excluded face down, another is
+    shown as it enters the hand. The original hand payment stays hidden."""
+    p = s.him
+    if (at < 2 or at+7 > end or end > len(s.want)
+            or s.next and s.asked[s.next-1]["end"] > at-2
+            or s.want[at][:4] != ["CardLockon",p,DECK,2]
+            or not (link := piles.resolving_link(s.public,p))
+            or s.want[at-2:at] != [["ChainRun",*link],["ChainStep",p*257,link[1],0,link[3]]]):
+        return None
+    first,paid,add,shown,removed,shuffle,close = s.want[at:at+7]
+    old = place(paid[2])
+    index = old[2]
+    one,two = first[4],shown[4]
+    if (one not in MONSTER_TRAITS or two not in MONSTER_TRAITS
+            or not one_trait(MONSTER_TRAITS[one],MONSTER_TRAITS[two])
+            or paid[:2] != ["CardMove",0] or paid[4] or old[:2] != (p,HAND) or not paid[2] >> 14 & 1
+            or add[:3] != ["CardMove",11<<16,p | DECK<<1] or add[4]
+            or removed[:3] != ["CardMove",0,p | DECK<<1] or removed[4]
+            or shuffle != ["DeckShuffle",p,0,0,0] or close != ["ChainEnd",*link]):
+        return None
+    hand,out,deck = (s.pile(p,z) for z in (HAND,OUT,DECK))
+    size = len(out)-int(added)
+    last = len(hand)-1+int(added)
+    if (size < 0 or not 0 <= index <= last or len(deck)<2 or not all(hand+out+deck)
+            or len(set(hand+out+deck)) != len(hand)+len(out)+len(deck)
+            or paid[2] != p | HAND<<1 | index<<6 | 1<<14
+            or paid[3] != p | OUT<<1 | size<<6 or removed[3] != paid[3]+64
+            or add[3] != p | HAND<<1 | last<<6
+            or shown != ["CardLockon",p,last<<8 | HAND,2,two]):
+        return None
+    if not {one,two} <= {s.card(u) for u in deck if u & 1 == p}:
+        return None
+    if added:
+        # At the second prompt the first revealed card is still in
+        # the deck and the old hand payment is face down in exile.
+        shown_uids = s.public.shown[DECK][p]
+        if (len(shown_uids) != 1 or not any(n == 0 and u == s.uids[at] and u in deck
+                                           and u & 1 == p and s.card(u) == one
+                                           for u,n in shown_uids.items())
+                or s.up(p,size) or out[size] & 1 != p or s.uids[at+1] != out[size]):
+            return None
+        return out[size],index,one,two
+    if hand[index] & 1 != p or s.uid(*old) != hand[index]:
+        return None
+    return hand[index],index,one,two
+
+
+def disclosed_index(s, cards):
+    if s.next >= len(s.asked) or s.waiting != ("RunList",s.him,6,0,s.him):
+        return None
+    second = s.public.said == dict(text=51,mix=[])
+    if not second and s.public.said != dict(text=293,mix=[]):
+        return None
+    proof = two_disclosures(s,s.cursor-2 if second else s.cursor,s.asked[s.next]["end"],added=second)
+    if not proof:
+        return None
+    mid = proof[3 if second else 2]
+    hits = [i for i,(name,_,_) in enumerate(cards) if name == mid]
+    if len(hits) != 1:
+        return None
+    i, = hits
+    _,uid,z = cards[i]
+    if (z == DECK and uid and uid & 1 == s.him and uid in s.pile(s.him,DECK)
+            and sum(x[1] == uid for x in cards) == 1 and s.card(uid) == mid):
+        return i
+
+
+def eligible_comparison(s, proof):
+    uid,index,one,_ = proof
+    if ((s.cursor,uid) in s.excluded or s.e("DuelGetHandCardOpen",s.him,index) & 255
+            or uid & 1 != s.him):
+        return False
+    known = s.real(uid)
+    if known:
+        return (known == s.card(uid) and known in MONSTER_TRAITS
+                and one_trait(MONSTER_TRAITS[known],MONSTER_TRAITS[one]))
+    original = (getattr(s,"temporary",None) or {}).get(uid,s.card(uid))
+    way = s.way(uid)
+    return (original == MONSTER and s.loose(uid)
+            and not (way and (s.book.must(way) or any(s.book.never.get(k) for k in s.book.ways[way])))
+            and comparison_class(MONSTER_TRAITS[one]) is not None)
+
+
+def comparison_payment(s, calls=None):
+    if (not s.waiting or s.waiting[:2] != ("WaitInput",8) or s.waiting[3:] != (0,s.him)
+            or s.next >= len(s.asked) or s.public.said != dict(text=341,mix=[])):
+        return {}
+    end = s.asked[s.next]["end"]
+    proof = two_disclosures(s,s.cursor,end)
+    if (not proof or calls is not None and calls != [("DuelComDoCommand",s.him,HAND,proof[1],12)]
+            or s.public.chain[s.public.resolving-1]["card"] != s.waiting[2]):
+        return {}
+    uid,index,one,_ = proof
+    if s.real(uid) or not eligible_comparison(s,proof):
+        return {}
+    if (name := comparison_class(MONSTER_TRAITS[one])) and name != MONSTER:
+        return {uid:name}
+    return {}
+
+
+def shuffled_comparison(s):
+    """A previously shown card can be incompatible with the first
+    disclosure. Swap its hand position only when exactly one companion
+    from the same shuffle fits the public history on both sides."""
+    at,p = s.cursor,s.him
+    if (s.next >= len(s.asked) or s.public.said != dict(text=341,mix=[])
+            or not (proof := two_disclosures(s,at,s.asked[s.next]["end"]))
+            or s.waiting != ("WaitInput",8,s.public.chain[s.public.resolving-1]["card"],0,p)):
+        return False
+    old,i,one,_ = proof
+    book,x = s.book,s.way(old)
+    stay = book.about[at+1]
+    m = book.mixed[stay]
+    if (not x or not stay or m is None or not 0 <= book.shuffles[m][0] < at
+            or s.want[book.shuffles[m][0]][:2] != ["HandShuffle",p] or book.of[stay] != x
+            or s.owner(x) != old or old in s.held or s.stay.get(old,-1) >= at
+            or s.e("DuelGetHandCardOpen",p,i) & 255 or not s.e("DuelComGetCommandMask",p,HAND,i) & d.TARGET
+            or s.real(old) != s.card(old) or s.real(old) not in MONSTER_TRAITS
+            or one_trait(MONSTER_TRAITS[s.real(old)],MONSTER_TRAITS[one])):
+        return False
+    left = book.cut(x,m)
+    a = book.ways[x]
+    if not any(book.name[k] for k in a[:left]) or any(book.name[k] for k in a[left:]):
+        return False
+    possible = []
+    for j,u in enumerate(s.pile(p,HAND)):
+        if (i == j or u & 1 != p or not (y := s.way(u)) or s.mixed(x,y) != m or s.owner(y) != u
+                or u in s.held or s.stay.get(u,-1) >= at or (at,u) in s.excluded
+                or s.e("DuelGetHandCardOpen",p,j) & 255 or not s.e("DuelComGetCommandMask",p,HAND,j) & d.TARGET):
+            continue
+        right,b = book.cut(y,m),book.ways[y]
+        if not book.sound(a[:left]+b[right:]) or not book.sound(b[:right]+a[left:]):
+            continue
+        if s.real(u):
+            if (s.real(u) != s.card(u) or s.real(u) not in MONSTER_TRAITS
+                    or not one_trait(MONSTER_TRAITS[s.real(u)],MONSTER_TRAITS[one])):
+                continue
+        elif (not s.loose(u) or s.card(u) != MONSTER or not comparison_class(MONSTER_TRAITS[one])
+              or any(book.kind[k] or book.never.get(k) for k in b[:right]+a[left:])):
+            continue
+        possible.append((j,y))
+    if len(possible) != 1:
+        return False
+    j,y = possible[0]
+    book.trade(m,x,y)
+    s.exchange(p,HAND,i,j)
+    s.stats["hand comparison bound at prior shuffle"] += 1
+    return True
 
 
 def comparison_over(s, at, end):
@@ -512,6 +676,11 @@ def constraints(s):
             return classes
 
     if s.public.resolving:
+        # The hand mask and the following deck list apply the same
+        # predicate, on opposite sides of the hand selection.
+        if (s.want[at][:4] == ["CardLockon",p,DECK,2] and getattr(s,"waiting",None)
+                and (role := comparison_payment(s))):
+            return role
         if comparison_over(s, at, end):
             # A default monster cannot start another mandatory comparison.
             return {u: TRAP for u in anonymous(DECK, MONSTER)}

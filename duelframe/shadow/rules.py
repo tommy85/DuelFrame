@@ -5,7 +5,7 @@ import itertools
 
 from . import engine as d
 from . import pending as queued
-from . import piles
+from . import piles, eligibility
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, FIRST, GRAVE, HAND, OUT, RITUAL_MONSTERS, SYNCHROS, SYSTEM, TUNERS
 from .ledger import place, returned_top
 
@@ -3927,6 +3927,15 @@ class Rules:
                 self.stats["counter target from public removals"] += 1
                 return [do(*cost, 12)]
             left = [s for s in there if there[s] not in taken]
+            if (a == 8 and not c and not taken and rows and rows[0][:4] == ["CardLockon",him,DECK,2]
+                    and self.next < len(self.asked)
+                    and self.public.said == dict(text=341,mix=[])
+                    and (proof := eligibility.two_disclosures(self,self.cursor,self.asked[self.next]["end"]))
+                    and eligibility.eligible_comparison(self,proof)
+                    and self.public.chain[self.public.resolving-1]["card"] == b
+                    and (source := (him,HAND,proof[1])) in left):
+                self.stats["concealed comparison bound to hand slot"] += 1
+                return [do(*there[source],12)]
             if a == 8 and rows and rows[0][0] == "CardLockon" and (locked := self.remaining_locks(there)):
                 self.stats["target bound by promoted group"] += 1
                 return [do(*there[locked], 12)]
@@ -4449,6 +4458,10 @@ class Rules:
                 p.offer[call[1]] for call in p.ways[p.n - 1] if call[0] == "DuelListSetCardExData" and call[2] == 1 and call[1] < len(p.offer)
             ] + taken
         cards = [x[:3] for x in xs]
+        if (b == 6 and not multi and low == high == 1 and not taken
+                and (index := eligibility.disclosed_index(self,cards)) is not None):
+            self.stats["comparison disclosure bound to deck list"] += 1
+            return [d.submit(e,view,b,dict(api="list",args=[index]))]
         if (getattr(self, "arrivals", None)
                 and (indices := piles.selection(self, cards, low, high, multi, taken))):
             self.stats["selected by public pile arrival"] += 1

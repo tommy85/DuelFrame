@@ -1,0 +1,136 @@
+"""A chain exposes two deck identities but no original hand identity."""
+from collections import Counter
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock,patch
+
+from duelframe.shadow import eligibility as rule
+from duelframe.shadow.base import DECK,HAND,OUT,MONSTER,comparison_traits
+from duelframe.shadow.ledger import Ledger
+from duelframe.shadow.shadow import Shadow
+
+
+class RevealedSearch(unittest.TestCase):
+    def setUp(self):
+        self.names = {10:MONSTER,12:MONSTER,14:101,16:102}
+        self.traits = {101:(1,2,4,300,1000),102:(1,8,2,800,500)}
+        self.zones = {HAND:[10,12],OUT:[],DECK:[14,16]}
+        self.rows = [["HandShuffle",0,0,0,0],
+                     ["ChainRun",0,8,1,80],["ChainStep",0,8,0,80],
+                     ["CardLockon",0,DECK,2,101],["CardMove",0,16474,34,0],
+                     ["CardMove",11<<16,30,90,0],["CardLockon",0,269,2,102],
+                     ["CardMove",0,30,98,0],["DeckShuffle",0,0,0,0],["ChainEnd",0,8,1,80]]
+        self.s = s = Shadow.__new__(Shadow)
+        s.him,s.me,s.cursor,s.next,s.stats = 0,1,3,0,Counter()
+        s.waiting = "WaitInput",8,80,0,0
+        s.public = SimpleNamespace(resolving=1,said=dict(text=341,mix=[]),
+            chain=[dict(number=1,zone=8,card=80,state=1,player=0)],shown={DECK:({},{})})
+        s.want,s.asked = self.rows,[dict(end=10)]
+        s.excluded,s.held,s.stay = {},set(),{}
+        s.pile = lambda p,z:self.zones[z]
+        s.uid = lambda p,z,i:self.zones[z][i]
+        s.e = lambda op,*args:rule.d.TARGET if op=="DuelComGetCommandMask" else 0
+        s.card = lambda u:self.names[u]
+        s.loose = lambda u:self.names[u]==MONSTER
+        s.way = lambda u:0
+        s.real = lambda u:0
+        s.uids = [0]*10
+        s.up = lambda p,i:False
+        self.calls = [("DuelComDoCommand",0,HAND,1,12)]
+        props = patch.dict(rule.MONSTER_TRAITS,self.traits,clear=True)
+        props.start()
+        self.addCleanup(props.stop)
+        normals = patch.dict(rule.NORMAL_TRAITS,{103:(1,4,7,800,200)},clear=True)
+        normals.start()
+        self.addCleanup(normals.stop)
+        rule.comparison_class.cache_clear()
+        self.addCleanup(rule.comparison_class.cache_clear)
+
+    def test_only_the_unnamed_payment_in_this_interval_gets_a_class(self):
+        s = self.s
+        self.assertEqual(rule.comparison_payment(s,self.calls),{12:103})
+        self.assertEqual(rule.constraints(s),{12:103})
+        self.assertEqual(self.names[12],MONSTER)
+        self.assertEqual(self.rows[4][4],0)
+        self.assertFalse(rule.comparison_payment(s,[("DuelComDoCommand",0,HAND,0,12)]))
+        s.asked[0]["end"] -= 1
+        self.assertFalse(rule.comparison_payment(s,self.calls))
+        s.asked[0]["end"] += 1
+        for i,j in ((1,4),(2,1),(3,2),(4,2),(4,4),(5,2),(6,2),(7,3),(8,1),(9,3)):
+            self.rows[i][j] ^= 1
+            self.assertFalse(rule.comparison_payment(s,self.calls))
+            self.rows[i][j] ^= 1
+        s.e = lambda *args:1
+        self.assertFalse(rule.comparison_payment(s,self.calls))
+        s.e = lambda *args:0
+        s.excluded[3,12] = True
+        self.assertFalse(rule.comparison_payment(s,self.calls))
+        s.excluded.clear()
+        self.names[12] = 102
+        self.assertFalse(rule.comparison_payment(s,self.calls))
+
+    def test_one_property_and_both_public_deck_candidates_are_required(self):
+        s = self.s
+        self.assertTrue(rule.one_trait(*self.traits.values()))
+        printed = comparison_traits((33,1,8,0x05050004,800,500))
+        self.assertEqual(printed[2],4)
+        self.assertFalse(rule.one_trait(self.traits[101],printed))
+        for wrong in ((1,2,2,800,500),(16,8,2,800,500)):
+            with patch.dict(rule.MONSTER_TRAITS,{102:wrong}):
+                self.assertFalse(rule.comparison_payment(s,self.calls))
+        self.zones[DECK] = [14,14]
+        self.assertFalse(rule.comparison_payment(s,self.calls))
+        self.zones[DECK] = [14,12]
+        self.assertFalse(rule.comparison_payment(s,self.calls))
+
+    def test_the_two_menu_indices_follow_distinct_disclosures(self):
+        s = self.s
+        s.waiting = ("RunList",0,6,0,0)
+        s.public.said = dict(text=293,mix=[])
+        menu = [(102,16,DECK),(101,14,DECK)]
+        self.assertEqual(rule.disclosed_index(s,menu),1)
+        self.assertIsNone(rule.disclosed_index(s,menu+[menu[1]]))
+        self.assertIsNone(rule.disclosed_index(s,[(101,14,HAND)]))
+        s.public.said = dict(text=51,mix=[])
+        s.cursor = 5
+        self.zones[OUT].append(self.zones[HAND].pop())
+        self.assertIsNone(rule.disclosed_index(s,menu))
+        s.public.shown[DECK][0][14] = 0
+        self.assertIsNone(rule.disclosed_index(s,menu))
+        s.uids[4] = 12
+        self.assertIsNone(rule.disclosed_index(s,menu))
+        s.uids[3] = 14
+        self.assertEqual(rule.disclosed_index(s,menu),0)
+        s.uids[4] = 10
+        self.assertIsNone(rule.disclosed_index(s,menu))
+        s.uids[4] = 12
+        self.assertIsNone(rule.disclosed_index(s,menu+[menu[0]]))
+        s.up = lambda p,i:True
+        self.assertIsNone(rule.disclosed_index(s,menu))
+
+    def test_only_a_unique_companion_of_the_same_shuffle_can_replace_a_bad_slot(self):
+        s = self.s
+        book = s.book = Ledger(lambda *args:True)
+        first,second,third = book.new(None),book.new(None),book.new(None)
+        book.name[second] = 101
+        a,b,c = book.mix(0,[first,second,third])
+        book.about = [0]*len(s.want)
+        book.about[4] = b
+        self.names[12],self.names[18] = 101,MONSTER
+        self.zones[HAND].append(18)
+        self.rows[5][3],self.rows[6][2] = 154,525
+        by_uid = {10:1,12:2,18:3}
+        s.way,s.owner = by_uid.get, {1:10,2:12,3:18}.get
+        s.real = lambda u:book.label(s.way(u))
+        s.exchange = Mock()
+        self.assertFalse(rule.shuffled_comparison(s))
+        self.assertFalse(rule.eligible_comparison(s,rule.two_disclosures(s,3,10)))
+        book.never[c].add(101)
+        book.never[a].add(101)
+        self.assertFalse(rule.shuffled_comparison(s))
+        self.assertEqual(book.swaps,0)
+        book.never[a].clear()
+        self.assertTrue(rule.shuffled_comparison(s))
+        self.assertEqual([book.of[k] for k in (a,b,c)],[2,1,3])
+        self.assertEqual(book.name[b],0)
+        s.exchange.assert_called_once_with(0,HAND,1,0)

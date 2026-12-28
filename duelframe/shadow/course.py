@@ -9,7 +9,7 @@ import time
 import traceback
 from contextlib import contextmanager
 
-from . import engine as d, extra
+from . import engine as d, extra, eligibility
 from .base import ERRORS, EXTRA, HAND, OUT, PENDING_PHASE, Drawn, Fail, Lost, Off, Point, differ
 from .land import ASKED
 from .ledger import orders, place
@@ -590,6 +590,8 @@ class Course:
                     continue
                 if view == "RunList":
                     self.bind_hand_selection()
+                if view == "WaitInput" and a == 8 and not c:
+                    eligibility.shuffled_comparison(self)
                 p = self.keep("%s %d %d" % (view, a, b))
                 level = self.lacks(tried)
                 if level is not None:
