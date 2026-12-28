@@ -1241,6 +1241,61 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             state.value = choice
             self.stats["hand positions from the log"] += 1
 
+    def blind_summon(self, calls):
+        """Replay a blind selection only once the three exits are
+        public. The player's recorded answer and SDK input never change."""
+        at, q = self.cursor, self.waiting
+        if (at < 4 or self.next >= len(self.asked) or at+7 > self.asked[self.next]["end"]
+                or at+7 > len(self.want) or not self.public.resolving):
+            return calls
+        move, summon, success, first, second, shuffle, end = self.want[at:at+7]
+        p, z, index = place(move[3])
+        src = DECK << 1 | p
+        if (move[:3] != ["CardMove", 3 << 16, src] or z >= 7 or index or not move[3] >> 14 & 1
+                or summon[:2] != ["RunSpSummon", move[3]] or summon[4] != move[4]
+                or success[0] != "CutinSuccess" or success[1] & 1 != p or success[4] != move[4]
+                or shuffle != ["DeckShuffle", p, 0, 0, 0] or end[0] != "ChainEnd"
+                or end[1] & 1 != p or end[3] != self.public.resolving
+                or self.want[at-4] != ["ChainStep", end[1], end[2], 0, end[4]]):
+            return calls
+        active = [x for x in self.public.chain if x["number"] == self.public.resolving]
+        if (len(active) != 1 or not end[4] or
+                (active[0]["state"], active[0]["player"], active[0]["zone"], active[0]["card"])
+                != (1, p, end[2], end[4])):
+            return calls
+        grave = self.e("DuelGetCardNum", p, GRAVE)
+        if any(r[:3] != ["CardMove", 0, src] or not r[3] >> 14 & 1 or place(r[3]) != (p, GRAVE, grave+i)
+               for i, r in enumerate((first, second))):
+            return calls
+        shown = self.public.shown[DECK][p]
+        if (len(shown) != 3 or set(shown.values()) != {0, 1, 2}
+                or not set(shown).issubset(self.pile(p, DECK))):
+            return calls
+        disclosed = {u: self.card(u) for u in shown}
+        if any(self.want[at-3+i] != ["CardLockon", p, DECK | i << 8, 2, disclosed[u]] for u, i in shown.items()):
+            return calls
+        names = move[4], first[4], second[4]
+        if q[:3] == ("RunList", 1-p, 138) and q[-1] == self.me:
+            # The same blind button can denote different instances in
+            # independently shuffled copies of the game.
+            if (len(calls) == 2 and calls[0] == ("DuelDlgSetResult", 1)
+                    and calls[1][0] == "DuelListSetIndex" and 0 <= calls[1][1] < 3
+                    and [x[:3] for x in self.items()] == [[0, 0, DECK]] * 3):
+                pick = pending.blind_summon(self.e.work, disclosed, names)
+                if pick is not None:
+                    self.stats["blind index from published summon"] += 1
+                    return [calls[0], ("DuelListSetIndex", pick)]
+        elif q[:2] == ("RunDialog", 10) and q[-1] == p:
+            stances = d.STANCES.get(q[3] >> 16, ())
+            # The (0, 2) dialog uses its second option for Defense
+            # even when the observed monster is summoned face-up.
+            position = 0 if move[3] >> 14 & 3 == 1 else 1 if 1 in stances else 2
+            if position not in stances or calls != [("DuelDlgSetResult", stances.index(position))]:
+                return calls
+            if pending.blind_summon(self.e.work, disclosed, names, q[3] & 0xffff) is not None:
+                self.stats["blind survivors in public grave order"] += 1
+        return calls
+
     def disclose_draw(self):
         """An effect shown on the freshly drawn card can register during
         the draw itself. The public name has to be in place before that
@@ -1344,6 +1399,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             ended_externally = True
             self.stats["public forfeits"] += 1
         else:
+            if self.waiting and (self.waiting[0] == "RunList" and self.waiting[2] == 138
+                                 or self.waiting[:2] == ("RunDialog", 10)):
+                calls = self.blind_summon(calls)
             if (self.waiting and self.waiting[:2] == ("RunDialog", 13) and self.waiting[4] == self.him
                     and (paid := self.paid_count()) and calls == [("DuelDlgSetResult", paid)]
                     and pending.payment(e.work, self.waiting, self.him, paid, includes_source=self.inclusive_payment(paid),

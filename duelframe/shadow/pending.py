@@ -14,6 +14,7 @@ FORFEIT = 0x22
 SINGLE = 1 << 24
 SHOW_GROUP, SHOW_UIDS = 0xFFFF0028, 23290
 BLIND_GROUP, BLIND_UIDS = 0x0D, SOURCE + 2
+BLIND_REMAINDER = 22324
 DIALOG_KIND, DIALOG_PLAYER, COST_MASK = 15508, 15512, 23512
 
 
@@ -88,6 +89,35 @@ def blind_index(work, count, disclosed, moved):
     if len(set(order)) != count or not all(uid and disclosed.get(uid) for uid in order):
         return None
     return next((i for i, uid in enumerate(order) if disclosed[uid] == moved), None)
+
+
+def blind_summon(work, disclosed, names, selected=None):
+    """One of three revealed cards is summoned, the other two go to
+    the grave in the order left by the blind selection. The selection
+    and its pending effect keep separate copies of the permutation.
+    Resolve the private index first. Only after selection may we order
+    the two survivors, leaving the selected instance at its index."""
+    if (len(work) < BLIND_REMAINDER + 6 or len(disclosed) != 3 or len(names) != 3
+            or len(set(names)) != 3 or not all(names) or sorted(disclosed.values()) != sorted(names)
+            or word(work, OPERATION) != BLIND_GROUP or word(work, STAGE) != 2):
+        return None
+    group = struct.unpack_from("<3H", work, BLIND_UIDS)
+    if (not all(group) or set(group) != disclosed.keys()
+            or group != struct.unpack_from("<3H", work, BLIND_REMAINDER)):
+        return None
+    uid = {card: u for u, card in disclosed.items()}
+    index = group.index(uid[names[0]])
+    if selected is None:
+        return index
+    if (selected != group[index]
+            or struct.unpack_from("<HHH", work, BLIND_UIDS + 6) != (0, names[0], selected)):
+        return None
+    order = [uid[name] for name in names[1:]]
+    order.insert(index, selected)
+    if tuple(order) != group:
+        for offset in (BLIND_UIDS, BLIND_REMAINDER):
+            struct.pack_into("<3H", work, offset, *order)
+    return index
 
 
 def reveal_count(work):
