@@ -76,7 +76,7 @@ def detach_costs(script, code, effects):
         return [costs["0"], costs["1"]]
 
 
-def optional_lines(compact, strings):
+def optional_lines(compact, strings, code=None):
     """Map printed choices and their separate 'stop' label to Lua strings.
 
     The last row of this form of SelectFromOptions is named by the
@@ -90,15 +90,20 @@ def optional_lines(compact, strings):
             or re.search(r"""['"]|\[=*\[""", compact)):
         return None
     body = arguments(compact, marker.end() - 1)
-    token = re.compile(r"\{[a-zA-Z_]\w*,aux\.Stringid\(id,(\d+)\),(\d+)\}")
+    # SelectFromOptions defaults the third value to the original
+    # one-based position, even when earlier entries are unavailable.
+    # Older scripts use their own numeric passcode instead of "id".
+    token = re.compile(r"\{([a-zA-Z_]\w*),aux\.Stringid\((id|[1-9]\d*),(\d+)\)(?:,(\d+))?\}")
     rows = list(token.finditer(body))
     if len(rows) < 3 or body != "tp," + ",".join(m.group(0) for m in rows):
         return None
-    lines = [int(m[1]) for m in rows]
-    if (any(int(m[2]) != i for i, m in enumerate(rows, 1))
+    lines = [int(m[3]) for m in rows]
+    if (len({m[2] for m in rows}) != 1
+            or rows[0][2] not in ("id", str(code))
+            or any(m[4] is not None and int(m[4]) != i for i, m in enumerate(rows, 1))
             or lines != list(range(lines[0], lines[0] + len(lines)))
             or any(i >= len(strings) or not strings[i] for i in lines)
-            or strings[lines[-1]] not in ("不处理效果", "结束")):
+            or strings[lines[-1]] not in ("不处理效果", "结束", "什么都不做")):
         return None
     return lines
 
@@ -111,7 +116,7 @@ def traits(script, code, strings, effects):
     if "EFFECT_RITUAL_LEVEL" in script:
         row["ritual_level"] = True
     compact = re.sub(r"\s+", "", script)
-    if str(code) not in effects.get("options", {}) and (lines := optional_lines(compact, strings)):
+    if str(code) not in effects.get("options", {}) and (lines := optional_lines(compact, strings, code)):
         row["option_lines"] = dict(enumerate(lines[:-1]))
         row["options"] = {452: lines[-1]}
     if "notb2orDuel.SelectYesNo(" in compact and re.search(r"b2and\(op==0or[^\n]{0,220}?Duel\.SelectYesNo\(", compact):

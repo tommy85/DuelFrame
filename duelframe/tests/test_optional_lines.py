@@ -16,6 +16,11 @@ class ConditionalOptions(unittest.TestCase):
             (9491461, [1], [3, 4]),
             (48016074, [0, 1, 2, 3], [1, 2, 3, 4, 5]),
             (48016074, [0, 2], [1, 3, 5]),
+            (197042, [0], [0, 2]),
+            (197042, [1], [1, 2]),
+            (11654067, [0, 1], [0, 1, 2]),
+            (3635138, [1], [3, 4]),
+            (54399598, [0, 1], [1, 2, 3]),
         ):
             with self.subTest(code=code, rows=rows):
                 lines = [view.line(code, row) for row in rows] + [view.general(code, 452)]
