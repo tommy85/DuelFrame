@@ -11,10 +11,10 @@ from . import engine as d
 from .ledger import place
 
 
-def public_step(before, after, me):
+def public_step(before, after, me, tributes=()):
     """No new hidden identity or opponent choice can enter the plan."""
     board, current = before["frame"]["board"], after["frame"]["board"]
-    if (current["my_player"] != me or current["counts"][1 - me] != board["counts"][1 - me]
+    if (current["my_player"] != me or board["my_player"] != me
             or any(current[k] != board[k] for k in ("turn", "turn_player", "phase", "lp"))
             or any(current["counts"][me][z] != board["counts"][me][z] for z in (d.DECK, d.EXTRA))):
         return False
@@ -27,7 +27,24 @@ def public_step(before, after, me):
     def names(b):
         return Counter(x["card_id"] for x in b["cards"] if x["player"] == me and x["card_id"])
 
-    return other(board) == other(current) and not names(current) - names(board)
+    expected = list(other(board))
+    counts = list(board["counts"][1-me])
+    for src, dest, printed in tributes:
+        player, zone, index = src
+        if (player != 1-me or not 0 <= zone < 7 or index or counts[zone] != 1
+                or dest[0] != player or dest[1] not in (d.GRAVE, d.BANISHED) or dest[2] != counts[dest[1]]):
+            return False
+        matches = [x for x in expected if x["locate"] == zone]
+        if (len(matches) != 1 or not printed or not matches[0].get("face_up") or matches[0].get("overlay")
+                or matches[0].get("index") != 0 or matches[0].get("card_id") != printed):
+            return False
+        expected.remove(matches[0])
+        counts[zone] = 0
+        counts[dest[1]] += 1
+        expected.append(dict(player=player, locate=dest[1], index=dest[2], face_up=True, card_id=printed))
+    if tributes:
+        expected.sort(key=lambda x:(x["locate"], x["index"]))
+    return counts == list(current["counts"][1-me]) and expected == other(current) and not names(current) - names(board)
 
 
 def next_request(s, current, index, subject, paid):
@@ -42,18 +59,35 @@ def next_request(s, current, index, subject, paid):
         at = tuple(row["args"][:3])
         if at in paid:
             raise ValueError("the same payment was requested twice")
-        paid.add(at)
+        if at[0] != me:
+            shown = [x for x in current["frame"]["board"]["cards"]
+                     if (x["player"], x["locate"], x["index"]) == at]
+            if (len(row["args"]) != 4 or row["args"][3] != 12 or at[0] != 1-me or not 0 <= at[1] < 7
+                    or at[2] or not row.get("card_id") or len(shown) != 1 or not shown[0].get("face_up")
+                    or shown[0].get("card_id") != row["card_id"]):
+                return None
+        paid[at] = (row.get("card_id"), s.uid(*at) if at[0] != me else None)
     elif row["api"] not in ("command", "finish", "dialog"):
         return None
     seen = []
     ask = d.after(e, s.answer(dict(current, row=index)), seen)
     if not ask or e.waiting[-1] != me:
         return None
+    tributes = []
     for view, a, b, c in seen:
         if view == "CardMove":
-            if place(b) not in paid or place(c)[0] != me or place(c)[1] not in (d.GRAVE, d.BANISHED):
+            old, new = place(b), place(c)
+            if old not in paid or new[0] != old[0] or new[1] not in (d.GRAVE, d.BANISHED):
                 return None
-            paid.remove(place(b))
+            name, uid = paid.pop(old)
+            if old[0] != me:
+                # A hand summon may explicitly Tribute an opposing
+                # face-up monster. Its owner keeps it in a public pile.
+                # No other change to that player's board is predicted.
+                if (not uid or a & 0xffff != uid or a >> 16 != 8 or not b >> 14 & 1
+                        or not c >> 14 & 1 or s.card(uid) != name):
+                    return None
+                tributes.append((old, new, name))
         elif view in d.LOGGED or view in ("RunDice", "RunCoin"):
             return None
         s.public.event(view, a, b, c)
@@ -67,7 +101,7 @@ def next_request(s, current, index, subject, paid):
     if not confirmation and (view != "WaitInput" or kind not in (7, 8) or kind == 7 and card != subject):
         return None
     s.said = out = seat.request(True)
-    if not out["armed"] or not public_step(current, out, me):
+    if not out["armed"] or not public_step(current, out, me, tributes):
         return None
     if confirmation:
         asking = out["facts"].get("asking") or {}
@@ -75,7 +109,8 @@ def next_request(s, current, index, subject, paid):
                 or not all(r["api"] == "dialog" and r["args"] in ([0], [1]) for r in out["frame"]["choices"])):
             return None
         return out
-    visible = {(x["player"], x["locate"], x["index"]): x["card_id"] for x in out["frame"]["board"]["cards"]}
+    visible = {(x["player"], x["locate"], x["index"]): x["card_id"]
+               for x in out["frame"]["board"]["cards"] if x["player"] == me or x.get("face_up")}
     for option in out["frame"]["choices"]:
         if kind == 8 and option["api"] in ("pass", "finish"):
             continue
@@ -84,7 +119,8 @@ def next_request(s, current, index, subject, paid):
         player, zone, slot, action = option["args"]
         if player not in (0, 1) or action != 12 or not 0 <= zone <= d.HAND or kind == 7 and (zone >= 7 or slot):
             return None
-        if player != me and zone >= 7:
+        if player != me and (zone >= 7 or slot or kind == 7 and
+                             (option["card_id"] or out["frame"]["board"]["counts"][player][zone])):
             return None
         if kind == 8 and (not option["card_id"] or visible.get((player, zone, slot)) != option["card_id"]):
             return None
@@ -116,7 +152,7 @@ def preview(follower, index):
             s.public.said = q["facts"].get("said")
             s.public.notice = q["facts"].get("notice")
             s.seat.log, s.seat.told, s.seat.events = [], len(s.want), []
-            subject, paid = s.seat.subject(args), set()
+            subject, paid = s.seat.subject(args), {}
             while (q := next_request(s, q, index, subject, paid)) is not None:
                 if q["facts"]["ask"][:2] == ["WaitInput", 7]:
                     return deepcopy(q)
