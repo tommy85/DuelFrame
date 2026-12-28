@@ -4,7 +4,7 @@ from collections import Counter
 import struct
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from duelframe.cards import Cards
 from duelframe.shadow import eligibility as checks
@@ -135,6 +135,45 @@ class Conditions(unittest.TestCase):
         self.assertFalse(checks.constraints(self.s))
         self.discard[2] = slot(1, HAND, 0)
         self.assertEqual(checks.constraints(self.s), {7: DISTINCT_MONSTER})
+
+    def test_only_a_disclosed_face_down_tribute_supplies_its_printed_level(self):
+        self.tribute[2] = slot(1, 1)
+        self.tribute[3] = slot(1, GRAVE, face=True)
+        self.trace(self.effect, self.tribute, self.link)
+        self.s.e.basic.side_effect = AssertionError("a face-down card has no public values")
+        with patch.dict(checks.PRINTED, {450:(0x21, 1, 4, 1)}):
+            self.assertEqual(checks.constraints(self.s), {11: FUSION_LEVELS[1]})
+            for kind in (0x800021, 0x4000021, 2):
+                with patch.dict(checks.PRINTED, {450:(kind, 1, 4, 1)}):
+                    self.assertFalse(checks.constraints(self.s))
+            self.effect[2] = 999
+            self.assertFalse(checks.constraints(self.s))
+            self.effect[2] = 451
+            self.tribute[3] = slot(1, GRAVE)
+            self.assertFalse(checks.constraints(self.s))
+            self.tribute[3] = slot(1, GRAVE, face=True)
+            self.tribute[4] = 0
+            self.assertFalse(checks.constraints(self.s))
+            self.tribute[4] = 450
+            self.tribute[2] = slot(1, 1, face=True)
+            self.assertFalse(checks.constraints(self.s))
+
+    def test_matching_fusion_class_uses_a_distinct_attribute_and_only_free_slots(self):
+        self.trace(self.effect, self.tribute, self.link)
+        self.s.e.side_effect = lambda op, p, zone, *args: int(op == "DuelGetCardFace" and zone < HAND)
+        self.s.first = lambda mid: mid
+        with (patch.dict(checks.PRINTED, {450:(0x61, 1, 4, 1), 452:(0x61, 2, 4, 5), 449:(0x61, 1, 8, 3)}),
+              patch.dict(checks.SERIES, {450:{91},451:{91}}),
+              patch.dict(checks.FUSION_GROUPS, {91:{449,450,452}})):
+            self.assertEqual(checks.constraints(self.s), {11:452})
+            self.effect[2] = 999
+            self.assertEqual(checks.constraints(self.s), {11:FUSION_LEVELS[1]})
+            self.effect[2] = 451
+            self.s.excluded[0,11] = {452}
+            self.assertFalse(checks.constraints(self.s))
+            self.s.excluded.clear()
+            checks.SERIES[451] = {92}
+            self.assertEqual(checks.constraints(self.s), {11:FUSION_LEVELS[1]})
 
     def test_only_the_matching_public_source_cost_and_link_before_our_input(self):
         for row, key, value in [(self.link, 1, 0), (self.link, 2, 8), (self.link, 3, 2),

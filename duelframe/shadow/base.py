@@ -85,6 +85,13 @@ def xyz_classes(cards):
 
 
 SERIES, XYZ_RANKS, XYZ_LISTED, XYZ_PRODUCTS = xyz_classes(_catalogue)
+PRINTED = {mid: _catalogue.stats[_catalogue.art.get(code, code)][:4]
+           for mid, code in _catalogue.md.items() if _catalogue.art.get(code, code) in _catalogue.stats}
+FUSION_GROUPS = {}
+for _mid, (_kind, _attribute, _race, _level) in sorted(PRINTED.items()):
+    if _kind & 0x41 == 0x41 and _catalogue.md[_mid] not in _catalogue.art:
+        for _group in SERIES.get(_mid, ()):
+            FUSION_GROUPS.setdefault(_group, set()).add(_mid)
 _uses = {}
 for fusion, material in _catalogue.materials:
     if fusion in _by_code:

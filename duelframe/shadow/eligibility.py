@@ -8,7 +8,7 @@ import ctypes as C
 
 from .base import (
     CARD_TYPES, DECK, DISTINCT_MONSTER, EXTRA, FUSION_LEVELS, GRAVE, HAND, LARGE, LOW, MONSTER,
-    SERIES, TRAP, XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS,
+    FUSION_GROUPS, OUT, PRINTED, SERIES, TRAP, XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS,
 )
 from .ledger import place
 
@@ -89,7 +89,7 @@ def payment(s, at, end):
     if (not payer or payer == uid or not cost[4] or s.card(payer) != cost[4]
             or place(cost[3])[2] != s.e("DuelGetCardNum", p, GRAVE)):
         return None
-    return z, cost
+    return z, cost, effect[4] if effect[2] == effect[4] else None
 
 
 def paid_link(paid, debit, link, player, zone, card):
@@ -169,34 +169,40 @@ def prior_fusion(s, at, end):
     return None
 
 
-def promoted_grave(s, packet, lock, after):
-    """An activation target is moved to the top of its graveyard.
+def promoted_pile(s, packet, lock, after):
+    """An activation target is moved to the top of its public pile.
     A later prompt can also contain cards newly appended to that pile."""
     p = s.him
-    pile = [s.card(uid) for uid in s.pile(p, GRAVE)]
+    zone = lock[2] & 255
+    if zone not in (GRAVE, OUT):
+        return None
+    members = s.pile(p, zone)
+    if zone == OUT and any(not s.up(p, i) for i in range(len(members))):
+        return None
+    pile = [s.card(uid) for uid in members]
     size = len(pile)
-    if not size or lock != ["CardLockon", p, (size - 1) << 8 | GRAVE, 0, 0]:
+    if not size or lock != ["CardLockon", p, (size - 1) << 8 | zone, 0, 0]:
         return None
     appended = []
     for view, a, b, c, name in after:
         if (view in ("CardSwap", "MonstShuffle")
-                or view == "CardHappen" and place(a)[:2] == (p, GRAVE)
-                or view == "CardLockon" and (a & 1, b & 255) == (p, GRAVE)
-                or view == "CardMove" and place(b)[:2] == (p, GRAVE)):
+                or view in ("CardHappen", "CardFlipTurn") and place(a)[:2] == (p, zone)
+                or view == "CardLockon" and (a & 1, b & 255) == (p, zone)
+                or view == "CardMove" and place(b)[:2] == (p, zone)):
             return None
-        if view == "CardMove" and place(c)[:2] == (p, GRAVE):
+        if view == "CardMove" and place(c)[:2] == (p, zone):
             if not name or not c >> 14 & 1 or place(c)[2] != size + len(appended):
                 return None
             appended.append(name)
     board = packet["frame"]["board"]
-    grave = [x for x in board["cards"] if (x["player"], x["locate"]) == (p, GRAVE)]
+    grave = [x for x in board["cards"] if (x["player"], x["locate"]) == (p, zone)]
     if not all(x["face_up"] and x["card_id"] and type(x["index"]) is int for x in grave):
         return None
     visible = sorted((x["index"], x["card_id"]) for x in grave)
     counts = board.get("counts")
     if counts is not None and (not isinstance(counts, (list, tuple)) or len(counts) != 2
-                               or not isinstance(counts[p], (list, tuple)) or len(counts[p]) <= GRAVE
-                               or counts[p][GRAVE] != len(visible)):
+                               or not isinstance(counts[p], (list, tuple)) or len(counts[p]) <= zone
+                               or type(counts[p][zone]) is not int or counts[p][zone] != len(visible)):
         return None
     if (len(visible) != size + len(appended) or not all(pile)
             or [k for k, _ in visible] != list(range(len(visible)))):
@@ -283,7 +289,7 @@ def xyz_target(s, at, end):
     effect, lock, link = s.want[start:start+3]
     player, zone, index = place(effect[1])
     card, number = effect[4], effect[3] >> 16
-    if (lock[0] != "CardLockon" or lock[2] & 255 != GRAVE or not card or not number
+    if (lock[0] != "CardLockon" or lock[2] & 255 not in (GRAVE, OUT) or not card or not number
             or player != s.him or zone >= HAND or index or not effect[1] >> 14 & 1
             or effect[2] != card or link != ["ChainSet", player * 257, zone, 1, card]
             or not s.asked[s.next].get("said") or not first_source(s, player, zone, card)
@@ -295,7 +301,7 @@ def xyz_target(s, at, end):
         return None
     chain = packet["facts"]["chain"]
     after = s.want[start+3:end]
-    target = promoted_grave(s, packet, lock, after)
+    target = promoted_pile(s, packet, lock, after)
     if not target:
         return None
     field = [x for x in board["cards"] if (x["player"], x["locate"]) == (player, zone)]
@@ -305,7 +311,7 @@ def xyz_target(s, at, end):
         if (len(chain) != 1 or chain[0].get("number") != 1 or chain[0].get("state") != 0
                 or chain[0].get("now") != [player, zone, 0] or chain[0].get("effect") != number
                 or chain[0].get("card") != card or chain[0].get("player") != player or chain[0].get("zone") != zone
-                or chain[0].get("targets") != [[player, GRAVE, lock[2] >> 8]]):
+                or chain[0].get("targets") != [[player, lock[2] & 255, lock[2] >> 8]]):
             return None
     elif (after[:3] != [["ChainRun", *link[1:]], ["CardDisable", 0, 0, 1, card], ["ChainEnd", *link[1:]]]
           or not later_links(after[3:], chain)):
@@ -365,7 +371,7 @@ def constraints(s):
     paid = payment(s, at, end)
     if paid is None:
         return {}
-    source, move = paid
+    source, move, active = paid
     slot = place(move[2])
     reason = move[1] >> 16 & 255
     if slot[1] == HAND and reason == 10 and DISTINCT_MONSTER:
@@ -374,10 +380,28 @@ def constraints(s):
         deck = anonymous(DECK, MONSTER)
         if len(deck) >= 2:
             return {deck[-1]: DISTINCT_MONSTER}
-    if (7 <= source < HAND and reason == 8 and slot[1] < 7 and not slot[2]
-            and move[2] >> 14 & 1 and s.e("DuelGetCardFace", *slot) & 255):
-        # The public Tribute fixes the Level at the moment it is paid.
-        level = s.e.basic(*slot)[9]
+    if 7 <= source < HAND and reason == 8 and slot[1] < 7 and not slot[2]:
+        # A face-down Tribute is identified by the public grave move.
+        # Its private board data was not available before that event.
+        up = bool(move[2] >> 14 & 1)
+        if up != bool(s.e("DuelGetCardFace", *slot) & 255):
+            return {}
+        kind, attribute, _, printed = PRINTED.get(move[4], (0, 0, 0, 0))
+        if up:
+            level = s.e.basic(*slot)[9]
+        elif active and kind & 1 and not kind & (0x800000 | 0x4000000) and move[3] >> 14 & 1:
+            level = printed & 255
+        else:
+            return {}
+        if up and active and kind & 0x41 == 0x41 and attribute:
+            groups = SERIES.get(active, frozenset()) & SERIES.get(move[4], frozenset())
+            other = {mid for group in groups for mid in FUSION_GROUPS.get(group, ())
+                     if PRINTED[mid][1] and PRINTED[mid][1] != attribute}
+            if other:
+                if any(s.first(s.card(u)) in other for u in s.pile(p, EXTRA)):
+                    return {}
+                extra = anonymous(EXTRA, LARGE)
+                return {extra[0]: min(other)} if extra else {}
         if level in FUSION_LEVELS and (extra := anonymous(EXTRA, LARGE)):
             return {extra[0]: FUSION_LEVELS[level]}
     return {}

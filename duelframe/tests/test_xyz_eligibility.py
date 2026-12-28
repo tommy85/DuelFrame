@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from duelframe.cards import Cards
 from duelframe.shadow import eligibility as checks
-from duelframe.shadow.base import EXTRA, GRAVE, LARGE, xyz_classes
+from duelframe.shadow.base import EXTRA, GRAVE, LARGE, OUT, xyz_classes
 from duelframe.shadow.shadow import Shadow
 
 
@@ -62,6 +62,23 @@ class TargetGate(unittest.TestCase):
         self.assertFalse(checks.constraints(s))
         s.e.side_effect = lambda op,p,z,i: int(z != EXTRA)
         s.loose = lambda uid: False
+        self.assertFalse(checks.constraints(s))
+
+    def test_banished_target_must_be_public_before_and_after_promotion(self):
+        s = self.s
+        s.pile = lambda p,z: {OUT:[5,9], EXTRA:[7]}[z]
+        self.chain["targets"] = [[1, OUT, 1]]
+        s.want[1][2] = 1 << 8 | OUT
+        for item in self.visible[:2]:
+            item["locate"] = OUT
+        self.assertEqual(checks.constraints(s), {7:888})
+        self.visible[1]["face_up"] = False
+        self.assertFalse(checks.constraints(s))
+        self.visible[1]["face_up"] = True
+        s.up = lambda p,i: i == 1
+        self.assertFalse(checks.constraints(s))
+        s.up = lambda p,i: True
+        self.chain["targets"] = [[1, GRAVE, 1]]
         self.assertFalse(checks.constraints(s))
 
     def test_public_record_must_identify_the_same_effect_target_and_link(self):
