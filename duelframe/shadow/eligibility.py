@@ -6,7 +6,10 @@ The ledger, saved answers and both players' observable state are unchanged.
 
 import ctypes as C
 
-from .base import DECK, DISTINCT_MONSTER, EXTRA, FUSION_LEVELS, GRAVE, HAND, LARGE, LOW, MONSTER, TRAP
+from .base import (
+    CARD_TYPES, DECK, DISTINCT_MONSTER, EXTRA, FUSION_LEVELS, GRAVE, HAND, LARGE, LOW, MONSTER,
+    SERIES, TRAP, XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS,
+)
 from .ledger import place
 
 
@@ -166,6 +169,168 @@ def prior_fusion(s, at, end):
     return None
 
 
+def promoted_grave(s, packet, lock, after):
+    """An activation target is moved to the top of its graveyard.
+    A later prompt can also contain cards newly appended to that pile."""
+    p = s.him
+    pile = [s.card(uid) for uid in s.pile(p, GRAVE)]
+    size = len(pile)
+    if not size or lock != ["CardLockon", p, (size - 1) << 8 | GRAVE, 0, 0]:
+        return None
+    appended = []
+    for view, a, b, c, name in after:
+        if (view in ("CardSwap", "MonstShuffle")
+                or view == "CardHappen" and place(a)[:2] == (p, GRAVE)
+                or view == "CardLockon" and (a & 1, b & 255) == (p, GRAVE)
+                or view == "CardMove" and place(b)[:2] == (p, GRAVE)):
+            return None
+        if view == "CardMove" and place(c)[:2] == (p, GRAVE):
+            if not name or not c >> 14 & 1 or place(c)[2] != size + len(appended):
+                return None
+            appended.append(name)
+    board = packet["frame"]["board"]
+    grave = [x for x in board["cards"] if (x["player"], x["locate"]) == (p, GRAVE)]
+    if not all(x["face_up"] and x["card_id"] and type(x["index"]) is int for x in grave):
+        return None
+    visible = sorted((x["index"], x["card_id"]) for x in grave)
+    counts = board.get("counts")
+    if counts is not None and (not isinstance(counts, (list, tuple)) or len(counts) != 2
+                               or not isinstance(counts[p], (list, tuple)) or len(counts[p]) <= GRAVE
+                               or counts[p][GRAVE] != len(visible)):
+        return None
+    if (len(visible) != size + len(appended) or not all(pile)
+            or [k for k, _ in visible] != list(range(len(visible)))):
+        return None
+    target = visible[size-1][1]
+    if pile.count(target) != 1:
+        return None
+    i = pile.index(target)
+    if [code for _, code in visible] != pile[:i] + pile[i+1:] + [target] + appended:
+        return None
+    return i, target
+
+
+def xyz_options(s, source, target, zone):
+    """An Xyz referring to a spell by name, or the next Rank of the
+    same series as a publicly targeted monster. These are properties
+    of the printed cards, not identities assigned to the opponent."""
+    shared = SERIES.get(source, frozenset()) & SERIES.get(target, frozenset())
+    if not shared:
+        return set()
+    if zone < 7 and CARD_TYPES.get(source) == 1 and CARD_TYPES.get(target) == 2:
+        return {mid for mid in XYZ_LISTED.get(target, ()) if shared & SERIES.get(mid, frozenset())}
+    if not (7 <= zone < HAND and CARD_TYPES.get(source) == 2 and CARD_TYPES.get(target) == 1):
+        return set()
+    p = s.him
+    bases = [(target, XYZ_RANKS[target])] if target in XYZ_RANKS else []
+    for z in range(7):
+        uid = s.uid(p, z, 0)
+        if not uid or not s.e("DuelGetCardFace", p, z, 0) & 255:
+            continue
+        mid = s.card(uid)
+        if mid in XYZ_RANKS and shared & SERIES.get(mid, frozenset()):
+            rank = s.e.basic(p, z, 0)[10]
+            if rank:
+                bases.append((mid, rank))
+    if len({rank for _, rank in bases}) != 1:
+        return set()
+    # A revived Xyz can itself belong to several series. Its higher
+    # Rank may belong to a different one of those printed series.
+    return {product for mid, rank in bases for group in SERIES[mid]
+            for product in XYZ_PRODUCTS.get((group, rank + 1), ())}
+
+
+def later_links(rows, chain):
+    """A disabled first link may be followed by a different chain before
+    this seat is asked. Match all its open links to the next observation."""
+    active, running, stepped, disabled = [], False, False, set()
+    for view, a, b, n, card in rows:
+        if active and view in ("TurnChange", "PhaseChange", "DuelEnd"):
+            return False
+        if view == "ChainSet":
+            if running or n != len(active)+1 or not card:
+                return False
+            active.append((a & 1, b, n, card))
+        elif view == "ChainRun":
+            if running or not active or active[-1] != (a & 1, b, n, card):
+                return False
+            running = True
+        elif view == "ChainStep":
+            if (not running or stepped or n or len(active) in disabled
+                    or active[-1] != (a & 1, b, len(active), card)):
+                return False
+            stepped = True
+        elif view == "CardDisable":
+            if (not running or not 1 <= n <= len(active) or n in disabled
+                    or n == len(active) and stepped or active[n-1][3] != card):
+                return False
+            disabled.add(n)
+        elif view == "ChainEnd":
+            if not running or active.pop() != (a & 1, b, n, card):
+                return False
+            running = stepped = False
+            disabled.discard(n)
+    return (not running and not disabled and all(x.get("state") == 0 for x in chain)
+            and active == [(x["player"], x["zone"], x["number"], x["card"]) for x in chain])
+
+
+def xyz_target(s, at, end):
+    """Use a temporary class representative for the eligibility check
+    of an already published target. Never select or identify a product."""
+    start = at - int(s.want[at][0] == "CardLockon")
+    if start < 0 or start + 3 > end or s.want[start][0] != "CardHappen":
+        return None
+    effect, lock, link = s.want[start:start+3]
+    player, zone, index = place(effect[1])
+    card, number = effect[4], effect[3] >> 16
+    if (lock[0] != "CardLockon" or lock[2] & 255 != GRAVE or not card or not number
+            or player != s.him or zone >= HAND or index or not effect[1] >> 14 & 1
+            or effect[2] != card or link != ["ChainSet", player * 257, zone, 1, card]
+            or not s.asked[s.next].get("said") or not first_source(s, player, zone, card)
+            or not s.e("DuelGetCardFace", player, zone, 0) & 255):
+        return None
+    packet = s.asked[s.next]["said"][0]
+    board = packet["frame"]["board"]
+    if board.get("my_player") != s.me or "chain" not in packet["facts"]:
+        return None
+    chain = packet["facts"]["chain"]
+    after = s.want[start+3:end]
+    target = promoted_grave(s, packet, lock, after)
+    if not target:
+        return None
+    field = [x for x in board["cards"] if (x["player"], x["locate"]) == (player, zone)]
+    counts = board.get("counts")
+    moved = False
+    if not after:
+        if (len(chain) != 1 or chain[0].get("number") != 1 or chain[0].get("state") != 0
+                or chain[0].get("now") != [player, zone, 0] or chain[0].get("effect") != number
+                or chain[0].get("card") != card or chain[0].get("player") != player or chain[0].get("zone") != zone
+                or chain[0].get("targets") != [[player, GRAVE, lock[2] >> 8]]):
+            return None
+    elif (after[:3] != [["ChainRun", *link[1:]], ["CardDisable", 0, 0, 1, card], ["ChainEnd", *link[1:]]]
+          or not later_links(after[3:], chain)):
+        return None
+    else:
+        for view, _, b, c, mid in after[3:]:
+            if view != "CardMove":
+                continue
+            if place(c) == (player, zone, 0):
+                return None
+            if place(b) == (player, zone, 0):
+                if moved or not b >> 14 & 1 or mid != card:
+                    return None
+                moved = True
+    if (len(field) != int(not moved) or counts is not None and counts[player][zone] != len(field)
+            or field and (field[0]["index"] or not field[0]["face_up"] or field[0]["card_id"] != card)):
+        return None
+    options = xyz_options(s, card, target[1], zone)
+    # If there is already a disclosed product of this class, the
+    # simulator can check it directly without an anonymous witness.
+    if not options or any(s.first(s.card(u)) in options for u in s.pile(player, EXTRA)):
+        return None
+    return min(options)
+
+
 def constraints(s):
     """Return local witness classes only for the current public event."""
     if s.next >= len(s.asked):
@@ -194,6 +359,8 @@ def constraints(s):
             return {u: TRAP for u in anonymous(DECK, MONSTER)}
         return {}
     if (product := prior_fusion(s, at, end)) and (slots := anonymous(EXTRA, LARGE)):
+        return {slots[0]: product}
+    if (product := xyz_target(s, at, end)) and (slots := anonymous(EXTRA, LARGE)):
         return {slots[0]: product}
     paid = payment(s, at, end)
     if paid is None:

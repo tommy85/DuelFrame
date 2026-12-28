@@ -1,0 +1,153 @@
+"""Only a proven public grave target can require an anonymous Xyz class."""
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from duelframe.cards import Cards
+from duelframe.shadow import eligibility as checks
+from duelframe.shadow.base import EXTRA, GRAVE, LARGE, xyz_classes
+from duelframe.shadow.shadow import Shadow
+
+
+class TargetGate(unittest.TestCase):
+    def setUp(self):
+        s = self.s = Shadow.__new__(Shadow)
+        s.him, s.me, s.next, s.cursor, s.excluded = 1, 0, 0, 0, {}
+        self.chain = dict(number=1, state=0, player=1, zone=3, effect=14, card=41,
+                          now=[1, 3, 0], targets=[[1, GRAVE, 1]])
+        s.public = SimpleNamespace(shown={EXTRA: [{}, {}]}, activating=None, chain=[], resolving=None)
+        s.e = Mock(side_effect=lambda op,p,z,i: int(z != EXTRA))
+        s.e.basic.side_effect = lambda p,z,i: [0]*7 + [2, 0, 0, int(z == GRAVE)*3]
+        s.loose = lambda uid: uid == 7
+        s.way = lambda uid: 0
+        cards = {3: 41, 5: 55, 7: LARGE, 9: 56}
+        s.card = cards.get
+        s.first = lambda mid: mid
+        s.uid = lambda p,z,i: 3 if (p,z,i) == (1,3,0) else 0
+        s.pile = lambda p,z: {GRAVE: [5,9], EXTRA: [7]}[z]
+        self.visible = [dict(player=1, locate=GRAVE, index=i, card_id=c, face_up=True)
+                        for i,c in enumerate((56,55))]
+        s.want = [["CardHappen", 16391, 41, 14 << 16, 41], ["CardLockon", 1, 272, 0, 0],
+                  ["ChainSet", 257, 3, 1, 41]]
+        self.visible.append(dict(player=1, locate=3, index=0, card_id=41, face_up=True))
+        self.packet = dict(frame=dict(board=dict(my_player=0, cards=self.visible)), facts=dict(chain=[self.chain]))
+        s.asked = [dict(end=3, said=[self.packet])]
+        for table, values in ((checks.SERIES, {41:{91}, 55:{91}, 888:{91}}), (checks.XYZ_LISTED, {55:{888}}),
+                              (checks.CARD_TYPES, {41:1,55:2}), (checks.XYZ_PRODUCTS, {}), (checks.XYZ_RANKS, {})):
+            mock = patch.dict(table, values, clear=True)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def test_public_promotion_identifies_the_target_before_and_during_its_lock(self):
+        s = self.s
+        self.assertEqual(checks.constraints(s), {7: 888})
+        s.cursor, s.public.activating = 1, dict(uid=3)
+        self.assertEqual(checks.constraints(s), {7: 888})
+        s.public.activating["uid"] = 4
+        self.assertFalse(checks.constraints(s))
+        s.public.activating = None
+        s.cursor = 2
+        self.assertFalse(checks.constraints(s))
+
+    def test_hidden_slot_must_be_available_for_this_check(self):
+        s = self.s
+        s.public.shown[EXTRA][1][7] = 0
+        self.assertFalse(checks.constraints(s))
+        s.public.shown[EXTRA][1].clear()
+        s.excluded[0,7] = {888}
+        self.assertFalse(checks.constraints(s))
+        s.excluded.clear()
+        s.e.side_effect = None
+        s.e.return_value = 1
+        self.assertFalse(checks.constraints(s))
+        s.e.side_effect = lambda op,p,z,i: int(z != EXTRA)
+        s.loose = lambda uid: False
+        self.assertFalse(checks.constraints(s))
+
+    def test_public_record_must_identify_the_same_effect_target_and_link(self):
+        s = self.s
+        for item,key,value in ((self.chain,"number",2), (self.chain,"state",1), (self.chain,"effect",15),
+                               (self.chain,"targets",[]), (self.chain,"now",None), (self.visible[0],"card_id",55),
+                               (self.visible[1],"face_up",False), (s.want[0],2,42), (s.want[0],1,7),
+                               (s.want[1],2,16), (s.want[2],1,0), (s.asked[0],"end",2)):
+            with self.subTest(key=key,value=value):
+                old = item[key]
+                item[key] = value
+                self.assertFalse(checks.constraints(s))
+                item[key] = old
+
+    def test_immediately_disabled_effect_still_required_its_grave_target(self):
+        s = self.s
+        self.packet["facts"]["chain"] = []
+        s.want.extend([["ChainRun",257,3,1,41], ["CardDisable",0,0,1,41], ["ChainEnd",257,3,1,41],
+                       ["CardMove",0,16399,16545,57]])
+        s.asked[0]["end"] = len(s.want)
+        self.visible.append(dict(player=1,locate=GRAVE,index=2,card_id=57,face_up=True))
+        self.assertEqual(checks.constraints(s), {7: 888})
+        for orphan in (["ChainRun",257,3,99,41], ["ChainStep",257,3,0,41],
+                       ["CardDisable",0,0,1,41], ["ChainEnd",257,3,1,41]):
+            s.want.append(orphan)
+            s.asked[0]["end"] += 1
+            self.assertFalse(checks.constraints(s))
+            s.asked[0]["end"] -= 1
+            s.want.pop()
+        s.want[-1][2] = 16417
+        self.assertFalse(checks.constraints(s))
+        s.want[-1][2] = 16399
+        s.want[4][0] = "ChainStep"
+        self.assertFalse(checks.constraints(s))
+
+    def test_reject_duplicate_unknown_cards_stale_counts_and_mismatching_sources(self):
+        s = self.s
+        for x in (self.visible[0], self.visible[2]):
+            self.visible.append(dict(x, face_up=False))
+            self.assertFalse(checks.constraints(s))
+            self.visible.pop()
+        self.visible[2]["card_id"] = 99
+        self.assertFalse(checks.constraints(s))
+        self.visible[2]["card_id"] = 41
+        counts = [[0]*18, [0]*18]
+        self.packet["frame"]["board"]["counts"] = counts
+        counts[1][GRAVE] = 2
+        self.assertFalse(checks.constraints(s))
+        counts[1][3] = 1
+        self.assertEqual(checks.constraints(s), {7: 888})
+        counts[1][GRAVE] = 1
+        self.assertFalse(checks.constraints(s))
+
+    def test_later_links_do_not_cross_phases(self):
+        completed = [["ChainSet",257,3,1,41], ["ChainRun",257,3,1,41],
+                     ["ChainStep",257,3,0,41], ["ChainEnd",257,3,1,41]]
+        for boundary in (["TurnChange",0,0,0,0], ["PhaseChange",1,3,0,0]):
+            self.assertFalse(checks.later_links([completed[0],boundary,*completed[1:]], []))
+            self.assertTrue(checks.later_links([*completed,boundary,*completed], []))
+
+    def test_only_a_common_series_can_establish_a_single_rank(self):
+        checks.XYZ_RANKS[55] = 3
+        checks.CARD_TYPES.update({41: 2, 55: 1})
+        checks.SERIES[55] = {91, 92}
+        checks.XYZ_PRODUCTS[92,4] = {888}
+        self.assertEqual(checks.xyz_options(self.s,41,55,9), {888})
+        checks.SERIES[41] = {23}
+        self.assertFalse(checks.xyz_options(self.s,41,55,9))
+
+
+class Catalogue(unittest.TestCase):
+    def test_only_printed_properties_and_literal_references(self):
+        from tools.mf_runtime_card_relations import references
+        self.assertEqual(references("""function s.initial_effect(c)
+            -- aux.AddCodeList(c,123)
+            aux.AddCodeList(c,77, 78)
+            local str="aux.AddCodeList(c,123)"
+            if cond then
+              aux.AddCodeList(c,99)
+            end
+        end"""), [77,78])
+        cards = Cards([[9,0x800021,1,1,3,9,9],[77,2,0,0,0,0,0]], artworks=[(78,77)],
+                      md=[(6,9),(7,77),(8,78)], series=[(9,31),(77,31)], references=[(9,77)])
+        series, ranks, named, products = xyz_classes(cards)
+        self.assertEqual(series[8], {31})
+        self.assertEqual(named[8], named[7])
+        self.assertEqual(named[7], {6})
+        self.assertEqual(ranks, {6:3})
+        self.assertEqual(products, {(31,3):{6}})

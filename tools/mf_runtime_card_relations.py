@@ -1,0 +1,70 @@
+"""Add printed set membership and literal name references to the common card table.
+
+python tools/mf_runtime_card_relations.py PROJECT duelframe/cards.json duelframe/md/effects.json OUTPUT
+
+These are properties of the public card catalogue. There are no deck
+lists, activation rules or assignments of hidden identities in this data.
+"""
+
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import sqlite3
+
+
+def references(script):
+    """Read explicit names registered for the printed card. Ignore
+    comments, computed names, quoted text and conditional calls."""
+    cleaned = re.sub(r'''--\[(=*)\[.*?\]\1\]|--[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\[(=*)\[.*?\]\2\]''',
+                     " ", script, flags=re.S)
+    definition = re.search(r"(?m)^\s*function\s+\w+\.initial_effect\(c\)\s*$", cleaned)
+    if not definition:
+        return ()
+    found = set()
+    for line in cleaned[definition.end():].splitlines():
+        if re.search(r"\b(if|do|function|repeat|end|return)\b", line):
+            break
+        listed = re.fullmatch(r"\s*aux\.AddCodeList\(\s*c\s*,\s*([0-9]+(?:\s*,\s*[0-9]+)*)\s*\)\s*;?\s*", line)
+        if listed:
+            found.update(int(code) for code in listed[1].split(","))
+    return sorted(found)
+
+
+def generate(project, data, source):
+    db = project / "cards.cdb"
+    if sha256(db.read_bytes()).hexdigest() != data["source"]["cards"] or source["cards"] != data["source"]["cards"]:
+        raise ValueError("different card database")
+    known = {row[0] for row in data["cards"]}
+    with sqlite3.connect(db.resolve().as_uri() + "?mode=ro&immutable=1", uri=True) as con:
+        sets = {code: sorted({v for i in range(0, 64, 16) if (v := flags >> i & 0xffff)})
+                for code, flags in con.execute("SELECT id,setcode FROM datas WHERE setcode <> 0") if code in known}
+    scripts, names = sha256(), {}
+    for path in sorted((project / "script").glob("c*.lua")):
+        raw = path.read_bytes()
+        scripts.update(path.name.encode() + sha256(raw).digest())
+        if path.stem[1:].isdecimal() and (code := int(path.stem[1:])) in known:
+            names[code] = [x for x in references(raw.decode("utf-8", "replace")) if x in known]
+    if scripts.hexdigest() != source["scripts"]:
+        raise ValueError("different script catalogue")
+    return dict(data, series=[[code,*v] for code,v in sorted(sets.items()) if v],
+                references=[[code,*v] for code,v in sorted(names.items()) if v], relation_source=scripts.hexdigest())
+
+
+def render(data):
+    keys = {"cards", "artworks", "md", "materials", "material_names", "placements", "series", "references"}
+    def field(k,v):
+        if k not in keys:
+            return json.dumps(v)
+        return "[\n  " + ",\n  ".join(json.dumps(x,separators=(",",":")) for x in v) + "\n ]"
+    return "{\n " + ",\n ".join(f'"{k}": {field(k,v)}' for k,v in data.items()) + "\n}\n"
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ("project", "table", "effects", "output"):
+        parser.add_argument(key, type=Path)
+    args = parser.parse_args()
+    contents = generate(args.project, json.loads(args.table.read_bytes()), json.loads(args.effects.read_bytes())["source"])
+    args.output.write_text(render(contents), encoding="utf8")

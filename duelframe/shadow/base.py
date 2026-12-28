@@ -59,6 +59,32 @@ EXTRA_MONSTERS = frozenset(mid for mid, code in _catalogue.md.items()
 # Recipe membership is a public attribute just like Level. Every
 # illustration of a material has the same membership.
 _by_code = {code: mid for mid, code in sorted(_catalogue.md.items(), reverse=True)}
+
+
+def xyz_classes(cards):
+    """Index printed properties for every artwork in the catalogue.
+    No activation codes, effect numbers or opposing deck are inputs."""
+    series, ranks, listed, products = {}, {}, {}, {}
+    for mid, code in sorted(cards.md.items()):
+        base = cards.art.get(code, code)
+        groups = cards.series.get(base, frozenset())
+        if groups:
+            series[mid] = groups
+        kind, _, _, rank, *_ = cards.stats.get(base, (0, 0, 0, 0))
+        if kind & 0x800001 != 0x800001:
+            continue
+        ranks[mid] = rank & 255
+        if base != code:
+            continue
+        for name in cards.references.get(code, ()):
+            listed.setdefault(name, set()).add(mid)
+        for group in groups:
+            products.setdefault((group, ranks[mid]), set()).add(mid)
+    named = {mid: listed[base] for mid, code in cards.md.items() if (base := cards.art.get(code, code)) in listed}
+    return series, ranks, named, products
+
+
+SERIES, XYZ_RANKS, XYZ_LISTED, XYZ_PRODUCTS = xyz_classes(_catalogue)
 _uses = {}
 for fusion, material in _catalogue.materials:
     if fusion in _by_code:
