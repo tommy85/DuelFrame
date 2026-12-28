@@ -70,6 +70,14 @@ if IS_WINDOWS:
     _user32.WindowFromPoint.restype = wintypes.HWND
     _user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
     _user32.GetAncestor.restype = wintypes.HWND
+    class _LASTINPUTINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+    _user32.GetLastInputInfo.argtypes = (ctypes.POINTER(_LASTINPUTINFO),)
+    _user32.GetAsyncKeyState.argtypes = (ctypes.c_int,)
+    _user32.GetAsyncKeyState.restype = ctypes.c_short
+    _ticks = ctypes.windll.kernel32.GetTickCount
+    _ticks.restype = wintypes.DWORD
 
     class _MOUSEINPUT(ctypes.Structure):
         _fields_ = [
@@ -296,9 +304,12 @@ class Win32Controller:
             at = wintypes.POINT()
             if not _user32.GetCursorPos(ctypes.byref(at)):
                 raise Suspended("cursor unavailable")
-            target = _user32.WindowFromPoint(at)
-            if target != window and (not target or _user32.GetAncestor(target, 2) != window):
+            if not self.covers_point(window, (at.x, at.y)):
                 raise Suspended("pointer is outside the game")
+
+    def covers_point(self, window, position):
+        target = _user32.WindowFromPoint(wintypes.POINT(*position))
+        return bool(target and (target == window or _user32.GetAncestor(target, 2) == window))
 
     def input_available(self) -> bool:
         """False while Windows refuses cursor access (locked or disconnected desktop, sometimes a passing RDP glitch)."""
@@ -309,6 +320,15 @@ class Win32Controller:
         if not _user32.GetCursorPos(ctypes.byref(pt)):
             raise Suspended("cursor unavailable")
         return pt.x, pt.y
+
+    def pointer_sample(self):
+        """Desktop input age also catches motion that ended at the same pixel."""
+        info = _LASTINPUTINFO(ctypes.sizeof(_LASTINPUTINFO), 0)
+        if not _user32.GetLastInputInfo(ctypes.byref(info)):
+            raise Suspended("input timestamp unavailable")
+        elapsed = (_ticks() - info.dwTime) & 0xffffffff
+        pressed = any(_user32.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 5, 6))
+        return self.cursor_position(), info.dwTime, elapsed if elapsed < 0x80000000 else 0, pressed
 
     def move_to(self, wx: int, wy: int) -> None:
         self.require_foreground()

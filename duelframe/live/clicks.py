@@ -138,6 +138,18 @@ class CheckedInput:
         self.destination = (int(wx), int(wy))
         return self.controller.move_to(wx, wy)
 
+    def idle_move(self, hwnd, rect, expected, point):
+        """A manual move always wins over an idle step, including during a read."""
+        self.require_foreground(hwnd, pointer=True)
+        if self.controller.get_client_geometry(hwnd) != rect or not self.controller.covers_point(hwnd, point):
+            return False
+        position, stamp, _, pressed = self.controller.pointer_sample()
+        if pressed or (position, stamp) != expected:
+            return False
+        self.destination = None
+        self.controller.move_to(*point)
+        return True
+
     def before_button(self):
         self.ready()
         if self.focus is not None and self.destination is not None and self.focus.cursor() != self.destination:
@@ -284,15 +296,19 @@ class Clicks:
     def tend(self):
         """Handle draws and ask the client to show every response window."""
         self.net.check()
-        if self.room is None or not active(self):
-            return
         sim = self.simulation
+        if self.room is None or not active(self):
+            if sim and sim.path:
+                sim.yield_pointer()
+            return
         if sim and self.responding:
             return  # an overlay is requesting another choice during a click
-        if time.monotonic() - self.tended < 0.35:
-            return
-        self.tended = time.monotonic()
         try:
+            if time.monotonic() - self.tended < 0.35:
+                if sim and sim.path and not sim.busy and sim.clock() >= sim.next_motion:
+                    self.idle_step(sim, sim.origin[0])
+                return
+            self.tended = time.monotonic()
             if not self.in_room():
                 return
             _, worker, _, _ = self.a._get_live_roots()
@@ -317,28 +333,24 @@ class Clicks:
             required = (self.mode in ONLINE.values()
                 and (worker.try_get("noOperationTimer", 0.0) > 20 or self.engine and time.monotonic() - self.moved >= 15)
                 and time.monotonic() - self.moved > 2)
-            if sim and sim.busy:
+            if sim:
+                if not sim.busy and (required or sim.clock() >= sim.next_motion):
+                    self.idle_step(sim, hwnd, required)
                 return
-            if (required or sim and sim.clock() >= sim.next_motion) and self.a.win.input_available():
+            if required and self.a.win.input_available():
                 self.moved = time.monotonic()
                 x, y, w, h = self.a.win.get_client_geometry(hwnd)
                 self.a.win.ensure_foreground(hwnd)
-                if sim:
-                    path = sim.idle_path((x, y, w, h))
-                    sim.reschedule()
-                else:
-                    path = [(x + int(w * f), y + int(h * 0.30)) for f in (0.90, 0.92, 0.90)]
+                path = [(x + int(w * f), y + int(h * 0.30)) for f in (0.90, 0.92, 0.90)]
                 for point in path:
                     self.ours()
-                    if sim and self.a.win.get_client_geometry(hwnd) != (x, y, w, h):
-                        return
                     self.a.win.move_to(*point)
                     time.sleep(0.05)
-                if not path:
-                    return
                 self.counts["moved"] += 1
                 self.say("pointer moved", self.counts["moved"])
         except Suspended:
+            if sim:
+                sim.yield_pointer()
             return
         except RoomEnded:
             raise
@@ -346,6 +358,12 @@ class Clicks:
             if repr(error) != self.told_of:
                 self.told_of = repr(error)
                 self.say("tending the client", repr(error)[:300])
+
+    def idle_step(self, sim, hwnd, required=False):
+        if sim.step(self, hwnd, required=required):
+            self.moved = time.monotonic()
+            self.counts["moved"] += 1
+            self.say("pointer moved", self.counts["moved"])
 
     def agree(self, p):
         """A box that only tells something ("There is no applicable card for the effect.") and stays until it is clicked away: true if it was there."""

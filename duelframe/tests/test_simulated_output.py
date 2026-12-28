@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from duelframe.live.clicks import Clicks, PendingClick, list_binding
+from duelframe.live.clicks import CheckedInput, Clicks, PendingClick, list_binding
 from duelframe.live.direct import Direct
 from duelframe.live.events import ROOM, SOLO, RoomEnded
 from duelframe.live.focus import Suspended
@@ -33,6 +33,15 @@ class Output(unittest.TestCase):
         h.a._draw_wait_phase.return_value = 0
         h.a.win.get_client_geometry.return_value = (50, 10, 1280, 720)
         h.a.win.input_available.return_value = True
+        self.cursor, self.input_at, self.down = (640, 300), -5., False
+        h.a.win.pointer_sample.side_effect = lambda: (
+            self.cursor, int(1000*self.input_at), int(1000*(self.time-self.input_at)), self.down)
+        h.a.win.move_to.side_effect = self.move
+        h.a.win.idle_move.side_effect = CheckedInput(h.a.win, h.net.check).idle_move
+
+    def move(self, x, y):
+        self.cursor = x, y
+        self.input_at = self.time
 
     def advance(self, seconds):
         self.time += seconds
@@ -201,7 +210,11 @@ class Output(unittest.TestCase):
                     h.a.win.move_to.assert_not_called()
                     self.advance(18)
                     h.tend()
-                    self.assertEqual(h.a.win.move_to.call_count, 2)
+                    self.assertEqual(h.a.win.move_to.call_count, 1)
+                    for _ in range(9):
+                        self.advance(.08)
+                        h.tend()
+                    self.assertTrue(4 <= h.a.win.move_to.call_count <= 9)
                     self.assertTrue(all(50 <= a.args[0] < 1330 and 10 <= a.args[1] < 730
                                         for a in h.a.win.move_to.call_args_list))
         h.a.win.move_to.reset_mock()
@@ -219,6 +232,87 @@ class Output(unittest.TestCase):
         h.net.check.side_effect = RoomEnded("F8")
         with self.assertRaises(RoomEnded):
             h.tend()
+
+    def test_no_fast_steps_and_no_jump_even_near_edges(self):
+        for start in ((-300, -80), (-201, -31), (-250, -60)):
+            for _ in range(64):
+                path = self.sim.idle_path((-300, -80, 100, 50), start)
+                self.assertTrue(4 <= len(path) <= 9)
+                for a, b in zip((start, *path), path):
+                    self.assertEqual(sum(abs(u-v) for u, v in zip(a, b)), 1)
+                    self.assertTrue(-300 <= b[0] < -200 and -80 <= b[1] < -30)
+        self.assertFalse(self.sim.idle_path((0, 0, 1280, 720), (-1, 60)))
+        self.advance(18)
+        self.sim.step(self.hand, 1)
+        self.advance(.06)
+        self.sim.step(self.hand, 1, required=True)
+        self.hand.a.win.move_to.assert_called_once()
+        self.advance(.01)
+        self.sim.step(self.hand, 1)
+        self.assertEqual(self.hand.a.win.move_to.call_count, 2)
+
+    def test_manual_motion_wins_mid_path_then_restart_from_current_pixel(self):
+        h = self.hand
+        self.advance(18)
+        self.sim.step(h, 1)
+        self.assertTrue(self.sim.path)
+        self.advance(.1)
+        self.move(331, 299)
+        self.sim.step(h, 1)
+        self.assertFalse(self.sim.path)
+        self.advance(.9)
+        self.move(719, 520)
+        self.advance(.7)
+        self.sim.step(h, 1, required=True)
+        h.a.win.move_to.assert_called_once()
+        self.advance(.81)
+        self.sim.step(h, 1, required=True)
+        self.assertEqual(h.a.win.move_to.call_count, 2)
+        self.assertEqual(abs(self.cursor[0]-719) + abs(self.cursor[1]-520), 1)
+        self.assertIsNone(self.sim.deadline)
+
+    def test_button_down_motion_back_to_same_pixel_and_focus_change(self):
+        h = self.hand
+        self.advance(15)
+        self.down = True
+        self.sim.step(h, 1, required=True)
+        h.a.win.move_to.assert_not_called()
+        self.down = False
+        self.advance(2)
+        self.sim.step(h, 1)
+        self.advance(.09)
+        self.move(*self.cursor)
+        self.sim.step(h, 1)
+        h.a.win.move_to.assert_called_once()
+        self.assertFalse(self.sim.path)
+        self.advance(2)
+        self.sim.step(h, 1)
+        self.advance(.09)
+        self.sim.step(h, 2)
+        self.assertFalse(self.sim.path)
+        self.assertEqual(h.a.win.move_to.call_count, 2)
+
+    def test_overlay_over_next_pixel_prevents_motion(self):
+        self.hand.a.win.covers_point.return_value = False
+        self.advance(15)
+        self.sim.step(self.hand, 1)
+        self.hand.a.win.move_to.assert_not_called()
+        self.assertFalse(self.sim.path)
+
+    def test_stop_random_movement_only_when_cursor_changes_during_final_check(self):
+        h = self.hand
+        h.simulation = self.sim
+        self.advance(15)
+        h.ours = Mock(side_effect=lambda: self.move(700, 400))
+        self.sim.step(h, 1, required=True)
+        self.assertFalse(self.sim.path)
+        h.a.win.move_to.assert_not_called()
+        self.sim.begin()
+        self.assertIsNotNone(self.sim.deadline)
+        # The next actual mouse operation has its own focus and binding checks.
+        with mouse_operation(h):
+            self.assertEqual(self.sim.busy, 1)
+            self.assertFalse(self.sim.step(h, 1, required=True))
 
     def test_only_small_nonzero_offsets(self):
         locations = {self.sim.offset() for _ in range(1024)}
