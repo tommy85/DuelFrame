@@ -1867,6 +1867,38 @@ class Rules:
             return unknown[:len(group)]
         return None
 
+    def before_blind_choice(self, cards, taken):
+        """Successive single selections are exposed last first before
+        the other player's blind draw. Only the public ordering is known."""
+        if self.next >= len(self.asked):
+            return None
+        q = self.asked[self.next]
+        if q["ask"][:3] != ["RunList", self.me, 138] or not self.cursor < q["end"] <= len(self.want):
+            return None
+        rows = self.want[self.cursor:q["end"]]
+        if len(taken) >= len(rows) or len(rows) < 2:
+            return None
+        frame = q["said"][0]["frame"]
+        choices = frame["choices"]
+        if (frame.get("window") != "RunList" or frame.get("subtype") != 138
+                or (frame.get("selection") or {}).get("count") != len(rows)
+                or len(choices) != len(rows) or any(x["api"] != "blind" or x["card_id"] for x in choices)):
+            return None
+        if any(r[:4] != ["CardLockon", self.him, DECK | i << 8, 2] or not r[4] for i, r in enumerate(rows)):
+            return None
+        order = [r[4] for r in reversed(rows)]
+        if len(set(order)) != len(order) or [self.card(u) for u in taken] != order[:len(taken)]:
+            return None
+        deck = self.pile(self.him, DECK)
+        pile = set(deck)
+        if (len(pile) != len(deck) or self.public.shown[DECK][self.him]
+                or not set(taken) <= pile or len(set(taken)) != len(taken)
+                or any(z != DECK or not u or u not in pile or self.card(u) != name for name, u, z in cards)
+                or not set(order[len(taken):]) <= {name for name, u, _ in cards if u not in taken}):
+            return None
+        matches = [i for i, (name, uid, _) in enumerate(cards) if uid not in taken and name == order[len(taken)]]
+        return matches[0] if len(matches) == 1 else None
+
     def mixed_reveal(self, cards, rows, count):
         """Bind a group of same-name copies offered from the graveyard and
         deck. Repeated grave locks name the same top slot. Each refers to
@@ -3182,6 +3214,11 @@ class Rules:
                 p.offer[call[1]] for call in p.ways[p.n - 1] if call[0] == "DuelListSetCardExData" and call[2] == 1 and call[1] < len(p.offer)
             ] + taken
         cards = [x[:3] for x in xs]
+        if not multi and b == 6 and low == high == 1 and rows and rows[0][0] == "CardLockon":
+            index = self.before_blind_choice(cards, taken)
+            if index is not None:
+                self.stats["deck selections bound by the blind reveal"] += 1
+                return [d.submit(e, view, b, dict(api="list", args=[index]))]
         if multi and not taken:
             if selection := self.sent_from_deck(cards, rows, low, high):
                 self.stats["deck group bound by public grave order"] += 1
