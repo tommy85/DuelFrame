@@ -7,7 +7,9 @@ from unittest.mock import Mock, patch
 from duelframe.cards import Cards
 from duelframe.live.decks import (
     EditorChanged, artwork, collection_motion, encode, grid_offset, grid_owner, print_counts, saved_prints, search_visible,
+    CollectionTarget, scroll_observation,
 )
+from duelframe.windows.il2cpp import OwnedContext, SnapshotAddressError
 
 
 class Prints(unittest.TestCase):
@@ -66,6 +68,83 @@ class Prints(unittest.TestCase):
         self.assertFalse(search_visible(before, "Hero", ready, "Hero", 24183))
         self.assertTrue(search_visible(before, "Hero", ready, "HERO", 3))
         self.assertTrue(search_visible(before, "光", (20, 2, 3), "光", 3))
+
+    def test_unreadable_snapshot_cannot_reach_the_reader_or_leave_cached_bytes(self):
+        ctx = OwnedContext.__new__(OwnedContext)
+        ctx.memory,ctx.cache,ctx.used = Mock(),{},{}
+        for address in (0,65535,0x7fffffffffff-15,1 << 63):
+            with self.assertRaises(SnapshotAddressError):
+                ctx.bytes(address,16)
+        ctx.memory.read.assert_not_called()
+        self.assertEqual((ctx.cache,ctx.used),({},{}))
+        self.assertFalse(ctx.validate_snapshot())
+        with self.assertRaises(SnapshotAddressError):
+            ctx.require_addresses()
+        ctx.begin_snapshot()
+        ctx.require_addresses()
+        with self.assertRaises(ValueError):
+            ctx.bytes(0x10000,0)
+        ctx.memory.read.return_value = bytes(16)
+        self.assertEqual(ctx.bytes(0x7fffffffffff-16,16),bytes(16))
+        ctx.memory.read.assert_called_once_with(0x7fffffffffff-16,16)
+        ctx.remember_hot()
+        self.assertEqual(ctx.hot,[(0x7fffffffffff-16,16)])
+        ctx.memory.read_many.return_value = []
+        self.assertFalse(ctx.validate_snapshot())
+        ctx.memory.read_many.return_value = [bytes(16)]
+        self.assertTrue(ctx.validate_snapshot())
+
+    def test_scroll_target_pins_first_draft_until_the_actual_button(self):
+        ctx = Mock()
+        card = dict(CardID=301,PremiumID=2)
+        array = Mock()
+        array.at.return_value = card
+        fields = dict(_version=3,_size=9,_items=array)
+        collection = SimpleNamespace(c=ctx,a=91,get=fields.get)
+        vc = SimpleNamespace(c=ctx,a=31,get={"m_CardCollection":collection,"m_DeckView":Mock()}.get)
+        with patch("duelframe.live.decks.live_cards",return_value=([(11,2)],[(22,3)])) as read:
+            target = CollectionTarget(vc,collection,(91,3,9),8,301,2)
+            target.check(vc,301,2)
+            for value in (([(11,1)],[(22,3)]), ([(11,2)],[(22,1)])):
+                read.return_value = value
+                with self.assertRaises(EditorChanged):
+                    target.check(vc,301,2)
+            read.return_value = ([(11,2)],[(22,3)])
+            for obj,key in ((fields,"_version"),(fields,"_size"),(card,"PremiumID"),(card,"CardID")):
+                obj[key] += 1
+                with self.assertRaises(EditorChanged):
+                    target.check(vc,301,2)
+                obj[key] -= 1
+            vc.a = 33
+            with self.assertRaises(EditorChanged):
+                target.check(vc,301,2)
+
+    def test_a_recycled_collection_needs_a_new_observation_not_a_repeated_gesture(self):
+        actions = []
+        def wheel():
+            actions.append("moved")
+            raise SnapshotAddressError("stale")
+        scroll_observation(wheel,lambda:actions.append("verified"),lambda:actions.append("checked"))
+        self.assertEqual(actions,["moved","checked","verified","checked"])
+        self.assertIsNone(collection_motion(2445,3293,6,list(range(36)),False,405))
+        self.assertLess(collection_motion(2445,3293,6,list(range(1524,1560)),False,405),405)
+
+    def test_stop_changed_editor_and_reader_failures_never_restart_a_scroll(self):
+        for error in (SnapshotAddressError("stale"), EditorChanged("slot"), RuntimeError("reader")):
+            gesture,refresh = Mock(side_effect=SnapshotAddressError("stale")),Mock(side_effect=error)
+            with self.assertRaises(EditorChanged if isinstance(error,SnapshotAddressError) else type(error)):
+                scroll_observation(gesture,refresh,Mock())
+            gesture.assert_called_once_with()
+            refresh.assert_called_once_with()
+        for error in (InterruptedError(),EditorChanged(),RuntimeError()):
+            refresh = Mock()
+            with self.assertRaises(type(error)):
+                scroll_observation(Mock(side_effect=error),refresh,Mock())
+            refresh.assert_not_called()
+        stopped,refresh = Mock(side_effect=InterruptedError()),Mock()
+        with self.assertRaises(InterruptedError):
+            scroll_observation(Mock(side_effect=SnapshotAddressError("stale")),refresh,stopped)
+        refresh.assert_not_called()
 
     def test_new_snapshot_is_bound_to_the_whole_editor(self):
         listing = SimpleNamespace(c=object())

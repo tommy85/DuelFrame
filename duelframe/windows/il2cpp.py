@@ -134,6 +134,10 @@ class Metadata:
         return {"index": idx, "name": name, "ns": ns, "full": full, "byval": byval}
 
 
+class SnapshotAddressError(ValueError):
+    """A reference in the current observation cannot be read."""
+
+
 class MemoryTransport:
     """Line-delimited JSON IPC transport to read-only DuelFrame.Reader.exe."""
 
@@ -381,6 +385,7 @@ class OwnedContext:
         # Per-snapshot transient byte cache (cleared before every snapshot)
         self.cache: Dict[Tuple[int, int], bytes] = {}
         self.used: Dict[Tuple[int, int], bytes] = {}
+        self.invalid_address = False
         # Ranges the last full snapshot touched; fetched in batches at the start of the next one
         self.hot: List[Tuple[int, int]] = []
 
@@ -461,6 +466,13 @@ class OwnedContext:
     def begin_snapshot(self) -> None:
         self.cache.clear()
         self.used.clear()
+        self.invalid_address = False
+
+    def require_addresses(self) -> None:
+        """Optional UI fields may swallow an exception, never the
+        evidence that this observation contained an invalid address."""
+        if self.invalid_address:
+            raise SnapshotAddressError("The snapshot contains an invalid address")
 
     def prefetch_hot(self) -> None:
         """Batch-read what the previous full snapshot touched (one IPC round trip per 128 ranges)."""
@@ -473,7 +485,7 @@ class OwnedContext:
         keys = set()
         for a, n in self.used:
             block = a & ~63
-            if n <= 64 and a - block + n <= 64 and (block % 4096) <= 4032:
+            if n <= 64 and a - block + n <= 64 and (block % 4096) <= 4032 and block <= _PTR_SCAN_MAX - 64:
                 keys.add((block, 64))
             elif n <= 4096:
                 keys.add((a, n))
@@ -481,6 +493,8 @@ class OwnedContext:
 
     def validate_snapshot(self) -> bool:
         """Verify all ranges read in this snapshot haven't mutated mid-read."""
+        if self.invalid_address:
+            return False
         entries = list(self.used.items())
         at = 0
         while at < len(entries):
@@ -495,18 +509,25 @@ class OwnedContext:
                 at += 1
             ranges = [k for k, _ in chunk]
             fresh = self.memory.read_many(ranges)
+            if len(fresh) != len(chunk):
+                return False
             for idx, b in enumerate(fresh):
                 if b != chunk[idx][1]:
                     return False
         return True
 
     def bytes(self, a: int, n: int) -> bytes:
-        if a < 65536 or n < 1 or n > 1048576:
-            raise ValueError(f"Invalid read: {hex(a)} len={n}")
+        if n < 1 or n > 1048576:
+            raise ValueError(f"Invalid read length: {n}")
+        # Match the reader's bounds before caching or following an
+        # address. A recycled view must not poison the next snapshot.
+        if a < 65536 or a > _PTR_SCAN_MAX - n:
+            self.invalid_address = True
+            raise SnapshotAddressError("The snapshot contains an invalid address")
         if n <= 64:
             block = a & ~63
             off = a - block
-            if off + n <= 64 and (block % 4096) <= 4032:
+            if off + n <= 64 and (block % 4096) <= 4032 and block <= _PTR_SCAN_MAX - 64:
                 key = (block, 64)
                 b = self.cache.get(key)
                 if b is None:

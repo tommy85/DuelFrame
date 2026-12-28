@@ -302,6 +302,22 @@ def collection_version(vc):
     return rows.a, rows.get("_version"), rows.get("_size")
 
 
+def scroll_observation(gesture, refresh, check_stop):
+    """A failed guard aborts the gesture before its next wheel event.
+    Never repeat the requested distance. The caller measures the new
+    grid and requires progress before authorizing any further movement."""
+    from ..windows.il2cpp import SnapshotAddressError
+    try:
+        gesture()
+    except SnapshotAddressError:
+        check_stop()
+        try:
+            refresh()
+        except SnapshotAddressError as error:
+            raise EditorChanged("the collection view could not be verified") from error
+        check_stop()
+
+
 def search_visible(previous, keyword, current, query, displayed):
     """A new string in the input can precede publication of its grid."""
     return (current[:2] != previous[:2] and current[2] > 0 and current[2] == displayed
@@ -314,6 +330,26 @@ def grid_owner(vc, window, cards, expected):
     if (vc.a != window or vc.c is not cards.c
             or live_cards(vc.get("m_DeckView"), with_finish=True) != expected):
         raise EditorChanged("the draft or the active editor changed while scrolling")
+
+
+class CollectionTarget:
+    """Pin one draft, collection and printing until the card is pressed."""
+    def __init__(self, vc, collection, stamp, index, card, finish):
+        self.window, self.collection = vc.a, collection
+        self.prints = live_cards(vc.get("m_DeckView"), with_finish=True)
+        self.stamp, self.index, self.printing = stamp, index, (card,finish)
+        vc.c.require_addresses()
+
+    def check(self, vc, card, finish):
+        grid_owner(vc, self.window, self.collection, self.prints)
+        listing = vc.get("m_CardCollection")
+        if ((listing.a,listing.get("_version"),listing.get("_size")) != self.stamp
+                or (card,finish) != self.printing):
+            raise EditorChanged("search results changed while scrolling")
+        expected = listing.get("_items").at(self.index)
+        if (expected.get("CardID"),expected.get("PremiumID")) != self.printing:
+            raise EditorChanged("the target changed while scrolling")
+        vc.c.require_addresses()
 
 
 def contents(state):
@@ -388,6 +424,7 @@ def deck_manager(reader, actuator, stopped, report):
         saving = False
         save_slot = None
         scroll_guard = None
+        scroll_target = None
         pending_search = None
         active_search = None
 
@@ -416,6 +453,7 @@ def deck_manager(reader, actuator, stopped, report):
             dialogs = ctx.get_class("YgomGame.Menu.DialogViewControllerManager").try_get("Instance")
             stack = dialogs.try_get("viewStack") if isinstance(dialogs, OwnedRef) else None
             size = stack.try_get("_size") if isinstance(stack, OwnedRef) else None
+            ctx.require_addresses()
             if size != 0 or self.confirming:
                 ui = self.actuator.read_ui()
                 if (not self.confirming or size != 1 or ui.pid != self.bound.pid
@@ -455,6 +493,7 @@ def deck_manager(reader, actuator, stopped, report):
                 if self.adding:
                     self.active_search = None
                     self.scrolling = False
+                    self.scroll_target = None
                 self.button, self.confirming, self.adding, self.saving = None, False, False, False
 
         def verify_search(self, vc):
@@ -491,13 +530,17 @@ def deck_manager(reader, actuator, stopped, report):
                 raise EditorChanged("the editor changed before adding a card")
             self.verify_search(vc)
             card, premium = self.pending_print
+            if self.scroll_target is not None:
+                self.scroll_target.check(vc,card,premium)
             btn = super()._find_collection_card_button(ctx, vc, card, premium)
+            ctx.require_addresses()
             if (not btn or btn.a != self.button or self.actuator._get_pointed_addr() != self.button
                     or self.read_prints(vc)[card, premium] >= self.goal[card, premium]):
                 raise EditorChanged("the selected card or finish changed")
 
         def _act_add_card(self, *args, **kwargs):
             self.active_search = self.pending_search = None
+            self.scroll_target = None
             self.search_until = 0
             self.scrolling = False
             result = super()._act_add_card(*args, **kwargs)
@@ -537,7 +580,6 @@ def deck_manager(reader, actuator, stopped, report):
                 raise EditorChanged("the requested printing is already complete")
             self.pending_print = target_cid, premium
             remaining = None
-            anchored = None
             # A failed UI read must never authorize a wheel or a click.
             # End an unresponsive observation at the editor's search deadline.
             ready_by = max(self.search_until, time.monotonic() + 2)
@@ -561,7 +603,10 @@ def deck_manager(reader, actuator, stopped, report):
                     self.pending_search = None
                     self.active_search = wording(keyword), collection_version(vc)
                 self.verify_search(vc)
+                if self.scroll_target is not None:
+                    self.scroll_target.check(vc,target_cid,premium)
                 button = super()._find_collection_card_button(ctx, vc, target_cid, premium)
+                ctx.require_addresses()
                 hwnd, error = self._require_window()
                 if hwnd is None:
                     raise RuntimeError(error)
@@ -593,10 +638,10 @@ def deck_manager(reader, actuator, stopped, report):
                 index = None
                 if ordered.get("_size") == size:
                     stamp = (ordered.a, ordered.get("_version"), size)
-                    if anchored is not None:
-                        if stamp != anchored[0]:
+                    if self.scroll_target is not None:
+                        if stamp != self.scroll_target.stamp:
                             raise EditorChanged("collection order changed while scrolling")
-                        index = anchored[1]
+                        index = self.scroll_target.index
                     else:
                         index = next((i for i, item in enumerate(ordered.as_list(size)) if isinstance(item, OwnedRef)
                                       and item.try_get("CardID") == target_cid and item.try_get("PremiumID") == premium), None)
@@ -610,41 +655,37 @@ def deck_manager(reader, actuator, stopped, report):
                         raise EditorChanged("the selected printing was not bound to an actionable collection cell")
                     time.sleep(0.08)
                 else:
-                    anchored = stamp, index
                     remaining = abs(delta)
                     check_stop()
                     report("collection", card=target_cid, finish=premium, total=size, index=index, distance=delta)
-                    prints = live_cards(vc.get("m_DeckView"), with_finish=True)
-                    window = vc.a
+                    if self.scroll_target is None:
+                        self.scroll_target = CollectionTarget(vc,ordered,stamp,index,target_cid,premium)
+                    goal = self.scroll_target
                     validated = None
-                    def confirm_grid():
+                    def confirm_grid(*, fresh=False):
                         nonlocal validated
                         if (not self.actuator.win.is_foreground(hwnd) or self.bound is None
-                                or self.actuator.win.pid != self.bound.pid):
+                                or self.actuator.win.pid != self.bound.pid or self.reader._ctx is not ctx):
                             raise EditorChanged("the active deck window changed while scrolling")
                         # A repaint can replace view data without changing
                         # the actual selection. If the cached proof expires,
                         # establish a fresh one before sending any input.
-                        if validated is not None and validated.validate_snapshot():
+                        if not fresh and validated is not None and validated.validate_snapshot():
                             return
                         current = self.check_selected()
                         if self.reader._ctx is not ctx:
                             raise EditorChanged("the editor reader changed during scroll")
-                        grid_owner(current, window, ordered, prints)
                         self.verify_search(current)
-                        listing = current.get("m_CardCollection")
-                        if (listing.a, listing.get("_version"), listing.get("_size")) != stamp:
-                            raise EditorChanged("search results changed while scrolling")
-                        expected = listing.get("_items").at(index)
-                        if expected.get("CardID") != target_cid or expected.get("PremiumID") != premium:
-                            raise EditorChanged("the target changed while scrolling")
+                        goal.check(current,target_cid,premium)
                         if not ctx.validate_snapshot():
                             raise EditorChanged("the editor was changing when the scroll started")
                         validated = ctx
                     self.scroll_guard = confirm_grid
                     try:
-                        scroll(self.actuator.win, hwnd, 0.84, 0.57, -2 if delta > 0 else 2,
-                               steps=max(1, abs(delta)-1), after=0.55)
+                        scroll_observation(
+                            lambda: scroll(self.actuator.win, hwnd, 0.84, 0.57, -2 if delta > 0 else 2,
+                                           steps=max(1, abs(delta)-1), after=0.55),
+                            lambda: confirm_grid(fresh=True), check_stop)
                     finally:
                         self.scroll_guard = None
                     ready_by = time.monotonic() + 2
