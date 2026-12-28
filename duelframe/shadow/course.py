@@ -815,10 +815,52 @@ class Course:
         self.answered(calls)
         return 1
 
+    def end_phase_response(self, calculated, observed):
+        """A returned control effect may leave the phase-action bit
+        set on the local timing dialog. Require the already recorded
+        affirmative reply and the *same* complete card-only selector."""
+        if (not self.room or self.next >= len(self.asked)
+                or self.waiting != ("RunDialog", 4, 1, 3, self.me) or self.e.waiting != self.waiting
+                or calculated["facts"]["ask"] != ["RunDialog", 4, 1, 3]
+                or observed["facts"]["ask"] != ["RunDialog", 4, 1, 1]):
+            return False
+        here, real = calculated["frame"], observed["frame"]
+        i = observed.get("row")
+        if (here["board"]["phase"] != 5 or real["board"]["phase"] != 5
+                or type(i) is not int or not 0 <= i < len(real["choices"])
+                or real["choices"][i]["api"] != "dialog" or real["choices"][i]["args"] != [1]):
+            return False
+        mix = (observed["facts"].get("asking") or {}).get("mix")
+        if (not mix or mix != (calculated["facts"].get("asking") or {}).get("mix")
+                or len(mix) != 3 or mix[0] != [1, 251] or mix[1] not in ([2, 0], [2, 1]) or mix[2] != [1, 269]):
+            return False
+        q = self.asked[self.next]
+        if (q["end"] != self.cursor or q["ask"][:2] != ["WaitInput", 4] or not q["said"]):
+            return False
+        menu = q["said"][0]["frame"]
+        if (menu["board"] != real["board"] or menu["window"] != "WaitInput" or menu["subtype"] != 4
+                or not any(x["api"] == "command" for x in menu["choices"])
+                or any("phase_item" in x or x["api"] == "command" and x["args"][1] == d.NOWHERE
+                       for x in menu["choices"])):
+            return False
+        with d.aside(self.e):
+            events = []
+            opening = d.after(self.e, [("DuelDlgSetResult", 1)], events)
+            if (opening != tuple(q["ask"]) or self.e.waiting != (*opening, self.me)
+                    or any(v[0] in d.LOGGED for v in events) or self.e.list()["items"]):
+                return False
+            rows = []
+            def add(api, args, card=0, text=0, **kw):
+                rows.append(dict(api=api, args=list(args), card_id=card, text_id=text, **kw))
+            self.seat.wait(4, opening[3], here["board"], add)
+            return rows == menu["choices"]
+
     def comparable(self, calculated, observed):
         """Compare public field facts when supplied. An explicit change
         back to the printed identity still counts in modern journals."""
         frame, facts = self.plain(calculated)
+        if (facts.get("ask") == ["RunDialog", 4, 1, 3] and self.end_phase_response(calculated, observed)):
+            facts["ask"] = list(observed["facts"]["ask"])
         if "pile_names" not in observed["facts"]:
             facts.pop("pile_names", None)
         for row, other in zip(facts["field"], observed["facts"]["field"]):
