@@ -96,7 +96,11 @@ def selection(shadow, cards, low, high, multi, taken):
         return None
     start = shadow.cursor
     stop = shadow.asked[shadow.next]["end"]
-    if not 0 <= start < stop <= len(shadow.want) or shadow.want[start][0] != "CardLockon":
+    if not 0 <= start < stop <= len(shadow.want):
+        return None
+    if shadow.want[start][0] == "CardMove" and low == high == 1:
+        return selected_departure(shadow, cards, start, stop, multi)
+    if shadow.want[start][0] != "CardLockon":
         return None
     if shadow.want[start][3] == 1:
         return highlighted_returns(shadow, cards, low, high) if multi else None
@@ -120,6 +124,83 @@ def selection(shadow, cards, low, high, multi, taken):
             break
     if result and low <= len(result) <= high and (multi or low == high == 1):
         return result
+
+
+def selected_departure(shadow, cards, start, stop, multi):
+    """A revival identifies the selected public stay directly. Some
+    costs first remove the activating card, which is not a choice."""
+    _, how, old, new, name = shadow.want[start]
+    p, zone, top = place(old)
+    if (zone not in (GRAVE, OUT) or not exposed(old) or not name or not (uid := current(shadow, start))
+            or top >= len(shadow.pile(p, zone)) or shadow.arrivals.by_row[start][1:] != (p, zone, name)):
+        return None
+    if not multi and how == 3 << 16:
+        if (place(new)[1] >= 7 or place(new)[2] or not new >> 14 & 1 or start+1 >= stop
+                or shadow.want[start+1] != ["RunSpSummon", new, 0, 0, name]):
+            return None
+    elif multi and how == 1 << 24 and zone == GRAVE:
+        if (not start or start+3 > stop or top != len(shadow.pile(p, zone))-1
+                or p != shadow.him or place(new) != (p, OUT, len(shadow.pile(p, OUT)))
+                or not exposed(new) or any(x[1] == uid for x in cards)):
+            return None
+        source = shadow.want[start-1]
+        active = shadow.public.activating
+        step, link = shadow.want[start+1:start+3]
+        if (source[:3] != ["CardHappen", old, name] or not source[3] >> 16 or source[4] != name
+                or not active or active.get("uid") != uid or current(shadow, start-1) != uid
+                or (active.get("player"), active.get("zone"), active.get("card"), active.get("effect")) !=
+                   (p, GRAVE, name, source[3] >> 16)
+                or step[:2] != ["CardMove", how] or not exposed(step[2]) or not exposed(step[3])
+                or place(step[2]) != (p, GRAVE, top-1) or place(step[3]) != (p, OUT, place(new)[2]+1)
+                or link != ["ChainSet", p*257, GRAVE, len(shadow.public.chain)+1, name]):
+            return None
+        uid, name = current(shadow, start+1), step[4]
+        if not uid or not name or shadow.arrivals.by_row[start+1][1:] != (p, GRAVE, name):
+            return None
+    else:
+        return None
+    matches = [i for i, item in enumerate(cards) if item[1] == uid]
+    if len(matches) == 1 and tuple(cards[matches[0]][:3]) == (name, uid, zone):
+        return matches
+
+
+def align_revival(shadow, calls):
+    """A placement still refers to the selected instance. When the
+    public exit also supplies its former slot, bind the two matching
+    copies before committing that placement in the private simulator."""
+    waiting = shadow.waiting
+    if (not waiting or waiting[:2] != ("WaitInput", 7) or waiting[-1] != shadow.him
+            or shadow.next >= len(shadow.asked)):
+        return False
+    at, stop = shadow.cursor, shadow.asked[shadow.next]["end"]
+    if not 0 <= at < stop <= len(shadow.want) or shadow.want[at][:2] != ["CardMove", 3 << 16]:
+        return False
+    _, _, old, new, name = shadow.want[at]
+    p, zone, index = place(old)
+    uid = waiting[2]
+    if (calls != [("DuelComDoCommand", *place(new), 12)] or not uid
+            or not selected_departure(shadow, [(name, uid, zone)], at, stop, False)):
+        return False
+    pile = shadow.pile(p, zone)
+    other = pile[index]
+    stay = shadow.seat.stays.get(other)
+    if (not stay or stay[1:] != (p, zone, name) or other == uid or shadow.card(other) != name
+            or zone == OUT and not shadow.up(p, index)):
+        return False
+    source = pile.index(uid)
+    original, replacement = shadow.e.basic(p, zone, source), shadow.e.basic(p, zone, index)
+    if not original or not replacement or not original[0] or original[0] != replacement[0]:
+        return False
+    # Current names and any active link or target are public evidence
+    # independently of the printed code. Preserve stale bindings too.
+    bound = {uid, other}
+    public = shadow.public
+    if ((public.activating or {}).get("uid") in bound
+            or any(x.get("uid") in bound for x in public.locked)
+            or any(x.get("uid") in bound or any(t.get("uid") in bound for t in x["targets"]) for x in public.chain)):
+        return False
+    shadow.exchange(p, zone, source, index)
+    return True
 
 
 def highlighted_returns(shadow, cards, low, high):

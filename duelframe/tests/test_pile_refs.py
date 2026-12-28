@@ -6,7 +6,7 @@ import unittest
 from duelframe.live.player import Frames
 from duelframe.room.verify import Observations
 from duelframe.shadow.engine import GRAVE, BANISHED, DECK, Seat
-from duelframe.shadow.piles import Arrivals, current, selection
+from duelframe.shadow.piles import Arrivals, align_revival, current, selection
 from duelframe.shadow.mend import Mend
 
 
@@ -216,6 +216,72 @@ class PublicPiles(unittest.TestCase):
         self.assertEqual(selection(actor, other, 1, 1, False, []), [1])
         s.stays[100] = s.stays[110]
         self.assertIsNone(current(actor, 6))
+
+    def test_revival_uses_the_instance_before_the_placement_and_one_verified_slot(self):
+        labels = {10:(1,0,GRAVE,101), 20:(2,0,GRAVE,101), 30:(3,0,GRAVE,102)}
+        target = slot(3)
+        rows = [["CardMove", 3 << 16, slot(GRAVE), target, 101], ["RunSpSummon",target,0,0,101]]
+        changes = []
+        actor = SimpleNamespace(arrivals=SimpleNamespace(by_row={0:labels[20]}),
+                                seat=SimpleNamespace(stays=labels), cursor=0, next=0, asked=[dict(end=2)],
+                                e=SimpleNamespace(basic=lambda p,z,i:[101]),
+                                public=SimpleNamespace(activating=None, locked=[], chain=[]),
+                                him=0, waiting=("WaitInput",7,20,-1,0), want=rows, pile=lambda p,z:[10,20,30],
+                                card=lambda u:labels[u][-1],exchange=lambda *args:changes.append(args))
+        menu = [(101,10,GRAVE), (101,20,GRAVE)]
+        self.assertEqual(selection(actor,menu,1,1,False,[]), [1])
+        self.assertIsNone(selection(actor,menu[:1],1,1,False,[]))
+        self.assertIsNone(selection(actor,menu+menu,1,1,False,[]))
+        calls = [("DuelComDoCommand",0,3,0,12)]
+        self.assertTrue(align_revival(actor,calls))
+        actor.e.basic = lambda p,z,i:[101+i]
+        self.assertFalse(align_revival(actor,calls))
+        actor.e.basic = lambda p,z,i:[101]
+        actor.public.chain = [dict(uid=30, targets=[dict(slot=(0,GRAVE,0), uid=10)])]
+        self.assertFalse(align_revival(actor,calls))
+        actor.public.chain = []
+        actor.public.locked = [dict(slot=(0,GRAVE,0), uid=20)]
+        self.assertFalse(align_revival(actor,calls))
+        actor.public.locked = []
+        self.assertFalse(align_revival(actor,[("DuelComDoCommand",0,4,0,12)]))
+        actor.waiting = ("WaitInput",7,10,-1,0)
+        self.assertFalse(align_revival(actor,calls))
+        actor.waiting = ("WaitInput",7,20,-1,0)
+        rows[0][2] += 128
+        self.assertFalse(align_revival(actor,calls))
+        rows[0][2] += 64
+        self.assertIsNone(selection(actor,menu,1,1,False,[]))
+        self.assertEqual(changes,[(0,GRAVE,1,0)])
+
+    def test_cost_list_does_not_select_its_automatically_paid_source(self):
+        labels = {10:(1,0,GRAVE,101),20:(2,0,GRAVE,102),30:(3,0,GRAVE,101)}
+        top = slot(GRAVE)+128
+        rows = [["CardHappen",top,101,11 << 16,101],
+                ["CardMove",1 << 24,top,slot(BANISHED),101],
+                ["CardMove",1 << 24,top-64,slot(BANISHED)+64,102],
+                ["ChainSet",0,GRAVE,1,101]]
+        actor = SimpleNamespace(arrivals=SimpleNamespace(by_row={0:labels[30],1:labels[30],2:labels[20]}),
+                                seat=SimpleNamespace(stays=labels), cursor=1,next=0,asked=[dict(end=4)],
+                                him=0,want=rows,pile=lambda p,z:[10,20,30] if z==GRAVE else [],card=lambda u:labels[u][-1],
+                                public=SimpleNamespace(activating=dict(uid=30,player=0,zone=GRAVE,card=101,effect=11),chain=[]))
+        menu = [(101,10,GRAVE), (102,20,GRAVE)]
+        self.assertEqual(selection(actor,menu,1,1,True,[]), [1])
+        self.assertIsNone(selection(actor,menu+[(101,30,GRAVE)],1,1,True,[]))
+        for key in ("player","zone","card","effect","uid"):
+            actor.public.activating[key] ^= 1
+            self.assertIsNone(selection(actor,menu,1,1,True,[]))
+            actor.public.activating[key] ^= 1
+        rows[1][3] += 5*64
+        rows[2][3] += 5*64
+        self.assertIsNone(selection(actor,menu,1,1,True,[]))
+        rows[1][3] -= 5*64
+        rows[2][3] -= 5*64
+        for i, col in ((0,2),(1,2),(2,1),(2,2),(2,3),(2,4),(3,3),(3,4)):
+            rows[i][col] ^= 1
+            self.assertIsNone(selection(actor,menu,1,1,True,[]))
+            rows[i][col] ^= 1
+        actor.asked[0]["end"] = 3
+        self.assertIsNone(selection(actor,menu,1,1,True,[]))
 
     def test_automatic_prompts_merge_once_and_never_change_the_earlier_question(self):
         frames = Frames(lambda v:v)

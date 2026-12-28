@@ -53,7 +53,7 @@ from .force import Force
 from .land import Land
 from .ledger import Ledger, place
 from .mend import Mend
-from .piles import Arrivals
+from .piles import Arrivals, align_revival
 from .rules import Rules
 from .whose import Whose
 
@@ -1522,6 +1522,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             ended_externally = True
             self.stats["public forfeits"] += 1
         else:
+            if align_revival(self, calls):
+                self.stats["revival position bound by public departure"] += 1
             if self.waiting and (self.waiting[0] == "RunList" and self.waiting[2] == 138
                                  or self.waiting[:2] == ("RunDialog", 10)):
                 calls = self.blind_summon(calls)
