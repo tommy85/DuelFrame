@@ -214,6 +214,58 @@ class Conditions(unittest.TestCase):
         s.asked[1]["end"] = 3
         self.assertFalse(checks.constraints(s))
 
+    def test_end_phase_without_a_transfer_does_not_create_a_search(self):
+        s = self.s
+        s.public.locked = []
+        s.cursor,s.uids = 2,[0,17]
+        self.trace(["PhaseChange",1,5,0,0],["CardHappen",37,451,0,451])
+        counts = [[0]*18 for _ in range(2)]
+        counts[1][DECK] = 3
+        board = dict(my_player=0,turn_player=1,phase=5,turn=7,counts=counts)
+        facts = dict(chain=[],ask=["RunDialog",4,1,1],locked=[],activating=None,resolving=None,
+                     happened=[dict(turn=7,player=1,zone=18,card=451,effect=0)])
+        packet = dict(frame=dict(board=board,window="RunDialog",subtype=4),facts=facts)
+        s.asked[0].update(ask=["RunDialog",4,1,1],said=[packet])
+        ack = SimpleNamespace(waiting=("RunDialog",2,1,65553,0),n=1,cursor=2,next=0,
+                              ways=[[("DuelDlgSetResult",1)]])
+        s.stack = [ack]
+        def scalar(op,*args):
+            if op == "DuelGetCardNum":
+                return 3 if args==(1,DECK) else 0
+            return {"DuelWhichTurnNow":1,"DuelGetCurrentPhase":5,"DuelGetTurnNum":7}[op]
+        s.e.side_effect = scalar
+        self.assertFalse(checks.constraints(s))
+        s.loose = lambda uid:uid in (3,5,7)
+        self.assertEqual(checks.constraints(s),{u:TRAP for u in (3,5,7)})
+        self.assertTrue(all(s.card(u)==MONSTER for u in (3,5,7)))
+        ack.waiting = ("RunDialog",2,1,65553,1)
+        self.assertFalse(checks.constraints(s))
+        ack.waiting = ("RunDialog",2,1,65553,0)
+        for key,value in (("chain",[1]),("ask",["WaitInput",4,0,2]),("locked",[[0,2,0]]),
+                          ("activating",dict(uid=22)),("resolving",1),("happened",[])):
+            with patch.dict(facts,{key:value}):
+                self.assertFalse(checks.constraints(s))
+        with patch.dict(packet["frame"],window="WaitInput"):
+            self.assertFalse(checks.constraints(s))
+        for field,value in (("turn",8),("turn_player",0),("my_player",1),("phase",4)):
+            with patch.dict(board,{field:value}):
+                self.assertFalse(checks.constraints(s))
+        s.public.shown[DECK][1][7] = 0
+        self.assertFalse(checks.constraints(s))
+        s.public.shown[DECK][1].clear()
+        s.excluded[2,5] = True
+        self.assertFalse(checks.constraints(s))
+        s.excluded.clear()
+        counts[1][HAND] = 1
+        self.assertFalse(checks.constraints(s))
+        counts[1][HAND] = 0
+        for i,j in ((0,1),(0,2),(1,1),(1,2),(1,3),(1,4)):
+            s.want[i][j] ^= 1
+            self.assertFalse(checks.constraints(s))
+            s.want[i][j] ^= 1
+        ack.ways = [[("DuelDlgSetResult",0)]]
+        self.assertFalse(checks.constraints(s))
+
     def test_a_discard_after_activating_a_spell_uses_the_shorter_hand(self):
         self.trace(["CardMove", 4 << 16, slot(1, HAND), self.effect[1], 451],
                    self.effect, self.discard, self.link)

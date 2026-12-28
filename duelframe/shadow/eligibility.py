@@ -704,11 +704,55 @@ def available(s, zone, default):
             and (zone == DECK or not s.e("DuelGetCardFace", p, zone, i) & 255)]
 
 
+def empty_phase_transfer(s, at):
+    """The next timing question follows a delayed end-phase effect
+    with no intervening move, reveal or shuffle. A deck made entirely
+    of placeholder monsters must not create an unobserved search."""
+    p = s.him
+    if (at < 2 or at > len(s.want) or s.want[at-2] != ["PhaseChange",p,5,0,0]
+            or s.next and s.asked[s.next-1]["end"] > at-2 or s.public.chain
+            or s.public.activating or s.public.resolving or s.public.locked or not s.stack):
+        return {}
+    mid = s.want[at-1][4]
+    q = s.asked[s.next]
+    if (not mid or s.want[at-1] != ["CardHappen",2*d.NOWHERE+p,mid,0,mid]
+            or q["end"] != at or q["ask"] != ["RunDialog",4,1,1] or not q.get("said")):
+        return {}
+    uid = s.uids[at-1]
+    last = s.stack[-1]
+    if (not uid or uid & 1 != p or s.card(uid) != mid
+            or last.cursor != at or last.next != s.next or not last.waiting
+            # The confirmation callback is addressed to seat zero for
+            # either player. The subject's seat is in the high word.
+            or last.waiting != ("RunDialog",2,1,p<<16 | uid,0)
+            or not 1 <= last.n <= len(last.ways) or last.ways[last.n-1] != [("DuelDlgSetResult",1)]):
+        return {}
+    packet = q["said"][0]
+    board = packet["frame"]["board"]
+    facts = packet["facts"]
+    if (packet["frame"].get("window") != "RunDialog" or packet["frame"].get("subtype") != 4
+            or facts.get("ask") != q["ask"] or facts.get("locked") != []
+            or facts.get("activating") is not None or facts.get("resolving") is not None
+            or not facts.get("happened") or facts["happened"][-1] !=
+               dict(turn=board["turn"],player=p,zone=d.NOWHERE,card=mid,effect=0)
+            or board["my_player"] != s.me or board["turn_player"] != p or board["phase"] != 5
+            or s.e("DuelWhichTurnNow") != p or s.e("DuelGetCurrentPhase") != 5
+            or s.e("DuelGetTurnNum") != board["turn"] or facts.get("chain") != []
+            or any(board["counts"][p][z] != s.e("DuelGetCardNum",p,z) for z in (DECK,HAND,GRAVE,OUT))):
+        return {}
+    slots = available(s,DECK,MONSTER)
+    if not slots or len(slots) != board["counts"][p][DECK]:
+        return {}
+    return {u:TRAP for u in slots}
+
+
 def constraints(s):
     """Return local witness classes only for the current public event."""
     if s.next >= len(s.asked):
         return {}
     at, end = s.cursor, s.asked[s.next]["end"]
+    if at == end:
+        return empty_phase_transfer(s,at)
     if not 0 <= at < end <= len(s.want):
         return {}
     p = s.him
