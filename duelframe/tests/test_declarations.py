@@ -483,6 +483,38 @@ class Window(unittest.TestCase):
             self.choose()
         self.assertEqual(self.steps, ["DeclareInput", "declare_search[17]"])
 
+    def test_automatic_text_focus_requires_no_hover_or_extra_click(self):
+        self.panel.fields["m_GroupedDataList"] = group([])
+        field = self.panel.try_get("m_InputFiled")
+        field.fields.update(m_inputFieldActivated=True)
+        self.actor._game_name = Mock(return_value="name")
+        def search(*args, check, **kw):
+            check()
+            self.panel.fields.update(m_GroupedDataList=group([ref(cardid=17, dataindex=2)]))
+        self.after.side_effect = self.tick
+        with patch("duelframe.windows.screen.replace_text", side_effect=search):
+            self.assertTrue(self.choose()[0])
+        self.assertEqual(self.steps, ["declare_input_focused", "declare_search[17]", "ListItem[2:17]", "ListDecide"])
+
+    def test_automatic_focus_cannot_follow_a_different_editor(self):
+        for change in ({}, dict(m_inputFieldActivated=False), dict(m_TMPInputFieldCache=ref(1001, m_AllowInput=True)),
+                       dict(m_TMPInputFieldCache=ref(m_AllowInput=False))):
+            with self.subTest(change=change):
+                self.setUp()
+                self.panel.fields["m_GroupedDataList"] = group([])
+                field = self.panel.try_get("m_InputFiled")
+                field.fields.update(m_inputFieldActivated=True)
+                self.actor._game_name = Mock(return_value="name")
+                def search(*args, check, **kw):
+                    check()
+                    field.fields.update(change)
+                    if not change:
+                        self.actor.reader._btn_visible_on_screen.return_value = False
+                    check()
+                with patch("duelframe.windows.screen.replace_text", side_effect=search), self.assertRaises(RuntimeError):
+                    self.choose()
+                self.assertEqual(self.steps, ["declare_input_focused"])
+
     def single_name(self, kind=143):
         data = self.work.try_get("currentListData")
         data.fields.update(listType=kind, itemMax=1, itemIds=array([17]))

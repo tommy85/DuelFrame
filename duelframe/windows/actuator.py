@@ -1339,17 +1339,35 @@ class MasterDuelActuator:
         if (button is None or not self.reader._component_is_active(inp, False)
                 or not self.reader._btn_visible_on_screen(button)):
             raise RuntimeError(tr("act.declare_no_input"))
+        # A name panel can open directly into text entry. In this state
+        # the selector still points at the previous button and cannot
+        # hover over the text field. Verify both controls before typing.
+        tmp = inp.try_get("m_TMPInputFieldCache")
+        def focused(field):
+            edit = field.try_get("m_TMPInputFieldCache")
+            return (isinstance(tmp, OwnedRef) and isinstance(edit, OwnedRef) and tmp.a == edit.a
+                    and field.try_get("m_inputFieldActivated") is True
+                    and edit.try_get("m_AllowInput") is True
+                    and self.reader._component_is_active(edit, False))
+
+        already_focused = focused(inp)
 
         def check_input(typing=False):
             current, _ = self._declaration_panel(source, typing=typing)
             field = current.try_any("m_InputFiled", "m_InputField")
+            active = self._find_csl_input_button(current, field) if isinstance(field, OwnedRef) else None
             if (self._declared_selection(current) != [] or not self.reader._component_is_active(field, False)
-                    or not typing and getattr(self._find_csl_input_button(current, field), "a", None) != button.a):
+                    or (not typing or already_focused) and getattr(active, "a", None) != button.a
+                    or typing and already_focused and (not focused(field) or not self.reader._btn_visible_on_screen(active))):
                 raise RuntimeError(tr("act.prompt_changed"))
 
-        ok, error = self._click_button(hwnd, button, "DeclareInput", steps, check=check_input)
-        if not ok:
-            raise RuntimeError(error)
+        if already_focused:
+            check_input(True)
+            steps.append("declare_input_focused")
+        else:
+            ok, error = self._click_button(hwnd, button, "DeclareInput", steps, check=check_input)
+            if not ok:
+                raise RuntimeError(error)
         replace_text(self.win, hwnd, text, entered=0.15, submitted=0.55, check=lambda: check_input(True))
         steps.append(f"declare_search[{card_id}]")
         current, _ = self._declaration_panel(source)
