@@ -8,6 +8,20 @@ HAND, EXTRA, DECK, GRAVE, OUT = 13, 14, 15, 16, 17
 place = lambda v: (v & 1, v >> 1 & 31, v >> 6 & 255)
 
 
+def returned_top(rows):
+    """A hand card put on top immediately after a shuffle and shown
+    there. The preceding shuffle distinguishes it from an excavation."""
+    if len(rows) < 4:
+        return None
+    shuffle, move, show, end = rows[:4]
+    p = shuffle[1]
+    if (p in (0, 1) and shuffle == ["DeckShuffle", p, 0, 0, 0]
+            and move[:2] == ["CardMove", 1 << 25] and place(move[2])[:2] == (p, HAND)
+            and move[3:] == [2*DECK+p, 0] and show[:4] == ["CardLockon", p, DECK, 2] and show[4]
+            and end[0] == "ChainEnd" and end[1] & 1 == p):
+        return place(move[2]), show[4]
+
+
 class Ledger:
     """A card's way is a row of stays, a new one after each time it was shuffled among others. A stay has the name the log gave the card in it."""
 
@@ -423,11 +437,14 @@ class Ledger:
     def read(self, rows, order={}, aimed={}, same=()):
         """The next rows of the log. `changed` becomes the first row from which on cards lay otherwise than was thought so far."""
         self.same = same
+        start = len(self.rows)
         for row in rows:
             n = len(self.about)
             self.rows.append(row)
             self.about.append(0)
             self.about[n] = self.row(n, *row, order, aimed) or 0
+            if row[0] == "ChainEnd" and n >= start + 3 and (top := returned_top(self.rows[n-3:n+1])):
+                self.learn(self.about[n-2], top[1])
         self.picked = {}
 
     def tributes(self, n):

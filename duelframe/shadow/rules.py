@@ -6,7 +6,7 @@ import itertools
 from . import engine as d
 from . import pending as queued
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, FIRST, GRAVE, HAND, OUT, RITUAL_MONSTERS, SYNCHROS, SYSTEM, TUNERS
-from .ledger import place
+from .ledger import place, returned_top
 
 # What a question's text says of the card: the reason of its move (CardMove), 3 Special Summoned, 8 Tributed
 ROLE = {**dict.fromkeys((26, 36, 37, 48, 91, 151, 233, 234, 240, 285, 286, 381, 415, 478, 740), 3), **dict.fromkeys((18, 19, 116, 207), 8)}
@@ -2069,6 +2069,44 @@ class Rules:
                 or (frame.get("selection") or {}).get("count") != len(rows)
                 or len(choices) != len(rows) or any(x["api"] != "blind" or x["card_id"] for x in choices)):
             return None
+        return self.disclosed_pick(cards, taken, rows)
+
+    def split_deck_group(self, cards, taken):
+        """A group displayed together is selected in reverse display
+        order. Require every revealed name to leave the deck in the
+        same link, with a public confirmation of the hand card."""
+        if self.next >= len(self.asked) or not self.public.resolving:
+            return None
+        q = self.asked[self.next]
+        if not self.cursor < q["end"] <= len(self.want):
+            return None
+        rows = self.want[self.cursor:q["end"]]
+        n = sum(1 for _ in itertools.takewhile(lambda r: r[0] == "CardLockon" and r[2] & 255 == DECK, rows))
+        if n < 3 or len(taken) >= n or len(rows) < 2*n+3:
+            return None
+        exits = rows[n:2*n+1]
+        shuffle, end = rows[2*n+1:2*n+3]
+        first, show = exits[:2]
+        p, source = self.him, 2*DECK + self.him
+        if (shuffle != ["DeckShuffle", p, 0, 0, 0] or end[0] != "ChainEnd" or end[1] & 1 != p
+                or end[3] != self.public.resolving
+                or first[:3] != ["CardMove", 11 << 16, source] or first[4]
+                or place(first[3]) != (p, HAND, self.e("DuelGetCardNum", p, HAND))
+                or show[:4] != ["CardLockon", p, HAND | place(first[3])[2] << 8, 2]
+                or any(r[:3] != ["CardMove", 0, source] or place(r[3])[:2] not in ((p, GRAVE), (p, OUT))
+                       or not r[3] >> 14 & 1 for r in exits[2:])
+                or sorted(r[4] for r in rows[:n]) != sorted(r[4] for r in exits[1:])):
+            return None
+        # A public pile entry appends to that pile. Neither a repeated
+        # slot nor two movements into just one pile describe this split.
+        for zone in (GRAVE, OUT):
+            indices = [place(r[3])[2] for r in exits[2:] if place(r[3])[1] == zone]
+            start = self.e("DuelGetCardNum", p, zone)
+            if not indices or indices != list(range(start, start + len(indices))):
+                return None
+        return self.disclosed_pick(cards, taken, rows[:n])
+
+    def disclosed_pick(self, cards, taken, rows):
         if any(r[:4] != ["CardLockon", self.him, DECK | i << 8, 2] or not r[4] for i, r in enumerate(rows)):
             return None
         order = [r[4] for r in reversed(rows)]
@@ -3420,10 +3458,23 @@ class Rules:
                 p.offer[call[1]] for call in p.ways[p.n - 1] if call[0] == "DuelListSetCardExData" and call[2] == 1 and call[1] < len(p.offer)
             ] + taken
         cards = [x[:3] for x in xs]
+        if (not multi and not taken and b == 6 and low == high == 1 and rows and rows[0][0] == "DeckShuffle"
+                and self.next < len(self.asked) and self.cursor+4 <= self.asked[self.next]["end"]
+                and (top := returned_top(rows)) and top[0][0] == him):
+            origin, name = top
+            uid = self.uid(*origin)
+            matches = [i for i, card in enumerate(cards) if card == [name, uid, HAND]]
+            if uid and len(matches) == 1 and self.card(uid) == name:
+                self.stats["hand returned to the revealed top"] += 1
+                return [d.submit(e, view, b, dict(api="list", args=matches))]
         if not multi and b == 6 and low == high == 1 and rows and rows[0][0] == "CardLockon":
             index = self.before_blind_choice(cards, taken)
             if index is not None:
                 self.stats["deck selections bound by the blind reveal"] += 1
+                return [d.submit(e, view, b, dict(api="list", args=[index]))]
+            index = self.split_deck_group(cards, taken)
+            if index is not None:
+                self.stats["deck selections bound by disclosed destinations"] += 1
                 return [d.submit(e, view, b, dict(api="list", args=[index]))]
         if multi and not taken:
             if selection := self.sent_from_deck(cards, rows, low, high):

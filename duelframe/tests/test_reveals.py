@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 import unittest
 
-from duelframe.shadow.ledger import DECK, HAND
+from duelframe.shadow.ledger import DECK, HAND, Ledger, returned_top
 from duelframe.shadow.shadow import Shadow
 
 
@@ -26,6 +26,54 @@ class Reveals(unittest.TestCase):
             self.assertEqual(self.s.before_blind_choice(self.entries, []), 1)
             self.assertEqual(self.s.before_blind_choice(self.entries[:1], [12]), 0)
             self.assertIsNone(self.s.before_blind_choice(self.entries, [10]))
+
+    def test_a_split_group_is_identified_by_the_exits_of_all_displayed_cards(self):
+        s = self.s
+        s.want.extend([
+            ["CardLockon", 0, 527, 2, 44], ["CardMove", 11 << 16, 30, 26, 0],
+            ["CardLockon", 0, HAND, 2, 33], ["CardMove", 0, 30, 16418, 44],
+            ["CardMove", 0, 30, 16416, 22], ["DeckShuffle", 0, 0, 0, 0], ["ChainEnd", 0, 12, 2, 11],
+        ])
+        s.public.resolving = 2
+        s.e = lambda *_: 0
+        s.asked = [dict(end=len(s.want))]
+        s.card = {10: 22, 12: 33, 14: 44}.__getitem__
+        group = [*self.entries, (44, 14, DECK)]
+        self.assertEqual(s.split_deck_group(group, []), 2)
+        self.assertEqual(s.split_deck_group(group[:2], [14]), 1)
+        self.assertEqual(s.split_deck_group(group[:1], [14, 12]), 0)
+        self.assertIsNone(s.split_deck_group(group, [10]))
+        for i, k, mask in ((2, 2, 1), (4, 2, 1), (5, 4, 1), (6, 2, 1), (7, 1, 1), (8, 3, 1),
+                           (5, 3, 2), (5, 3, 64), (6, 3, 64), (3, 3, 64)):
+            with self.subTest(row=i, field=k):
+                s.want[i][k] ^= mask
+                self.assertIsNone(s.split_deck_group(group, []))
+                s.want[i][k] ^= mask
+        s.asked[0]["end"] -= 1
+        self.assertIsNone(s.split_deck_group(group, []))
+
+    def test_only_the_identified_hand_exit_can_gain_the_returned_name(self):
+        rows = [["DeckShuffle", 0, 0, 0, 0], ["CardMove", 1 << 25, 90, 30, 0],
+                ["CardLockon", 0, DECK, 2, 77], ["ChainEnd", 0, 9, 2, 44]]
+        self.assertEqual(returned_top(rows), ((0, HAND, 1), 77))
+        self.assertIsNone(returned_top(rows[:3]))
+        self.assertIsNone(returned_top(rows[:3] + [["CardLockon", 0, 271, 2, 99], rows[3]]))
+        for i, k in ((0, 1), (1, 1), (1, 2), (1, 3), (2, 2), (2, 3)):
+            with self.subTest(row=i, field=k):
+                rows[i][k] ^= 1
+                self.assertIsNone(returned_top(rows))
+                rows[i][k] ^= 1
+        for split in (False, True):
+            b = Ledger(lambda *_: True)
+            b.read([["CardMove", 9 << 16, 30, dest, 0] for dest in (26, 90)])
+            if split:
+                b.read(rows[:2])
+                b.read(rows[2:])
+            else:
+                b.read(rows)
+            self.assertFalse(b.label(b.of[b.about[0]]))
+            self.assertEqual(b.label(b.of[b.about[1]]), 0 if split else 77)
+            self.assertEqual(b.rows[-3][-1], 0)
 
     def test_only_complete_unambiguous_public_evidence_binds_the_selection(self):
         pick = self.s.before_blind_choice
