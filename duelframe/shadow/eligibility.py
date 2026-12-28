@@ -746,6 +746,64 @@ def empty_phase_transfer(s, at):
     return {u:TRAP for u in slots}
 
 
+def summoned_payment(s, at, end):
+    """A summoned monster pays a visible hand or field card.
+    A shared printed class gives a temporary witness for the cost mask.
+    The payment may be the source itself or a different instance."""
+    if (not 0 <= at < end <= len(s.want) or s.public.chain or s.public.resolving
+            or s.want[at][0] not in ("CardHappen", "CardMove")):
+        return None
+    n = at - int(s.want[at][0] == "CardMove")
+    start = s.asked[s.next-1]["end"] if s.next else 0
+    if n < start+2 or n+3 > end:
+        return None
+    effect, cost, link = s.want[n:n+3]
+    p, z, index = place(effect[1])
+    mid = effect[4]
+    if (effect[0] != "CardHappen" or p != s.him or z >= 7 or index
+            or effect[1] != (1<<14 | z<<1 | p) or mid != effect[2] or not effect[3] >> 16
+            or mid not in MONSTER_TRAITS or cost[:2] != ["CardMove",1<<24]
+            or cost[4] not in MONSTER_TRAITS or not cost[3] >> 14 & 1
+            or cost[3] != (1<<14 | s.e("DuelGetCardNum",p,OUT)<<6 | OUT<<1 | p)
+            or link != ["ChainSet",257*p,z,1,mid]):
+        return None
+    traits = MONSTER_TRAITS[mid][:3]
+    slot = owner, zone, i = place(cost[2])
+    if (not all(traits) or traits != MONSTER_TRAITS[cost[4]][:3] or owner != p
+            or not (zone == HAND and not cost[2] >> 14 & 1
+                    or zone < 7 and not i and cost[2] >> 14 & 1)):
+        return None
+    uid, payer = s.uid(p,z,0), s.uid(*slot)
+    active = dict(player=p,zone=z,uid=uid,card=mid,effect=effect[3]>>16)
+    removed = s.pile(p,OUT)
+    if (not uid or not payer or uid & 1 != p or payer & 1 != p
+            or s.card(uid) != mid or s.card(payer) != cost[4]
+            or len(removed) != place(cost[3])[2] or len(set(removed)) != len(removed)
+            or uid in removed or payer in removed or at > n and s.uids[n] != uid
+            or not s.e("DuelGetCardFace",p,z,0) & 255
+            or zone < 7 and not s.e("DuelGetCardFace",*slot) & 255
+            or (uid == payer) != (slot == (p,z,0))
+            or s.public.activating != (active if at > n else None)):
+        return None
+    for k in range(n-1,start,-1):
+        row = s.want[k]
+        if row[0] == "CutinSuccess":
+            summon = s.want[k-1]
+            if (s.uids[k-1] == s.uids[k] == uid and row[1:3] == [p,0] and row[4] == mid
+                    and (summon[0] == "RunSummon" and row[3] == 0
+                         or summon[0] == "RunSpSummon" and row[3] & 255 in (4,132))
+                    and summon[1] in (effect[1],effect[1] | 1<<15) and summon[2:] == [0,0,mid]):
+                return slot, traits
+        elif row[0] == "CardMove":
+            if row[1] != 3<<16 or place(row[2]) == (p,z,0) or place(row[3]) == (p,z,0):
+                break
+        elif row[0] == "ChainEnd":
+            if row[3] != 1:
+                break
+        elif row[0] not in ("RunSpSummon","DeckShuffle","HandShuffle"):
+            break
+
+
 def constraints(s):
     """Return local witness classes only for the current public event."""
     if s.next >= len(s.asked):
@@ -797,6 +855,14 @@ def constraints(s):
         return {slots[0]: product}
     if (product := grave_tuner(s, at, end)) and (slots := anonymous(EXTRA, LARGE)):
         return {slots[0]: product}
+    if proof := summoned_payment(s, at, end):
+        # The engine checks for a recruit while it builds the cost
+        # mask. Use a normal monster of the shared public class for
+        # that check only, without assigning a name in the ledger.
+        traits = proof[1]
+        sample = next((m for m, values in NORMAL_TRAITS.items() if values[:3] == traits), None)
+        if sample and sample != MONSTER and (slots := anonymous(DECK, MONSTER)):
+            return {slots[0]: sample}
     paid = payment(s, at, end)
     if paid is None:
         return {}

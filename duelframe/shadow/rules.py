@@ -3947,6 +3947,12 @@ class Rules:
                 self.stats["counter target from public removals"] += 1
                 return [do(*cost, 12)]
             left = [s for s in there if there[s] not in taken]
+            if (a == 8 and not c and not taken and rows and rows[0][:2] == ["CardMove",1<<24]
+                    and self.public.said == dict(text=70,mix=[]) and self.next < len(self.asked)
+                    and (proof := eligibility.summoned_payment(self,self.cursor,self.asked[self.next]["end"]))
+                    and proof[0] in left):
+                self.stats["public banish cost after summon"] += 1
+                return [do(*there[proof[0]],12)]
             if (a == 8 and c == 2 and rows and rows[0][:2] == ["CardMove",0]
                     and (choice := payments.ritual(self,there,taken)) is not None):
                 self.stats["ritual payment bound to grave arrivals"] += 1

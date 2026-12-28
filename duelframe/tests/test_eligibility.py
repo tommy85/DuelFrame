@@ -266,6 +266,64 @@ class Conditions(unittest.TestCase):
         ack.ways = [[("DuelDlgSetResult",0)]]
         self.assertFalse(checks.constraints(s))
 
+    def test_public_banish_selects_the_paid_instance_after_a_summon(self):
+        s = self.s
+        face = slot(1,1,face=True)
+        effect = ["CardHappen",face,450,11<<16,450]
+        cost = ["CardMove",1<<24,slot(1,HAND,1),slot(1,checks.OUT,face=True),333]
+        link = ["ChainSet",257,1,1,450]
+        self.trace(["RunSpSummon",face,0,0,450], ["CutinSuccess",1,0,132,450],
+                   ["ChainEnd",257,4,1,555], ["HandShuffle",1,0,0,0], effect, cost, link)
+        s.uids = [15,15,0,0,15,0,0]
+        pile = s.pile
+        s.pile = lambda p,z: [] if z == checks.OUT else pile(p,z)
+        s.card = {3:MONSTER,5:MONSTER,7:MONSTER,15:450,17:333,19:333}.get
+        s.e.side_effect = lambda fn,*args: {"DuelGetCardFace":1,"DuelComGetCommandMask":checks.d.TARGET}.get(fn,0)
+        s.e.slots.return_value = [(1,HAND,0),(1,HAND,1),(1,1,0)]
+        s.waiting = ("WaitInput",8,38,0,1)
+        s.stack, s.stats, s.whose = [], Counter(), lambda n: None
+        s.public.said = dict(text=70,mix=[])
+        traits = (2,4,3,500,600)
+        with patch.dict(checks.MONSTER_TRAITS,{450:traits,333:(2,4,3,800,700)}), \
+                patch.dict(checks.NORMAL_TRAITS,{449:traits},clear=True):
+            s.cursor = 4
+            self.assertEqual(checks.constraints(s), {5:449})
+            s.cursor = 5
+            self.assertFalse(checks.constraints(s))
+            s.public.activating = dict(player=1,zone=1,uid=15,card=450,effect=11)
+            self.assertEqual(checks.constraints(s), {5:449})
+            self.assertEqual(s.ways(), [[("DuelComDoCommand",1,HAND,1,12)]])
+            with patch.dict(s.public.activating,uid=17):
+                self.assertFalse(checks.constraints(s))
+            s.asked[0]["end"] = 6
+            self.assertFalse(checks.constraints(s))
+            s.asked[0]["end"] = 7
+            with patch.dict(checks.MONSTER_TRAITS,{333:(2,4,4,500,600)}):
+                self.assertFalse(checks.constraints(s))
+            for idx in (0,1,4):
+                s.uids[idx] = 17
+                self.assertFalse(checks.constraints(s))
+                s.uids[idx] = 15
+            with patch.object(s,"uid",lambda p,z,i: 15 if z == 1 else 20), \
+                    patch.object(s,"card",{15:450,20:333}.get):
+                self.assertIsNone(checks.summoned_payment(s,5,7))
+            with patch.object(s,"pile",lambda p,z:[19]), patch.object(s,"e",return_value=1):
+                cost[3] = slot(1,checks.OUT,1,face=True)
+                self.assertIsNone(checks.summoned_payment(s,5,7))
+                cost[3] = slot(1,checks.OUT,face=True)
+            s.want[0][1] ^= 1<<14
+            self.assertFalse(checks.constraints(s))
+            s.want[0][1] ^= 1<<14
+            for i,j in ((0,1),(0,2),(0,3),(1,2),(1,3),(1,4),(2,3),(4,1),(4,2),(5,1),(5,3),(5,4),(6,2),(6,3),(6,4)):
+                with self.subTest(i=i,j=j):
+                    s.want[i][j] ^= 1
+                    self.assertFalse(checks.constraints(s))
+                    s.want[i][j] ^= 1
+            cost[2],cost[4] = face,450
+            self.assertEqual(s.ways(), [[("DuelComDoCommand",1,1,0,12)]])
+            s.excluded = {(5,5),(5,7)}
+            self.assertFalse(checks.constraints(s))
+
     def test_a_discard_after_activating_a_spell_uses_the_shorter_hand(self):
         self.trace(["CardMove", 4 << 16, slot(1, HAND), self.effect[1], 451],
                    self.effect, self.discard, self.link)
