@@ -225,8 +225,9 @@ class Clicks:
                 if source := display_source(csl, lst_data):
                     p.raw_data["display_source"] = source
                     p.signature += str(source)
-                if hand.simulation:
-                    p.raw_data["list_binding"] = list_binding(p, csl, lst_data) + (p.signature,)
+                if hand.simulation or getattr(hand, "checking_trigger", False):
+                    seats = tuple((o.pos_id,o.meta.get("is_mine")) for o in p.options)
+                    p.raw_data["list_binding"] = list_binding(p, csl, lst_data) + (p.signature,seats)
                     p.signature += str(p.raw_data["list_binding"])
                 return p
 
@@ -246,7 +247,10 @@ class Clicks:
                 if hand.responding and hand.advanced():
                     return False, "the client has already advanced"
                 if label not in ("ListClose", "TimingListClose", "ListDisplay"):
-                    return super()._click_button(hwnd, btn, label, *args, **kwargs)
+                    result = super()._click_button(hwnd, btn, label, *args, **kwargs)
+                    if hand.responding and label == "ListDecide" and result[0] and callable(kwargs.get("check")):
+                        hand.confirmed_list_click = True
+                    return result
                 _, worker, hud, _ = self._get_live_roots()
                 panel = hud.try_get("cardSelectionList")
                 present, waiting = list_control(self, worker, panel, btn, hud)
@@ -476,6 +480,10 @@ class Clicks:
 
     def do(self, ask, rows, plan, want):
         """Clicks until the client has sent its answer to the question. What it has sent: (command, value), None if nothing has gone out."""
+        self.delivered_row = None
+        self.checking_trigger = bool(ask[0] == "RunList" and ask[2] == 39 and len(plan) == 1
+                                     and plan[0].get("api") == "list" and plan[0].get("candidate_slot")
+                                     and plan[0]["candidate_slot"][1] < 7 and len(rows) == 2)
         self.target_act = ask[1] if ask[0] == "WaitInput" and ask[1] in (3, 8, 9) else None
         self.last_input_state = {}
         try:
@@ -484,6 +492,22 @@ class Clicks:
         finally:
             self.last_input_state = None
             self.target_act = None
+            self.checking_trigger = False
+
+    def confirmed_trigger(self, prompt, move, row):
+        """A guarded ListDecide must still name the same public instance."""
+        if (not self.confirmed_list_click or prompt.kind != "SELECT_LIST" or prompt.list_type != "Selectable"
+                or prompt.min_select != 1 or prompt.max_select != 1 or len(prompt.options) != 1
+                or not prompt.raw_data.get("list_binding") or move != {"indices":[0]} or row["args"] != [0]):
+            return False
+        option = prompt.options[0]
+        slot = tuple(row["candidate_slot"])
+        uid = self.room.at(*slot)
+        return bool(uid and slot == (self.room.me,option.pos_id,0) and option.index == 0
+                    and option.meta.get("is_mine") is True and option.meta.get("field_at") in (None,slot)
+                    and option.meta.get("eng_idx") in (None,-1,0)
+                    and option.uid == uid and (self.room.names or {}).get("itemUids") == [uid]
+                    and self.room.card(uid) == option.cid == row.get("card_id"))
 
     def field_rows(self):
         """Only the current battle command or target menu authorizes a field button."""
@@ -615,6 +639,7 @@ class Clicks:
                 continue
             tries += 1
             self.responding = True
+            self.confirmed_list_click = False
             try:
                 r = self.execute(p, move)
             except Suspended:
@@ -625,10 +650,13 @@ class Clicks:
             was, at = p.signature, active_time(self)
             if r.ok:
                 delayed = None
+                if getattr(self, "checking_trigger", False) and self.confirmed_trigger(p, move, plan[0]):
+                    self.delivered_row = plan[0]
             command_sent |= command and r.ok
             # The tick list can change before the submit receipt. A
             # confirmed list is never a second request for the same plan.
-            submitted_list = r.ok and (declaring is not None or "display" in move or self.simulation is not None
+            submitted_list = r.ok and (declaring is not None or "display" in move
+                                       or (self.simulation is not None or self.confirmed_list_click)
                                        and ask[0] == "RunList" and p.kind == "SELECT_LIST" and "indices" in move)
             self.counts["clicked" if r.ok else "click failed"] += 1
             self.say(

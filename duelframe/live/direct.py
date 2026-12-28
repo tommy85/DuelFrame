@@ -67,6 +67,7 @@ class Direct:
         return self.hand.automatic(tend=self.tend) if not self.seq else None
 
     def do(self, ask, rows, plan, want):
+        self.delivered_row = None
         view, a, b, c = ask
         answers = [row for row in plan if row["api"] != "pick"]
         action = (answers[-1] if view == "RunDialog" else answers[0]) if answers else None
@@ -87,6 +88,7 @@ class Direct:
                             raise OutOfSync("engine command was not acknowledged")
                         self.counts["submitted"] += 1
                         self.say("engine accepted", self.seq)
+                    self.delivered_row = action
                     self.link.read("command")
                 self.counts["answered" if receipt else "answered unseen"] += 1
                 return receipt

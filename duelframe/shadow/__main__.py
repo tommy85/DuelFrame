@@ -3,7 +3,7 @@
     python -m duelframe.shadow <game dir>
     python -m duelframe.shadow <game dir> <library dir> <recording> <out.json> [--trace <seat> <first request> <last>]
 
-The first takes JSON lines with operations start, question, summon, answer and finish.
+The first takes JSON lines with operations start, question, summon, answer, trigger and finish.
 Answers with ack=true receive immediate confirmation. The second follows a recording as a duel would be: each answer is told after its question, and what is known only
 once a choice has begun is compared with what the recording has of it. --trace writes down each step for some requests of a seat.
 """
@@ -48,6 +48,12 @@ def serve(root):
                 step, command = 0, None
                 if late:
                     got, late = dict(got, error=late), None
+            elif op == "trigger":
+                from .trigger import projected
+                seq = said.get("seq")
+                if pending is not None or set(said) != {"seq"} or type(seq) is not int:
+                    raise ValueError("expected the preceding submitted trigger")
+                got = dict(seq=seq,rows=projected(follower,seq))
             elif op == "summon":
                 seq = said.pop("seq")
                 if pending is None or seq != pending["seq"] or set(said) != {"row"}:

@@ -141,6 +141,14 @@ class Process:
             raise OutOfSync(f"answer not acknowledged at {seq}")
         self.last, self.pending = seq, None
 
+    def trigger(self, seq):
+        if self.pending is not None or seq != self.last or self.finished:
+            raise OutOfSync("no matching submitted trigger")
+        result = self._exchange("trigger",seq=seq)
+        if result.get("seq") != seq:
+            raise OutOfSync("the trigger belongs to another answer")
+        return result.get("rows")
+
     def finish(self, terminal=None):
         if not self.started or self.finished or self.pending is not None:
             raise ValueError("cannot finish with a pending question or outside a duel")

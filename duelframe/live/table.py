@@ -13,6 +13,7 @@ from struct import unpack_from
 from ..cards import Cards
 from ..shadow import engine as d
 from ..shadow.client import OutOfSync
+from ..shadow.trigger import submitted
 from .packets import CLOCK, DIALOG, EFFECT, FIELD, FLIPS, FUSION, INPUT, PLACES, RUNLIST, chain
 from .roomstate import Room, State
 from .session import opening_artwork
@@ -31,6 +32,7 @@ class Table:
         self.deck = deck
         self.display = display
         self.transport = Counter()
+        self.first_link = None
         self.name, self.room, self.me, self.names, self.flip, self.clock, self.over = name, None, None, None, None, (0, 0), None
 
     def check_opening(self, state, at, cards):
@@ -107,12 +109,76 @@ class Table:
         for _, t, v, data in commands:
             yield from self.take(t, v, data)
 
+    def remember_trigger(self, q, row, verify):
+        """Keep only our own committed choice until the next link or prompt."""
+        self.first_link = None
+        selected = submitted(q,self.me,row)
+        if (not selected or self.public.chain or self.public.resolving or self.seat.told != selected.at
+                or self.seat.log or self.public.locked or self.public.activating):
+            return
+        uid = self.room.at(self.me,selected.zone,0)
+        if uid and self.room.card(uid) == selected.card:
+            self.first_link = selected,uid,verify
+
+    def restore_trigger(self):
+        """An opponent replies directly to the monster just selected.
+        Require link two and the original, unchanged public instance.
+        A cost or another target in either link invalidates this proof."""
+        pending, self.first_link = self.first_link, None
+        if pending is None:
+            return
+        chosen, uid, verify = pending
+        log, public, room = self.seat.log,self.public,self.room
+        if (len(public.chain) != 1 or public.chain[0]["number"] != 2
+                or len(log) != 4 or self.seat.told != chosen.at or not public.happened
+                or public.resolving or public.activating or public.locked
+                or any("log_at" in event for event in self.seat.events)
+                or self.seat.battle_steps or self.seat.throws or self.seat.pile_refs or self.seat.inspections):
+            return
+        p,z = chosen.player,chosen.zone
+        rival = 1-p
+        reply, last = public.chain[0],public.happened[-1]
+        zone, actor, other, effect = (reply[k] for k in ("zone","uid","card","effect"))
+        slot = (p,z,0)
+        address = rival | zone << 1 | 1 << 14
+        if (p != self.me or zone not in chosen.covered or not actor or not other or not effect
+                or room("DuelGetTurnNum") != chosen.turn or room("DuelWhichTurnNow") != p
+                or room("DuelGetCurrentPhase") != chosen.phase
+                or room.at(*slot) != uid or room.card(uid) != chosen.card
+                or not room("DuelGetCardFace",*slot) & 255 or room.at(rival,zone,0) != actor
+                or not room("DuelGetCardFace",rival,zone,0) & 255 or room.card(actor) != other
+                or reply["player"] != rival or reply["state"] or reply["targets"] != [dict(slot=slot,uid=uid)]
+                or last != dict(turn=chosen.turn,player=rival,zone=zone,card=other,effect=effect,uid=actor)
+                or log != [["CardFlipTurn",address,1,0,other],["CardHappen",address,other,effect << 16,other],
+                           ["CardLockon",p,z,0,0],["ChainSet",rival*257,zone,2,other]]):
+            return
+        markers = [i for i,x in enumerate(self.seat.events) if x["name"] == "CardFlipTurn"]
+        if len(markers) != 1 or verify(chosen.seq) != chosen.rows():
+            return
+        # Only public rows are inserted. The live UID stays in the
+        # local chain. The private engine's UID never enters this seat.
+        head = dict(player=p,zone=z,card=chosen.card,effect=chosen.effect,uid=uid)
+        public.happened.insert(-1,dict(head,turn=chosen.turn))
+        public.chain.insert(0,dict(head,number=1,state=0,targets=[]))
+        log[:0] = chosen.rows()
+        self.seat.events[markers[0]:markers[0]] = [dict(name="CardHappen",card_id=chosen.card),dict(name="ChainSet")]
+        self.transport["restored_first_links"] += 1
+        return True
+
     def happen(self, view, a, b, c, who):
         self.public.event(view, a, b, c)
         offset = len(self.seat.log)
         self.seat.event(view, a, b, c, who)
+        restored = False
+        if self.first_link is not None:
+            if view == "ChainSet":
+                restored = self.restore_trigger()
+            elif view in d.LOGGED and (view not in ("CardFlipTurn","CardHappen","CardLockon")
+                                       or not self.seat.log or self.seat.log[0][0] != "CardFlipTurn"):
+                self.first_link = None
         if self.display:
-            for row in self.seat.log[offset:]:
+            log = self.seat.log
+            for row in (log[:2] + log[offset+2:] if restored else log[offset:]):
                 self.display(row, self.me)
 
     def terminal(self):
@@ -140,7 +206,8 @@ class Table:
                 self.flip = uid & 0xFFFF
         elif t in (EFFECT, FUSION):
             view, (a, b, c) = VIEWS[v[0]], v[1:]
-            if view == "CpuThinking" and not b and (said := self.seat.request(False)):
+            if (view == "CpuThinking" and not b and not (self.first_link and self.seat.log)
+                    and (said := self.seat.request(False))):
                 yield "tell", said
             self.happen(view, a, b, c, me)
             if view == "CardLockon" and c == 2:  # a room is not sent the notice that names the card
@@ -170,6 +237,8 @@ class Table:
             yield from self.ask("WaitInput", *v[1:], me)
 
     def ask(self, view, a, b, c, who):
+        if who == self.me and not (view == "RunDialog" and a in d.NOTICES):
+            self.first_link = None
         self.happen(view, a, b, c, who)
         if who == self.me:
             yield "ask", (view, a, b, c)

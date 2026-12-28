@@ -345,6 +345,11 @@ class Follower:
             raise OutOfSync("the summon belongs to another question")
         return self.process.summon(said["seq"], row)
 
+    def trigger(self, seq):
+        if self.open is not None:
+            raise OutOfSync("the trigger has not been submitted")
+        return self.process.trigger(seq)
+
     def answer(self, said, **how):
         if said is not self.open:
             raise OutOfSync("the receipt is for another question")
