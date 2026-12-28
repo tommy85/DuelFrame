@@ -12,7 +12,7 @@ import time
 
 from ..cards import Cards
 from ..md.server import PORT
-from . import SDK_VERSIONS
+from . import SDK_CLIENTS
 from .server import first, serve
 
 
@@ -47,8 +47,8 @@ def from_game(url, agent, parallel, cache):
 def participant(url, agent, decks, parallel):
     """Run the original SDK using a fresh, non-production local entry."""
     import ladder_sdk
-    if ladder_sdk.__version__ not in SDK_VERSIONS:
-        raise RuntimeError("the desktop bridge requires ladder_sdk " + " or ".join(SDK_VERSIONS))
+    if ladder_sdk.__version__ not in SDK_CLIENTS:
+        raise RuntimeError("the desktop bridge requires ladder_sdk " + " or ".join(SDK_CLIENTS))
     with tempfile.TemporaryDirectory(prefix="duelframe-") as local:
         if not decks:
             return from_game(url, agent, parallel, local)

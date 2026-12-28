@@ -29,10 +29,10 @@ from pathlib import Path
 
 from ..md.server import LARGEST, PORT, SCHEMA
 from ..seat import Unclear
-from . import SDK_VERSIONS, wire
+from . import SDK_CLIENTS, SDK_VERSIONS, wire
 from .ask import Question
 from .record import Record
-from .samples import public_packets
+from .samples import model_packets, public_packets
 from .seat import WON, Refused, Seat
 
 QUESTIONS = wire.QUESTIONS
@@ -106,7 +106,7 @@ class Duel:
         if messages:
             self.record(news=[body.hex() for body in messages])
         with self.change:
-            for body in messages:
+            for body in model_packets(messages):
                 self.owed += body[0] in QUESTIONS
                 self.backlog.append(body)
             if any(body[0] in QUESTIONS for body in messages):
@@ -263,7 +263,7 @@ class Duel:
                         raise ValueError("SDK seat was not ready for the result")
                     # Terminal writes cannot be deferred. Record success
                     # only once all packets including WIN were sent.
-                    for message in messages:
+                    for message in model_packets(messages):
                         self.stream(GAME, message)
                     self.stream(ENDED)
                     self.record(news=[message.hex() for message in messages])
@@ -369,7 +369,7 @@ class Host:
             self.fit(duel, said)
         self.sweep()
         out, index = dict(duel=said["duel"], seq=said["seq"]), None
-        report = dict(answers=0, wait_ms=0, batches=[]) if trace else (
+        report = dict(answers=0, wait_ms=0, batches=[], projection=2) if trace else (
             dict(answers=0, wait_ms=0) if activity and said["armed"] else None)
         over = any(e["name"] == "Detached" for e in said["events"])
         try:
@@ -632,7 +632,7 @@ def lobby(host, address="127.0.0.1", port=PORT):
             self.reply(code, json.dumps(dict(error=dict(zh=words, en=words, ja=words))).encode())
 
         def do_POST(self):
-            if self.path in ("/api/enter", "/api/wait") and self.headers.get("X-Ladder-SDK") not in SDK_VERSIONS:
+            if self.path in ("/api/enter", "/api/wait") and self.headers.get("X-Ladder-SDK") not in SDK_CLIENTS:
                 return self.refuse(400, "DuelFrame requires ladder_sdk 1.9")
             size = self.headers.get("Content-Length", "")
             if not size.isdecimal() or int(size) > LARGEST:

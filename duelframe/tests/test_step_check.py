@@ -114,6 +114,26 @@ class Trace(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "wrong option"):
             self.compare()
 
+    def test_legacy_misses_have_to_match_the_diagnostic_log_exactly(self):
+        notice = "7800100005748fc102"
+        self.questions[0][1][0]["news"].insert(0, notice)
+        sdk = self.entries[1]["sdk"]
+        messages = sdk["batches"][0]["messages"]
+        messages.insert(0, notice)
+        self.compare()
+        messages[0] = "7800100105748fc102"
+        with self.assertRaisesRegex(ValueError, "SDK exchange"):
+            self.compare()
+        messages[0] = notice
+        sdk["projection"] = 2
+        with self.assertRaisesRegex(ValueError, "SDK exchange"):
+            self.compare()
+        messages.pop(0)
+        self.compare()
+        sdk["projection"] = 3
+        with self.assertRaisesRegex(ValueError, "unsupported SDK exchange"):
+            self.compare()
+
     def test_changed_submission_and_advanced_as_matched_are_rejected(self):
         self.entries[4]["frames"] = [1, 2]
         with self.assertRaisesRegex(ValueError, "submission group"):

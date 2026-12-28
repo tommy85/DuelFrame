@@ -6,6 +6,7 @@ import unittest
 from duelframe.room import wire
 from duelframe.room.record import Record
 from duelframe.room.samples import export
+from duelframe.room.server import Duel, trace_batch
 
 
 @unittest.skipUnless(importlib.util.find_spec("ladder_sdk"), "requires Agent Ladder SDK 1.9")
@@ -23,16 +24,32 @@ class Training(unittest.TestCase):
         if change == "end":
             end = end[:1]
         record(request=dict(seq=1, armed=True, events=[]))
-        record(news=[start.hex(), effect.hex()])
+        missed = "7800100005748fc102"
+        record(news=[start.hex(), *([missed] if change == "missed" else []), effect.hex()])
         if change != "answer":
             record(response="01000000")
         events = [dict(name=event)] if event else []
         events.append(dict(name="Outcome", result=result, finish=reason))
         record(request=dict(seq=2, armed=False, events=events))
         if change != "missing":
-            record(news=[end.hex()] * (2 if change == "twice" else 1))
+            record(news=([missed] if change == "missed" else []) + [end.hex()] * (2 if change == "twice" else 1))
         record(over=result)
         return record.path
+
+    def test_missed_notifications_are_diagnostic_only_even_at_the_end(self):
+        self.assertEqual(export(self.sample(change="missed")), export(self.sample()))
+        sent, records = [], []
+        d = Duel("notices", 1, None, print, lambda **data: records.append(data))
+        missed = bytes.fromhex("7800100005748fc102")
+        events = [bytes.fromhex(s) for s in ("4b01", "4c02", "4901", "4a", "020800a3a95705")]
+        messages = [missed, *events, missed]
+        d.send(messages)
+        d.enter(lambda op, data: sent.append(data), lambda: None)
+        self.assertEqual(sent, events)
+        self.assertEqual(records[0]["news"], [m.hex() for m in messages])
+        activity = dict(batches=[])
+        trace_batch(activity, messages)
+        self.assertEqual(activity["batches"][0]["messages"], [m.hex() for m in events])
 
     def test_result_is_relative_to_the_seat_and_labels_are_separate(self):
         for first, winner, result in ((0, 0, "Win"), (1, 1, "Win"), (1, 0, "Lose"), (0, 2, "Draw")):

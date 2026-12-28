@@ -12,19 +12,28 @@ import gzip
 import json
 from pathlib import Path
 
-from . import SDK_VERSIONS, wire
+from . import SDK_CLIENTS, wire
+
+
+def model_packets(messages):
+    """Keep diagnostics in the source journal, outside even a legacy 1.9 client."""
+    for raw in messages:
+        if raw[0] != wire.MISSED_EFFECT:
+            yield raw
 
 
 def public_packets(messages):
     """Use the SDK's training and online filter, including query segment lengths."""
     import ladder_sdk
 
-    if ladder_sdk.__version__ not in SDK_VERSIONS:
+    if ladder_sdk.__version__ not in SDK_CLIENTS:
         raise ValueError("SDK 1.9 required to produce training messages")
     out = []
-    for raw in messages:
-        msg, body = ladder_sdk.public_message(raw[0], raw[1:])
-        out.append((bytes([msg]) + body).hex())
+    for raw in model_packets(messages):
+        pair = ladder_sdk.public_message(raw[0], raw[1:])
+        if pair is not None:
+            msg, body = pair
+            out.append((bytes([msg]) + body).hex())
     return out
 
 

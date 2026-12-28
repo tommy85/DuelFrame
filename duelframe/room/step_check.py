@@ -9,6 +9,7 @@ from pathlib import Path
 from ..live.activity import decision
 from ..live.player import fits, sends
 from ..shadow.engine import RESULTS
+from . import wire
 from .record import lines, parts
 from .samples import public_packets
 
@@ -18,12 +19,20 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def batches(steps):
+def batches(steps, *, original=False):
     """The SDK wire format seen by the model, including the final message batch."""
     result = []
     for step in steps:
         if "news" in step:
             packets = public_packets(bytes.fromhex(x) for x in step["news"])
+            if original:
+                # Diagnostics from the first 1.9 build contained the
+                # original notice. Reconstruct it only for comparison.
+                for i, text in enumerate(step["news"]):
+                    raw = bytes.fromhex(text)
+                    if raw[0] == wire.MISSED_EFFECT:
+                        require(len(raw) == 9, "invalid archived missed effect")
+                        packets.insert(i, raw.hex())
             result.append(dict(messages=packets, response=None))
         if "response" in step:
             require(result and result[-1]["response"] is None, "unpaired SDK response")
@@ -118,9 +127,10 @@ def compare(entries, requests, receipts, end, cards):
             require(type(row) is type(entry["index"]) and row == entry["index"], f"choice mismatch at frame {seq}")
             if request["armed"]:
                 pending[seq] = request, row
-            expected = batches(current)
-            answers = sum(b["response"] is not None for b in expected)
             sdk = entry.get("sdk") or {}
+            require("projection" not in sdk or sdk["projection"] == 2, "unsupported SDK exchange projection")
+            expected = batches(current, original="projection" not in sdk)
+            answers = sum(b["response"] is not None for b in expected)
             require(sdk.get("batches") == expected and sdk.get("answers") == answers,
                     f"SDK exchange mismatch at frame {seq}")
             counts.update(outputs=1, messages=sum(len(b["messages"]) for b in expected), answers=answers)
