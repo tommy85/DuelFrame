@@ -270,10 +270,11 @@ class Ledger:
             self.learn(s, card)
         return new
 
-    def retain_targets(self, shuffle, blocked):
-        """Constrain a monster shuffle by surviving and lost chain targets.
+    def retain_targets(self, shuffle, blocked, *, fixed=()):
+        """Constrain a shuffle by surviving and lost chain references.
         Match the revealed constraints once, before touching the engine.
-        The exclusions concern individual stays, even for identical names.
+        Exclusions concern individual stays, even for identical names.
+        A fixed slot is kept for this assignment only. It is not new evidence.
         """
         _, stays = self.shuffles[shuffle]
         ways = [self.of[s] for s in stays]
@@ -283,7 +284,8 @@ class Ledger:
         head = {w: self.ways[w][:cut[w]] for w in ways}
         tail = {s: self.ways[w][cut[w]:] for s, w in zip(stays, ways)}
         options = {s: [w for w in sorted(ways, key=lambda w: w != self.of[s])
-                       if w not in blocked.get(s, ()) and self.sound(head[w] + tail[s])]
+                       if (s not in fixed or w == self.of[s]) and w not in blocked.get(s, ())
+                       and self.sound(head[w] + tail[s])]
                    for s in stays}
         assigned = {}
 

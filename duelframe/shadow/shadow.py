@@ -542,6 +542,105 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             return [self.owner(self.book.of[s]) for s in stays]
         return want
 
+    def hidden_chain_source(self, m, p, have, want):
+        """A public source returned to hand remains there when its link
+        has no visible position. A namesake revealed as material cannot
+        be that source. Bind only the already disclosed hand exit."""
+        if p != self.him or self.next >= len(self.asked) or not self.public.chain:
+            return
+        q = self.asked[self.next]
+        start, stays = self.book.shuffles[m]
+        if (not 0 <= start < q["end"] <= len(self.want)
+                or self.want[start][:2] != ["HandShuffle", p] or not q.get("said")
+                or len(stays) != len(want) or len(set(have)) != len(have) or sorted(have) != sorted(want)):
+            return
+        packet = q["said"][0]
+        reported = packet["facts"].get("chain", ())
+        if (len(reported) != len(self.public.chain) or not reported
+                or [x.get("number") for x in reported] != list(range(1, len(reported)+1))
+                or any(any(x[key] != y.get(key) for key in ("number", "player", "zone", "effect", "card"))
+                       for x, y in zip(self.public.chain, reported))):
+            return
+        hidden = {x["uid"]: x["card"] for x, y in zip(self.public.chain, reported)
+                  if x["player"] == p and x["zone"] < 7 and x["uid"] in have and x["card"]
+                  and y.get("state") == 2 and "now" in y and y["now"] is None}
+        if not hidden:
+            return
+        slots = {stay: i for i, stay in enumerate(stays)}
+        exits, grave, exit_at = {}, {}, {}
+        for n in range(start+1, q["end"]):
+            view, a, b, c, card = self.want[n]
+            if (view in ("PhaseChange", "TurnChange") or view == "HandShuffle" and a == p
+                    or view == "ChainEnd" and c == 1 or view == "ChainSet"
+                    or view == "CardHappen" and place(a)[:2] == (p, GRAVE)
+                    or view == "CardLockon" and not c and (a & 1, b & 255) == (p, GRAVE)
+                    or view == "CardMove" and place(b)[:2] == (p, GRAVE)):
+                return
+            if view != "CardMove" or place(b)[:2] != (p, HAND):
+                continue
+            stay = self.book.about[n]
+            if (stay not in slots or stay in exits or not card or b >> 14 & 1
+                    or place(c)[:2] != (p, GRAVE) or not c >> 14 & 1
+                    or self.book.name[stay] != card or place(c)[2] in grave):
+                return
+            exits[stay] = card
+            exit_at[stay] = n
+            grave[place(c)[2]] = card
+        # Only a single contradicted source. Other public materials and
+        # known links must keep their places. Unknown copies are anonymous
+        # until a public exit supplies their identity.
+        collisions = [slots[t] for t, code in exits.items() if hidden.get(want[slots[t]]) == code]
+        if len(collisions) != 1:
+            return
+        i = collisions[0]
+        uid = want[i]
+        name = hidden[uid]
+        arrivals = [x for x in packet["frame"]["board"]["cards"]
+                    if x["player"] == p and x["locate"] == GRAVE and x["index"] in grave]
+        if (self.card(uid) != name or sum(v == name for v in exits.values()) != 1
+                or len(arrivals) != len(grave) or not all(x["face_up"] for x in arrivals)
+                or {x["index"]: x["card_id"] for x in arrivals} != grave):
+            return
+        ways = [self.book.of[stay] for stay in stays]
+        if len(set(ways)) != len(ways) or [self.owner(w) for w in ways] != want:
+            return
+        # Trace this exact source back to its last move in the same chain.
+        # A missing position alone does not identify its destination.
+        source = next(x for x in self.public.chain if x["uid"] == uid)
+        if (packet["facts"].get("hand") or self.e("DuelGetHandCardOpen", p, have.index(uid)) & 255
+                or any(x["player"] == p and x["locate"] == HAND and x["card_id"]
+                       for x in packet["frame"]["board"]["cards"])):
+            return
+        for n in range(start - 1, -1, -1):
+            view, a, b, c, card = self.want[n]
+            if (view in ("PhaseChange", "TurnChange", "ChainSet", "CardSwap")
+                    or view == "ChainEnd" and c == 1 or view == "HandShuffle" and a == p):
+                return
+            if view == "CardMove" and self.uids[n] == uid:
+                if (place(b) != (p, source["zone"], 0) or not b >> 14 & 1
+                        or place(c)[:2] != (p, HAND) or c >> 14 & 1 or card != name
+                        or self.book.of[self.book.about[n]] != ways[i]):
+                    return
+                break
+        else:
+            return
+        attached = {x["uid"] for x in self.public.chain}
+        attached.update(t["uid"] for x in self.public.chain for t in x["targets"])
+        at = exit_at[stays[i]]
+        available = [j for j, u in enumerate(want) if u not in attached and stays[j] not in exits
+                     and (at, u) not in self.excluded
+                     and self.loose(u) and not self.book.label(ways[j]) and not self.book.must(ways[j])
+                     and not self.e("DuelGetHandCardOpen", p, have.index(u)) & 255]
+        if not available:
+            return
+        # Keep the remaining positions fixed. Settle the excluded edge
+        # through the ledger's deterministic one-to-one assignment.
+        fixed = {stays[j] for j in range(len(stays)) if j != i and j not in available}
+        if self.book.retain_targets(m, {stays[i]: {ways[i]}}, fixed=fixed):
+            want[:] = [self.owner(self.book.of[stay]) for stay in stays]
+            self.name(want[i], name)
+            self.stats["material distinguished from a hidden chain source"] += 1
+
     def arrange(self, m):
         """A hand in the order it had in the real duel after it was shuffled."""
         row, stays = self.book.shuffles[m]
@@ -568,6 +667,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             self.hand_disclosures(m, p, have, want)
             if self.public.chain:
                 self.hand_faces(m, p, have, want)
+                self.hidden_chain_source(m, p, have, want)
         if self.say and have != want:
             self.say(
                 "       arrange",
