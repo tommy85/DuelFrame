@@ -17,6 +17,8 @@ if __name__ == "__main__":
         from duelframe.shadow.audit import main
     elif command == "check":
         from duelframe.live.diagnose import main
+    elif command == "stats":
+        from duelframe.live.history import main
     else:
         raise ValueError("unknown desktop command")
     try:

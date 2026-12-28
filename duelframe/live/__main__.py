@@ -12,6 +12,7 @@ import uuid
 from .activity import failure_code, stop_cause
 from .clicks import Clicks
 from .events import Events, ONLINE, RoomEnded
+from .history import History, default_path
 from .player import Frames, Player
 from .series import Series
 from .session import Follower, Journal, Process, Remote, Service, active_deck, load_recipe, local_deck
@@ -24,7 +25,7 @@ def say(*items):
     print(time.strftime("%H:%M:%S"), line, flush=True)
 
 
-def play(player, net, series=None):
+def play(player, net, series=None, started=None):
     """Only a complete, in-order END event finishes a duel successfully."""
     packets = notices = 0
     while player.t.over is None:
@@ -37,6 +38,9 @@ def play(player, net, series=None):
             if entry[0] == "packet":
                 player.packet(entry[1])
                 packets += 1
+                if started is not None and player.begun:
+                    started()
+                    started = None
                 if packets == 1 or packets % 10 == 0:
                     player.say(
                         "room",
@@ -95,10 +99,17 @@ def room(args, deck, service, again=False, report=say):
         net.start(hand.reader._pid)
         say("waiting for rematch" if again else "waiting for a new private Room duel" if args.mode == "room" else "等待手动进入排位首局",
             args.output, str(args.record))
+        recorded = False
         try:
             if again:
                 series.start_next()
-            result = play(player, net, series)
+            def opened():
+                args.history.report(args.duel, series.coin)
+
+            result = play(player, net, series, opened)
+            result["toss"] = series.coin
+            args.history.report(args.duel, series.coin, RESULTS.get(player.t.over[0]))
+            recorded = True
             result.update(shadow=follower.finish(player.t.terminal()), decisions=remote.questions, sdk=remote.sdk_answers,
                           sdk_slowest=round(remote.slowest, 3),
                           stream=dict(net.counts), longest_poll_ms=round(net.slowest * 1000, 2))
@@ -108,6 +119,10 @@ def room(args, deck, service, again=False, report=say):
             outcome, reason = result["outcome"]
             say("complete", dict(result, outcome=dict(result=RESULTS.get(outcome), finish=reason)))
         except BaseException as error:
+            if player.begun and not recorded:
+                # A lost follow or an explicit stop is never a loss.
+                # Only an actual terminal event supplies the outcome.
+                args.history.report(args.duel, series.coin, RESULTS.get(player.t.over[0]) if player.t.over else None)
             stopped = args.stop.exists()
             cause = stop_cause(args.stop) if stopped else failure_code(error)
             say("interrupted", dict(seq=player.frames.seq, question=follower.open and follower.open["seq"],
@@ -142,6 +157,8 @@ def main(argv=None):
     parser.add_argument("--game", type=Path, help="local rule engine directory for Room")
     parser.add_argument("--link", type=Path, help="directory shared with the local desktop plugin")
     parser.add_argument("--out", type=Path, default=Path("duels"))
+    parser.add_argument("--history", type=Path, default=default_path(), dest="history_path",
+                        help="local per-user duel results database")
     parser.add_argument("--stop", type=Path, help="file whose presence stops this session")
     parser.add_argument("--seconds", type=float, help="optional test duration")
     args = parser.parse_args(argv)
@@ -166,6 +183,8 @@ def main(argv=None):
         say("opening", dict(game=game, mode=args.mode, output=args.output, continuous=args.continuous))
         deck = fixed if fixed is not None else active_deck(args.mode)
         service = Service(args.server, deck=deck)
+        args.history = History(args.history_path, args.mode, service.deck_key)
+        args.history.report()
         service.prepare(args.server, deck)
         if args.stop.exists():
             break

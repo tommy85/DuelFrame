@@ -70,17 +70,22 @@ def next_button(ui, mode):
     return None
 
 
+def opponent_chooses(ui):
+    return getattr(ui, "toss", None) == "tails" or any(
+        "对手正在选择" in text or "对方正在选择" in text or "對手正在選擇" in text
+        or "opponent is choosing" in text.casefold() or "opponent is deciding" in text.casefold()
+        for text in ui.dialog_texts)
+
+
 def turn_button(ui, mode, second, *, standard=False):
-    if ui.dialog_stack or ui.in_duel or ui.duel_over:
+    if ui.dialog_stack or ui.in_duel or ui.duel_over or getattr(ui, "toss", None) == "conflict":
         return None
     if mode == RANKED and (not standard or other_queue(ui)):
         return None
     matching = "PvpMenuMatchingViewController" + ("_Room" if mode == ROOM else "")
     if mode not in ONLINE.values() or ui.top_view not in (matching, "DuelStartViewController"):
         return None
-    if any("对手正在选择" in text or "对方正在选择" in text
-           or "opponent is choosing" in text.casefold() or "opponent is deciding" in text.casefold()
-           for text in ui.dialog_texts):
+    if opponent_chooses(ui):
         return None
     firsts, seconds = [], []
     for b in ui.buttons:
@@ -120,6 +125,9 @@ class Series:
         self.room_transition = False
         self.next_poll = 0.0
         self.previous_match = None
+        self.coin = None
+        self.coin_conflict = False
+        self.room_matched = False
 
     def read(self):
         self.check()
@@ -182,7 +190,7 @@ class Series:
 
     def toss(self):
         """The user owns the first queue click. Either entrant can win the toss."""
-        if self.chosen or time.monotonic() < self.next_poll or not active(self):
+        if time.monotonic() < self.next_poll or not active(self):
             return
         self.next_poll = time.monotonic() + 0.23
         ui = self.read()
@@ -198,12 +206,23 @@ class Series:
                 self.say("match screen", dict(view=ui.top_view, active=ui.in_duel, over=ui.duel_over,
                                                matched=self.matched, content=state[4], dialogs=state[5],
                                                buttons=state[6]))
+        if ui.in_duel or ui.duel_over or ui.top_view == "DuelClient":
+            return
+        matching = "PvpMenuMatchingViewController" + ("_Room" if self.mode == ROOM else "")
+        if (ui.dialog_stack or ui.top_view not in (matching, "DuelStartViewController", "", "Unknown")
+                and (self.chosen or getattr(self, "coin", None) or getattr(self, "coin_conflict", False))):
+            # An attempt can end before the first duel packet. Only
+            # a fresh matching screen can authorize another choice.
+            self.coin, self.coin_conflict, self.chosen = None, False, False
+            self.room_matched = self.matched = self.room_transition = False
         if ui.dialog_stack:
             self.matched = self.standard = False
+            self.room_matched = False
             if self.started:
                 raise RuntimeError("匹配期间出现弹窗，已停止自动操作。")
             return
-        matching = "PvpMenuMatchingViewController" + ("_Room" if self.mode == ROOM else "")
+        if self.chosen:
+            return
         if self.mode == RANKED:
             # The first start is manual. Bind even its toss to an observed
             # Standard lobby. The matching view alone does not identify it.
@@ -219,6 +238,8 @@ class Series:
             if not getattr(self, "standard", False):
                 return
         if ui.top_view == matching:
+            if self.mode == ROOM:
+                self.room_matched = True
             self.matched = True
             self.room_transition = False
         elif ui.top_view == "DuelStartViewController":
@@ -232,7 +253,13 @@ class Series:
                     and (not parents or parents[-1] != "RoomViewController")):
                 self.matched = self.standard = False
                 return
-            if not self.matched and matching not in ui.content_stack:
+            # Some builds briefly re-render the complete table before
+            # opening the selector. Require both the Room parent and a
+            # positive selector signal to resume after that transition.
+            same_table = (self.mode == ROOM and getattr(self, "room_matched", False)
+                          and parents and parents[-1] == "RoomViewController"
+                          and getattr(ui, "toss", None) in ("heads", "tails"))
+            if not self.matched and matching not in ui.content_stack and not same_table:
                 return
         else:
             parent = "RoomViewController" if self.mode == ROOM else "ColosseumInfoViewController"
@@ -248,8 +275,24 @@ class Series:
                 self.matched = self.room_transition
             elif ui.top_view not in ("", "Unknown") and (ui.top_view != parent or ui.buttons):
                 self.matched = False
+                if ui.top_view != parent:
+                    self.room_matched = False
             return
         button = turn_button(ui, self.mode, self.second, standard=getattr(self, "standard", False))
+        # This is the opening toss only. The player who can choose may
+        # deliberately go second. Never derive the toss from turn order.
+        other = opponent_chooses(ui)
+        own = button is not None or getattr(ui, "toss", None) == "heads"
+        observed = "heads" if own else "tails" if other else None
+        if (getattr(ui, "toss", None) == "conflict" or own and other
+                or observed and getattr(self, "coin", None) not in (None, observed)):
+            self.coin, self.coin_conflict = None, True
+        if getattr(self, "coin_conflict", False):
+            return
+        if observed and getattr(self, "coin", None) is None:
+            self.coin = observed
+            if hasattr(self, "say"):
+                self.say("toss", observed)
         if button is not None:
             self.chosen = bool(self.click(button, "后攻" if self.second else "先攻"))
 

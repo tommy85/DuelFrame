@@ -59,6 +59,11 @@ namespace DuelFrame
             Place(p, new Panel { BackColor = Border }, 24, 278, 696, 1);
             listen = Work(p, "开始监听", 24, 297, 166, StartDuel);
             Place(p, Style(stop, "停止   F8", Stop, false), 200, 297, 116, 37);
+            Place(p, quickStats, 324, 286, 247, 58);
+            quickStats.TextAlign = ContentAlignment.MiddleCenter;
+            quickStats.Font = Face(13, true);
+            quickStats.ForeColor = Accent;
+            quickStats.UseMnemonic = false;
             Work(p, "检查连接", 579, 297, 141, Diagnose, false);
         }
 
@@ -88,6 +93,7 @@ namespace DuelFrame
             activeDeck.Text = T("开局时自动读取游戏内卡组", "Read from the game at launch");
             activeDeck.ForeColor = Muted;
             deckInfo.Text = "";
+            ResetHistory();
         }
 
         void UpdateListen()

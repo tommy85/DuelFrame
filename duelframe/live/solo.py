@@ -146,7 +146,27 @@ class SoloShadow:
         return self.seat.finish(end)
 
 
-def exchange(link, hand, service, journal, output, say, shadow=None):
+def terminal_result(events, terminal, me):
+    """A local game outcome is independent of subsequent SDK and audit work."""
+    reports = [e for e in events if e["name"] == "Outcome"]
+    if len(reports) != 1 or not any(e["name"] == "Detached" for e in events):
+        return None
+    report = reports[0]
+    if report.get("result") not in engine.RESULTS.values():
+        return None
+    if not terminal or terminal.get("lost") or not terminal.get("log"):
+        return None
+    row = terminal["log"][-1]
+    if not isinstance(row, (list, tuple)) or len(row) < 3:
+        return None
+    event, result, finish = row[:3]
+    local = 3 - result if me and result in (1, 2) else result
+    if event != "DuelEnd" or engine.RESULTS.get(local) != report["result"] or report.get("finish") != finish:
+        return None
+    return report["result"]
+
+
+def exchange(link, hand, service, journal, output, say, shadow=None, on_result=None):
     remote = Remote(service, hand, journal)
     seq = mouse = 1
     duel, last = None, None
@@ -194,6 +214,10 @@ def exchange(link, hand, service, journal, output, say, shadow=None):
             terminal = said.pop("terminal", None)
             if terminal is not None and not any(e["name"] == "Detached" for e in events):
                 raise OutOfSync("unexpected terminal observation during play")
+            if on_result and not pending and not said["armed"]:
+                outcome = terminal_result(events, terminal, hand.room.me)
+                if outcome:
+                    on_result(outcome)
             if shadow is not None:
                 said = shadow.observe(said, local)
             else:
@@ -246,7 +270,8 @@ def solo(args, deck, service, say):
             say("Solo without a local rule engine. Advance menus and shadow audit are unavailable.")
         say("waiting for a new Solo duel", args.output, str(args.record))
         try:
-            result = exchange(link, hand, service, journal, args.output, say, shadow)
+            result = exchange(link, hand, service, journal, args.output, say, shadow,
+                              on_result=lambda outcome: args.history.report(args.duel, result=outcome))
         except BaseException as error:
             journal(end=False, failed=repr(error))
             raise

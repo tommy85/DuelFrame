@@ -156,7 +156,7 @@ namespace DuelFrame
             TextAt(strip, "DuelFrame", 62, 29, 129, 30, 21, Color.White, true);
             TextAt(strip, "MASTER  DUEL", 64, 59, 123, 17, 10, Color.FromArgb(157, 191, 206), true);
             TextAt(strip, "工作区", 25, 112, 150, 22, 12, Color.FromArgb(148, 172, 192));
-            string[] names = { "对局控制", "导入卡组", "录像复验", "连接设置" };
+            string[] names = { "对局控制", "导入卡组", "录像复验", "连接设置", "战绩统计" };
             for (int i = 0; i < names.Length; i++)
             {
                 int n = i;
@@ -193,7 +193,7 @@ namespace DuelFrame
                 p.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
                 pages.Add(p);
             }
-            PlayPage(); DeckPage(); ReplayPage(); SetupPage();
+            PlayPage(); DeckPage(); ReplayPage(); SetupPage(); HistoryPage();
             TextAt(body, "活动记录", 0, 461, 82, 34, 15, Ink, true);
             Place(body, stopKey, 82, 461, 254, 34);
             stopKey.TextAlign = ContentAlignment.MiddleLeft;

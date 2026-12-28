@@ -124,11 +124,19 @@ namespace DuelFrame
                     }
                     return;
                 case "active":
+                    ResetHistory();
                     activeDeck.Text = Convert.ToString(data["name"]);
                     if (activeDeck.Text == "") activeDeck.Text = T("游戏内卡组", "In-game deck");
                     activeDeck.ForeColor = Ink;
                     deckInfo.Text = String.Format(T("主卡组 {0}    额外 {1}", "Main {0}    Extra {1}"), data["main"], data["extra"]);
                     Write(T("已读取本方卡组  ", "Selected deck  ") + activeDeck.Text + "    " + deckInfo.Text);
+                    return;
+                case "stats":
+                    ShowHistory(data);
+                    return;
+                case "stats_error":
+                    ResetHistory();
+                    Write(T("本机战绩文件暂不可用，本局操作不受影响。", "Local stats unavailable. Play can continue."));
                     return;
                 case "preview":
                     int missing = ((Dictionary<string, object>)data["missing"]).Values.Sum(x => Convert.ToInt32(x));
@@ -193,6 +201,9 @@ namespace DuelFrame
                 else if (body.StartsWith("turn preference "))
                     Write(body.EndsWith("second") ? T("轮到我方选择时选后攻。", "Go second when given the choice.")
                         : T("轮到我方选择时选先攻。", "Go first when given the choice."));
+                else if (body == "toss heads" || body == "toss tails")
+                    Write(body == "toss heads" ? T("硬币正面，我方选择先后攻。", "Heads. We choose the turn order.")
+                        : T("硬币反面，对手选择先后攻。", "Tails. The opponent chooses the turn order."));
                 else if (body.StartsWith("对局操作 "))
                 {
                     if (body.EndsWith("先攻") || body.EndsWith("后攻"))

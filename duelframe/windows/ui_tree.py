@@ -156,14 +156,19 @@ def collect_go_texts(
     max_texts: int = 16,
     _depth: int = 0,
     _out: Optional[List[str]] = None,
+    _toss=None,
 ) -> List[str]:
     """Recursively collect visible TMP_Text / Unity Text strings under an active GameObject."""
     if _out is None:
         _out = []
-    if _depth > max_depth or len(_out) >= max_texts or not _valid_ptr(go):
+    if _depth > max_depth or (_toss is None and len(_out) >= max_texts) or not _valid_ptr(go):
         return _out
     if not go_is_active(ctx, go):
         return _out
+    if _toss is not None:
+        marker = go_name(ctx, go)
+        if marker in ("RootCanChoice", "RootCantChoice"):
+            _toss.add(marker)
     try:
         arr = ctx.ptr(go + 0x20)
         cnt = ctx.ptr(go + 0x30) & 0xFFFFFFFF
@@ -178,6 +183,8 @@ def collect_go_texts(
             cp = ctx.ptr(arr + i * 16 + 8)
             if i == 0:
                 tf = cp
+            if len(_out) >= max_texts:
+                break  # The child transforms still carry turn-choice markers.
             if not _valid_ptr(cp):
                 continue
             h = ctx.ptr(cp + 0x18)
@@ -203,24 +210,24 @@ def collect_go_texts(
                     if clean and clean not in _out:
                         _out.append(clean)
                         if len(_out) >= max_texts:
-                            return _out
+                            break
         except Exception:
             continue
 
-    if _valid_ptr(tf) and _depth < max_depth and len(_out) < max_texts:
+    if _valid_ptr(tf) and _depth < max_depth and (_toss is not None or len(_out) < max_texts):
         try:
             carr = ctx.ptr(tf + 0x48)
             ccnt = ctx.ptr(tf + 0x58) & 0xFFFFFFFF
             if 0 < ccnt <= 40 and _valid_ptr(carr):
                 for ci in range(ccnt):
-                    if len(_out) >= max_texts:
+                    if _toss is None and len(_out) >= max_texts:
                         break
                     ctf = ctx.ptr(carr + ci * 8)
                     if not _valid_ptr(ctf):
                         continue
                     cgo = ctx.ptr(ctf + 0x20)
                     if _valid_ptr(cgo):
-                        collect_go_texts(ctx, cgo, max_depth, max_texts, _depth + 1, _out)
+                        collect_go_texts(ctx, cgo, max_depth, max_texts, _depth + 1, _out, _toss)
         except Exception:
             pass
     return _out
@@ -266,6 +273,7 @@ class UISnapshot:
     buttons: List[UIButtonInfo] = field(default_factory=list)
     signature: str = ""
     error: str = ""
+    toss: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -378,7 +386,14 @@ def read_ui_snapshot_from_ctx(
         mv = top_vc_ref.try_get("m_View")
         go = go_from_component(ctx, mv)
         if go:
-            snap.dialog_texts = collect_go_texts(ctx, go, max_depth=6, max_texts=16)
+            markers = set() if snap.top_view == "DuelStartViewController" else None
+            snap.dialog_texts = collect_go_texts(ctx, go, max_depth=6, max_texts=16, _toss=markers)
+            if markers == {"RootCanChoice"}:
+                snap.toss = "heads"
+            elif markers == {"RootCantChoice"}:
+                snap.toss = "tails"
+            elif markers:
+                snap.toss = "conflict"
 
     # 3. Enumerate active, interactable, on-screen SelectionButtons from SelectorManager.clusters
     raw_buttons: List[Tuple[int, str, str, List[str], Tuple[float, float], OwnedRef]] = []

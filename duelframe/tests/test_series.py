@@ -140,7 +140,8 @@ class Rematch(unittest.TestCase):
                     s.mode, s.second, s.started, s.next_poll = mode, order, rematch, 0
                     s.chosen = s.matched = False
                     s.read = Mock(side_effect=[self.ranked if mode == RANKED else self.room,
-                                               screen(page), screen("DuelStartViewController", first, second)])
+                                               screen(page), screen("DuelStartViewController", first, second),
+                                               screen("DuelStartViewController", first, second)])
                     s.click = Mock()
                     s.toss()
                     s.next_poll = 0

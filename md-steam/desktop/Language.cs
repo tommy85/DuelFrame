@@ -11,6 +11,7 @@ namespace DuelFrame
         static readonly Dictionary<string, string> English = new Dictionary<string, string> {
             { "工作区", "WORKSPACE" }, { "对局控制", "Play" }, { "导入卡组", "Import deck" },
             { "录像复验", "Verify replay" }, { "连接设置", "Settings" },
+            { "战绩统计", "Duel stats" }, { "刷新当前卡组", "Refresh deck" },
             { "排位测试需 Konami 授权", "Ranked by permission" },
             { "活动记录", "Activity" }, { "打开记录目录", "Open folder" }, { "导出原始日志", "Export logs" },
             { "展开记录", "Expand log" },

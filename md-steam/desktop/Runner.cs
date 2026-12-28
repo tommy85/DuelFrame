@@ -157,7 +157,8 @@ namespace DuelFrame
                     if (!File.Exists(prefs.Deck)) throw new InvalidOperationException("请选择可用的 YDK 文件。");
                     args.AddRange(new[] { "--deck", prefs.Deck });
                 }
-                if (command == "play" || command == "check" && !probe) ResetActiveDeck();
+                if (command == "play" || command == "stats" || command == "check" && !probe) ResetActiveDeck();
+                if (command == "stats") args.AddRange(new[] { "--mode", Mode });
                 if (command == "check" && !probe) args.Add("--selected");
                 if (command == "play" || command == "check")
                     args.AddRange(new[] { "--mode", Mode,
@@ -170,7 +171,7 @@ namespace DuelFrame
                     if (Mode != "solo") args.AddRange(new[] { "--turn", prefs.Second ? "second" : "first" });
                     if (Mode != "solo" && continuous.Checked) args.Add("--continuous");
                 }
-                if (command != "decks" && prefs.Engine != "") args.AddRange(new[] { "--game", prefs.Engine });
+                if (command != "decks" && command != "stats" && prefs.Engine != "") args.AddRange(new[] { "--game", prefs.Engine });
                 if (command == "decks") ResetDeckStatus();
                 if (command == "play") Switches();
                 if (command == "audit")
