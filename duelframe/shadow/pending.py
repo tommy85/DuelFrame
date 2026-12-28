@@ -22,6 +22,86 @@ def word(work, at):
     return struct.unpack_from("<I", work, at)[0]
 
 
+def target_source(s, active, now, lp):
+    """Bind an otherwise unavailable grave target to an observed
+    activation from this interval, not to an arbitrary copy."""
+    from .base import EXTRA,EXTRA_MONSTERS,GRAVE,OUT
+    from .ledger import place
+    p,n = s.him,s.cursor
+    field_lp = lp and active["zone"] != GRAVE
+    before = n-(3 if field_lp else 4)
+    if (before < 0 or s.next and s.asked[s.next-1]["end"] > before
+            or s.public.said != dict(text=94,mix=[]) or s.public.chain):
+        return False
+    uid,z,name,effect = (active[k] for k in ("uid","zone","card","effect"))
+    if uid & 1 != p:
+        return False
+    if field_lp:
+        return (0 <= z < 7 and s.uids[before] == uid and s.e("DuelGetCardFace",p,z,0) & 255
+                and s.want[before] == ["CardHappen",p | z<<1 | 1<<14,name,effect<<16,name])
+    first,second,success,action = s.want[before:n]
+    if lp:
+        origin = first[1]
+        out = s.pile(p,OUT)
+        return (z == GRAVE and first == ["CardHappen",origin,name,effect<<16,name]
+                and origin >> 14 & 1 and place(origin) == (p,GRAVE,len(s.pile(p,GRAVE)))
+                and second == ["CardMove",1<<24,origin,p | OUT<<1 | now[2]<<6 | 1<<14,name]
+                and now[2] == len(out)-1 and out[now[2]] == uid and len(set(out))==len(out) and all(out)
+                and not set(out).intersection(s.pile(p,GRAVE)) and s.uids[n-4:n-2] == [uid,uid]
+                and s.arrivals.by_row.get(n-4) == s.arrivals.by_row.get(n-3)
+                and s.arrivals.by_row.get(n-4) is not None
+                and s.arrivals.by_row[n-4][1:] == (p,GRAVE,name))
+    dst = first[3]
+    return (0 <= z < 7 and name in EXTRA_MONSTERS and first == ["CardMove",3<<16,p|EXTRA<<1,dst,name]
+            and place(dst) == (p,z,0) and dst >> 14 & 1 and second == ["RunSpSummon",dst,0,0,name]
+            and success == ["CutinSuccess",p,0,0x805,name]
+            and action == ["CardHappen",p | z<<1 | 1<<14,name,effect<<16,name]
+            and s.uids[n-4:n] == [uid]*4 and bool(s.e("DuelGetCardFace",p,z,0) & 255))
+
+
+def recovered_target(s,pile,uid,index,source):
+    """Repair the exact private list entry only when the raw entries
+    agree with the public grave pile, including instance flags."""
+    from . import engine as d
+    from .base import GRAVE,SLOTS
+    p,data,work = s.him,s.e.list(),s.e.work
+    items = data["items"]
+    n = len(items)
+    if (data["min"] != 1 or data["max"] != 1 or data["multi"] or not 1 <= n < len(pile)
+            or uid in {x[1] for x in items} or len({x[1] for x in items}) != n
+            or len(work) < max(d.LIST_MARKS+4*n,SLOTS[GRAVE][p]+4*len(pile))
+            or d.LIST_FIRST+4*n > d.LIST_MARKS):
+        return False
+    short = lambda a:struct.unpack_from("<H",work,a)[0]
+    if (short(d.LIST_SEAT) != 256+p or short(d.LIST_KIND) != 6 or short(d.LIST_COUNT) != n
+            or short(d.LIST_SOURCE) != source):
+        return False
+    def raw(i):
+        return struct.unpack_from("<HBB",work,SLOTS[GRAVE][p]+4*i)
+    def matches(item,mid,u):
+        return (0 < u < 512 and u & 1 == p and item[0] == mid and item[1] & 1 == p
+                and item[1] & 128 and item[2] == u>>1 and s.card(u) == mid)
+    for i,(mid,u,z,text,flags,target) in enumerate(items):
+        if (u not in pile or (z,text,flags,target) != (GRAVE,0,8,0)
+                or word(work,d.LIST_MARKS+4*i) != 32+p):
+            return False
+        actual = raw(pile.index(u))
+        if (not matches(actual,mid,u) or struct.unpack_from("<HBB",work,d.LIST_FIRST+4*i) != actual):
+            return False
+    replacement = raw(index)
+    if not matches(replacement,s.card(uid),uid):
+        return False
+    before = bytes(work[d.LIST_FIRST:d.LIST_FIRST+4])
+    struct.pack_into("<HBB",work,d.LIST_FIRST,*replacement)
+    accepted = False
+    try:
+        accepted = s.e.list() == dict(data,items=[[s.card(uid),uid,GRAVE,0,8,0],*items[1:]])
+        return accepted
+    finally:
+        if not accepted:
+            work[d.LIST_FIRST:d.LIST_FIRST+4] = before
+
+
 def grave_target(s):
     """One opponent activation, one publicly confirmed grave target.
 
@@ -40,8 +120,14 @@ def grave_target(s):
         return False
     paid, debit, lock, set_link = s.want[s.cursor-2:q["end"]]
     active = s.public.activating
-    if (paid[:2] != ["LifeDamage", p] or paid[2] >= 0 or paid[3:] != [513, 0]
-            or debit != [*paid[:3], 512, 0] or lock[:2] != ["CardLockon", p]
+    lp = (paid[:2] == ["LifeDamage", p] and paid[2] < 0 and paid[3:] == [513, 0]
+          and debit == [*paid[:3], 512, 0])
+    receipts = getattr(s,"arrivals",None)
+    labeled = receipts and s.cursor in receipts.by_row
+    if (not labeled and receipts and lp and active and active.get("zone") == GRAVE
+            and any(i in receipts.by_row for i in (s.cursor-4,s.cursor-3))):
+        return False
+    if (not lp and not labeled or lock[:2] != ["CardLockon", p]
             or lock[2] & 255 != GRAVE or lock[3:] != [0, 0] or not active
             or set_link[0] != "ChainSet" or set_link[1] & 1 != p or not active.get("effect")
             or (active["player"], active["zone"], active["card"]) != (p, set_link[2], set_link[4])):
@@ -85,6 +171,15 @@ def grave_target(s):
     index = current.index(name)
     if current[:index] + current[index+1:] != [x for _, x in shown[:-1]]:
         return False
+    if labeled:
+        from .piles import current as observed
+        if (board.get("my_player") != s.me or "counts" not in board or len(set(pile)) != len(pile)
+                or not all(pile) or set_link[1] != 257*p
+                or s.arrivals.by_row[s.cursor][1:] != (p,GRAVE,name)
+                or observed(s,s.cursor) != pile[index] or not target_source(s,active,now,lp)
+                or board["counts"][p][now[1]] != s.e("DuelGetCardNum",p,now[1])):
+            return False
+        return recovered_target(s,pile,pile[index],index,active["card"])
     data = s.e.list()
     if data["min"] != 1 or data["max"] != 1 or data["multi"] or len(data["items"]) != 1:
         return False
