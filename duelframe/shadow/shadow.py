@@ -1538,6 +1538,11 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 extra.inspected(self)
             if align_revival(self, calls):
                 self.stats["revival position bound by public departure"] += 1
+            if self.waiting and self.waiting[:3] == ("RunList",self.me,6):
+                local = piles.target_receipt(self,calls)
+                if local != calls:
+                    self.stats["own target bound by public receipt"] += 1
+                    calls = local
             if self.waiting and (self.waiting[0] == "RunList" and self.waiting[2] == 138
                                  or self.waiting[:2] == ("RunDialog", 10)):
                 calls = self.blind_summon(calls)

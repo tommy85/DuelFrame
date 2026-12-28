@@ -281,6 +281,53 @@ def selected_departure(shadow, cards, start, stop, multi):
         return matches
 
 
+def target_receipt(shadow, calls):
+    """The recorded answer remains in the client's menu. Bind its
+    receipt to a local index only when both offered copies have the
+    same public characteristics, including the current and printed name."""
+    if (not shadow.waiting or shadow.waiting[:3] != ("RunList",shadow.me,6)
+            or shadow.waiting[-1] != shadow.me or shadow.next >= len(shadow.asked)
+            or len(calls) != 2 or len(calls[0]) != 3):
+        return calls
+    i = calls[0][1]
+    start, stop = shadow.cursor, shadow.asked[shadow.next]["end"]
+    if (type(i) is not int or i < 0 or calls != [("DuelListSetCardExData",i,1),("DuelListSetIndex",i)]
+            or not 0 <= start < stop <= len(shadow.want)):
+        return calls
+    view,p,slot,kind,card = shadow.want[start]
+    zone, top = slot & 255, slot >> 8
+    if (view != "CardLockon" or p not in (0,1) or zone not in (GRAVE,OUT) or kind
+            or not (uid := current(shadow,start))):
+        return calls
+    # On a multi-select the last argument is a count, even when
+    # the complete call pair happens to equal a single selection.
+    menu = shadow.e.list()
+    if menu.get("multi") != 0 or menu.get("min") != 1 or menu.get("max") != 1:
+        return calls
+    pile = shadow.pile(p,zone)
+    if len(pile) != top+1 or len(set(pile)) != len(pile):
+        return calls
+    items = shadow.items()
+    matches = [j for j,item in enumerate(items) if item[1] == uid]
+    if i >= len(items) or len(matches) != 1 or i == matches[0]:
+        return calls
+    j, other, name = matches[0], items[i][1], shadow.card(uid)
+    if (not name or card not in (0,name) or other not in pile
+            or sum(item[1] == other for item in items) != 1
+            or items[i][0] != name or items[j][0] != name or items[i][2] != zone
+            or items[i][2:] != items[j][2:] or shadow.card(other) != name
+            or shadow.arrivals.by_row[start][1:] != (p,zone,name)):
+        return calls
+    prior = shadow.seat.stays.get(other)
+    if (not prior or prior[1:] != (p,zone,name) or prior == shadow.arrivals.by_row[start]
+            or zone == OUT and not shadow.up(p,pile.index(other))):
+        return calls
+    current_names = [shadow.e.basic(p,zone,pile.index(u)) for u in (uid,other)]
+    if not all(current_names) or not current_names[0][0] or current_names[0][0] != current_names[1][0]:
+        return calls
+    return [("DuelListSetCardExData",j,1),("DuelListSetIndex",j)]
+
+
 def align_revival(shadow, calls):
     """A placement still refers to the selected instance. When the
     public exit also supplies its former slot, bind the two matching
