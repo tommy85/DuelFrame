@@ -84,6 +84,14 @@ class Conditions(unittest.TestCase):
         s.public.activating = dict(uid=17)
         self.assertFalse(checks.constraints(s))
         s.public.activating = dict(uid=15)
+        s.public.activating["effect"] = 99
+        self.assertFalse(checks.constraints(s))
+        s.public.activating.pop("effect")
+        s.next = 1
+        s.asked.insert(0,dict(end=8))
+        self.assertFalse(checks.constraints(s))
+        s.next = 0
+        s.asked.pop(0)
         s.public.chain.append(dict(number=1))
         self.assertFalse(checks.constraints(s))
         s.public.chain.clear()
@@ -113,6 +121,47 @@ class Conditions(unittest.TestCase):
         self.s.excluded.clear()
         self.s.public.shown[DECK][1][5] = 0
         self.assertFalse(checks.constraints(self.s))
+
+    def test_paid_target_is_proved_by_its_own_promotion_and_both_lp_rows(self):
+        s = self.s
+        self.trace(["CardHappen",slot(1,1,face=True),450,11 << 16,450],
+                   ["LifeDamage",1,-700,513,0],["LifeDamage",1,-700,512,0],
+                   ["CardLockon",1,GRAVE | 1 << 8,0,0],["ChainSet",257,1,1,450])
+        origin = dict(card=450,effect=11,player=1,zone=1)
+        s.public.activating = dict(origin,uid=15)
+        s.e.side_effect = lambda op,p,z,*args:int(z < HAND)
+        s.seat = SimpleNamespace(stays={19:(2,1,GRAVE,333),17:(3,1,GRAVE,451)})
+        s.arrivals = SimpleNamespace(by_row={3:s.seat.stays[19]})
+        s.pile = lambda p,z:{GRAVE:[19,17],DECK:[5,7]}[z]
+        link = dict(origin,number=1,state=0,now=[1,1,0],targets=[[1,GRAVE,1]])
+        cards = [dict(player=1,locate=z,index=i,card_id=mid,face_up=True)
+                 for z,i,mid in [(1,0,450),(GRAVE,0,451),(GRAVE,1,333)]]
+        packet = dict(facts=dict(chain=[link]),frame=dict(board=dict(my_player=0,cards=cards)))
+        s.asked[0]["said"] = [packet]
+        with patch.dict(checks.CARD_TYPES,{333:2}):
+            for s.cursor in range(1,4):
+                self.assertTrue(checks.paid_grave(s,s.cursor,5))
+            s.force = SimpleNamespace(wild=SimpleNamespace(value=1),unknown=frozenset({99}))
+            s.public.shown[DECK][1][5] = 0
+            s.eligibility_at(3,near=True)
+            self.assertEqual(s.force.unknown,frozenset({7}))
+            self.assertTrue(s.force.wild.value)
+            s.excluded[3,7] = {MONSTER}
+            s.eligibility_at(3,near=True)
+            self.assertEqual(s.force.unknown,frozenset())
+            self.assertFalse(s.force.wild.value)
+            for obj,k in ((s.want[1],2),(s.want[2],3),(s.want[-1],3),(s.public.activating,"uid"),
+                          (s.public.activating,"effect"),(link,"number"),(cards[2],"card_id")):
+                obj[k] ^= 1
+                self.assertFalse(checks.paid_grave(s,3,5))
+                obj[k] ^= 1
+            self.assertFalse(checks.paid_grave(s,3,4))
+            s.want.extend([["ChainRun",257,1,1,450],["CardDisable",0,0,1,450],["ChainEnd",257,1,1,450]])
+            s.asked[0]["end"] = 8
+            packet["facts"]["chain"] = []
+            self.assertTrue(checks.paid_grave(s,3,8))
+            s.arrivals.by_row[3] = s.seat.stays[17]
+            self.assertFalse(checks.paid_grave(s,3,8))
 
     def test_a_face_up_tribute_can_be_checked_without_placing_a_real_extra_deck_card(self):
         self.trace(["CardMove", 4 << 16, slot(1, HAND), self.effect[1], 451],

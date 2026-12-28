@@ -1511,6 +1511,36 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         before = [self.e("DuelGetLP", p) for p in (0, 1)]
         return pending.forfeit(self.e.work, self.want[at:], ask[1], ask[2], before, board["lp"])
 
+    def eligibility_at(self, at, near):
+        """A specific public payment takes precedence over broader
+        eligibility from other activations in the same interval."""
+        public = self.public
+        self.force.wild.value = 0
+        if (not public.resolving and self.next < len(self.asked)
+              and eligibility.paid_grave(self, at, self.asked[self.next]["end"])):
+            self.force.unknown = frozenset(eligibility.available(self,DECK,MONSTER))
+            self.force.wild.value = bool(self.force.unknown)
+        elif near:
+            self.force.wild.value = 1
+            taken = {self.whose(n) for n in range(at, min(len(self.want), at + 24)) if self.want[n][0] in ("CardLockon", "CardMove")}
+            self.force.unknown = frozenset(
+                u for z in (HAND, DECK) for u in self.pile(self.him, z)
+                if u in taken or self.free(u) and (at, u) not in self.excluded
+            )
+        elif cost := self.anonymous_hand_cost(at):
+            self.force.wild.value = 1
+            self.force.unknown = frozenset((cost,))
+        elif not public.resolving and (self.visible_activation(at) or self.visible_cost(at)
+                                       or self.next < len(self.asked)
+                                       and eligibility.paid_flip(self, at, self.asked[self.next]["end"])):
+            # Only anonymous objects can fill this role. A card
+            # paid to a different link may already have a name.
+            self.force.unknown = frozenset(
+                u for z in (HAND, DECK) for u in self.pile(self.him, z)
+                if self.free(u) and (at, u) not in self.excluded
+            )
+            self.force.wild.value = bool(self.force.unknown)
+
     def run(self, calls):
         e, seat, public = self.e, self.seat, self.public
         self.stats["runs"] += 1
@@ -1599,26 +1629,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                     # later link can make the original search impossible.
                     empty = stop < len(self.want) and all(row[0] == "ChainStep" for row in self.want[at:stop])
                     near = not empty and any(self.begin(at) <= n < stop for n in self.pushed | self.widened)
-                self.force.wild.value = near
-                if near:
-                    taken = {self.whose(n) for n in range(at, min(len(self.want), at + 24)) if self.want[n][0] in ("CardLockon", "CardMove")}
-                    self.force.unknown = frozenset(
-                        u for z in (HAND, DECK) for u in self.pile(self.him, z)
-                        if u in taken or self.free(u) and (at, u) not in self.excluded
-                    )
-                elif cost := self.anonymous_hand_cost(at):
-                    self.force.wild.value = 1
-                    self.force.unknown = frozenset((cost,))
-                elif not public.resolving and (self.visible_activation(at) or self.visible_cost(at)
-                                               or self.next < len(self.asked)
-                                               and eligibility.paid_flip(self, at, self.asked[self.next]["end"])):
-                    # Only anonymous objects can fill this role. A card
-                    # paid to a different link may already have a name.
-                    self.force.unknown = frozenset(
-                        u for z in (HAND, DECK) for u in self.pile(self.him, z)
-                        if self.free(u) and (at, u) not in self.excluded
-                    )
-                    self.force.wild.value = bool(self.force.unknown)
+                self.eligibility_at(at, near)
                 self.force.aim(uid, self.first(self.card(uid)) if uid else 0, self.aims_at() if uid else 0)
                 if self.say and uids:
                     self.say("       let use", [(u, self.card(u)) for u in uids], "at", at, "hits", self.force.hits.value, "able", able)

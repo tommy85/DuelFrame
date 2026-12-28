@@ -133,7 +133,8 @@ def prior_fusion(s, at, end):
     Summon by this same effect supplies a temporary compatibility class.
     No named card is added to the opponent's recorded deck."""
     start = end - 5
-    if start < 0 or not start <= at < end-1 or end > len(s.want):
+    if (start < 0 or not start <= at < end-1 or end > len(s.want)
+            or s.next and start < s.asked[s.next-1]["end"]):
         return None
     effect, paid, debit, lock, link = s.want[start:end]
     p, z, index = place(effect[1])
@@ -143,21 +144,23 @@ def prior_fusion(s, at, end):
             or lock[0] != "CardLockon" or lock[1] != p or lock[2] & 255 != GRAVE or lock[3:] != [0, 0]
             or not first_source(s, p, z, effect[4]) or not s.asked[s.next].get("said")):
         return None
+    active = s.public.activating or {}
+    if any(k in active and active[k] != value
+           for k,value in dict(player=p,zone=z,card=effect[4],effect=effect[3] >> 16).items()):
+        return None
     q = s.asked[s.next]["said"][0]
     chain = q["facts"]["chain"]
     top = lock[2] >> 8
     if (len(chain) != 1 or chain[0]["number"] != 1 or chain[0]["state"] or chain[0]["card"] != effect[4]
             or chain[0]["zone"] != z or chain[0]["player"] != p or chain[0]["effect"] != effect[3] >> 16
-            or chain[0]["targets"] != [[p, GRAVE, top]]):
+            or chain[0].get("now",[p,z,0]) != [p,z,0] or chain[0]["targets"] != [[p, GRAVE, top]]):
         return None
-    pile = [s.card(u) for u in s.pile(p, GRAVE)]
-    visible = sorted((x["index"], x["card_id"]) for x in q["frame"]["board"]["cards"]
-                     if (x["player"], x["locate"]) == (p, GRAVE) and x["face_up"])
-    if (len(pile) != top+1 or visible != list(enumerate(pile)) or not pile[-1] or pile.count(pile[-1]) != 1):
+    target = promoted_pile(s,q,lock,(),start+3)
+    if not target:
         return None
     for i in range(start-1, 3, -1):
         finish = s.want[i]
-        if finish[0] != "ChainEnd" or finish[1] & 1 != p or finish[4] != pile[-1]:
+        if finish[0] != "ChainEnd" or finish[1] & 1 != p or finish[4] != target[1]:
             continue
         move, summon, success = s.want[i-3:i]
         step = i-4
@@ -316,13 +319,13 @@ def later_links(rows, chain):
             and active == [(x["player"], x["zone"], x["number"], x["card"]) for x in chain])
 
 
-def xyz_target(s, at, end):
-    """Use a temporary class representative for the eligibility check
-    of an already published target. Never select or identify a product."""
-    start = at - int(s.want[at][0] == "CardLockon")
-    if start < 0 or start + 3 > end or s.want[start][0] != "CardHappen":
+def published_target(s, start, marker, end):
+    """Check a field activation and its target against the received
+    public snapshot, including a first link immediately negated."""
+    if start < 0 or marker+2 > end or s.want[start][0] != "CardHappen":
         return None
-    effect, lock, link = s.want[start:start+3]
+    effect = s.want[start]
+    lock, link = s.want[marker:marker+2]
     player, zone, index = place(effect[1])
     card, number = effect[4], effect[3] >> 16
     if (lock[0] != "CardLockon" or lock[2] & 255 not in (GRAVE, OUT) or not card or not number
@@ -336,8 +339,8 @@ def xyz_target(s, at, end):
     if board.get("my_player") != s.me or "chain" not in packet["facts"]:
         return None
     chain = packet["facts"]["chain"]
-    after = s.want[start+3:end]
-    target = promoted_pile(s, packet, lock, after, start+1)
+    after = s.want[marker+2:end]
+    target = promoted_pile(s, packet, lock, after, marker)
     if not target:
         return None
     field = [x for x in board["cards"] if (x["player"], x["locate"]) == (player, zone)]
@@ -365,7 +368,47 @@ def xyz_target(s, at, end):
     if (len(field) != int(not moved) or counts is not None and counts[player][zone] != len(field)
             or field and (field[0]["index"] or not field[0]["face_up"] or field[0]["card_id"] != card)):
         return None
-    options = xyz_options(s, card, target[1], zone)
+    return card, target[1], zone
+
+
+def paid_grave(s, at, end):
+    """Allow the same private eligibility check while paying LP.
+    The observed target is a public spell or trap, not a deck list."""
+    if (not 0 <= at < end <= len(s.want) or s.next >= len(s.asked)
+            or s.asked[s.next]["end"] != end or s.cursor != at):
+        return False
+    row = s.want[at]
+    if row[0] == "LifeDamage" and row[3] in (512,513):
+        start = at - (1 if row[3] == 513 else 2)
+    elif row[0] == "CardLockon":
+        start = at - 3
+    else:
+        return False
+    if (start < 0 or start+5 > end or s.next and start < s.asked[s.next-1]["end"]
+            or not getattr(s,"arrivals",None) or start+3 not in s.arrivals.by_row):
+        return False
+    effect, paid, debit, lock, link = s.want[start:start+5]
+    p,z,i = place(effect[1])
+    active = s.public.activating or {}
+    if (z >= 7 or i or p != s.him or lock[2] & 255 != GRAVE or not active.get("uid")
+            or not paid_link(paid,debit,link,p,z,effect[4])
+            or (active.get("player"),active.get("zone"),active.get("card"),active.get("effect")) !=
+               (p,z,effect[4],effect[3] >> 16)):
+        return False
+    proof = published_target(s,start,start+3,end)
+    return bool(proof and CARD_TYPES.get(proof[1]) in (2,4))
+
+
+def xyz_target(s, at, end):
+    """Use a temporary class representative for the eligibility check
+    of an already published target. Never select or identify a product."""
+    start = at - int(s.want[at][0] == "CardLockon")
+    proof = published_target(s,start,start+1,end)
+    if not proof:
+        return None
+    card, target, zone = proof
+    player = s.him
+    options = xyz_options(s, card, target, zone)
     # If there is already a disclosed product of this class, the
     # simulator can check it directly without an anonymous witness.
     if not options or any(s.first(s.card(u)) in options for u in s.pile(player, EXTRA)):
@@ -436,6 +479,22 @@ def grave_tuner(s, at, end):
         return min(options)
 
 
+def available(s, zone, default):
+    """Free placeholders not already named or restricted by other observations."""
+    p, at = s.him, s.cursor
+    shown = s.public.shown[zone][p]
+    pile = s.pile(p, zone)
+    if len(set(pile)) != len(pile):
+        return []
+    def unrestricted(uid):
+        way = s.way(uid)
+        return not way or not (s.book.must(way) or any(s.book.never.get(stay) for stay in s.book.ways[way]))
+    return [uid for i, uid in enumerate(pile)
+            if uid and uid not in shown and s.card(uid) == default and s.loose(uid)
+            and (at, uid) not in s.excluded and unrestricted(uid)
+            and (zone == DECK or not s.e("DuelGetCardFace", p, zone, i) & 255)]
+
+
 def constraints(s):
     """Return local witness classes only for the current public event."""
     if s.next >= len(s.asked):
@@ -446,17 +505,7 @@ def constraints(s):
     p = s.him
 
     def anonymous(zone, default):
-        shown = s.public.shown[zone][p]
-        pile = s.pile(p, zone)
-        if len(set(pile)) != len(pile):
-            return []
-        def unrestricted(uid):
-            way = s.way(uid)
-            return not way or not (s.book.must(way) or any(s.book.never.get(stay) for stay in s.book.ways[way]))
-        return [uid for i, uid in enumerate(pile)
-                if uid and uid not in shown and s.card(uid) == default and s.loose(uid)
-                and (at, uid) not in s.excluded and unrestricted(uid)
-                and (zone == DECK or not s.e("DuelGetCardFace", p, zone, i) & 255)]
+        return available(s, zone, default)
 
     if s.public.resolving:
         if comparison_over(s, at, end):
