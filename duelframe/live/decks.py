@@ -297,6 +297,17 @@ def collection_motion(index, size, columns, displayed, mounted, previous):
     return delta
 
 
+def collection_version(vc):
+    rows = vc.get("m_CardCollection")
+    return rows.a, rows.get("_version"), rows.get("_size")
+
+
+def search_visible(previous, keyword, current, query, displayed):
+    """A new string in the input can precede publication of its grid."""
+    return (current[:2] != previous[:2] and current[2] > 0 and current[2] == displayed
+            and bool(keyword) and wording(keyword) == wording(query))
+
+
 def contents(state):
     main, extra = ([x.cid for x in group for _ in range(x.count)] for group in (state.main_cards, state.extra_cards))
     if (len(main), len(extra)) != (state.main_count, state.extra_count):
@@ -369,6 +380,8 @@ def deck_manager(reader, actuator, stopped, report):
         saving = False
         save_slot = None
         scroll_guard = None
+        pending_search = None
+        active_search = None
 
         def _read_live_deck_cids(self, vc):
             return live_cards(vc.try_get("m_DeckView")) if self.strict else super()._read_live_deck_cids(vc)
@@ -430,7 +443,17 @@ def deck_manager(reader, actuator, stopped, report):
                 self.check_selected()
                 return super()._click_selection_btn(hwnd, btn, label, *args, **kwargs)
             finally:
+                if self.adding:
+                    self.active_search = None
+                    self.scrolling = False
                 self.button, self.confirming, self.adding, self.saving = None, False, False, False
+
+        def verify_search(self, vc):
+            if self.active_search is not None:
+                keyword, stamp = self.active_search
+                if (wording(self._read_search_keyword(vc)) != keyword or collection_version(vc) != stamp
+                        or vc.get("m_CollectionView").get("m_CardListArea").get("entityPoolController").get("m_DataCount") != stamp[2]):
+                    raise EditorChanged("the search was replaced before selecting the card")
 
         def active_prints(self, slot):
             ctx, error = self._connect_ctx()
@@ -457,6 +480,7 @@ def deck_manager(reader, actuator, stopped, report):
             vc = self._find_deck_editor_vc(ctx) if ctx else None
             if not vc or vc.try_get("m_DeckID") != self.batch or not self.pending_print:
                 raise EditorChanged("the editor changed before adding a card")
+            self.verify_search(vc)
             card, premium = self.pending_print
             btn = super()._find_collection_card_button(ctx, vc, card, premium)
             if (not btn or btn.a != self.button or self.actuator._get_pointed_addr() != self.button
@@ -464,6 +488,7 @@ def deck_manager(reader, actuator, stopped, report):
                 raise EditorChanged("the selected card or finish changed")
 
         def _act_add_card(self, *args, **kwargs):
+            self.active_search = self.pending_search = None
             self.search_until = 0
             self.scrolling = False
             result = super()._act_add_card(*args, **kwargs)
@@ -480,10 +505,18 @@ def deck_manager(reader, actuator, stopped, report):
             return result
 
         def _act_search(self, *args, **kwargs):
+            if self.batch is not None:
+                self.check_selected()
+                ctx, _ = self._connect_ctx(self.bound.pid)
+                vc = self._find_deck_editor_vc(ctx) if ctx else None
+                if not vc or vc.get("m_DeckID") != self.batch:
+                    raise EditorChanged("collection editor changed before search")
+                before = collection_version(vc)
             result = super()._act_search(*args, **kwargs)
             if self.batch is not None and result.ok:
                 self.search_until = time.monotonic() + 2
                 self.scrolling = True
+                self.pending_search = before, result.details["search_text"]
             return result
 
         def _find_collection_card_button(self, ctx, vc, target_cid):
@@ -500,6 +533,25 @@ def deck_manager(reader, actuator, stopped, report):
             # End an unresponsive observation at the editor's search deadline.
             ready_by = max(self.search_until, time.monotonic() + 2)
             while True:
+                if self.pending_search:
+                    previous, keyword = self.pending_search
+                    area = vc.get("m_CollectionView").get("m_CardListArea")
+                    pool = area.get("entityPoolController")
+                    if not search_visible(previous, keyword, collection_version(vc),
+                                          self._read_search_keyword(vc), pool.get("m_DataCount")):
+                        check_stop()
+                        if time.monotonic() >= ready_by:
+                            raise EditorChanged("the new search results are not available")
+                        time.sleep(0.08)
+                        self.check_selected()
+                        ctx = self.reader._ctx
+                        vc = self._find_deck_editor_vc(ctx)
+                        if not vc or vc.get("m_DeckID") != self.batch:
+                            raise EditorChanged("the editor changed while loading search results")
+                        continue
+                    self.pending_search = None
+                    self.active_search = wording(keyword), collection_version(vc)
+                self.verify_search(vc)
                 button = super()._find_collection_card_button(ctx, vc, target_cid, premium)
                 hwnd, error = self._require_window()
                 if hwnd is None:
@@ -509,9 +561,6 @@ def deck_manager(reader, actuator, stopped, report):
                 # mounted. Never click a card behind the search box.
                 center = _vp_center(button) if button is not None else None
                 if center is not None and 0.05 <= center[1] / height <= 0.70:
-                    # A later copy may have a different finish and be
-                    # off screen even when the first copy was visible.
-                    self.scrolling = True
                     return button
                 if not getattr(self, "scrolling", False):
                     # Resuming a verified draft must not reset a large
@@ -519,6 +568,7 @@ def deck_manager(reader, actuator, stopped, report):
                     active = self._read_search_keyword(vc)
                     if not active or wording(active) != wording(self._game_names.get(target_cid, "")):
                         return None
+                    self.active_search = wording(active), collection_version(vc)
                     self.scrolling = True
                 if stopped():
                     raise InterruptedError("the user stopped the import")
@@ -571,6 +621,7 @@ def deck_manager(reader, actuator, stopped, report):
                         self.check_selected()
                         if self.reader._ctx is not ctx:
                             raise EditorChanged("the editor reader changed during scroll")
+                        self.verify_search(vc)
                         listing = vc.get("m_CardCollection")
                         if (listing.a, listing.get("_version"), listing.get("_size")) != stamp:
                             raise EditorChanged("search results changed while scrolling")

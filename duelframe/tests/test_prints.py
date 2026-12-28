@@ -3,7 +3,9 @@ from collections import Counter
 import unittest
 
 from duelframe.cards import Cards
-from duelframe.live.decks import EditorChanged, artwork, collection_motion, encode, grid_offset, print_counts, saved_prints
+from duelframe.live.decks import (
+    EditorChanged, artwork, collection_motion, encode, grid_offset, print_counts, saved_prints, search_visible,
+)
 
 
 class Prints(unittest.TestCase):
@@ -52,3 +54,13 @@ class Prints(unittest.TestCase):
         self.assertIsNone(collection_motion(60,200,6,list(range(36)),False,8))
         self.assertEqual(collection_motion(60,200,6,list(range(36)),False,9),8)
         self.assertEqual(collection_motion(0,200,6,list(range(36)),True,3),-2)
+
+    def test_keyword_and_list_must_both_arrive_before_moving(self):
+        before = (19, 4800, 24183)
+        ready = (19, 4804, 3)
+        self.assertFalse(search_visible(before, "Hero", before, "Hero", 24183))
+        self.assertFalse(search_visible(before, "Hero", (19,4800,3), "Hero", 3))
+        self.assertFalse(search_visible(before, "Hero", ready, "old", 3))
+        self.assertFalse(search_visible(before, "Hero", ready, "Hero", 24183))
+        self.assertTrue(search_visible(before, "Hero", ready, "HERO", 3))
+        self.assertTrue(search_visible(before, "光", (20, 2, 3), "光", 3))
