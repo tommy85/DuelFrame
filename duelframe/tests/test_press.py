@@ -6,7 +6,7 @@ from unittest.mock import Mock, call, patch
 
 from duelframe.live.events import RoomEnded
 from duelframe.live.focus import Suspended
-from duelframe.live.press import State, deliver, list_control, state
+from duelframe.live.press import State, deliver, display_source, list_control, state
 
 
 READY = State(True, False, False, None, False)
@@ -41,6 +41,29 @@ class ListControl(unittest.TestCase):
 
     def read(self):
         return state(self.actor, self.button, self.panel)
+
+    def test_inspection_cannot_turn_into_a_selection_during_hover(self):
+        self.reader._is_csl_visible.return_value = True
+        ids = Mock()
+        ids.as_array.return_value = list(range(1, 33))
+        self.data.fields.update(listType=5, selMin=0, selMax=0, itemMax=32, itemUids=ids)
+        self.panel.fields.update(m_Open=True, m_IsWaitInput=True)
+        source = display_source(self.panel, self.data)
+        self.assertEqual(source, (3, 8, 5, 32, tuple(range(1, 33))))
+        self.actor.confirm_display = "m_CloseButton", source
+        self.assertEqual(self.read(), READY)
+        for field, value in (("listType", 39), ("itemMax", 31), ("selMax", 1), ("selMin", 1)):
+            with patch.dict(self.data.fields, {field: value}):
+                self.assertTrue(self.read().closed)
+        with patch.dict(self.panel.fields, {"m_DecideButton": Mock(a=19)}):
+            self.assertTrue(self.read().busy)
+        send = Mock()
+        with patch.dict(self.hud.fields, {"decisionButton": Mock(a=21)}), self.assertRaises(Suspended):
+            deliver(self.read, send, Mock(), lambda: False, Mock(), panel=True)
+        ids.as_array.return_value = list(range(2, 34))
+        with self.assertRaises(Suspended):
+            deliver(self.read, send, Mock(), lambda: False, Mock(), panel=True)
+        send.assert_not_called()
 
     def test_changed_data_or_hidden_button_during_hover_sends_nothing(self):
         self.assertEqual(self.read(), READY)

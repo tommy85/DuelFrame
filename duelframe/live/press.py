@@ -34,15 +34,52 @@ def address(item):
     return getattr(item, "a", None)
 
 
-def list_control(actor, worker, panel, button):
+def display_source(panel, data):
+    """Identity of a read-only native list. The HUD can label the
+    same list Selectable and give it a default maximum of one."""
+    if not address(panel) or not address(data):
+        return None
+    kind, low, high, count = (data.try_get(key) for key in ("listType", "selMin", "selMax", "itemMax"))
+    if (not all(type(x) is int for x in (kind, low, high, count))
+            or kind not in (1, 2, 3, 4, 5) or low or high or count <= 0):
+        return None
+    ref = data.try_get("itemUids")
+    if not ref or not hasattr(ref, "as_array"):
+        return None
+    ids = ref.as_array(count)
+    if (len(ids) != count or any(type(u) is not int or u <= 0 for u in ids)
+            or len(set(ids)) != count):
+        return None
+    return address(panel), address(data), kind, count, tuple(sorted(ids))
+
+
+def list_buttons(reader, panel, hud):
+    """Return the same set of controls during planning and delivery."""
+    state, candidates = {}, []
+    for owner, name in ((panel, "m_DecideButton"), (panel, "m_DecisionButton"),
+                        (panel, "m_CloseButton"), (hud, "decisionButton")):
+        button = owner.try_get(name) if owner else None
+        if not button:
+            continue
+        state[name] = [bool(button.try_get("_interactable", True)), bool(reader._component_is_active(button)),
+                       bool(reader._btn_visible_on_screen(button))]
+        if all(state[name]):
+            candidates.append((name, button))
+    return state, candidates
+
+
+def list_control(actor, worker, panel, button, hud=None):
     """Return (present, waiting) for the same Close control as the prompt.
 
     The reader recognizes two layouts. The live RunList view can still
     have a usable Cancel button with both m_Open and m_IsWaitInput clear.
     A stale currentListData alone never proves an active prompt.
     """
+    display = getattr(actor, "confirm_display", None)
+    name = display[0] if isinstance(display, tuple) else "m_CloseButton"
     if (not panel or not address(panel) or not button or not address(button)
-            or address(panel.try_get("m_CloseButton")) != address(button)
+            or name not in ("m_CloseButton", "m_DecideButton", "m_DecisionButton")
+            or address(panel.try_get(name)) != address(button)
             or panel.try_get("m_Closing", False) or worker.try_get("duelOver", False)):
         return False, False
     reader = actor.reader
@@ -53,6 +90,15 @@ def list_control(actor, worker, panel, button):
             or not reader._component_is_active(button) or not reader._btn_visible_on_screen(button)):
         return False, False
     visible = reader._is_csl_visible(panel)
+    if isinstance(display, tuple):
+        if not display[1] or display_source(panel, data) != display[1]:
+            return False, False
+        if not hud:
+            return visible, False
+        _, controls = list_buttons(reader, panel, hud)
+        if len(controls) != 1 or controls[0][0] != name or address(controls[0][1]) != address(button):
+            return visible, False
+        return visible, bool(visible and (panel.try_get("m_IsWaitInput") or panel.try_get("m_Open")))
     if visible and panel.try_get("m_IsWaitInput", False):
         return True, True
     if (ASKING.get(worker.try_get("currentViewType", 0)) != "RunList"
@@ -84,7 +130,7 @@ def state(actor, button, panel=None):
         listed = hud.try_get("cardSelectionList")
         closed = address(listed) != address(panel)
         if not closed:
-            present, waiting = list_control(actor, worker, listed, button)
+            present, waiting = list_control(actor, worker, listed, button, hud)
             closed = not present
             busy |= bool(listed.try_get("m_Opening") or not waiting
                          or listed.try_get("m_InputBlockCounter", 0) or worker.try_get("inputBlockActivated")

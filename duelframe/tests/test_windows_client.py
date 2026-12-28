@@ -20,6 +20,43 @@ from duelframe.windows.state import CardSnapshot, DuelSnapshot, PromptOption
 
 
 class WindowsClient(unittest.TestCase):
+    def test_read_only_list_closes_without_submitting_a_card(self):
+        hand = Clicks.__new__(Clicks)
+        hand.mode, hand.room, hand.rows = ROOM, Room(0), []
+        hand.a, hand.reader, hand.ours, hand.say = Mock(), Mock(), Mock(), Mock()
+        hand.reader.list_source = (90, 71)
+        hand.room.names = dict(listType=5, selMin=0, selMax=0, itemMax=32, itemUids=list(range(1, 33)))
+        # The HUD reuses a Selectable view with a nominal maximum of 1.
+        prompt = SimpleNamespace(kind="SELECT_LIST", signature="one", list_type="Selectable",
+                                 min_select=0, max_select=1, cancelable=True,
+                                 raw_data={"display_source": (90, 71, 5, 32, tuple(range(1, 33)))},
+                                 options=[PromptOption(i, "select", "item", uid=32-i) for i in range(32)])
+        hand.prompt = Mock(return_value=prompt)
+        panel, close, hud = Mock(), Mock(), Mock()
+        buttons = {"m_CloseButton": close}
+        panel.try_get.side_effect = buttons.get
+        hud.try_get.side_effect = {"cardSelectionList": panel}.get
+        hand.a._get_live_roots.return_value = None, None, hud, None
+        hand.a._click_button.return_value = True, "OK"
+        ask = ("RunList", 0, 5, 0)
+        move = hand.move(prompt, ask, [])
+        self.assertEqual(move, dict(display=5))
+        self.assertTrue(hand.execute(prompt, move).ok)
+        self.assertEqual(hand.a._click_button.call_args.args[1:3], (close, "ListDisplay"))
+        self.assertIsNone(hand.a.confirm_display)
+        for field, value in (("selMax", 1), ("listType", 39), ("itemUids", list(range(2, 34)))):
+            with patch.dict(hand.room.names, {field: value}):
+                self.assertIsNone(hand.move(prompt, ask, []))
+                self.assertFalse(hand.execute(prompt, move).ok)
+        self.assertIsNone(hand.move(prompt, ("RunList", 1, 5, 0), []))
+        self.assertIsNone(hand.move(prompt, ("RunList", 0, 39, 0), []))
+        with patch.dict(buttons, {"m_DecideButton": Mock()}):
+            self.assertFalse(hand.execute(prompt, move).ok)
+        with patch.dict(prompt.raw_data, {"display_source": (90, 72, 5, 32, tuple(range(1, 33)))}):
+            self.assertFalse(hand.execute(prompt, move).ok)
+        self.assertEqual(hand.a._click_button.call_count, 1)
+        hand.a.execute.assert_not_called()
+
     def test_pending_target_diagnostics_have_no_card_identity_or_reader_error_message(self):
         hand = Clicks.__new__(Clicks)
         hand.mode, hand.target_act, hand.last_input_state = ROOM, 9, {}

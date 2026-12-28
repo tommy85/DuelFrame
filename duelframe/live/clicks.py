@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from ..shadow import engine as d
 from .events import ONLINE, ROOM, SOLO, RoomEnded, local_mode
 from .focus import Focus, Suspended, active, now as active_time
-from .press import address, list_control, press
+from .press import address, display_source, list_buttons, list_control, press
 from .simulation import Simulation, mouse_operation
 
 BITS = {
@@ -201,6 +201,9 @@ class Clicks:
                 p = super()._build_list_prompt(snap, act, act_name, csl, lst_data, my_team, all_cards)
                 self.list_source = address(csl), address(lst_data)
                 bind_list(p, csl)
+                if source := display_source(csl, lst_data):
+                    p.raw_data["display_source"] = source
+                    p.signature += str(source)
                 if hand.simulation:
                     p.raw_data["list_binding"] = list_binding(p, csl, lst_data) + (p.signature,)
                     p.signature += str(p.raw_data["list_binding"])
@@ -221,11 +224,11 @@ class Clicks:
                 hand.ours()
                 if hand.responding and hand.advanced():
                     return False, "the client has already advanced"
-                if label not in ("ListClose", "TimingListClose"):
+                if label not in ("ListClose", "TimingListClose", "ListDisplay"):
                     return super()._click_button(hwnd, btn, label, *args, **kwargs)
                 _, worker, hud, _ = self._get_live_roots()
                 panel = hud.try_get("cardSelectionList")
-                present, waiting = list_control(self, worker, panel, btn)
+                present, waiting = list_control(self, worker, panel, btn, hud)
                 fields = dict(view=worker.try_get("currentViewType", 0), present=present, waiting=waiting,
                               open=bool(panel and panel.try_get("m_Open")),
                               waiting_flag=bool(panel and panel.try_get("m_IsWaitInput")),
@@ -592,7 +595,7 @@ class Clicks:
             command_sent |= command and r.ok
             # The tick list can change before the submit receipt. A
             # confirmed list is never a second request for the same plan.
-            submitted_list = r.ok and (declaring is not None or self.simulation is not None
+            submitted_list = r.ok and (declaring is not None or "display" in move or self.simulation is not None
                                        and ask[0] == "RunList" and p.kind == "SELECT_LIST" and "indices" in move)
             self.counts["clicked" if r.ok else "click failed"] += 1
             self.say(
@@ -635,7 +638,7 @@ class Clicks:
         except Exception as error:
             return repr(error)[:200]
 
-    def end_button(self, prompt, *, empty=False):
+    def end_button(self, prompt, *, empty=False, display=False):
         """Resolve the panel's actual visible control. On a display-only
         list the single End control can be exposed as the close button."""
         _, worker, hud, _ = self.a._get_live_roots()
@@ -646,22 +649,12 @@ class Clicks:
             empty and list_control(self.a, worker, panel, panel.try_get("m_CloseButton"))[1]
         ):
             return None
-        candidates = []
-        state = {}
-        for owner, name in ((panel, "m_DecideButton"), (panel, "m_DecisionButton"),
-                            (panel, "m_CloseButton"), (hud, "decisionButton")):
-            button = owner.try_get(name)
-            if not button:
-                continue
-            enabled = button.try_get("_interactable", True)
-            active = self.reader._component_is_active(button)
-            visible = self.reader._btn_visible_on_screen(button)
-            state[name] = [bool(x) for x in (enabled, active, visible)]
-            if enabled and active and visible:
-                candidates.append((name, button))
+        state, candidates = list_buttons(self.reader, panel, hud)
         if state != getattr(self, "last_buttons", None):
             self.last_buttons = state
             self.say("list controls (enabled, active, visible)", state)
+        if display:
+            return candidates[0] if len(candidates) == 1 and candidates[0][0] != "decisionButton" else None
         if empty:
             if prompt.min_select or not prompt.cancelable or prompt.list_type != "Selectable":
                 return None
@@ -699,7 +692,8 @@ class Clicks:
             return self.a.execute(index=move["index"], wait_next=False,
                                   expect_signature=prompt.signature, sequence_check=same_target)
         empty = move == {"empty": True}
-        if not empty and move != {"finish": True}:
+        display = move.get("display")
+        if not empty and not display and move != {"finish": True}:
             return self.a.execute(wait_next=False, expect_signature=prompt.signature, **move)
         # WaitInput's Decide bit is independent of the list reader's
         # minimum. A panel which only displays cards can report min=1
@@ -712,15 +706,39 @@ class Clicks:
         hwnd = self.a.win.find_window(self.reader._pid)
         if not hwnd or not self.a.win.input_available():
             return result
-        target = self.end_button(current, empty=empty)
+        if display and not self.confirm_list(current, display):
+            return result
+        target = self.end_button(current, empty=empty, display=bool(display))
         if target is None:
             return result
         name, button = target
         self.a.win.ensure_foreground(hwnd)
         self.ours()
-        label = "ListClose" if empty else "ListDecide(0) " + name
-        result.ok, result.message = self.a._click_button(hwnd, button, label, result.steps, post_wait=0.1)
+        label = "ListDisplay" if display else "ListClose" if empty else "ListDecide(0) " + name
+        if display:
+            self.a.confirm_display = name, current.raw_data["display_source"]
+        try:
+            result.ok, result.message = self.a._click_button(hwnd, button, label, result.steps, post_wait=0.1)
+        finally:
+            if display:
+                self.a.confirm_display = None
         return result
+
+    def confirm_list(self, prompt, kind):
+        """The server and current native list must both ask for zero
+        cards. Never close an optional selection on its title alone."""
+        if (self.mode not in ONLINE.values() or prompt.kind != "SELECT_LIST" or not d.display_list(kind)
+                or self.rows or prompt.raw_data.get("is_card_declare")):
+            return False
+        source = prompt.raw_data.get("display_source")
+        names = self.room.names or {}
+        if (not source or len(source) != 5 or source[:2] != self.reader.list_source or source[2:4] != (kind, len(prompt.options))
+                or names.get("listType") != kind or names.get("selMin") != 0 or names.get("selMax") != 0
+                or names.get("itemMax") != len(prompt.options) or not prompt.options):
+            return False
+        ids = names.get("itemUids") or []
+        return (all(ids) and len(set(ids)) == len(ids) and all(o.action_type == "select" for o in prompt.options)
+                and source[4] == tuple(sorted(ids)) == tuple(sorted(o.uid for o in prompt.options)))
 
     def reposition(self, prompt, zone, uid, card, command):
         """A change of position uses the button of a monster zone.
@@ -796,6 +814,8 @@ class Clicks:
         if kind in ("IDLE", "BATTLE") and view == "WaitInput" and a in (4, 5) and p.act_type != a:
             return None
         if not plan:
+            if (view == "RunList" and a == me and d.display_list(b) and self.confirm_list(p, b)):
+                return dict(display=b)
             return None
         answers = [r for r in plan if r["api"] != "pick"]
         row = answers[-1] if view == "RunDialog" else answers[0]
