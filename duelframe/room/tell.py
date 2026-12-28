@@ -10,7 +10,7 @@ from __future__ import annotations
 from itertools import takewhile
 
 from ..cards import declarations
-from ..traits import NEGATE_ACTIVATION
+from ..traits import INSPECT_EXTRA, NEGATE_ACTIVATION
 from ..md.request import ATTRIBUTES, LINK, RACES
 from ..md.seat import lookup
 from ..md.view import BANISHED, DECK, EXTRA_DECK, GRAVE, HAND, PENDULUM, TOKEN, place
@@ -64,6 +64,7 @@ class Teller:
         self.chain_cards, self.negated, self.disabled = {}, set(), set()
         self.pending_link = self.running_link = self.applied_link = None
         self.extra_display = None
+        self.pending_shuffle = None
 
     def code(self, card):
         """A card's passcode by Master Duel's number, that of the card itself where it is one with another artwork."""
@@ -132,6 +133,7 @@ class Teller:
         if not codes or not all(codes) or len(codes) != len(pile):
             return
         player = self.player(owner)
+        skip = 0
         if zone == EXTRA_DECK:
             order = self.field.slots(owner, zone, codes)
             if order is None:
@@ -139,10 +141,16 @@ class Teller:
             for code, i in zip(codes, order):
                 pile[i].code = code
             codes = [x.code for x in pile]
+            if self.extra_display == (link, player, tuple(codes)):
+                return
             self.extra_display = link, player, tuple(codes)
+            mode = self.inspection(owner)
+            skip = int(mode in ("immediate", "selected"))
+            if mode == "immediate":
+                self.pending_shuffle = link, owner
         loc = wire.EXTRA if zone == EXTRA_DECK else wire.DECK
         body = [v for i, code in enumerate(codes) for v in (code, player, loc, i)]
-        self.say(wire.CONFIRM_CARDS, "3B" + "I3B" * len(codes), self.player(viewer), 0, len(codes), *body)
+        self.say(wire.CONFIRM_CARDS, "3B" + "I3B" * len(codes), self.player(viewer), skip, len(codes), *body)
 
     def MissedEffect(self, k, a, entry, c, card):
         """Use the address at the instant the game displayed this notice."""
@@ -152,6 +160,65 @@ class Teller:
                 if entry and obj.arrival == entry and code and obj.code == code and obj.position & OPEN:
                     self.say(wire.MISSED_EFFECT, "4BI", *self.field.place(obj), code)
                     return
+
+    def inspection(self, owner):
+        """A verified operation of the currently resolving link."""
+        n = self.resolving
+        source = self.chain_cards.get(n)
+        if (not n or n != self.applied_link or not source or source[:3] != self.running_link
+                or source[0] != 1-owner or n in self.disabled or n in self.negated or not source[3]):
+            return None
+        modes = INSPECT_EXTRA.get(source[2], {})
+        return modes.get(source[3], modes.get(0))
+
+    def reported_extra(self, owner, shown):
+        """The choosing seat may bind only the cards it actually saw."""
+        if owner == self.me or self.inspection(owner) not in ("immediate", "selected"):
+            return False
+        pile = self.field.pile(owner, EXTRA_DECK)
+        if not shown or {i: x.code for i, x in enumerate(pile) if not x.position & OPEN} != shown:
+            return False
+        self.extra_display = self.resolving, self.player(owner), tuple(x.code for x in pile)
+        if self.inspection(owner) == "immediate":
+            self.pending_shuffle = self.resolving, owner
+        return True
+
+    def own_extra(self, owner):
+        """An inspection of this seat's own Extra Deck. No remote list is consulted."""
+        if owner != self.me or self.pending_shuffle or self.extra_display:
+            return
+        codes = tuple(x.code for x in self.field.pile(owner, EXTRA_DECK))
+        if not codes or not all(codes):
+            return
+        player = self.player(owner)
+        body = [v for i, code in enumerate(codes) for v in (code, player, wire.EXTRA, i)]
+        self.say(wire.CONFIRM_CARDS, "3B" + "I3B" * len(codes), 1-player, 1, len(codes), *body)
+        self.extra_display = self.resolving, player, codes
+        self.pending_shuffle = self.resolving, owner
+
+    def extra_departure(self, owner):
+        mode = self.inspection(owner)
+        if mode == "panel_move":
+            if self.extra_display and self.extra_display[:2] == (self.resolving, self.player(owner)):
+                self.pending_shuffle = self.resolving, owner
+        elif mode == "selected":
+            self.own_extra(owner)
+            self.pending_shuffle = self.resolving, owner
+
+    def shuffle_extra(self, owner):
+        """YGOPro sends the size of the full pile. Only its owner gets
+        the names. The face-up tail never joins the shuffled portion."""
+        pile = self.field.pile(owner, EXTRA_DECK)
+        if not pile:
+            return
+        if owner != self.me:
+            for card in pile:
+                if not card.position & OPEN:
+                    card.code = 0
+        codes = [x.code if owner == self.me else 0 for x in pile]
+        self.say(wire.SHUFFLE_EXTRA, f"2B{len(codes)}I", self.player(owner), len(codes), *codes)
+        if owner == self.me:
+            self.zone(owner, EXTRA_DECK)
 
     def run(self, k, same):
         """The rows from k on that same() is true of, which are told in one message."""
@@ -244,6 +311,8 @@ class Teller:
 
     def CardMove(self, k, a, b, c, card):
         why, old, new, code = a >> 16, place(b), place(c), self.code(card)
+        if old[1] == EXTRA_DECK and new[:2] != old[:2]:
+            self.extra_departure(old[0])
         if EXTRA_DECK in (old[1], new[1]):
             self.extra_display = None
         # A copy can leave and come back during one interval. Even if
@@ -577,6 +646,7 @@ class Teller:
 
     def ChainRun(self, k, a, b, c, card):
         self.extra_display = None
+        self.pending_shuffle = None
         self.resolving, self.acting = c, self.code(card)
         self.pending_link = self.applied_link = None
         self.running_link = (a & 1, b, self.acting)
@@ -592,6 +662,10 @@ class Teller:
         actor = (a & 1, b, self.code(card))
         if actor == self.running_link == self.chain_cards.get(self.resolving, ())[:3]:
             self.applied_link = self.resolving
+            owner = 1-actor[0]
+            if self.inspection(owner) == "immediate":
+                self.own_extra(owner)
+                self.pending_shuffle = self.resolving, owner
         if info := self.declared.pop(self.resolving, None):
             p, z, source, code, name = info
             if ((a & 1, b) == (p, z) and source is self.field.on(p, z)
@@ -625,6 +699,12 @@ class Teller:
         if c == self.over:
             self.over = 0
             return
+        if self.pending_shuffle:
+            link, owner = self.pending_shuffle
+            if (c == link == self.resolving and self.inspection(owner)
+                    and self.running_link == (a & 1, b, self.code(card))):
+                self.shuffle_extra(owner)
+            self.pending_shuffle = None
         # Native YGOPro starts processing a negated link but skips
         # MSG_CHAIN_SOLVED for that link. Disabled effects still solve.
         self.chain_cards.pop(c, None)
@@ -757,6 +837,20 @@ class Teller:
     def CardLockon(self, k, a, b, c, card):
         """c: 0 a card that is aimed at, or chosen by an effect, 2 one both players are shown."""
         rows = self.run(k, lambda row: row[3] == c and (c != 2 or row[1] == a))
+        if (c == 2 and len(rows) == 1 and b & 255 == EXTRA_DECK and card and k+1 < len(self.rows)
+                and self.inspection(a & 1)):
+            v, _, old, new, moved = self.rows[k+1]
+            owner, code = a & 1, self.code(card)
+            if (v == "CardMove" and place(old)[:2] == (owner, EXTRA_DECK)
+                    and place(new)[:2] != place(old)[:2] and code and self.code(moved) == code):
+                # An owner's conditional group is known only when its
+                # selection actually leaves. Bind it before the highlight.
+                self.extra_departure(owner)
+                display = self.extra_display
+                if (display and display[:2] == (self.resolving, self.player(owner))
+                        and self.pending_shuffle == (self.resolving, owner) and code in display[2]
+                        and self.leaving(old, code) is self.field.find(owner, EXTRA_DECK, b >> 8, code)):
+                    return
         bound = self.repeated_targets(k, rows) if c == 0 and len(rows) > 1 else {}
         cards, used, promoted = [], set(), {}
         for n, (_, p, slot, _, mid) in enumerate(rows):

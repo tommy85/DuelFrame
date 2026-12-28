@@ -165,6 +165,144 @@ def activation_negations(script, code, effects):
     return sorted(n for n, flags in rules.items() if flags == {True})
 
 
+def _prior_extra_move(source):
+    """Accept only read operations, a self-revival, or a selection
+    explicitly restricted to the field and graveyard before the display."""
+    prefix = re.sub(r"\s+", "", source)
+    if "return" in prefix or "else" in prefix:
+        return True
+    # Local functions and aliases can write to an arbitrary zone. Only
+    # consider ordinary reads and the engine's explicit filter wrapper.
+    tested = re.sub(r"aux\.NecroValleyFilter\(\)\(\w+\)", "true", source)
+    if re.search(r"[\])}]\s*\(|\bfunction\b|\b(?:s|c\d+)\s*\.", tested):
+        return True
+    for call in re.findall(r"([\w.:]+)\s*\(", tested):
+        if not (call.startswith("Duel.") or call in ("aux.Stringid", "aux.NecroValleyFilter",
+                "e:GetHandler", "e:GetLabel", "c:IsRelateToChain", "c:IsRelateToEffect")):
+            return True
+    for match in re.finditer(r"Duel\.(\w+)\(", prefix):
+        name = match[1]
+        if name in ("GetFieldGroup", "GetMatchingGroup", "GetLocationCount", "IsExistingMatchingCard",
+                    "SelectMatchingCard", "Hint", "HintSelection", "BreakEffect", "SelectYesNo"):
+            continue
+        arg = prefix[match.end():].partition(",")[0]
+        if not arg.isidentifier():
+            return True
+        earlier = prefix[:match.start()]
+        assignments = re.findall(r"local" + re.escape(arg) + r"=([^\n]*)", earlier)
+        if len(assignments) != 1 or len(re.findall(re.escape(arg) + "=(?!=)", earlier)) != 1:
+            return True
+        if name == "SpecialSummon" and assignments[0].startswith("e:GetHandler()"):
+            continue
+        if name == "Remove" and assignments[0].startswith("Duel.SelectMatchingCard("):
+            args = arguments(assignments[0], len("Duel.SelectMatchingCard"))
+            if (",tp,LOCATION_ONFIELD+LOCATION_GRAVE,LOCATION_ONFIELD+LOCATION_GRAVE," in args
+                    and "LOCATION_EXTRA" not in args):
+                continue
+        return True
+    return False
+
+
+def _panel_exits(text):
+    """Only immediate branches of the option dialog. A move in each
+    branch must be followed by an unconditional shuffle in that branch."""
+    if text.count("Duel.SelectOption(") != 1 or "return" in text:
+        return False
+    start, _, branches = text.partition("Duel.SelectOption(")
+    moves = r"Duel\.(?:Remove|SpecialSummon)\("
+    if re.search(moves, start) or "ShuffleExtra" in start:
+        return False
+    # Each arm chooses exactly one card and applies the move to that
+    # same group. Reject other writes or a conditional shuffle.
+    arms = re.split(r"else(?=if)", branches)
+    if len(arms) < 2:
+        return False
+    for i, arm in enumerate(arms):
+        prefix, sep, rest = arm.partition("then")
+        if not sep or "if" not in prefix or re.search(moves, prefix):
+            return False
+        if i == len(arms)-1:
+            if not rest.endswith("end"):
+                return False
+            rest = rest[:-3]
+        if not re.fullmatch(
+                r"(?:Duel\.BreakEffect\(\))?Duel\.Hint\([^()]*\)"
+                r"local(\w+)=\w+:Select\(tp,1,1,nil\)if#\1>0then"
+                + moves + r"\1,[^()]*\)endDuel\.ShuffleExtra\(1-tp\)", rest):
+            return False
+    return True
+
+
+def extra_inspections(script, code, effects):
+    """Identify full opposing Extra Deck inspections and their shuffle.
+
+    A normal panel supplies its own confirmation. A skipped panel has
+    to match a unique numbered operation. Only a straight-line inspection
+    or one guarded solely by non-emptiness is known at resolution start.
+    """
+    if "ShuffleExtra" not in script or "ConfirmCards" not in script:
+        return {}
+    script = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\[(=*)\[.*?\]\1\]', '""',
+                    COMMENT.sub("", script), flags=re.S)
+    functions_by_name = functions(script)
+    numbers = effects.get("cards", {}).get(str(code), {})
+    modes, panels = {}, set()
+    full = "Duel.GetFieldGroup(tp,0,LOCATION_EXTRA)"
+    for effect in script_effects(script):
+        name = effect["Operation"].strip().split(".")[-1]
+        if not name:
+            continue
+        body = functions_by_name.get(name, "")
+        compact = re.sub(r"\s+", "", body)
+        line = effect["string"]
+        if line is not None and line // 16 == code:
+            line %= 16
+        labels = [int(k) for k, v in numbers.items() if v == line]
+        label = labels[0] if len(labels) == 1 else None
+        mode = None
+        if full in compact and "Duel.ConfirmCards(tp," in compact:
+            panels.add(name)
+            match = re.search(r"Duel\.ConfirmCards\(tp,(\w+|Duel\.GetFieldGroup\(tp,0,LOCATION_EXTRA\))(,true)?\)", compact)
+            if match and compact.count("Duel.ConfirmCards(") == 1:
+                group, skip = match.groups()
+                before, after = compact[:match.start()], compact[match.end():]
+                assignment = "local" + group + "=" + full
+                direct = group == full
+                guards = ("", f"if#{group}>0then", f"if{group}:GetCount()>0then",
+                          f"if#{group}==0thenreturnend", f"if{group}:GetCount()==0thenreturnend")
+                tail = before.partition(assignment)[2]
+                bound = direct or (before.count(assignment) == 1 and tail.removesuffix("Duel.BreakEffect()") in guards)
+                shuffle = "Duel.ShuffleExtra(1-tp)"
+                if (bound and skip and after.count(shuffle) == 1 and
+                        re.fullmatch(r"(?:end)*", after.partition(shuffle)[2])):
+                    # Do not infer a shuffle if the script can branch
+                    # around it after displaying the group.
+                    between = body.split("ConfirmCards", 1)[1].split("ShuffleExtra", 1)[0]
+                    depth = 0
+                    for word in re.findall(r"\b(?:if|do|function|repeat|end|until|else|elseif|return)\b", between):
+                        if word == "return" or not depth and word in ("end", "until", "else", "elseif"):
+                            depth = -1
+                            break
+                        depth += int(word in ("if", "do", "function", "repeat")) - int(word in ("end", "until"))
+                    if depth == 0:
+                        prefix = before.removeprefix("localc=e:GetHandler()")
+                        immediate = not direct and prefix in {assignment + guard for guard in guards}
+                        if immediate:
+                            mode = "immediate"
+                        elif not _prior_extra_move(body.partition("Duel.ConfirmCards")[0]):
+                            mode = "selected"
+                elif bound and not skip and _panel_exits(after):
+                    # The optional branch may do nothing. Require both
+                    # an actual panel and an actual departure at runtime.
+                    mode = "panel_move"
+        if label is not None:
+            modes.setdefault(label, set()).add(mode)
+        if mode == "panel_move":
+            modes.setdefault(0, set()).add(mode)
+    return {number: next(iter(values)) for number, values in modes.items()
+            if len(values) == 1 and None not in values and (number or len(panels) == 1)}
+
+
 def traits(script, code, strings, effects):
     script = COMMENT.sub("", script)
     row = {}
@@ -173,6 +311,8 @@ def traits(script, code, strings, effects):
     # operation on the preceding link, never a mixed script.
     if numbers := activation_negations(script, code, effects):
         row["negate_activation"] = numbers
+    if inspections := extra_inspections(script, code, effects):
+        row["inspect_extra"] = inspections
     if any(MASK.search(arguments(script, m.end() - 1)) for m in CALL.finditer(script)):
         row["face_down"] = True
     if "EFFECT_RITUAL_LEVEL" in script:

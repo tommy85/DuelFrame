@@ -456,9 +456,12 @@ class Question:
                 if (self.tell.resolving == link and player == 1-self.me
                         and all(0 <= i < len(codes) and codes[i] == code for i, code in extra.items())):
                     return
+            skip = 0
             if extra:
                 self.tell.field.reveal_extra(1 - self.tell.me, extra)
-            self.say(wire.CONFIRM_CARDS, bytes([self.me, 0, len(cards)]) + b"".join(wire.pack("<I3B", *x[:4]) for x in cards))
+                if len(extra) == len(cards) and hasattr(self.tell, "reported_extra"):
+                    skip = int(self.tell.reported_extra(1 - self.tell.me, extra))
+            self.say(wire.CONFIRM_CARDS, bytes([self.me, skip, len(cards)]) + b"".join(wire.pack("<I3B", *x[:4]) for x in cards))
 
     def shown(self, cards):
         """Cards to choose from as YGOPro's server names them to a player: of the other one's it says the place alone (single_duel.cpp)."""
