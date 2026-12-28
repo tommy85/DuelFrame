@@ -96,6 +96,68 @@ class SkippedBattle(unittest.TestCase):
             s.asked = [observation(0, [self.record]), observation(1, [[s.him, source, 1024, 0]])]
             self.assertFalse(s.battle_skipped())
 
+    def test_same_pile_promotion_precedes_the_second_placement(self):
+        s = self.rules
+        s.want.extend([["CardHappen",36,77,0,77], ["CardMove",0,16546,16416,77]])
+        def read(key,*args):
+            if key == "DuelGetCardNum":
+                return 3 if args == (0,17) else 0
+            return int(key != "DuelWhichTurnNow")
+        s.e.side_effect = read
+        s.uid = lambda p,z,i: (i+1 if (p,z)==(0,17) and 0<=i<3 else 0)
+        s.card = {1:77,2:81,3:82}.__getitem__
+        s.up = lambda p,i: True
+        q = s.asked[1] = observation(3, [])
+        q["ask"] = ["WaitInput", 7, 2, -1]
+        packet = q["said"][0]
+        packet["facts"].update(ask=q["ask"], placing=dict(seen=True,card=81,at=[0,17,0]))
+        counts = [[0]*18,[0]*18]
+        counts[0][16:18] = [1,2]
+        cards = [dict(player=0, locate=z, index=i, face_up=True, card_id=cid)
+                 for z,i,cid in ((16,0,77),(17,0,81),(17,1,82))]
+        packet["frame"] = dict(window="WaitInput", subtype=7,
+                               board=dict(my_player=1,turn_player=0,phase=5,turn=1,counts=counts,cards=cards))
+        self.assertTrue(s.battle_skipped())
+        cards[-1]["card_id"] = 83
+        self.assertFalse(s.battle_skipped())
+        cards[-1]["card_id"] = 82
+        s.up = lambda p,i: i != 2
+        self.assertFalse(s.battle_skipped())
+
+    def test_discard_before_draw_must_be_the_exact_hand_to_grave_move(self):
+        s = self.rules
+        s.want.extend([["CardMove",10<<16,410,16416,41], ["TurnChange",1,0,0,0], ["PhaseChange",1,0,0,0]])
+        def read(key,*args):
+            if key == "DuelGetCardNum":
+                return 7 if args == (0,13) else 0
+            return int(key not in ("DuelWhichTurnNow", "DuelGetHandCardOpen"))
+        s.e.side_effect = read
+        s.uid = lambda p,z,i: i+1
+        s.real = lambda uid: 0
+        s.shown = {}
+        s.card = lambda uid: 777
+        q = s.asked[1] = observation(4, [])
+        q["ask"] = ["WaitInput", 1, 0, -1]
+        packet = q["said"][0]
+        packet["facts"].update(ask=q["ask"], chain=[])
+        counts = [[0]*18,[0]*18]
+        counts[0][13],counts[0][16] = 6,1
+        card = dict(player=0,locate=16,index=0,face_up=True,card_id=41)
+        packet["frame"] = dict(window="WaitInput", subtype=1,
+                               board=dict(my_player=1,turn_player=1,phase=0,turn=2,counts=counts,cards=[card]))
+        self.assertTrue(s.battle_skipped())
+        s.shown[7] = 42
+        self.assertFalse(s.battle_skipped())
+        s.shown.clear()
+        s.real = lambda uid: 42 if uid == 7 else 0
+        self.assertFalse(s.battle_skipped())
+        s.real = lambda uid: 0
+        counts[0][13] = 7
+        self.assertFalse(s.battle_skipped())
+        counts[0][13] = 6
+        card["card_id"] = 42
+        self.assertFalse(s.battle_skipped())
+
     def test_read_once_preserves_duplicate_effects(self):
         s = self.rules
         s.e.return_value = 2

@@ -221,6 +221,11 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 self.phase_after_chain(4, point, exit_at)
         if view != "PhaseChange" or player != self.him:
             return
+        # Our timing window can open before the opponent's phase
+        # destination is published. A consumed Battle skip identifies
+        # the requested phase even though the first visible row is End.
+        if to == 5 and self.e("DuelGetCurrentPhase") == 2 and self.battle_skipped():
+            to = 3
         if command.why not in ("WaitInput 2 0", "WaitInput 3 0"):
             self.phase_after_chain(to, point)
             return

@@ -488,10 +488,13 @@ class Rules:
         event, move = rows
         _, reason, old, new, card = move
         source, destination = place(old), place(new)
+        discard = destination[1] == GRAVE
         if (not card or event != ["CardHappen", 2*d.NOWHERE+self.him, card, 0, card]
                 or move[0] != "CardMove" or reason or source[:2] != (self.him, OUT)
                 or not old >> 14 & 1 or not new >> 14 & 1 or destination[0] != self.him
-                or destination[1] >= 7 or destination[2] or self.uid(*destination)):
+                or not discard and (destination[1] >= 7 or destination[2])
+                or discard and destination[2] != self.e("DuelGetCardNum", self.him, GRAVE)
+                or self.uid(*destination)):
             return False
         packet = question["said"][0]
         facts, frame = packet["facts"], packet.get("frame", {})
@@ -502,13 +505,34 @@ class Rules:
                 or board.get("turn") != self.e("DuelGetTurnNum") or self.e("DuelWhichTurnNow") != self.him):
             return False
         placing = facts.get("placing") or {}
-        mine = placing.get("at")
+        remaining = placing.get("at")
         if (facts.get("ask", [])[:2] != ["WaitInput", 7] or facts.get("chain")
                 or not placing.get("seen") or not placing.get("card")
-                or not isinstance(mine, (list, tuple)) or len(mine) != 3
-                or tuple(mine[:2]) != (self.me, OUT) or type(mine[2]) is not int or mine[2] < 0):
+                or not isinstance(remaining, (list, tuple)) or len(remaining) != 3
+                or any(type(k) is not int for k in remaining)
+                or remaining[0] not in (self.me, self.him) or remaining[1] != OUT or remaining[2] < 0):
             return False
-        for slot, code in ((source, card), (mine, placing["card"])):
+        # A monster changing control can be placed by us from the
+        # same banished pile. Undo only the proved removal from it.
+        p, _, i = remaining
+        if discard:
+            # The move promotes the departing card to the end of the
+            # banished pile first. Resolve its former place from the
+            # complete, still-public sequence of survivors.
+            amount = self.e("DuelGetCardNum", self.him, OUT)
+            if source[2] != amount-1 or not amount or not all(self.up(self.him, j) for j in range(amount)):
+                return False
+            names = [self.card(self.uid(self.him, OUT, j)) for j in range(amount)]
+            if names.count(card) != 1 or not all(names):
+                return False
+            source = self.him, OUT, names.index(card)
+            visible = [x for x in board.get("cards", ()) if (x["player"], x["locate"]) == (self.him, OUT)]
+            if (not all(x["face_up"] for x in visible)
+                    or sorted((x["index"], x["card_id"]) for x in visible)
+                    != list(enumerate(names[:source[2]] + names[source[2]+1:]))):
+                return False
+        original = p, OUT, i + int(p == source[0] and i >= source[2])
+        for slot, code in ((source, card), (original, placing["card"])):
             uid = self.uid(*slot)
             if not uid or not self.up(slot[0], slot[2]) or self.card(uid) != code:
                 return False
@@ -516,14 +540,56 @@ class Rules:
         if counts is not None:
             if (not isinstance(counts, (list, tuple)) or len(counts) != 2
                     or any(not isinstance(row, (list, tuple)) or len(row) <= OUT for row in counts)
-                    or counts[self.him][destination[1]] != 1
+                    or counts[self.him][destination[1]] != destination[2]+1
                     or counts[self.him][OUT] != self.e("DuelGetCardNum", self.him, OUT) - 1
                     or counts[self.me][OUT] != self.e("DuelGetCardNum", self.me, OUT)
-                    or mine[2] >= counts[self.me][OUT]):
+                    or i >= counts[p][OUT]):
                 return False
-        for slot, code in ((destination, card), (tuple(mine), placing["card"])):
+        for slot, code in ((destination, card), (tuple(remaining), placing["card"])):
             here = [x for x in cards if (x["player"], x["locate"], x["index"]) == slot]
             if len(here) != 1 or not here[0]["face_up"] or here[0]["card_id"] != code:
+                return False
+        return True
+
+    def end_discard(self, rows, question):
+        """A public hand-limit discard is not an intervening effect.
+        Require the complete, ordered grave append before our draw."""
+        if (len(rows) < 3 or rows[-2:] != [["TurnChange", self.me, 0, 0, 0], ["PhaseChange", self.me, 0, 0, 0]]
+                or any(v != "CardMove" or a != 10 << 16 for v,a,*_ in rows[:-2])):
+            return False
+        q = question["said"][0]
+        frame = q.get("frame", {})
+        board = frame.get("board", {})
+        if (question.get("ask", [])[:2] != ["WaitInput", 1] or q["facts"].get("ask") != question["ask"]
+                or (frame.get("window"), frame.get("subtype")) != ("WaitInput", 1) or q["facts"].get("chain")
+                or (board.get("my_player"), board.get("turn_player"), board.get("phase")) != (self.me, self.me, 0)
+                or board.get("turn") != self.e("DuelGetTurnNum")+1 or self.e("DuelWhichTurnNow") != self.him):
+            return False
+        p = self.him
+        counts = board.get("counts", [])
+        hand = self.e("DuelGetCardNum", p, HAND)
+        grave = self.e("DuelGetCardNum", p, GRAVE)
+        number = len(rows)-2
+        if (len(counts) != 2 or len(counts[p]) <= GRAVE or counts[p][HAND] != hand-number
+                or counts[p][GRAVE] != grave+number):
+            return False
+        visible = [v for v in board["cards"] if v["player"] == p and v["locate"] == GRAVE]
+        names = {v["index"]: v["card_id"] for v in visible if v["face_up"]}
+        if len(visible) != len(names) or set(names) != set(range(grave+number)):
+            return False
+        if any(names[k] != self.card(self.uid(p, GRAVE, k)) for k in range(grave)):
+            return False
+        slots = list(range(hand))
+        for k, (_, _, old, new, card) in enumerate(rows[:-2]):
+            if (not card or place(old)[:2] != (p,HAND) or place(old)[2] >= hand-k
+                    or place(new) != (p,GRAVE,grave+k) or not new >> 14 & 1 or names[grave+k] != card):
+                return False
+            # Resolve later indices in the hand after preceding removals.
+            # A placeholder's simulated name is not evidence.
+            original = slots.pop(place(old)[2])
+            uid = self.uid(p, HAND, original)
+            if (not uid or self.real(uid) not in (0, card) or self.shown.get(uid, card) != card
+                    or self.e("DuelGetHandCardOpen", p, original) & 255 and self.card(uid) != card):
                 return False
         return True
 
@@ -545,7 +611,7 @@ class Rules:
         packet = question["said"][0]
         if ([r[:3] for r in rows] not in ([], [["TurnChange", self.me, 0]],
                                           [["TurnChange", self.me, 0], ["PhaseChange", self.me, 0]])
-                and not self.end_return_placement(rows, question)):
+                and not self.end_return_placement(rows, question) and not self.end_discard(rows, question)):
             return False
         after = packet["facts"].get("players")
         if after is None:
