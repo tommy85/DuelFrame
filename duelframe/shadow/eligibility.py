@@ -804,6 +804,116 @@ def summoned_payment(s, at, end):
             break
 
 
+def summon_classes(source, names):
+    """Shared printed series can offer both Synchro and Xyz summons.
+    Keep only products of the public Levels. Treat each alternative as
+    a local eligibility class, never as the name of a hidden card."""
+    groups = SERIES.get(source, frozenset())
+    levels = set()
+    for mid in names:
+        kind, _, _, level = PRINTED.get(mid, (0,0,0,0))
+        if not kind & 1 or kind & (0x800000 | 0x4000000) or not level & 255:
+            return ()
+        groups = groups.intersection(SERIES.get(mid, ()))
+        levels.add(level & 255)
+    tuners = sum(mid in TUNERS for mid in names)
+    if not 0 < tuners < len(names) or len(groups) != 1 or len(levels) != 1:
+        return ()
+    group, = groups
+    level, = levels
+    ranks = XYZ_PRODUCTS.get((group,level))
+    if not ranks:
+        return ()
+    # One Tuner plus one or more non-Tuners, all of the same Level.
+    totals = {level*n for n in range(2,len(names)-tuners+2)}
+    synchros = {mid for mid in SYNCHROS if group in SERIES.get(mid,()) and PRINTED[mid][3] & 255 in totals}
+    return tuple(sorted(synchros | ranks)) if synchros else ()
+
+
+def grave_branches(s, at, end):
+    """A trap announces its branch and then locks a group one by one.
+    Every later lock must still have the same private choices as the
+    first one. The confirmed link terminates the current observation."""
+    p = s.him
+    if (end < 6 or at >= end-1 or s.want[at][0] not in ("CardFlipTurn","CardHappen","RunDialog","CardLockon")
+            or s.want[end-1][0] != "ChainSet" or s.public.chain or s.public.resolving
+            or not s.asked[s.next].get("said") or not getattr(s,"arrivals",None)):
+        return {}
+    lower = s.asked[s.next-1]["end"] if s.next else 0
+    marker = end-2
+    while marker >= lower and s.want[marker][0] == "CardLockon":
+        marker -= 1
+    if marker < lower+2 or marker > end-4 or at < marker-2:
+        return {}
+    flip, action, notice = s.want[marker-2:marker+1]
+    owner, zone, index = place(flip[1])
+    source, effect = flip[4], action[3] >> 16
+    if (owner != p or not 7 <= zone <= 11 or index or not effect or CARD_TYPES.get(source) != 4
+            or flip != ["CardFlipTurn",1<<14 | zone<<1 | p,1,0,source]
+            or action != ["CardHappen",flip[1],source,effect<<16,source]
+            or notice != ["RunDialog",p,4,1<<16 | source,0]
+            or s.want[end-1] != ["ChainSet",257*p,zone,1,source]):
+        return {}
+    uid = s.uid(p,zone,0)
+    active = dict(player=p,zone=zone,uid=uid,card=source,effect=effect)
+    # The flip callback precedes updating the field. By the time
+    # CardHappen has been processed the source must be face up.
+    up = bool(s.e("DuelGetCardFace",p,zone,0) & 255)
+    if (not uid or uid & 1 != p or s.card(uid) != source
+            or s.e("DuelGetCardNum",p,zone) != 1 or at == marker-2 and up or at >= marker and not up
+            or s.public.activating != (active if at >= marker else None)
+            or at >= marker and s.uids[marker-1] != uid):
+        return {}
+    q = s.asked[s.next]
+    packet = q["said"][0]
+    frame, facts = packet["frame"],packet["facts"]
+    board = frame["board"]
+    pile = s.pile(p,GRAVE)
+    size = len(pile)
+    receipt = s.arrival_link(packet,s.want[end-1])
+    if (not receipt or not size or q.get("ask") != ["RunDialog",4,1,3] or facts.get("ask") != q["ask"]
+            or frame.get("window") != "RunDialog" or frame.get("subtype") != 4
+            or receipt.get("effect") != effect or receipt.get("now") != [p,zone,0]
+            or receipt.get("targets") != [[p,GRAVE,size-1]] or facts.get("locked") != []
+            or facts.get("activating") is not None or facts.get("resolving") is not None
+            or not facts.get("happened") or facts["happened"][-1] !=
+               dict(turn=board["turn"],player=p,zone=zone,card=source,effect=effect)
+            or board["counts"][p][zone] != 1 or s.e("DuelGetTurnNum") != board["turn"]
+            or [(c["index"],c["card_id"],c["face_up"] is True) for c in board["cards"]
+                if (c["player"],c["locate"]) == (p,zone)] != [(0,source,True)]):
+        return {}
+    picked, refs = [], []
+    for k in range(marker+1,end-1):
+        if (s.want[k] != ["CardLockon",p,(size-1)<<8 | GRAVE,0,0]
+                or not (u := piles.current(s,k)) or u not in pile or u in picked
+                or s.arrivals.by_row[k][1:] != (p,GRAVE,s.card(u)) or k < at and s.uids[k] != u):
+            return {}
+        picked.append(u)
+        refs.append([k,s.arrivals.by_row[k][0]])
+    done = picked[:max(0,at-marker-1)]
+    if ([r for r in facts.get("pile_refs",()) if marker < r[0] < end] != refs
+            or s.public.locked != [dict(slot=(p,GRAVE,size-1),uid=u) for u in done]
+            or done and pile[-len(done):] != done
+            or not piles.visible_order(s,packet,p,GRAVE,[u for u in pile if u not in picked]+picked)):
+        return {}
+    products = summon_classes(source, [s.card(u) for u in picked])
+    extra = s.pile(p,EXTRA)
+    if (not products or len(extra) != board["counts"][p][EXTRA] or not all(extra)
+            or len(set(extra)) != len(extra) or set(extra).intersection(pile)
+            or uid in extra or uid in pile):
+        return {}
+    visible = facts.get("extra")
+    if (not isinstance(visible,list) or any(not isinstance(x,list) or len(x) != 3
+            or any(type(n) is not int for n in x) or x[0] not in (0,1) for x in visible)
+            or [x for x in visible if x[0] == p] !=
+               [[p,i,s.card(u)] for i,u in enumerate(extra) if s.e("DuelGetCardFace",p,EXTRA,i) & 255]):
+        return {}
+    present = {s.first(s.card(u)) for u in extra}
+    required = [m for m in products if s.first(m) not in present]
+    slots = available(s,EXTRA,LARGE)
+    return dict(zip(slots,required)) if len(slots) >= len(required) else {}
+
+
 def constraints(s):
     """Return local witness classes only for the current public event."""
     if s.next >= len(s.asked):
@@ -849,6 +959,8 @@ def constraints(s):
                            and (groups & SERIES.get(mid, set()) if groups else kind == 0x11)}
                 if options and not any(s.card(u) in options for u in s.pile(p, DECK)):
                     return {slots[0]: min(options)}
+    if branches := grave_branches(s,at,end):
+        return branches
     if (product := prior_fusion(s, at, end)) and (slots := anonymous(EXTRA, LARGE)):
         return {slots[0]: product}
     if (product := xyz_target(s, at, end)) and (slots := anonymous(EXTRA, LARGE)):
