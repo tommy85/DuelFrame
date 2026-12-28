@@ -1230,6 +1230,47 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             state.value = choice
             self.stats["hand positions from the log"] += 1
 
+    def drawn_hand(self, callback, asked):
+        """The draw can be followed by a visible shuffle absent from
+        the local engine. Reconcile it only at the observed question
+        following that draw. The other seat sees no private hand order."""
+        i = self.cursor
+        if (not i or i >= len(self.want) or self.next >= len(self.asked) or self.due is not None
+                or not asked or callback != asked or asked[-1] != self.me
+                or asked[0] not in ("RunDialog", "WaitInput") or self.public.chain):
+            return
+        question = self.asked[self.next]
+        p = self.want[i-1][3] & 1
+        if (i + 1 != question["end"] or tuple(question["ask"]) != asked[:4]
+                or self.want[i] != ["HandShuffle", p, 0, 0, 0]):
+            return
+        view, reason, src, dest, card = self.want[i-1]
+        if (view != "CardMove" or reason != 9 << 16 or self.public.placed != dest
+                or place(src)[:2] != (p, DECK) or place(dest)[:2] != (p, HAND)):
+            return
+        board = question["said"][0]["frame"]["board"]
+        if (board["my_player"] != self.me or board["turn_player"] != p or board["phase"] != 0
+                or self.e("DuelWhichTurnNow") != p or self.e("DuelGetCurrentPhase") != 0
+                or self.e("DuelGetTurnNum") != board["turn"]):
+            return
+        count = board["counts"][p][HAND]
+        if self.e("DuelGetCardNum", p, HAND) != count or place(dest)[2] + 1 != count:
+            return
+        if p == self.me:
+            hand = [self.card(u) for u in self.pile(p, HAND)]
+            seen = sorted((x["index"], x["card_id"]) for x in board["cards"] if (x["player"], x["locate"]) == (p, HAND))
+            if (not all(hand) or card not in hand or [j for j, _ in seen] != list(range(count))
+                    or sorted(hand) != sorted(c for _, c in seen)):
+                return
+        elif card or question["said"][0]["facts"]["hand"]:
+            return
+        raw = "HandShuffle", p, 0, 0
+        self.public.event(*raw)
+        self.seat.event(*raw, None)
+        self.trail.append(raw)
+        self.check(self.seat.log[-1], raw)
+        self.stats["public shuffle after draw"] += 1
+
     def public_forfeit(self, at):
         """A network duel can end independently of the current phase and
         response window. Match only a terminal observation of this seat,
@@ -1406,6 +1447,11 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                     self.check(row, (view, a, b, c))
                 if view in d.ASKING.values():
                     asked = e.waiting
+                    callback = view, a, b, c, who
+            # Consume all real events first. The engine stores just the
+            # last waiting input, even in a batch with several callbacks.
+            if asked and self.cursor < len(self.want) and self.want[self.cursor][0] == "HandShuffle":
+                self.drawn_hand(callback, asked)
             if self.due is not None:
                 self.arrange(self.due)
                 self.due = None
