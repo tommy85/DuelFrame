@@ -507,6 +507,10 @@ def constraints(s):
     def anonymous(zone, default):
         return available(s, zone, default)
 
+    if s.want[at][0] == "CardLockon" and s.want[at][3] == 1:
+        if (classes := piles.material_classes(s,at)):
+            return classes
+
     if s.public.resolving:
         if comparison_over(s, at, end):
             # A default monster cannot start another mandatory comparison.

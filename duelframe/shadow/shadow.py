@@ -1337,6 +1337,22 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         uid = self.uid(*source)
         return uid if uid and self.card(uid) == effect[4] else 0
 
+    def anonymous_materials(self, at):
+        if (at != self.cursor or not 0 <= at < len(self.want) or self.want[at][0] != "CardLockon"
+                or self.want[at][3] != 1 or not (proof := piles.material_group(self,opening=True))
+                or not proof[1]):
+            return None
+        allowed = []
+        for uid, index in proof[1].items():
+            if (not self.loose(uid) or (at,uid) in self.excluded
+                    or self.e("DuelGetHandCardOpen",self.him,index) & 255):
+                continue
+            way = self.way(uid)
+            if way and (self.book.must(way) or any(self.book.never.get(s) for s in self.book.ways[way])):
+                continue
+            allowed.append(uid)
+        return tuple(allowed)
+
     def anonymous_hand_cost(self, at):
         """An unnamed card that is highlighted and leaves that exact
         hand slot has been accepted by the effect's eligibility check.
@@ -1345,15 +1361,6 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 or self.asked[self.next]["end"] > len(self.want)):
             return 0
         mark, move = self.want[at:at + 2]
-        if (mark[0] == move[0] == "CardLockon" and mark[3] == 1 and at == self.cursor
-                and (proof := piles.material_group(self, opening=True))):
-            _, uid, index = proof
-            if (uid and self.loose(uid) and (at,uid) not in self.excluded
-                    and not self.e("DuelGetHandCardOpen",self.him,index) & 255):
-                way = self.way(uid)
-                if way and (self.book.must(way) or any(self.book.never.get(s) for s in self.book.ways[way])):
-                    return 0
-                return uid
         if (mark[0] != "CardLockon" or mark[1] & 1 != self.him or mark[2] & 255 != HAND or mark[3] != 1
                 or move[0] != "CardMove" or move[4] or place(move[2]) != (self.him, HAND, mark[2] >> 8)):
             return 0
@@ -1520,6 +1527,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
               and eligibility.paid_grave(self, at, self.asked[self.next]["end"])):
             self.force.unknown = frozenset(eligibility.available(self,DECK,MONSTER))
             self.force.wild.value = bool(self.force.unknown)
+        elif (members := self.anonymous_materials(at)) is not None:
+            self.force.unknown = frozenset(members)
+            self.force.wild.value = bool(members)
         elif near:
             self.force.wild.value = 1
             taken = {self.whose(n) for n in range(at, min(len(self.want), at + 24)) if self.want[n][0] in ("CardLockon", "CardMove")}

@@ -1,6 +1,6 @@
 """Public arrival numbers for the lifetime of an exposed pile card."""
 
-from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, OUT
+from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, LEVEL_CLASSES, MONSTER, OUT
 from .ledger import place
 
 
@@ -236,8 +236,10 @@ def material_group(shadow, *, opening=False):
     at = start
     highlighted = shadow.want[at][0] == "CardLockon"
     if highlighted:
+        before_list = (opening and hint.get("text") == 275 and shadow.e("DuelWhichTurnNow") == p
+                       and shadow.e("DuelGetCurrentPhase") in (2,4))
         if (shadow.public.resolving or shadow.public.chain or hint.get("mix")
-                or hint.get("text") != 78 and (not opening or hint)):
+                or hint.get("text") != 78 and (not opening or hint and not before_list)):
             return None
         while at < stop and shadow.want[at][0] == "CardLockon":
             at += 1
@@ -263,14 +265,14 @@ def material_group(shadow, *, opening=False):
     if highlighted and (banish or shadow.want[summon-1] != ["DeckShuffle",p,0,0,0]):
         return None
     base = len(shadow.pile(p,OUT)) if banish else 0
-    group, hand_uid, hand_index = [], 0, None
+    group, hand_slots = [], {}
     for j in range(count):
         view, how, old, new, name = shadow.want[at+j]
         owner, zone, index = place(old)
         if view != "CardMove" or how or owner != p:
             return None
         if zone == GRAVE:
-            if (index != top-j+bool(hand_uid) or not exposed(old) or name not in CARD_TYPES
+            if (index != top-j+len(hand_slots) or not exposed(old) or name not in CARD_TYPES
                     or not (uid := current(shadow,at+j))
                     or shadow.arrivals.by_row[at+j][1:] != (p,GRAVE,name)):
                 return None
@@ -281,14 +283,19 @@ def material_group(shadow, *, opening=False):
                     return None
             elif new != p | (EXTRA if name in EXTRA_MONSTERS else DECK) << 1:
                 return None
-        elif (highlighted and zone == HAND and not hand_uid and not name and count >= 3 and new == p | DECK << 1
-              and shadow.want[start+j] == ["CardLockon",p,index << 8 | HAND,1,0]):
-            # The public hand index suffices. Do not assign a name.
+        elif highlighted and zone == HAND and not name and new == p | DECK << 1:
+            # Highlights refer to the original hand. Exits use the
+            # compacted hand after all earlier payments.
             hand = shadow.pile(p,HAND)
-            if (index >= len(hand) or len(hand) != len(set(hand))
-                    or not (uid := hand[index]) or uid in grave):
+            marked = shadow.want[start+j][2] >> 8
+            if (not 0 <= marked < len(hand) or len(hand) != len(set(hand)) or not all(hand)
+                    or not old >> 14 & 1 or count - len(hand_slots) < 3 or marked in hand_slots.values()
+                    or shadow.want[start+j] != ["CardLockon",p,marked << 8 | HAND,1,0]
+                    or index != marked - sum(i < marked for i in hand_slots.values())
+                    or hand[marked] in grave):
                 return None
-            hand_uid, hand_index = uid, index
+            uid = hand[marked]
+            hand_slots[uid] = marked
         else:
             return None
         if uid in group:
@@ -303,7 +310,7 @@ def material_group(shadow, *, opening=False):
         return None
     if highlighted and place(src)[:2] == (p,HAND):
         hand, index = shadow.pile(p,HAND), place(src)[2]
-        if (hand_uid or index >= len(hand) or len(hand) != len(set(hand)) or not hand[index] or hand[index] in grave
+        if (hand_slots or index >= len(hand) or len(hand) != len(set(hand)) or not hand[index] or hand[index] in grave
                 or shadow.card(hand[index]) != name):
             return None
     elif highlighted:
@@ -314,20 +321,34 @@ def material_group(shadow, *, opening=False):
             return None
     elif src != p | EXTRA << 1 or name not in EXTRA_MONSTERS:
         return None
-    return group, hand_uid, hand_index
+    return group, hand_slots
+
+
+def material_classes(shadow, at):
+    """Do not collapse different hidden payments into a single filler
+    name. The normal representatives are temporary in the private check."""
+    if not (members := shadow.anonymous_materials(at)) or len(members) < 2:
+        return {}
+    normal = sorted({shadow.first(x) for x in LEVEL_CLASSES.get(MONSTER,{}).values()}-{shadow.first(MONSTER)})
+    if len(normal) >= len(members)-1 and all(shadow.card(u) == MONSTER for u in members):
+        return dict(zip(members[1:],normal))
+    return {}
 
 
 def material(shadow, cards, taken):
     if not (proof := material_group(shadow)):
         return None
-    group, hand_uid, _ = proof
+    group, hand_slots = proof
     if len(taken) >= len(group) or list(taken) != group[:len(taken)]:
         return None
     expected = group[len(taken)]
     indices = [i for i, item in enumerate(cards) if item[1] == expected]
     if len(indices) == 1:
         item = cards[indices[0]]
-        if item[2] == (HAND if expected == hand_uid else GRAVE) and item[0] == shadow.card(expected):
+        if item[2] != (HAND if expected in hand_slots else GRAVE):
+            return None
+        if (item[0] == shadow.card(expected) or expected in hand_slots
+                and item[0] and material_classes(shadow,shadow.cursor).get(expected) == item[0]):
             return indices[0]
 
 

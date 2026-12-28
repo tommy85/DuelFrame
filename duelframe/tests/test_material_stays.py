@@ -48,22 +48,47 @@ class MaterialStays(unittest.TestCase):
         self.assertIsNone(piles.material(s,self.menu,[20]))
         self.assertIsNone(piles.material(s,self.menu+self.menu,[]))
         s.public.said = None
-        self.assertEqual(s.anonymous_hand_cost(0),50)
+        self.assertEqual(s.anonymous_materials(0),(50,))
         self.assertEqual(s.want[4][-1],0)
         s.public.said = dict(text=1,mix=[])
-        self.assertEqual(s.anonymous_hand_cost(0),0)
+        self.assertIsNone(s.anonymous_materials(0))
         s.public.said = None
         self.zones[HAND].append(50)
-        self.assertEqual(s.anonymous_hand_cost(0),0)
+        self.assertIsNone(s.anonymous_materials(0))
         self.zones[HAND].pop()
         s.held.add(50)
-        self.assertEqual(s.anonymous_hand_cost(0),0)
+        self.assertEqual(s.anonymous_materials(0),())
         s.held.clear()
         s.e = lambda *args:1
-        self.assertEqual(s.anonymous_hand_cost(0),0)
+        self.assertEqual(s.anonymous_materials(0),())
         s.e = lambda *args:0
         s.excluded[0,50] = 1
-        self.assertEqual(s.anonymous_hand_cost(0),0)
+        self.assertEqual(s.anonymous_materials(0),())
+
+    def test_hidden_hand_moves_use_compacted_indices_and_unique_anonymous_classes(self):
+        s = self.s
+        self.zones[HAND] = [50,52,54]
+        s.free = lambda u:u in self.zones[HAND]
+        s.first = lambda mid:202 if mid==201 else mid
+        s.card = lambda u:piles.MONSTER if u in self.zones[HAND] else s.seat.stays[u][-1]
+        s.want.insert(3,["CardLockon",0,1 << 8 | HAND,1,0])
+        s.want.insert(7,["CardMove",0,slot(HAND,0),slot(DECK,up=False),0])
+        s.arrivals.by_row = {4:s.seat.stays[10],6:s.seat.stays[30],9:s.seat.stays[40]}
+        s.asked = [dict(end=12)]
+        self.assertEqual(piles.material_group(s),([10,50,30,52],{50:0,52:1}))
+        self.assertEqual(s.anonymous_materials(0),(50,52))
+        with patch.dict(piles.LEVEL_CLASSES,{piles.MONSTER:{1:201}},clear=True):
+            self.assertEqual(piles.material_classes(s,0),{52:202})
+            self.assertEqual(piles.material(s,[(202,52,HAND)],[10,50,30]),0)
+            self.assertIsNone(piles.material(s,[(203,52,HAND)],[10,50,30]))
+            s.held.add(52)
+            self.assertFalse(piles.material_classes(s,0))
+        s.held.clear()
+        s.want[7][2] = slot(HAND,1)
+        self.assertIsNone(piles.material_group(s))
+        s.want[7][2] = slot(HAND,0)
+        s.want[3][2] = HAND
+        self.assertIsNone(piles.material_group(s))
 
     def test_require_every_exit_and_the_actual_summon_in_this_interval(self):
         s = self.s
