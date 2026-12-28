@@ -55,6 +55,35 @@ class Rules:
         if len(types) == 1:
             return {1: 440, 2: 441, 4: 442}.get(types.pop())
 
+    def automatic_after_draw(self):
+        """A mandatory effect can follow the free response to a draw.
+        Confirm the engine's immediate callback on the same instance
+        before passing that response, without committing a command."""
+        at = self.cursor
+        if (not at or self.next >= len(self.asked) or self.public.chain or self.public.resolving
+                or not at+2 <= self.asked[self.next]["end"] <= len(self.want)
+                or self.e("DuelGetCurrentPhase") != 0 or self.e("DuelWhichTurnNow") != self.me):
+            return False
+        drawn, action, link = self.want[at-1:at+2]
+        owner, zone, index = place(action[1])
+        if (drawn[:3] != ["CardMove",9 << 16,self.me | DECK << 1]
+                or place(drawn[3])[:2] != (self.me,HAND) or action[0] != "CardHappen"
+                or not action[3] >> 16 or action[3] & 65535 or not action[4] or action[4] != action[2] or owner != self.him
+                or zone >= 7 or index or not action[1] >> 14 & 1
+                or link != ["ChainSet",owner*257,zone,1,action[4]]
+                or not (uid := self.uid(owner,zone,0)) or self.card(uid) != action[4]
+                or not self.e("DuelGetCardFace",owner,zone,0) & 255):
+            return False
+        # The automatic notice is dispatched to dialog user zero for
+        # either owner. The upper half of its argument names the owner.
+        notice = ("RunDialog",2,1,owner << 16 | uid)
+        mark = ("CardHappen",action[1],action[2],action[3] | uid)
+        expected = [("CardUpdate",0,0,0),("CutinActivate",owner,uid,action[3] | 0x204),mark,notice]
+        with d.aside(self.e):
+            events = []
+            prompt = d.after(self.e,[("DuelDlgSetResult",0)],events)
+            return events == expected and prompt == notice and self.e.waiting == (*notice,0)
+
     def extra_summon(self, row, items):
         """An already face-up Extra Deck monster retains its public
         index on leaving. A face-down source has no usable index."""
@@ -3979,6 +4008,9 @@ class Rules:
                     # or requires the hidden eligibility to be corrected.
                     return [say(0)]
                 if c & 1 and self.immediate_response(self.cursor):
+                    if self.automatic_after_draw():
+                        self.stats["automatic effect after draw response"] += 1
+                        return [say(0)]
                     self.stats["public response before priority"] += 1
                     return [say(1)]
                 if act and self.battle_steps and self.later_battle_window(self.cursor + act[3]):

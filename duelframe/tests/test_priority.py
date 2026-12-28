@@ -1,7 +1,9 @@
 """Opposing responses must be justified by the current public interval."""
 from collections import Counter
+from contextlib import nullcontext
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from duelframe.shadow.shadow import Shadow
 
@@ -31,6 +33,44 @@ class Priority(unittest.TestCase):
         self.assertEqual(self.s.paid_response_source(0), 7)
         self.s.want[1][2] = 26
         self.assertFalse(self.s.paid_response_source(0))
+
+    def test_automatic_draw_trigger_is_not_a_second_command(self):
+        s = self.s
+        s.cursor = 1
+        s.want = [["CardMove",9 << 16,30,26,88],["CardHappen",16389,55,2 << 16,55],
+                  ["ChainSet",257,2,1,55]]
+        s.asked[0]["end"] = 3
+        self.engine["DuelGetCurrentPhase"] = 0
+        s.e = lambda name,*args:1 if name=="DuelGetCardFace" else self.engine[name]
+        mark = ("CardHappen",16389,55,(2 << 16) | 7)
+        expected = [("CardUpdate",0,0,0),("CutinActivate",1,7,0x20204),mark,("RunDialog",2,1,65543)]
+        out = list(expected)
+        speaker = 0
+        def after(engine,calls,events):
+            self.assertEqual(calls,[("DuelDlgSetResult",0)])
+            events.extend(out)
+            engine.waiting = ("RunDialog",2,1,65543,speaker)
+            return ("RunDialog",2,1,65543)
+        with patch("duelframe.shadow.rules.d.aside",return_value=nullcontext()), \
+             patch("duelframe.shadow.rules.d.after",side_effect=after):
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",0)]])
+            speaker = 1
+            self.assertFalse(s.automatic_after_draw())
+            speaker = 0
+            out[2] = ("CardHappen",16389,55,(2 << 16) | 9)
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+            for event in (("ChainStep",257,2,55),("PhaseChange",0,1,0)):
+                out[:] = [event,*expected]
+                self.assertFalse(s.automatic_after_draw())
+            out[:] = expected
+            s.want[1][3] |= 7
+            self.assertFalse(s.automatic_after_draw())
+            s.want[1][3] ^= 7
+            s.asked[0]["end"] = 2
+            self.assertFalse(s.automatic_after_draw())
+            s.asked[0]["end"] = 3
+            s.want[0][2] = 31
+            self.assertFalse(s.automatic_after_draw())
 
     def test_no_prior_evidence_from_a_later_window_or_different_link(self):
         for phase in (1, 3, 5):
