@@ -11,6 +11,7 @@ from duelframe.live.clicks import CheckedInput, Clicks
 from duelframe.live.direct import Direct
 from duelframe.live.events import ROOM
 from duelframe.live.focus import Suspended
+from duelframe.live.roomstate import FACE, Room
 from duelframe.shadow.client import OutOfSync
 from duelframe.windows import actuator, i18n, il2cpp, screen
 from duelframe.windows.deck import DeckManager
@@ -19,6 +20,53 @@ from duelframe.windows.state import CardSnapshot, DuelSnapshot, PromptOption
 
 
 class WindowsClient(unittest.TestCase):
+    def test_face_up_field_target_uses_the_current_name_of_the_same_public_instance(self):
+        for me in (0, 1):
+            for player in (0, 1):
+                hand = Clicks.__new__(Clicks)
+                room = hand.room = Room(me)
+                hand.mode, hand.target_act = ROOM, 8
+                uid, zone, printed, shown = 50 + player, 3, 121, 501
+                state = dict(uid=uid, id=printed, commands=1 << 12, flags=FACE)
+                state[("card",)] = shown
+                room.s.cards = [state]
+                room.s.order = [dict(pos=player | zone << 8, uid=uid)]
+                row = dict(api="target", args=[player, zone, 0, 12], card_id=printed)
+                hand.rows = [row]
+                side = int(me != player)
+                snap = DuelSnapshot(current_act_type=8, my_team=me)
+                card = CardSnapshot(uid=uid, cid=shown, controller=side, pos_id=zone)
+                snap.boards[side].mzone[zone] = card
+                hand.field_targets(snap, {uid: card})
+                self.assertEqual(card.commands, ["Decide"])
+                option = PromptOption(0, "target", "displayed", cid=shown, uid=uid, pos_id=zone, slot_index=0,
+                                      meta=dict(is_mine=me == player))
+                prompt = snap.prompt = SimpleNamespace(kind="SELECT_TARGET", options=[option],
+                                                        act_type=8, signature="same")
+                ask = ["WaitInput", 8, 19, 2]
+                move = hand.move(prompt, ask, [row])
+                self.assertEqual(move, dict(index=0, field_target=[player, zone, uid, printed]))
+                hand.a = Mock()
+                hand.execute(prompt, move)
+                check = hand.a.execute.call_args.kwargs["sequence_check"]
+                self.assertEqual(check(snap), "")
+                for key, bad in [(("card",), 0), (("card",), 123), ("id", 50), ("flags", 0), ("commands", 0)]:
+                    with patch.dict(state, {key: bad}):
+                        self.assertTrue(check(snap))
+                        self.assertIsNone(hand.move(prompt, ask, [row]))
+                with patch.object(card, "cid", printed):
+                    self.assertTrue(check(snap))
+                with patch.object(option, "cid", printed):
+                    self.assertTrue(check(snap))
+                with patch.object(option, "uid", uid + 2):
+                    self.assertIsNone(hand.move(prompt, ask, [row]))
+                with patch.object(room, "at", return_value=0):
+                    self.assertTrue(check(snap))
+                    self.assertIsNone(hand.move(prompt, ask, [row]))
+                with patch.object(prompt, "options", [option, option]):
+                    self.assertIsNone(hand.move(prompt, ask, [row]))
+                self.assertEqual(row["card_id"], printed)
+
     def test_room_target_is_bound_by_the_live_slot_not_its_label(self):
         for me in (0, 1):
             hand = Clicks.__new__(Clicks)

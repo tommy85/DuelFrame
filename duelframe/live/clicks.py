@@ -377,16 +377,31 @@ class Clicks:
                 continue
             card.commands.append("Decide")
 
+    def field_name(self, player, zone, uid, printed, shown):
+        """The HUD may show the current name of a face-up monster.
+        Its printed ID still belongs to the same instance in the packet."""
+        if not printed or not shown:
+            return False
+        if shown == printed:
+            return True
+        if (not uid or self.room.at(player, zone, 0) != uid or self.room.card(uid) != printed
+                or not self.room.DuelGetCardFace(player, zone, 0)
+                or not self.room.DuelComGetCommandMask(player, zone, 0) & d.TARGET):
+            return False
+        values = self.room.basic(player, zone, 0)
+        return bool(isinstance(values, (list, tuple)) and values and values[0] == shown)
+
     def field_matches(self, snap, player, zone, uid, name):
         seat = int(player != self.room.me)
         card = snap.boards[seat].mzone.get(zone)
-        return bool(uid and name and card and card.uid == uid and card.cid == name
+        return bool(uid and name and card and card.uid == uid
                     and card.controller == seat and card.pos_id == zone and not card.index and card.face_up
                     and snap.my_team == self.room.me and not snap.duel_over
                     and self.target_act in (8, 9) and snap.current_act_type == self.target_act
                     and self.room.at(player, zone, 0) == uid and self.room.card(uid) == name
                     and self.room.DuelGetCardFace(player, zone, 0)
-                    and self.room.DuelComGetCommandMask(player, zone, 0) & d.TARGET)
+                    and self.room.DuelComGetCommandMask(player, zone, 0) & d.TARGET
+                    and self.field_name(player, zone, uid, name, card.cid))
 
     def _drive(self, ask, rows, plan, want):
         self.rows, begun, tries, odd, was = rows, active_time(self), 0, set(), None
@@ -544,6 +559,7 @@ class Clicks:
             return self.reposition(prompt, *move["reposition"])
         if "field_target" in move:
             player, zone, uid, name = move["field_target"]
+            shown = prompt.options[move["index"]].cid
 
             def same_target(snap):
                 current = snap.prompt
@@ -553,7 +569,8 @@ class Clicks:
                         or not self.field_matches(snap, player, zone, uid, name)):
                     return "field target changed"
                 option = current.options[index]
-                if (option.action_type != "target" or option.uid != uid or option.cid != name
+                if (option.action_type != "target" or option.uid != uid or option.cid != shown
+                        or snap.boards[int(player != self.room.me)].mzone[zone].cid != shown
                         or option.pos_id != zone or option.slot_index
                         or option.meta.get("is_mine") != (player == self.room.me)):
                     return "field target changed"
@@ -756,10 +773,13 @@ class Clicks:
                 if p.act_type != a:
                     return None
                 uid = self.subject(args)
+                if row["card_id"] and not uid:
+                    return None  # A named field card cannot be selected by zone alone.
                 if uid:
-                    move = one(lambda x: x.action_type == "target" and x.uid == uid and x.pos_id == args[1]
+                    matches = [x.index for x in o if x.action_type == "target" and x.uid == uid and x.pos_id == args[1]
                                and not x.slot_index and x.meta.get("is_mine") == (args[0] == me)
-                               and (not row["card_id"] or x.cid == row["card_id"]))
+                               and (not row["card_id"] or self.field_name(*args[:2], uid, row["card_id"], x.cid))]
+                    move = dict(index=matches[0]) if len(matches) == 1 else None
                     if move and row["card_id"] and self.room.DuelGetCardFace(*args[:3]):
                         move["field_target"] = [args[0], args[1], uid, row["card_id"]]
                     return move
