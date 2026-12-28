@@ -76,12 +76,15 @@ def detach_costs(script, code, effects):
         return [costs["0"], costs["1"]]
 
 
+OPTION_ENDINGS = {"不处理效果": 452, "结束": 452, "什么都不做": 452, "选两方适用": 418}
+
+
 def optional_lines(compact, strings, code=None):
-    """Map printed choices and their separate 'stop' label to Lua strings.
+    """Map ordered choices and their closing system label to Lua strings.
 
     The last row of this form of SelectFromOptions is named by the
-    script too. MD uses general text 452 for it, even when earlier
-    options are unavailable. Require one direct, ordered group.
+    script too. MD uses general text for 'stop' or 'apply both'.
+    Require one direct group and the exact corresponding closing line.
     """
     # A second selector or quoted Lua source makes the group ambiguous.
     # Only read a direct call, never a suffix of another table's name.
@@ -103,7 +106,9 @@ def optional_lines(compact, strings, code=None):
             or any(m[4] is not None and int(m[4]) != i for i, m in enumerate(rows, 1))
             or lines != list(range(lines[0], lines[0] + len(lines)))
             or any(i >= len(strings) or not strings[i] for i in lines)
-            or strings[lines[-1]] not in ("不处理效果", "结束", "什么都不做")):
+            or strings[lines[-1]] not in OPTION_ENDINGS
+            or OPTION_ENDINGS[strings[lines[-1]]] == 418
+            and (len(lines) != 3 or any(row[1] != "true" for row in rows[:2]))):
         return None
     return lines
 
@@ -118,7 +123,7 @@ def traits(script, code, strings, effects):
     compact = re.sub(r"\s+", "", script)
     if str(code) not in effects.get("options", {}) and (lines := optional_lines(compact, strings, code)):
         row["option_lines"] = dict(enumerate(lines[:-1]))
-        row["options"] = {452: lines[-1]}
+        row["options"] = {OPTION_ENDINGS[strings[lines[-1]]]: lines[-1]}
     if "notb2orDuel.SelectYesNo(" in compact and re.search(r"b2and\(op==0or[^\n]{0,220}?Duel\.SelectYesNo\(", compact):
         row["sequential"] = True
     if "LOCATION_HAND+LOCATION_ONFIELD" in compact:

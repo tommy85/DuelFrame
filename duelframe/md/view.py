@@ -486,7 +486,32 @@ class Converter(State):
             return a["api"] == "list" or a["md_effect"] >= NUMBERED or str(a["option_code"]) in self.branches
         return a["text_id"] in SPOKEN.get(self.acting, ())
 
-    def said(self, a, facts):
+    @staticmethod
+    def option_source(actions):
+        """A copied effect still labels its choices with the original card.
+        Its closing system label belongs to that same ordered group."""
+        if len(actions) < 2 or actions[-1].get("option_code") or any(a["api"] != "dialog" for a in actions):
+            return 0
+        label = actions[-1]["text_id"]
+        named = actions[:-1]
+        if not any(a.get("option_code") in SCRIPTED.get(label, {}) and a.get("option_code") in OPTION_LINES
+                   for a in named):
+            return 0
+        # Once a compiled group is implicated, contradictory evidence
+        # cannot be resolved by falling back to the activating card.
+        code = named[0].get("option_code")
+        lines = OPTION_LINES.get(code)
+        if not lines or code not in SCRIPTED.get(label, {}) or label == BOTH and len(named) != 2:
+            raise Unclear("incomplete scripted option group")
+        previous = -1
+        for a in named:
+            number = a.get("md_effect")
+            if a.get("option_code") != code or number not in lines or number <= previous:
+                raise Unclear("conflicting scripted option group")
+            previous = number
+        return code
+
+    def said(self, a, facts, option_source=0):
         """The script's text of an option, None for one without."""
         words = a["text_id"]
         if a["api"] == "list":  # the card whose effect it is
@@ -501,7 +526,7 @@ class Converter(State):
             return self.line(a["option_code"], a["md_effect"]) or self.text(words & 0xffff, a["md_effect"] + 1)
         if self.second is not None:
             return self.line(self.acting, a["args"][0]) if self.acting in self.either else self.effect(self.acting, SPOKEN[self.acting][words])
-        return self.general(self.resolves(facts) or self.actor, words)
+        return self.general(option_source or self.resolves(facts) or self.actor, words)
 
     def general(self, code, words):
         """The text of a card's script for an option Master Duel offers by a general one, None for one without."""
@@ -1540,6 +1565,7 @@ class Converter(State):
 
     def menu(self, facts, data, menu, rows, msg, seen, hand):
         out = np.zeros((len(menu), 16), np.uint8)
+        source = self.option_source(data["actions"]) if msg == 14 else 0
         for a, m, x, i in zip(data["actions"], menu, out, seen, strict=True):
             card = rows[m[25] - 1][:2] if m[25] else m[26:28] if msg in (15, 25, 142) else ()
             if len(card) and card.any() and not m[5] and not m[6]:
@@ -1582,7 +1608,7 @@ class Converter(State):
                 m[14], text = 1, self.text(a["text_id"] & 0xffff, (a["text_id"] >> 16) + 1)
             elif msg == 14:
                 way = (self.catalog.idx(self.acting), self.amounts[a["args"][0]] + 2) if self.amounts else self.fork and self.fork[not a["args"][0]]
-                words, text = a["text_id"], way if isinstance(way, tuple) else None if way else self.said(a, facts)
+                words, text = a["text_id"], way if isinstance(way, tuple) else None if way else self.said(a, facts, source)
                 m[0], m[1], m[6], m[8:10], m[20], m[26:29] = MESSAGES.index(14), ACTIVATE, 0, 0, 0, 0
                 if self.second is not None or way:
                     m[15:18], m[24] = (*split16(text[0]), 1) if text else 0, 0
