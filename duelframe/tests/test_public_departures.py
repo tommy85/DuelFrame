@@ -271,6 +271,70 @@ class Departures(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "conflicting"):
             t.repeated_targets(0,t.rows)
 
+    def test_single_target_then_group_keeps_sdk_addresses_between_promotions(self):
+        t = self.fixture()
+        t.out = []
+        a,b,c = Card(70,wire.OPEN,arrival=1),Card(70,wire.OPEN,arrival=2),Card(80,wire.OPEN,arrival=3)
+        pile = t.field.pile(0,GRAVE)
+        pile.extend((a,b,c))
+        locks = [PublicMove(["CardLockon",0,GRAVE | 2 << 8,0,0]) for _ in range(3)]
+        for entry, row in enumerate(locks,1):
+            row.target_entry = entry
+        t.rows = locks[:1]
+        t.CardLockon(0,*locks[0][1:])
+        self.assertEqual(t.observed_order(0,GRAVE),[b,c,a])
+        t.board["counts"][0][GRAVE] = 3
+        t.board["cards"] = [dict(player=0,locate=GRAVE,index=i,face_up=True,card_id=m)
+                            for i,m in enumerate((7,7,8))]
+        t.rows = locks[1:]
+        t.CardLockon(0,*locks[1][1:])
+        self.assertEqual(pile,[a,b,c])
+        self.assertEqual(t.observed_order(0,GRAVE),[a,b,c])
+        self.assertEqual([m[4] for m in t.out if m[0]==wire.BECOME_TARGET],[0,1,2])
+
+    def test_only_an_unambiguous_public_entry_can_promote_an_activation(self):
+        t = self.fixture()
+        t.out = []
+        a,b = Card(70,wire.OPEN,arrival=1),Card(70,wire.OPEN,arrival=2)
+        t.field.pile(0,GRAVE).extend((a,b))
+        link = dict(side=0,row=[0]*23+[1])
+        t.chaining(link,0,GRAVE,1,70,5,entry=1)
+        self.assertEqual(t.observed_order(0,GRAVE),[b,a])
+        self.assertEqual(t.out[0][5:9],bytes([0,wire.GRAVE,0,wire.OPEN]))
+        with self.assertRaisesRegex(ValueError,"promotion slot"):
+            t.public_promotion(0,GRAVE,0,70,1)
+        self.assertIs(t.public_promotion(0,GRAVE,0,70,2),b)
+        for i,code,entry in ((2,70,1),(1,80,1),(1,70,9),(1,70,True)):
+            with self.assertRaisesRegex(ValueError,"promotion"):
+                t.public_promotion(0,GRAVE,i,code,entry)
+        b.arrival = 1
+        with self.assertRaisesRegex(ValueError,"promotion"):
+            t.public_promotion(0,GRAVE,1,70,1)
+        b.arrival,a.position = 2,wire.CLOSED
+        with self.assertRaisesRegex(ValueError,"promotion"):
+            t.public_promotion(0,GRAVE,1,70,1)
+        self.assertEqual(t.observed_order(0,GRAVE),[b,a])
+
+    def test_only_an_unchanged_pile_can_contradict_a_single_target(self):
+        t = self.fixture()
+        t.out = []
+        a,b = Card(70,wire.OPEN,arrival=1),Card(70,wire.OPEN,arrival=2)
+        t.field.pile(0,GRAVE).extend((a,b))
+        lock = PublicMove(["CardLockon",0,GRAVE | 1 << 8,0,0])
+        lock.target_entry = 1
+        for index,serial in ((1,2),(0,1)):
+            t.facts = dict(pile_names=[[0,GRAVE,index,7,7,serial]])
+            for after in ([],[["CardHappen",slot(GRAVE,1)|1,7,0,7]]):
+                t.rows = [lock,*after]
+                with self.assertRaisesRegex(ValueError,"promotion and snapshot"):
+                    t.CardLockon(0,*lock[1:])
+        self.assertEqual(t.out,[])
+        self.assertFalse(t.field.promoted)
+        for after in (["CardHappen",slot(GRAVE,1),7,0,7],["CardMove",0,slot(GRAVE,1),slot(0),7]):
+            t.rows = [lock,after]
+            t.CardLockon(0,*lock[1:])
+            self.assertEqual(t.observed_order(0,GRAVE),[b,a])
+
     def test_only_equivalent_unknowns_can_supply_a_newly_revealed_card(self):
         t = self.fixture()
         a,b,seen = Card(),Card(),Card(70,wire.OPEN,arrival=1)

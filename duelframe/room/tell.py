@@ -55,6 +55,7 @@ class Teller:
         self.attached = set()  # the zones of materials told to be under the Xyz monster before Master Duel moves them
         self.over = 0  # the link that is over before Master Duel ends it
         self.skip = 0  # the row of the log up to which all is told
+        self.rows = ()
         self.amended = []  # where the duel reckoned from the events was not the one the request shows, since that was last looked at
         self.moved = None
         self.pile_serial = 0
@@ -665,7 +666,8 @@ class Teller:
         if link := self.made[k]:
             at = place(a)
             description = self.system_description(b or card, c >> 16, at)
-            self.chaining(link, *at, self.code(card), description)
+            entry = getattr(self.rows[k], "source_entry", 0) if 0 <= k < len(self.rows) else 0
+            self.chaining(link, *at, self.code(card), description, entry=entry)
             if description and at[1] < 7 and not at[2]:
                 source = self.field.on(*at[:2])
                 if source in self.summon_source and source.code == self.code(b or card):
@@ -688,8 +690,8 @@ class Teller:
                         return variant["summon"][source]
         return tables.get("system", {}).get(str(code), {}).get(str(number), 0)
 
-    def chaining(self, link, p, z, i, code, system=0):
-        x = self.field.find(p, z, i, code)
+    def chaining(self, link, p, z, i, code, system=0, *, entry=0):
+        x = self.public_promotion(p,z,i,code,entry) if entry else self.field.find(p, z, i, code)
         at = self.field.place(x) if x else (self.player(p), spot(z)[0], spot(z)[1] or 0, CLOSED)
         if x:
             x.code = code or x.code
@@ -825,6 +827,39 @@ class Teller:
         order = self.last_piles.get(key)
         return order if order is not None and set(order) == set(pile) else pile
 
+    def public_promotion(self, p, z, index, code, entry):
+        """One named stay was promoted before the next selection.
+        Preserve its MD order without changing the SDK zone addresses."""
+        if z not in (GRAVE, BANISHED) or type(entry) is not int or entry <= 0:
+            raise ValueError("invalid public promotion")
+        pile = self.field.pile(p,z)
+        matches = [x for x in pile if x.arrival == entry]
+        if (len(matches) != 1 or not matches[0].position & OPEN or not matches[0].code
+                or code and matches[0].code != code or not 0 <= index < len(pile)):
+            raise ValueError("unmatched public promotion")
+        obj = matches[0]
+        key = self.player(p), spot(z)[0]
+        order = self.observed_order(p,z)
+        if len(order) != len(pile) or set(order) != set(pile):
+            raise ValueError("stale public pile order")
+        if index != len(pile)-1 and key in self.field.promoted and order[index] is not obj:
+            raise ValueError("conflicting public promotion slot")
+        # Final snapshot numbers are independent evidence only if no
+        # later event could have changed the order or ended this stay.
+        for view,a,b,c,_ in self.rows[self.skip:]:
+            if (view == "CardMove" and (p,z) in (place(b)[:2],place(c)[:2])
+                    or view == "CardLockon" and (a & 1,b & 255) == (p,z)
+                    or view in ("CardHappen","Begins","CardFlipTurn") and place(a)[:2] == (p,z)):
+                break
+        else:
+            for row in self.facts.get("pile_names", ()):
+                if (len(row) == 6 and tuple(row[:2]) == (p,z)
+                        and (row[2] == index) != (row[5] == entry)):
+                    raise ValueError("conflicting public promotion and snapshot")
+        if index == len(pile)-1:
+            self.field.promoted[key] = [x for x in order if x is not obj] + [obj]
+        return obj
+
     def untouched(self, p, z, count, prefix):
         """Copies whose order in the unselected part proves they stayed there."""
         if not prefix or not all(prefix):
@@ -940,6 +975,8 @@ class Teller:
             p, z, code = p & 1, slot & 255, self.code(mid)
             if n in bound:
                 obj = bound[n]
+            elif c == 0 and (entry := getattr(rows[n], "target_entry", 0)):
+                obj = self.public_promotion(p, z, slot >> 8, code, entry)
             elif c == 2 and p != self.me and z == EXTRA_DECK and code:
                 obj = self.field.hidden_extra(p, code, used)
                 if obj:
