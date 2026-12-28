@@ -22,6 +22,103 @@ def word(work, at):
     return struct.unpack_from("<I", work, at)[0]
 
 
+def grave_target(s):
+    """One opponent activation, one publicly confirmed grave target.
+
+    Copying an effect can require an unseen resource. The private
+    simulator can then omit the actual target from its selector. Resolve
+    only the completed link, without naming a single hidden card.
+    """
+    from . import engine as d
+    from .base import GRAVE, OUT, SLOTS
+    p = s.him
+    if (s.waiting != ("RunList", p, 6, 0, p) or s.e.waiting != s.waiting
+            or s.cursor < 2 or s.next >= len(s.asked) or s.public.resolving or s.public.locked):
+        return False
+    q = s.asked[s.next]
+    if q["end"] != s.cursor+2 or q["end"] > len(s.want) or not q.get("said"):
+        return False
+    paid, debit, lock, set_link = s.want[s.cursor-2:q["end"]]
+    active = s.public.activating
+    if (paid[:2] != ["LifeDamage", p] or paid[2] >= 0 or paid[3:] != [513, 0]
+            or debit != [*paid[:3], 512, 0] or lock[:2] != ["CardLockon", p]
+            or lock[2] & 255 != GRAVE or lock[3:] != [0, 0] or not active
+            or set_link[0] != "ChainSet" or set_link[1] & 1 != p or not active.get("effect")
+            or (active["player"], active["zone"], active["card"]) != (p, set_link[2], set_link[4])):
+        return False
+    packet = q["said"][0]
+    link = s.arrival_link(packet, set_link)
+    last = lock[2] >> 8
+    now = link and link.get("now")
+    if (not link or link.get("effect") != active["effect"] or link.get("targets") != [[p, GRAVE, last]]
+            or not active.get("uid") or s.card(active["uid"]) != active["card"]
+            or not isinstance(now, (list, tuple)) or len(now) != 3
+            or any(type(x) is not int or x < 0 for x in now) or now[0] != p):
+        return False
+    if active["zone"] == GRAVE:
+        if now[1] != OUT:
+            return False
+    elif not (0 <= active["zone"] < 7 and list(now) == [p, active["zone"], 0]):
+        return False
+    board = packet["frame"]["board"]
+    at = [x for x in board["cards"] if (x["player"], x["locate"], x["index"]) == tuple(now)]
+    if len(at) != 1 or not at[0]["face_up"] or at[0]["card_id"] != active["card"]:
+        return False
+    if "counts" in board:
+        counts = board["counts"][p]
+        if counts[GRAVE] != last+1 or now[2] >= counts[now[1]]:
+            return False
+    if s.uid(*now) != active["uid"] or now[1] == OUT and not s.up(p, now[2]):
+        return False
+    pile = s.pile(p, GRAVE)
+    rows = [x for x in board["cards"] if x["player"] == p and x["locate"] == GRAVE]
+    if any(not x["face_up"] or type(x["index"]) is not int for x in rows):
+        return False
+    shown = sorted((x["index"], x["card_id"]) for x in rows)
+    if (len(pile) != last+1 or not 1 < len(pile) <= 150 or len(set(pile)) != len(pile)
+            or len(shown) != len(pile) or any(i != j or not name for j, (i, name) in enumerate(shown))):
+        return False
+    name = shown[-1][1]
+    current = [s.card(u) for u in pile]
+    if current.count(name) != 1 or active["uid"] in pile:
+        return False
+    index = current.index(name)
+    if current[:index] + current[index+1:] != [x for _, x in shown[:-1]]:
+        return False
+    data = s.e.list()
+    if data["min"] != 1 or data["max"] != 1 or data["multi"] or len(data["items"]) != 1:
+        return False
+    old, previous, zone, text, flags, target = data["items"][0]
+    uid = pile[index]
+    if (previous not in pile or previous == uid or old != s.card(previous)
+            or (zone, text, flags, target) != (GRAVE, 0, 8, 0)
+            or not 0 < uid < 512 or not 0 < previous < 512):
+        return False
+    # The engine module verifies the DLL build. Check the runtime
+    # header, source and both identities again before binding its row.
+    work = s.e.work
+    short = lambda at: struct.unpack_from("<H", work, at)[0]
+    if (len(work) < d.LIST_MARKS+4 or short(d.LIST_SEAT) != 256+p or short(d.LIST_KIND) != 6
+            or short(d.LIST_COUNT) != 1 or short(d.LIST_SOURCE) != active["card"]
+            or word(work, d.LIST_MARKS) != 32+p or uid & 1 != p or previous & 1 != p):
+        return False
+    spec = "<HBB"
+    item = struct.unpack_from(spec, work, d.LIST_FIRST)
+    real = struct.unpack_from(spec, work, SLOTS[GRAVE][p]+4*index)
+    if (item != (old, 160 | (previous & 1), previous >> 1) or real[0] != name
+            or real[1] & 1 != uid & 1 or real[2] != uid >> 1):
+        return False
+    struct.pack_into(spec, work, d.LIST_FIRST, name, 160 | (uid & 1), uid >> 1)
+    try:
+        if s.e.list() == dict(data, items=[[name, uid, zone, text, flags, target]]):
+            return True
+    except Exception:
+        struct.pack_into(spec, work, d.LIST_FIRST, *item)
+        raise
+    struct.pack_into(spec, work, d.LIST_FIRST, *item)
+    return False
+
+
 def payment(work, prompt, player, paid, *, includes_source=False, confirmed_source=False):
     """Restore a missing count in the private numeric cost selector.
 

@@ -1569,4 +1569,6 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 self.waiting = asked
                 if who == self.me:  # what I am offered goes by what is so
                     self.force.rest()
+                elif view == "RunList" and b == 6 and pending.grave_target(self):
+                    self.stats["opponent target confirmed by completed link"] += 1
                 return asked

@@ -64,6 +64,7 @@ COMMAND_USER, DIALOG_USER, DLL_SIZE = 15616, 15512, 19822592  # where this duel.
 LOW, HIGH = 40000, 3200000  # the two mutable parts of the work area on either side of the card data
 ACT_TYPE, DIALOG_RESULT = 15568, 15516
 LIST_INDEX, LIST_COUNT, LIST_MARKS = 15832, 15834, 17048
+LIST_SEAT, LIST_KIND, LIST_SOURCE, LIST_FIRST = 15824, 15826, 15836, 15848
 DISPLAYS = (2, 3, 4, 5)  # Deck, Grave, Exclude, View
 FUSION_DISPLAY = 1  # Extra Deck inspection, only with a zero selection range
 CLOSE = 19  # DialogType.Close dismisses the view, preserving its result
