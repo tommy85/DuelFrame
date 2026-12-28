@@ -12,8 +12,22 @@ def exposed(slot):
 class Arrivals:
     def __init__(self):
         self.count = 0
+        self.moves = 0
+        self.movement = {}
         self.visible = {}
         self.by_row = {}
+
+    def copy(self):
+        """Recorded values are immutable. Stage the next interval
+        without mutating the last successfully received history."""
+        result = Arrivals()
+        result.count, result.moves = self.count, self.moves
+        result.movement, result.visible = self.movement.copy(), self.visible.copy()
+        result.by_row = self.by_row.copy()
+        return result
+
+    def __deepcopy__(self, memo):
+        return self.copy()
 
     def read(self, start, rows, pairs):
         """Validate absolute offsets against this interval and its history.
@@ -53,6 +67,9 @@ class Arrivals:
                                 if v[:2] != zone or name and v[2] != name}
             if view == "CardMove" and exposed(c) or view == "CardFlipTurn" and place(a)[1] == OUT and exposed(a):
                 self.count += 1
+                if view == "CardMove":
+                    self.moves += 1
+                    self.movement[self.count] = self.moves
                 if name:
                     self.visible[self.count] = (*place(c if view == "CardMove" else a)[:2], name)
 

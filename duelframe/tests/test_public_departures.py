@@ -74,6 +74,76 @@ class Departures(unittest.TestCase):
         with self.assertRaises(ValueError):
             t.leaving(first[2],70,2)
 
+    def test_targets_survive_deferred_conversion_and_separate_flip_counting(self):
+        state = Standing(Cards.load())
+        rows = [["DuelStart", 0, 0, 0, 0], ["CardMove", 0, slot(0), slot(GRAVE), 7],
+                ["CardFlipTurn", slot(BANISHED), 1, 0, 8],
+                ["CardMove", 0, slot(1), slot(GRAVE, 1), 7],
+                ["CardMove", 0, slot(2), slot(GRAVE, 2), 8]]
+        lock = ["CardLockon", 0, GRAVE | 2 << 8, 0, 0]
+        state.hear(dict(log_at=0,log=rows))
+        next_q = dict(log_at=5, log=[lock,lock], pile_refs=[[5,3],[6,4]])
+        state.hear(next_q)
+        state.hear(next_q)
+        state.hear(dict(log_at=7, log=[]))
+        observed = [r for r in state.convert.log if r[0] == "CardLockon"]
+        self.assertEqual([r.target_entry for r in observed], [2,3])
+        self.assertFalse(hasattr(lock, "target_entry"))
+        with self.assertRaisesRegex(ValueError, "inconsistent"):
+            state.hear(dict(next_q, pile_refs=[[5,1]]))
+        with self.assertRaisesRegex(ValueError, "backwards"):
+            state.hear(dict(log_at=5, log=[lock], pile_refs=[[5,3]]))
+        for changed in (dict(pile_refs=[]), dict(pile_refs=[[5,3],[5,3],[6,4]]),
+                        dict(log=[["CardLockon", 1, GRAVE, 0, 0], lock])):
+            with self.assertRaisesRegex(ValueError, "inconsistent"):
+                state.hear(dict(next_q, **changed))
+        state.hear(next_q)
+        self.assertEqual(state.heard, 7)
+        self.assertEqual(sum(r[0]=="CardLockon" for r in state.convert.log), 2)
+
+    def test_failed_reference_does_not_change_history_or_a_later_retransmission(self):
+        state = Standing(Cards.load())
+        for invalid in (-1, True, 0.0):
+            with self.assertRaisesRegex(ValueError, "offset"):
+                state.hear(dict(log_at=invalid, log=[]))
+            self.assertIsNotNone(state.arrivals)
+        rows = [["DuelStart", 0, 0, 0, 0], ["CardMove", 0, slot(0), slot(GRAVE), 7],
+                ["CardLockon", 0, GRAVE, 0, 0]]
+        with self.assertRaisesRegex(ValueError, "origin"):
+            state.hear(dict(log=rows, log_at=0, pile_refs=[[2,99]]))
+        self.assertIsNone(state.heard)
+        self.assertEqual(state.arrivals.count, 0)
+        self.assertFalse(state.public_log)
+        state.hear(dict(log=rows, log_at=0, pile_refs=[[2,1]]))
+        self.assertEqual(state.arrivals.visible, {1:(0,GRAVE,7)})
+
+    def test_departure_and_target_history_must_use_the_same_object(self):
+        state = Standing(Cards.load())
+        rows = [["DuelStart", 0, 0, 0, 0], ["CardMove", 0, slot(0), slot(GRAVE), 7],
+                ["CardMove", 0, slot(1), slot(GRAVE,1), 7], ["CardMove", 0, slot(GRAVE,1), slot(2), 7]]
+        state.moved(dict(log_at=3, entry=2))
+        with self.assertRaisesRegex(ValueError, "inconsistent public departure"):
+            state.hear(dict(log_at=0,log=rows,pile_refs=[[3,1]]))
+        self.assertEqual(state.departures, {3:2})
+        state.hear(dict(log_at=0,log=rows,pile_refs=[[3,2]]))
+        self.assertEqual(state.arrivals.visible, {1:(0,GRAVE,7)})
+
+    def test_direct_lock_before_any_departure_disambiguates_summon_history(self):
+        t = self.fixture()
+        a,b,c = Card(70,wire.OPEN,arrival=1), Card(70,wire.OPEN,status=8,arrival=2), Card(80,wire.OPEN,arrival=3)
+        t.field.pile(0,GRAVE).extend((a,b,c))
+        t.board["counts"][0][GRAVE] = 3
+        t.board["cards"] = [dict(player=0,locate=GRAVE,index=i,face_up=True,card_id=m)
+                            for i,m in enumerate((7,8,7))]
+        t.rows = [PublicMove(["CardLockon",0,GRAVE | 2 << 8,0,0]) for _ in range(2)]
+        with self.assertRaisesRegex(ValueError,"ambiguous"):
+            t.repeated_targets(0,t.rows)
+        t.rows[0].target_entry, t.rows[1].target_entry = 3,1
+        self.assertEqual(t.repeated_targets(0,t.rows), {0:c,1:a})
+        t.facts["pile_names"] = [[0, GRAVE, 2, 7, 9, 2]]
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            t.repeated_targets(0,t.rows)
+
     def test_only_equivalent_unknowns_can_supply_a_newly_revealed_card(self):
         t = self.fixture()
         a,b,seen = Card(),Card(),Card(70,wire.OPEN,arrival=1)

@@ -31,16 +31,64 @@ class PublicMove(list):
     """The same public log row with its origin preserved across
     conversion, even when notices are interleaved or a row is deferred."""
     entry = 0
+    target_entry = 0
 
 
 class Standing(md.Standing):
     """Insert private notices before conversion changes public row numbering."""
 
     def __init__(self, cards, late=False):
+        from ..shadow.piles import Arrivals
+
         super().__init__(cards, late)
+        self.arrivals = None if late else Arrivals()
+        self.public_log = []
         self.pending_notices, self.received_notices = {}, {}
         self.pending_events, self.received_displays = [], {}
         self.departures, self.received_departures = {}, {}
+
+    def hear(self, facts):
+        """Bind visible target callbacks before the converter can
+        defer their rows until a later request or insert idle notices."""
+        start = facts.get("log_at", self.heard or 0)
+        if type(start) is not int or start < 0:
+            raise ValueError("invalid public log offset")
+        first = start if self.heard is None else self.heard
+        history = None if self.heard is None and start else self.arrivals
+        if history is not None:
+            rows = facts["log"]
+            if not start <= first <= start + len(rows):
+                raise ValueError("public log cannot move backwards")
+            refs, previous = {}, start-1
+            for at, entry in facts.get("pile_refs", ()):
+                if (type(at) is not int or type(entry) is not int or entry <= 0
+                        or not previous < at < start+len(rows)):
+                    raise ValueError("inconsistent public pile reference")
+                refs[at], previous = entry, at
+            for at in range(start, first):
+                if (tuple(rows[at-start]) != self.public_log[at] or
+                        history.by_row.get(at, (None,))[0] != refs.get(at)):
+                    raise ValueError("inconsistent public log retransmission")
+            fresh = rows[first-start:]
+            if fresh:
+                history = history.copy()
+                new = [(at, stamp) for at, stamp in refs.items() if at >= first]
+                history.read(first, fresh, new)
+                rows = list(rows)
+                for at, stamp in new:
+                    kind, move = rows[at-start][0], history.movement.get(stamp)
+                    if kind == "CardMove" and at in self.received_departures and self.received_departures[at] != move:
+                        raise ValueError("inconsistent public departure")
+                    if kind == "CardLockon" and move:
+                        row = PublicMove(rows[at-start])
+                        row.target_entry = move
+                        rows[at-start] = row
+                facts = dict(facts, log=rows)
+        result = super().hear(facts)
+        if history is not None:
+            self.public_log.extend(map(tuple, fresh))
+        self.arrivals = history
+        return result
 
     def moved(self, event):
         at, entry = event.get("log_at"), event.get("entry")

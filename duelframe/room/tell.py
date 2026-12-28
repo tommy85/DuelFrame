@@ -886,9 +886,14 @@ class Teller:
             for n in ns:
                 mid, face = aimed.get(n, (0, None))
                 code = self.code(rows[n][4] or mid)
-                entry = serials.get(final.get(n)) or departed.get(n)
+                direct = getattr(rows[n], "target_entry", 0)
+                evidence = {value for value in (direct, serials.get(final.get(n)), departed.get(n)) if value}
+                if len(evidence) > 1:
+                    raise ValueError("conflicting repeated public target")
+                entry = next(iter(evidence), None)
                 choices[n] = [x for x in pile if (not code or x.code == code) and x not in retained
                               and (z == GRAVE or face is None or bool(x.position & OPEN) == bool(face))
+                              and (not direct or x.position & OPEN)
                               and (x.arrival == entry if entry else (p, z, x.code, x.arrival) not in self.staying)]
             # Bind named arrivals before otherwise equivalent copies.
             for n in sorted(ns, key=lambda n: len(choices[n])):
