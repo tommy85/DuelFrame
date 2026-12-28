@@ -56,6 +56,7 @@ class Teller:
         self.amended = []  # where the duel reckoned from the events was not the one the request shows, since that was last looked at
         self.moved = None
         self.pile_serial = 0
+        self.staying = set()
 
     def code(self, card):
         """A card's passcode by Master Duel's number, that of the card itself where it is one with another artwork."""
@@ -77,6 +78,15 @@ class Teller:
         whose zone is asked for (Converter.attachments), which are under it there and which Master Duel moves once it is placed."""
         self.facts, self.board, self.out, self.me = facts, board, [], board["my_player"]
         self.moved = [] if not final and "pile_names" in facts else None
+        # One interval can include both a promotion and the departure
+        # of the promoted copy. Its old public position is needed before
+        # emitting the target and move, ahead of the final refresh.
+        self.staying = set()
+        if self.moved is not None:
+            for row in facts["pile_names"]:
+                if len(row) == 6:
+                    p, z, _, mid, _, entry = row
+                    self.staying.add((p, z, self.code(mid), entry))
         new = done[max(0, self.told - at):]
         self.told = max(self.told, at + len(done))
         self.rows, self.made = [row for row, _ in new], [made for _, made in new]
@@ -170,6 +180,25 @@ class Teller:
         self.summon_source.clear()
         self.summoned, self.fight, self.resolving = 0, (), 0
 
+    def leaving(self, source, code):
+        """Keep public arrivals that are still present in this exact pile."""
+        p, z, i = place(source)
+        obj = self.field.find(p, z, i, code)
+        if z not in (GRAVE, BANISHED) or not obj:
+            return obj
+        up = z == GRAVE or bool(source & (1 << 14))
+        if (bool(obj.position & OPEN) == up
+                and (p, z, obj.code, obj.arrival) not in self.staying):
+            return obj
+        # A previously concealed card can be named for the first
+        # time as it leaves. It cannot be the public copy it passed.
+        others = [x for x in self.field.pile(p, z) if bool(x.position & OPEN) == up
+                  and (not code or x.code in (0, code))
+                  and (p, z, x.code, x.arrival) not in self.staying]
+        if len(others) != 1:
+            raise ValueError("ambiguous public pile departure")
+        return others[0]
+
     def CardMove(self, k, a, b, c, card):
         why, old, new, code = a >> 16, place(b), place(c), self.code(card)
         if old[1] < 7 and not old[2] and (new[1] >= 7 or new[2]):
@@ -179,7 +208,7 @@ class Teller:
         if why == DRAWN:
             return self.draw(k, old[0])
         if new[1] < 7 and new[2]:
-            return self.attach(k, old, new, code)
+            return self.attach(k, b, new, code)
         if new[1] < 7 and k + 1 < len(self.rows):
             view, _, b2, c2, other = self.rows[k + 1]
             if view == "CardMove" and place(b2) == new and place(c2) == old:
@@ -193,7 +222,7 @@ class Teller:
                 up, side, code = at >> 14 & 1, at >> 15 & 1, code or self.code(shown)
             elif view != "CardMove":
                 break
-        x = self.field.find(*old, code) or Card(code)
+        x = self.leaving(b, code) or Card(code)
         x.code = code or x.code
         reason, material = self.reason(k, why, old, x)
         was = self.field.take(x) or (self.player(old[0]), 0, 0, 0)
@@ -272,8 +301,9 @@ class Teller:
             codes.append(x.code * (player == self.me))
         self.say(wire.DRAW, f"2B{len(codes)}I", self.player(player), len(codes), *codes)
 
-    def attach(self, k, old, new, code):
+    def attach(self, k, source, new, code):
         """A card goes under a monster: under one that comes from an Extra Deck, while it is still there."""
+        old = place(source)
         if old[:2] in self.attached:
             return
         while self.skip < len(self.rows):  # what was under it and goes elsewhere goes first
@@ -293,7 +323,7 @@ class Teller:
                     host.code = self.code(card) or host.code
                 break
         if host:
-            self.under(self.field.find(*old, code) or Card(code), host, code)
+            self.under(self.leaving(source, code) or Card(code), host, code)
 
     def under(self, x, host, code=0):
         for y in list(x.under):  # what was under it goes along
@@ -493,19 +523,141 @@ class Teller:
             self.say(wire.CHAIN_END)
             self.closing = False
 
+    def targeted_move(self, p, z, i):
+        """Only the same link and an unchanged pile can bind an anonymous target."""
+        link, running = self.resolving, bool(self.resolving)
+        for event, _, old, new, shown in self.rows[self.skip:]:
+            if event in ("CardLockon", "ChainEnd", "Ended", "PhaseChange", "TurnChange", "CardHappen"):
+                return
+            if event == "ChainSet":
+                if link:
+                    return
+                link = new
+            elif event == "ChainRun":
+                if running or not link or new != link:
+                    return
+                running = True
+            elif event == "CardMove":
+                start = place(old)
+                if start == (p, z, i) and (running or not link):
+                    return old, self.code(shown)
+                if (p, z) in (start[:2], place(new)[:2]):
+                    return
+
+    def untouched(self, p, z, count, prefix):
+        """Copies whose order in the unselected part proves they stayed there."""
+        if not prefix or not all(prefix):
+            return set()
+        for view, a, b, c, _ in self.rows[self.skip:]:
+            if view == "CardMove":
+                if any(place(at)[:2] == (p, z) and place(at)[2] < len(prefix) for at in (b, c)):
+                    return set()
+            elif (view == "CardLockon" and (a & 1, b & 255) == (p, z)
+                  or view in ("CardHappen", "CardFlipTurn") and place(a)[:2] == (p, z)):
+                return set()
+        order = self.field.promoted.get((self.player(p), spot(z)[0]), self.field.pile(p, z))
+        if not all(x.code and x.position & OPEN for x in order) or len(order) != len(prefix) + count:
+            return set()
+        # Promotions keep the other cards in order. Only positions
+        # shared by the leftmost and rightmost alignments are forced.
+        def align(cards, codes):
+            remaining = iter(cards)
+            return [next((x for x in remaining if x.code == code), None) for code in codes]
+
+        left = align(order, prefix)
+        if None in left:
+            return set()
+        right = align(reversed(order), reversed(prefix))
+        return {x for x, y in zip(left, reversed(right)) if x is y}
+
+    def repeated_targets(self, k, rows):
+        """Project the public suffix after successive promotions onto the original SDK pile."""
+        groups = {}
+        for n, (_, player, slot, _, _) in enumerate(rows):
+            if slot & 255 in (GRAVE, BANISHED):
+                groups.setdefault((player & 1, slot), []).append(n)
+        if all(len(ns) == 1 for ns in groups.values()):
+            return {}
+        from ..shadow.ledger import aims, target_links
+
+        end = {(p, z): [0] * self.board["counts"][p][z] for p in (0, 1) for z in (GRAVE, BANISHED)}
+        faces, final, result = {}, {}, {}
+        for card in self.board["cards"]:
+            p, z, i = card["player"], card["locate"], card["index"]
+            if z in (GRAVE, BANISHED):
+                faces[p, z, i] = bool(card["face_up"])
+                end[p, z][i] = card["card_id"] if p == self.me or faces[p, z, i] else 0
+        serials = {tuple(r[:3]): r[5] for r in self.facts.get("pile_names", ()) if len(r) == 6}
+        events = self.rows[k:]
+        shown, chain = target_links(events, self.facts.get("chain"))
+        aimed = aims(events, end, (), faces, shown, chain, final_slots=final)
+        for (p, slot), ns in groups.items():
+            if len(ns) == 1:
+                continue
+            z = slot & 255
+            pile = self.field.pile(p, z)
+            if len(ns) > len(pile) or slot >> 8 != len(pile) - 1:
+                raise ValueError("ambiguous repeated public target")
+            prefix = [self.code(mid) for mid in end[p, z][:len(pile)-len(ns)]]
+            retained = self.untouched(p, z, len(ns), prefix)
+            choices = {}
+            for n in ns:
+                mid, face = aimed.get(n, (0, None))
+                code = self.code(rows[n][4] or mid)
+                entry = serials.get(final.get(n))
+                choices[n] = [x for x in pile if (not code or x.code == code) and x not in retained
+                              and (z == GRAVE or face is None or bool(x.position & OPEN) == bool(face))
+                              and (x.arrival == entry if entry else (p, z, x.code, x.arrival) not in self.staying)]
+            # Bind named arrivals before otherwise equivalent copies.
+            for n in sorted(ns, key=lambda n: len(choices[n])):
+                options = [x for x in choices[n] if x not in result.values()]
+                if not options:
+                    raise ValueError("unmatched repeated public target")
+                # All copies can be selected together despite different
+                # summon histories. A partial group needs stronger proof.
+                entire = sum(choices[j] == choices[n] for j in ns) == len(choices[n])
+                if (len({(x.code, x.pile_name, x.position) for x in options}) != 1
+                        or not entire and len({x.status for x in options}) > 1):
+                    raise ValueError("ambiguous repeated public target")
+                result[n] = options[0]
+            if all((other, loc & 255) != (p, z) or loc == slot for other, loc in groups):
+                order = self.field.promoted.get((self.player(p), spot(z)[0]), pile)
+                raised = [result[n] for n in ns]
+                self.field.promoted[self.player(p), spot(z)[0]] = [
+                    x for x in order if x not in raised] + raised
+        return result
+
     def CardLockon(self, k, a, b, c, card):
         """c: 0 a card that is aimed at, or chosen by an effect, 2 one both players are shown."""
         rows = self.run(k, lambda row: row[3] == c and (c != 2 or row[1] == a))
-        cards, used = [], set()
-        for _, p, slot, _, mid in rows:
+        bound = self.repeated_targets(k, rows) if c == 0 and len(rows) > 1 else {}
+        cards, used, promoted = [], set(), {}
+        for n, (_, p, slot, _, mid) in enumerate(rows):
             p, z, code = p & 1, slot & 255, self.code(mid)
-            if c == 2 and p != self.me and z == EXTRA_DECK and code:
+            if n in bound:
+                obj = bound[n]
+            elif c == 2 and p != self.me and z == EXTRA_DECK and code:
                 obj = self.field.hidden_extra(p, code, used)
                 if obj:
                     used.add(obj)
             else:
                 obj = self.field.find(p, z, slot >> 8, code)
+                if (c == 0 and obj and obj.position & OPEN and z in (GRAVE, BANISHED)
+                        and (p, z, obj.code, obj.arrival) in self.staying):
+                    move = self.targeted_move(p, z, slot >> 8)
+                    if move and obj.code == move[1] and code in (0, obj.code):
+                        other = self.leaving(*move)
+                        # If both copies are targeted, their SDK slots
+                        # exchange places. Never emit one object twice.
+                        promoted[obj], promoted[other] = other, obj
             cards.append((obj, code))
+        if promoted:
+            cards = [(promoted.get(obj, obj), code) for obj, code in cards]
+        if c == 0 and len(rows) > 1:
+            targets = [obj for (_, _, slot, _, _), (obj, _) in zip(rows, cards)
+                       if slot & 255 in (GRAVE, BANISHED)]
+            if None in targets or len(set(targets)) != len(targets):
+                raise ValueError("ambiguous repeated public target")
         for x, code in cards:
             if x and code:
                 x.code = code
@@ -681,6 +833,15 @@ class Teller:
             if not self.attached:
                 x.under = []
             self.slots[p, zone, i] = *(self.player(p), spot(zone)[0], k), x.position
+        if self.moved is None and zone in (GRAVE, BANISHED):
+            # Earlier journals have no pile_names block. The last
+            # observed permutation still describes the next interval.
+            key = self.player(p), spot(zone)[0]
+            order = [pile[self.slots[p, zone, i][2]] for i in range(len(pile))]
+            if order != pile:
+                self.field.promoted[key] = order
+            else:
+                self.field.promoted.pop(key, None)
         if turned:
             self.zone(p, zone)
 

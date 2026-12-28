@@ -127,6 +127,168 @@ class PileRefresh(unittest.TestCase):
                 self.setUp()
                 self.two_copies(entries)
 
+    def depart_in_one_interval(self, survivor, *, lock=True, more_targets=(), chain=()):
+        self.transfer()
+        newer = Card(200, 1)
+        self.t.field.zones[0, wire.MZONE, 2] = newer
+        board = self.t.board
+        board["cards"].append(dict(board["cards"][0], locate=BANISHED))
+        board["counts"][0][BANISHED] = 1
+        facts = dict(self.t.facts, pile_names=[[0, GRAVE, 0, 100, 101, survivor]])
+        events = [["CardMove", 0, slot(0, 2), slot(0, GRAVE, 1), 100]]
+        events.extend(["CardLockon", 0, GRAVE | i << 8, 0, 0] for i in more_targets)
+        if lock:
+            events.append(["CardLockon", 0, GRAVE | 1 << 8, 0, 0])
+        events.extend(chain)
+        events.append(["CardMove", 0, slot(0, GRAVE, 1), slot(0, BANISHED), 100])
+        out = self.t.hear([(row, None) for row in events], 1, facts, board)
+        return newer, out
+
+    def test_public_survivor_binds_target_and_move_before_the_next_question(self):
+        for survivor in (1, 2):
+            for lock in (True, False):
+                with self.subTest(survivor=survivor, lock=lock):
+                    self.setUp()
+                    newer, out = self.depart_in_one_interval(survivor, lock=lock)
+                    stay, leave = (self.card, newer) if survivor == 1 else (newer, self.card)
+                    self.assertEqual(self.t.field.pile(0, GRAVE), [stay])
+                    self.assertEqual((stay.arrival, stay.pile_name), (survivor, 201))
+                    self.assertEqual(self.t.field.pile(0, BANISHED), [leave])
+                    self.assertEqual(self.t.amended, [])
+                    target = bytes((0, wire.GRAVE, 2 - survivor, wire.OPEN))
+                    self.assertEqual([m[2:6] for m in out if m[0] == wire.BECOME_TARGET], [target] if lock else [])
+                    self.assertEqual([m[5:9] for m in out if m[0] == wire.MOVE][-1], target)
+
+    def test_unknown_public_entry_does_not_excuse_a_wrong_departure(self):
+        with self.assertRaisesRegex(ValueError, "unmatched public pile entry"):
+            self.depart_in_one_interval(99)
+
+    def test_two_targets_keep_two_distinct_original_positions(self):
+        for slot_number in (0, 1):
+            with self.subTest(first=slot_number):
+                self.setUp()
+                _, out = self.depart_in_one_interval(2, more_targets=[slot_number])
+                target, = [m for m in out if m[0] == wire.BECOME_TARGET]
+                self.assertEqual(target[1:], bytes((2, 0, wire.GRAVE, 1, wire.OPEN, 0, wire.GRAVE, 0, wire.OPEN)))
+
+    def test_three_locks_for_two_copies_have_no_valid_binding(self):
+        with self.assertRaisesRegex(ValueError, "ambiguous repeated public target"):
+            self.depart_in_one_interval(2, more_targets=[1, 1])
+
+    def test_promoted_suffix_addresses_are_not_sdk_addresses(self):
+        for same in (False, True):
+            with self.subTest(same_printing=same):
+                self.setUp()
+                self.transfer()
+                self.t.cards.art.clear()
+                original = self.t.field.pile(0, GRAVE)
+                original.extend([Card(201, wire.OPEN, arrival=2), Card(200 if same else 202, wire.OPEN, arrival=3)])
+                a, b, c = original
+                self.t.pile_serial = 3
+                board = self.t.board
+                template = board["cards"][0]
+                board["cards"] = [dict(template, card_id=mid, index=i) for i, mid in
+                                  enumerate([101, 100] if same else [101, 100, 102])]
+                board["counts"][0][GRAVE] = len(board["cards"])
+                target = ["CardLockon", 0, GRAVE | 2 << 8, 0, 0]
+                rows = [target, target, ["ChainSet", 257, 5, 1, 125]]
+                if same:
+                    rows += [["ChainRun", 257, 5, 1, 125],
+                             ["CardMove", 0, slot(0, GRAVE, 2), slot(0, BANISHED), 100]]
+                    board["cards"].append(dict(template, locate=BANISHED))
+                    board["counts"][0][BANISHED] = 1
+                facts = dict(self.t.facts, pile_names=[[0, GRAVE, 1, 100, 102, 3]] if same else [])
+                out = self.t.hear([(r, None) for r in rows], 1, facts, board)
+                msg, = [m for m in out if m[0] == wire.BECOME_TARGET]
+                self.assertEqual((msg[4], msg[8]), (2, 0) if same else (0, 2))
+                if same:
+                    self.assertEqual(self.t.field.pile(0, BANISHED), [a])
+                    self.assertEqual((c.arrival, c.pile_name), (3, 202))
+                self.assertIn(b, self.t.field.pile(0, GRAVE))
+
+    def test_another_link_cannot_change_a_previous_target(self):
+        set_link = ["ChainSet", 257, 5, 1, 125]
+        resolve = ["ChainRun", 257, 5, 1, 125]
+        for events, original in (([set_link, resolve], 0),
+                                 ([set_link, ["ChainSet", 256, 7, 2, 124], ["ChainRun", 256, 7, 2, 124]], 1)):
+            with self.subTest(original=original):
+                self.setUp()
+                _, out = self.depart_in_one_interval(2, chain=events)
+                target, = [m for m in out if m[0] == wire.BECOME_TARGET]
+                self.assertEqual(target[4], original)
+                self.assertEqual([m[7] for m in out if m[0] == wire.MOVE][-1], 0)
+
+    def test_a_later_link_can_name_the_same_top_card(self):
+        self.transfer()
+        self.t.cards.art.clear()
+        self.t.field.pile(0, GRAVE).extend([Card(201, wire.OPEN, arrival=2), Card(202, wire.OPEN, arrival=3)])
+        self.t.pile_serial = 3
+        template = self.t.board["cards"][0]
+        self.t.board["cards"] = [dict(template, index=i, card_id=mid) for i, mid in enumerate([101, 100, 102])]
+        self.t.board["counts"][0][GRAVE] = 3
+        lock = ["CardLockon", 0, GRAVE | 2 << 8, 0, 0]
+        rows = [lock, lock, ["ChainSet", 257, 5, 1, 125], lock, ["ChainSet", 256, 5, 2, 126]]
+        facts = dict(self.t.facts, pile_names=[], chain=[dict(number=i, targets=[[0, GRAVE, 2]]) for i in (1, 2)])
+        out = self.t.hear([(r, None) for r in rows], 1, facts, self.t.board)
+        first, second = [m for m in out if m[0] == wire.BECOME_TARGET]
+        self.assertEqual((first[4], first[8], second[4]), (0, 2, 2))
+
+    def test_partial_repeat_uses_legacy_order_and_grave_is_always_public(self):
+        for mixed in (False, True):
+            with self.subTest(both_graves=mixed):
+                self.setUp()
+                self.partial_repeat(mixed)
+
+    def partial_repeat(self, mixed):
+        self.transfer(legacy=True)
+        self.t.cards.art.clear()
+        original = self.t.field.pile(0, GRAVE)
+        original[0].status = 8
+        original.extend([Card(201, wire.OPEN), Card(200, wire.OPEN), Card(202, wire.OPEN)])
+        self.t.pile_serial = 4
+        original[2].arrival = 3
+        board, template = self.t.board, self.t.board["cards"][0]
+        board["cards"] = [dict(template, index=i, card_id=mid) for i, mid in enumerate([100, 102, 101, 100])]
+        board["counts"][0][GRAVE] = 4
+        self.t.hear([], 1, self.t.facts, board)
+        board["cards"] = [dict(template, index=i, card_id=mid) for i, mid in enumerate([101, 100])]
+        board["counts"][0][GRAVE] = 2
+        if mixed:
+            self.t.field.pile(1, GRAVE).append(Card(201, wire.OPEN))
+            board["counts"][1][GRAVE] = 1
+            board["cards"].append(dict(template, player=1, index=0, card_id=101))
+        lock = ["CardLockon", 0, GRAVE | 3 << 8, 0, 0]
+        rows = [lock, lock, ["CardMove", 0, slot(0, GRAVE, 3, up=False), slot(0, DECK, up=False), 102],
+                ["CardMove", 0, slot(0, GRAVE, 2, up=False), slot(0, DECK, up=False), 100]]
+        if mixed:
+            rows.insert(2, ["CardLockon", 1, GRAVE, 0, 0])
+        out = self.t.hear([(r, None) for r in rows], 1, self.t.facts, board)
+        first, = [m for m in out if m[0] == wire.BECOME_TARGET]
+        self.assertEqual((first[4], first[8]), (0, 3))
+        self.assertEqual((original[1].status, original[1].arrival), (0, 3))
+        if mixed:
+            self.assertEqual(first[10:14], bytes((1, wire.GRAVE, 0, wire.OPEN)))
+
+    def test_a_concealed_banished_card_moves_past_the_public_survivor(self):
+        for me in (0, 1):
+            with self.subTest(me=me):
+                self.setUp()
+                self.transfer(observer=me, zone=BANISHED, alias=101)
+                hidden = Card(0 if me else 200, wire.CLOSED)
+                self.t.field.pile(0, BANISHED).insert(0, hidden)
+                board = self.t.board
+                board["cards"].append(dict(board["cards"][0], locate=GRAVE))
+                board["counts"][0][GRAVE] = 1
+                facts = dict(self.t.facts, pile_names=[[0, BANISHED, 0, 100, 101, 1]])
+                row = ["CardMove", 0, slot(0, BANISHED, 1, up=False), slot(0, GRAVE), 100]
+                out = self.t.hear([(row, None)], 1, facts, board)
+                self.assertEqual(self.t.amended, [])
+                self.assertEqual(self.t.field.pile(0, GRAVE), [hidden])
+                self.assertEqual(self.t.field.pile(0, BANISHED), [self.card])
+                self.assertEqual((self.card.pile_name, self.card.arrival), (201, 1))
+                move, = [m for m in out if m[0] == wire.MOVE]
+                self.assertEqual(move[5:9], bytes((0, wire.REMOVED, 0, wire.CLOSED)))
+
     def test_promotion_past_a_concealed_copy_does_not_turn_either_over(self):
         for me in (0, 1):
             with self.subTest(me=me):

@@ -514,6 +514,19 @@ class Ledger:
         return 0
 
 
+def target_links(rows, links):
+    """Associate lock events with the visible targets of their own chain link."""
+    chain, link, shown = {x["number"]: x["targets"] for x in links or ()}, None, {}
+    for n in range(len(rows) - 1, -1, -1):
+        if rows[n][0] == "ChainEnd" and rows[n][3] == 1:
+            break
+        if rows[n][0] == "ChainSet":
+            link = rows[n][3]
+        elif rows[n][0] == "CardLockon" and not rows[n][3] and link in chain:
+            shown[n] = link
+    return shown, chain
+
+
 def orders(q, start, me, before=None):
     """What order each hand had after each time it was shuffled, and which card of a grave or a banished pile each row is about that does not
     name it, by the board the seat sees at the question and the moves before: ({row: (player, cards)}, {row: card}, the rows about the same
@@ -525,14 +538,7 @@ def orders(q, start, me, before=None):
         if c["locate"] in (GRAVE, OUT) and c["index"] < len(end[c["player"], c["locate"]]):
             end[c["player"], c["locate"]][c["index"]] = c["card_id"]
             faces[c["player"], c["locate"], c["index"]] = int(bool(c["face_up"]))
-    chain, link, shown = {x["number"]: x["targets"] for x in q["facts"].get("chain") or ()}, None, {}
-    for n in range(len(rows) - 1, -1, -1):  # what the links aim at the seat is shown at the question
-        if rows[n][0] == "ChainEnd" and rows[n][3] == 1:
-            break
-        if rows[n][0] == "ChainSet":
-            link = rows[n][3]
-        elif rows[n][0] == "CardLockon" and not rows[n][3] and link in chain:
-            shown[n] = link
+    shown, chain = target_links(rows, q["facts"].get("chain"))
     same = repeated_marks(rows, before, end)
     aimed = aims(rows, end, same, faces, shown, chain)
     aimed, same = {start + n: card for n, card in aimed.items()}, {start + n for n in same}
@@ -573,10 +579,13 @@ def orders(q, start, me, before=None):
     return order, aimed, same
 
 
-def aims(rows, end, same, faces={}, shown={}, chain={}):
+def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None):
     """Back from the piles at the end over the rows: the card each row that names a place of a pile is about, and whether it lay face-up. faces: which
-    do at the end, shown: by row the link it was aimed at for, chain: where what the links aim at lies at the end."""
+    do at the end, shown: by row the link it was aimed at for, chain: where what the links aim at lies at the end.
+    final_slots, if supplied, records only the cells still in that pile at the snapshot."""
     aimed, piles = {}, {z: [(card, faces.get((*z, i))) for i, card in enumerate(xs)] for z, xs in end.items()}
+    if final_slots is not None:
+        original = {z: tuple(xs) for z, xs in piles.items()}
     left = {
         link: {pile: [piles[pile][i] for p, z, i in spots if (p, z) == pile and i < len(piles[pile])] for pile in piles}
         for link, spots in chain.items()
@@ -611,6 +620,13 @@ def aims(rows, end, same, faces={}, shown={}, chain={}):
                 xs.pop(at(xs, cell))
                 xs.insert(0, cell)
                 aimed[n] = cell
+    if final_slots is not None:
+        for n, cell in aimed.items():
+            view, x, y, _, _ = rows[n]
+            pile = (x & 1, y & 255) if view == "CardLockon" else place(x)[:2]
+            index = at(original[pile], cell)
+            if index >= 0:
+                final_slots[n] = (*pile, index)
     return aimed
 
 
