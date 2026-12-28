@@ -5,7 +5,7 @@ import itertools
 
 from . import engine as d
 from . import pending as queued
-from . import piles, eligibility
+from . import piles, eligibility, payments
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, FIRST, GRAVE, HAND, OUT, RITUAL_MONSTERS, SYNCHROS, SYSTEM, TUNERS
 from .ledger import place, returned_top
 
@@ -3927,6 +3927,10 @@ class Rules:
                 self.stats["counter target from public removals"] += 1
                 return [do(*cost, 12)]
             left = [s for s in there if there[s] not in taken]
+            if (a == 8 and c == 2 and rows and rows[0][:2] == ["CardMove",0]
+                    and (choice := payments.ritual(self,there,taken)) is not None):
+                self.stats["ritual payment bound to grave arrivals"] += 1
+                return [do(*choice,12)]
             if (a == 8 and not c and not taken and rows and rows[0][:4] == ["CardLockon",him,DECK,2]
                     and self.next < len(self.asked)
                     and self.public.said == dict(text=341,mix=[])
@@ -4458,6 +4462,10 @@ class Rules:
                 p.offer[call[1]] for call in p.ways[p.n - 1] if call[0] == "DuelListSetCardExData" and call[2] == 1 and call[1] < len(p.offer)
             ] + taken
         cards = [x[:3] for x in xs]
+        if (b in (39,42) and rows and rows[0][:2] == ["CardMove",0]
+                and (indices := payments.menu(self,cards,taken,low,high,multi)) is not None):
+            self.stats["pile materials bound by public transfer"] += 1
+            return [d.submit(e,view,b,dict(api="multi" if multi else "list",args=indices))]
         if (b == 6 and not multi and low == high == 1 and not taken
                 and (index := eligibility.disclosed_index(self,cards)) is not None):
             self.stats["comparison disclosure bound to deck list"] += 1

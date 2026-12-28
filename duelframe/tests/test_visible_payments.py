@@ -1,0 +1,110 @@
+"""Use the arrival of each public payment, including equal copies."""
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from duelframe.shadow import payments
+from duelframe.shadow.base import EXTRA,GRAVE,HAND,OUT
+
+
+def slot(z,i=0,face=True):
+    return z<<1 | i<<6 | int(face)<<14
+
+
+@patch.dict(payments.CARD_TYPES,{101:1,102:1,103:1,104:1,105:1},clear=True)
+@patch.dict(payments.PRINTED,{104:(0x61,)},clear=True)
+@patch.object(payments,"RITUAL_MONSTERS",frozenset({103}))
+@patch.object(payments,"EXTRA_MONSTERS",frozenset({104}))
+class PaymentGroup(unittest.TestCase):
+    def prepare(self, origin=GRAVE, direct=False):
+        dest = OUT if origin == GRAVE else GRAVE
+        self.zones = {origin:[10,12,14,16],dest:[18],HAND:[20],EXTRA:[22]}
+        names = {10:101,12:101,14:102,16:105,18:102,20:103,22:104}
+        zone = GRAVE if direct else HAND if origin==GRAVE else EXTRA
+        card = {HAND:103,EXTRA:104,GRAVE:105}[zone]
+        link = dict(player=0,number=1,zone=8,card=201,state=1)
+        public = SimpleNamespace(resolving=None if direct else 1,chain=[] if direct else [link],
+                                 activating=None,locked=[],
+                                 said=dict(text=70,mix=[]) if direct else dict(text=1,mix=[[1,12],[8,2]]))
+        rows = [["ChainRun",0,8,1,201],["ChainStep",0,8,0,201],
+                ["CardMove",0,slot(origin,3),slot(dest,1),101],
+                ["CardMove",0,slot(origin,2),slot(dest,2),102],
+                ["CardMove",3<<16,slot(zone,face=direct),slot(2),card],
+                ["RunSpSummon",slot(2),0,0,card],
+                ["CutinSuccess",0,0,0x805 if zone==EXTRA else 5,card],
+                ["ChainEnd",0,8,1,201]]
+        if direct:
+            rows[:2] = [["PhaseChange",0,1,0,0],["PhaseChange",0,2,0,0]]
+            rows.pop()
+        wait = (("RunList",0,42,0,0) if direct else ("WaitInput",8,201,2,0) if origin==GRAVE
+                else ("RunList",0,39,0,0))
+        stays = {u:(i+1,0,origin,names[u]) for i,u in enumerate(self.zones[origin])}
+        evidence = {2:stays[10],3:stays[14]}
+        if direct:
+            evidence[4] = stays[16]
+        def field(name,*args):
+            if name == "DuelGetCurrentPhase":
+                return 2
+            if name == "DuelGetCardNum":
+                return len(self.zones.get(args[1],[]))
+            return 0
+        self.s = SimpleNamespace(him=0,public=public,next=0,asked=[dict(end=len(rows))],cursor=2,want=rows,
+                    seat=SimpleNamespace(stays=stays),arrivals=SimpleNamespace(by_row=evidence),
+                    waiting=wait,pile=lambda p,z:self.zones[z],uid=lambda p,z,i:self.zones[z][i],
+                    e=field,card=names.get,up=lambda *args:True)
+        self.menu = [(101,12,origin),(102,14,origin),(101,10,origin)]
+        return self.s
+
+    def test_ritual_uses_the_original_command_slot_then_the_remaining_entry(self):
+        s = self.prepare()
+        choices = {(0,GRAVE,i):(0,GRAVE,i+1) for i in range(3)}
+        first,second = (0,GRAVE,1),(0,GRAVE,3)
+        self.assertEqual(payments.ritual(s,choices,[]),first)
+        self.assertEqual(payments.ritual(s,choices,[first]),second)
+        self.assertIsNone(payments.ritual(s,choices,[(0,GRAVE,2)]))
+        self.assertIsNone(payments.ritual(s,choices,[second,first]))
+        choices.pop((0,GRAVE,0))
+        self.assertIsNone(payments.ritual(s,choices,[]))
+        self.zones[2] = [40]
+        self.assertIsNone(payments.ritual(s,choices,[first]))
+
+    def test_reverse_transfer_only_uses_the_exposed_materials_in_the_current_link(self):
+        s = self.prepare(OUT)
+        self.assertEqual(payments.menu(s,self.menu,[],1,1,False),[2])
+        self.assertEqual(payments.menu(s,self.menu,[10],1,1,False),[1])
+        self.assertIsNone(payments.menu(s,self.menu,[12],1,1,False))
+        self.assertIsNone(payments.menu(s,self.menu*2,[],1,1,False))
+        with patch.dict(payments.PRINTED,{104:(0x4000021,)}):
+            self.assertIsNone(payments.menu(s,self.menu,[],1,1,False))
+        scalar = s.e
+        s.e = lambda fn,*args:1 if fn=="DuelGetCardFace" else scalar(fn,*args)
+        self.assertIsNone(payments.menu(s,self.menu,[],1,1,False))
+        s.e = scalar
+        for i,j in ((0,3),(1,4),(2,1),(2,2),(3,3),(3,4),(4,2),(5,1),(6,3),(7,3)):
+            s.want[i][j] ^= 1
+            self.assertIsNone(payments.menu(s,self.menu,[],1,1,False))
+            s.want[i][j] ^= 1
+        s.up = lambda p,i:i!=0
+        self.assertIsNone(payments.menu(s,self.menu,[],1,1,False))
+
+    def test_three_payments_verify_the_two_previous_picks_in_chronological_order(self):
+        s = self.prepare()
+        s.want.insert(4,["CardMove",0,slot(GRAVE,1),slot(OUT,3),101])
+        s.arrivals.by_row[4] = s.seat.stays[12]
+        s.asked[0]["end"] += 1
+        choices = {(0,GRAVE,1):(0,GRAVE,2)}
+        first,second = (0,GRAVE,1),(0,GRAVE,3)
+        self.assertEqual(payments.ritual(s,choices,[second,first]),(0,GRAVE,2))
+        self.assertIsNone(payments.ritual(s,choices,[first,second]))
+
+    def test_fixed_batch_needs_a_separate_summon_receipt_and_all_materials(self):
+        s = self.prepare(direct=True)
+        self.assertEqual(payments.menu(s,self.menu,[],2,2,True),[2,1])
+        self.assertIsNone(payments.menu(s,self.menu,[],1,2,True))
+        self.assertIsNone(payments.menu(s,self.menu,[],3,3,True))
+        for row in (2,3,4):
+            old = s.arrivals.by_row.pop(row)
+            self.assertIsNone(payments.menu(s,self.menu,[],2,2,True))
+            s.arrivals.by_row[row] = old
+        s.asked[0]["end"] -= 1
+        self.assertIsNone(payments.menu(s,self.menu,[],2,2,True))
