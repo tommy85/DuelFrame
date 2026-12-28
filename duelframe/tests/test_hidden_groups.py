@@ -79,14 +79,16 @@ class HiddenGroup(unittest.TestCase):
         s.uid = lambda p, z, i: self.piles[z][i]
         s.public.resolving = None
         s.public.activating = dict(uid=9, card=40, player=1, zone=base.HAND)
+        s.card = {3:10,5:20,7:30,9:40}.__getitem__
         s.next, s.asked, s.stack = 0, [dict(end=5)], []
         s.want = [["CardHappen", 91 | 1 << 14, 40, 11 << 16, 40],
                   ["CardMove", 1 << 24, 31, 16417, 10], ["CardMove", 1 << 24, 27, 16481, 20],
                   ["DeckShuffle", 1, 0, 0, 0], ["ChainSet", 257, 13, 1, 40]]
         cards = [(20, 5, base.HAND), (10, 3, base.DECK), (30, 7, base.DECK)]
         def picked(kind, i):
-            return SimpleNamespace(cursor=1, n=1, why=f"RunList 1 {kind}", offer=[5, 3, 7],
-                                   ways=[[("DuelListSetCardExData", i, 1), ("DuelListSetIndex", i)]])
+            confirm = [("DuelDlgSetResult",1)] if kind==39 else []
+            return SimpleNamespace(cursor=1, next=0, n=1, why=f"RunList 1 {kind}", offer=[5, 3, 7],
+                                   ways=[confirm+[("DuelListSetCardExData", i, 1), ("DuelListSetIndex", i)]])
         self.assertEqual(s.sequential_send(cards, 6), dict(api="list", args=[1]))
         s.public.activating["uid"] = self.piles[base.HAND][1] = 0
         self.assertIsNone(s.sequential_send(cards, 6))
@@ -100,6 +102,10 @@ class HiddenGroup(unittest.TestCase):
         self.assertEqual(s.sequential_send(cards, 39), dict(api="list", args=[0]))
         s.stack.append(picked(39, 0))
         self.assertEqual(s.sequential_send(cards, 39), dict(api="pass", args=[]))
+        s.stack[-1].ways[0][0] = ("DuelDlgSetResult",0)
+        self.assertIsNone(s.sequential_send(cards,39))
+        del s.stack[-1].ways[0][0]
+        self.assertIsNone(s.sequential_send(cards,39))
         s.stack[-1] = picked(39, 2)
         self.assertIsNone(s.sequential_send(cards, 39))
         s.stack.pop()
@@ -110,6 +116,40 @@ class HiddenGroup(unittest.TestCase):
                 s.want[i][k] ^= 1
         s.asked[0]["end"] = 4
         self.assertIsNone(s.sequential_send(cards, 39))
+
+    def test_repeated_mandatory_rows_use_the_offer_at_each_original_pick(self):
+        s = self.s
+        self.piles[base.DECK] = [3,7,11]
+        self.piles[base.HAND] = [5,9]
+        self.piles[base.GRAVE] = []
+        s.uid = lambda p,z,i:self.piles[z][i]
+        s.card = {3:10,5:20,7:30,9:40,11:50}.__getitem__
+        s.public.resolving = None
+        s.public.activating = dict(uid=9,card=40,effect=11,player=1,zone=base.HAND)
+        s.next,s.asked,s.stack = 0,[dict(end=7)],[]
+        s.want = [["CardHappen",91|1<<14,40,11<<16,40],
+                  ["CardMove",1<<24,31,16417,10],["CardMove",1<<24,27,16481,20],
+                  ["CardMove",1<<24,31,16545,30],["CardMove",1<<24,31,16609,50],
+                  ["DeckShuffle",1,0,0,0],["ChainSet",257,13,1,40]]
+        for ids,index in (([5,7,3,11],2),([5,7,11,3],0),([11,7,3],1),([3,11,7],1)):
+            cards = [(s.card(u),u,base.HAND if u==5 else base.DECK) for u in ids]
+            self.assertEqual(s.sequential_send(cards,6),dict(api="list",args=[index]))
+            s.stack.append(SimpleNamespace(cursor=1,next=0,n=1,why="RunList 1 6",offer=ids,
+                ways=[[("DuelListSetCardExData",index,1),("DuelListSetIndex",index)]]))
+        self.assertIsNone(s.sequential_send(cards,6))
+        s.stack.pop()
+        self.assertIsNone(s.sequential_send(cards+[(50,11,base.HAND)],6))
+        self.assertIsNone(s.sequential_send(cards+[(40,11,base.DECK)],6))
+        s.stack[0].offer.append(3)
+        self.assertIsNone(s.sequential_send(cards,6))
+        s.stack[0].offer.pop()
+        for key,value in (("next",1),("n",0),("why","RunList 1 39"),("offer",[11,3,7])):
+            prev = getattr(s.stack[-1],key)
+            setattr(s.stack[-1],key,value)
+            self.assertIsNone(s.sequential_send(cards,6))
+            setattr(s.stack[-1],key,prev)
+        s.stack[-1].ways[0][-1] = ("DuelListSetIndex",0)
+        self.assertIsNone(s.sequential_send(cards,6))
 
     def test_hidden_extra_group_consumes_only_free_slots(self):
         cards = [(9, uid, base.EXTRA) for uid in (3, 5, 7, 9)]

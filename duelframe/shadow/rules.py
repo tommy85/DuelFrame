@@ -2845,19 +2845,22 @@ class Rules:
             return matches[0]
 
     def sequential_send(self, cards, kind):
-        """A single hand/deck payment can start with a mandatory pick
-        and continue with optional picks. Count the initial pick too.
+        """One payment can contain repeated mandatory hand or deck picks
+        followed by optional picks. Retain each accepted identity.
         The public grave entries and shuffle close the entire payment."""
         p = self.him
         if (kind not in (6, 39) or self.next >= len(self.asked) or not self.cursor
-                or (self.public.said or {}).get("text") != 58 or self.public.resolving):
+                or (self.public.said or {}).get("text") != 58 or self.public.resolving
+                or len({u for _,u,_ in cards}) != len(cards)):
             return None
         effect = self.want[self.cursor-1]
         if effect[0] != "CardHappen" or not effect[4] or not effect[3] >> 16 or place(effect[1])[:2] != (p, HAND):
             return None
         source = self.public.activating
         if (not source or not source.get("uid") or source["player"] != p or source["zone"] != HAND or source["card"] != effect[4]
-                or source["uid"] != self.uid(*place(effect[1]))):
+                or source["uid"] != self.uid(*place(effect[1])) or self.card(source["uid"]) != effect[4]
+                or effect[2] != effect[4] or source.get("effect",effect[3]>>16) != effect[3]>>16
+                or self.next and self.asked[self.next-1]["end"] >= self.cursor):
             return None
         rows = self.want[self.cursor:self.asked[self.next]["end"]]
         group = list(itertools.takewhile(lambda r: r[0] == "CardMove", rows))
@@ -2867,25 +2870,37 @@ class Rules:
                 or rows[n+1][2:] != [HAND, len(self.public.chain)+1, effect[4]]
                 or len({r[4] for r in group}) != n or {place(r[2])[1] for r in group} != {HAND, DECK}):
             return None
-        picked = []
-        if kind == 39:
-            for point in reversed(self.stack):
-                if point.cursor != self.cursor or point.why not in (f"RunList {p} 6", f"RunList {p} 39") or not point.n:
-                    return None
-                ids = [point.offer[c[1]] for c in point.ways[point.n-1] if c[0] == "DuelListSetCardExData"
-                       and c[2] == 1 and 0 <= c[1] < len(point.offer)]
-                if len(ids) != 1:
-                    return None
-                picked.extend(ids)
-                if point.why == f"RunList {p} 6":
-                    break
-            else:
+        # Some fixed payments issue RunList 6 repeatedly. The previous
+        # card can still appear at a new list index. Keep the UID, not
+        # the mutable index, across every consecutive accepted prompt.
+        picked,mandatory = [],False
+        for point in reversed(self.stack):
+            if point.cursor != self.cursor or point.why not in (f"RunList {p} 6", f"RunList {p} 39"):
+                break
+            if (not 1 <= point.n <= len(point.ways) or point.next != self.next
+                    or len(set(point.offer)) != len(point.offer)
+                    or point.why == f"RunList {p} 39" and (mandatory or kind == 6)):
                 return None
-            picked.reverse()
-        if len(picked) > n or len(set(picked)) != len(picked):
+            calls = point.ways[point.n-1]
+            if point.why == f"RunList {p} 39":
+                if calls[:1] != [("DuelDlgSetResult",1)]:
+                    return None
+                calls = calls[1:]
+            if (len(calls) != 2 or len(calls[0]) != 3 or calls[0][0] != "DuelListSetCardExData"
+                    or calls[0][2] != 1 or not 0 <= calls[0][1] < len(point.offer)
+                    or calls[1] != ("DuelListSetIndex",calls[0][1])):
+                return None
+            picked.append(point.offer[calls[0][1]])
+            mandatory |= point.why == f"RunList {p} 6"
+        picked.reverse()
+        if (kind == 39 and not mandatory or kind == 6 and len(picked) == n
+                or len(picked) > n or len(set(picked)) != len(picked)):
             return None
         grave = self.e("DuelGetCardNum", p, GRAVE)
-        deck = set(self.pile(p, DECK))
+        main,held = self.pile(p,DECK),self.pile(p,HAND)
+        deck = set(main)
+        if not all(main+held) or len(set(main+held)) != len(main)+len(held) or source["uid"] in picked:
+            return None
         match = None
         for k, (_, reason, src, dest, name) in enumerate(group):
             owner, zone, index = place(src)
@@ -2895,12 +2910,12 @@ class Rules:
             hand = self.uid(*self.was(place(src), k)) if zone == HAND else None
             if k < len(picked):
                 u = picked[k]
-                if (not u or self.card(u) != name or self.real(u) not in (0, name)
+                if (not u or u & 1 != p or self.card(u) != name or self.real(u) not in (0, name)
                         or (u != hand if zone == HAND else u not in deck)):
                     return None
             else:
                 hits = [i for i, (card, u, z) in enumerate(cards)
-                        if u and z == zone and name == card == self.card(u) and self.real(u) in (0, name)
+                        if u and u != source["uid"] and u & 1 == p and z == zone and name == card == self.card(u) and self.real(u) in (0, name)
                         and (u == hand if z == HAND else u in deck) and u not in picked]
                 if len(hits) != 1:
                     return None
