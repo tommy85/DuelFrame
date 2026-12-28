@@ -303,6 +303,8 @@ class Converter(State):
         rows, asking = data["actions"], facts.get("asking") or {}
         if words(asking) == UNUSED:
             return None
+        if msg == 15 and data.get("typed_group"):
+            return None  # native SelectUnselect asks even for a single remaining row
         if msg == 15 and words(facts["said"]) == COUNTER and all(a["api"] == "target" for a in rows):  # no hint of the script's
             self.half = None
             return min(range(len(rows)), key=lambda i: (rows[i]["args"][0] != data["turn_player"], rows[i]["args"][1]))

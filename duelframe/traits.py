@@ -19,6 +19,7 @@ def _labels(name):
 
 HALVES = frozenset(_feature("sequential"))
 TYPED = _feature("same_type")
+GROUP_HINT = _feature("group_hint")
 LAID = frozenset(_feature("face_down"))
 WHOLE = tuple(sorted(_feature("ritual_level")))
 PAID = _labels("amounts")

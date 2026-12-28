@@ -15,9 +15,10 @@ from collections import Counter
 from typing import NamedTuple
 
 from ..cards import declarations, previous_monster_names
-from ..md.request import CANCEL, DIRECT, DUE, LINK, POSITIONS, SPECIAL, XYZ
+from ..md.request import CANCEL, DIRECT, DUE, HAND, LINK, POSITIONS, SPECIAL, XYZ
 from ..md.view import ACTIVATE, ATTACK, EXTRA_DECK, LIMITS, NUMBERED, PURPOSE, SPOKEN, UNUSED, words
 from ..strings import FIRST, SYSTEM
+from ..traits import GROUP_HINT, TYPED
 from . import wire
 from .field import PILES, spot
 from .scripts import scripts
@@ -80,6 +81,32 @@ def follow(step, now, going):
         if fits:
             return k
     return None
+
+
+def typed_group(data, facts, cards):
+    """A resolving SelectSubGroup over our hand and face-up field."""
+    if (data.get("prompt"), data.get("subtype")) != ("WaitInput", 8) or data.get("selection"):
+        return None
+    link = next((x for x in facts.get("chain") or () if x["number"] == facts.get("resolving")), None)
+    if not link or link.get("player") != data.get("me"):
+        return None
+    code = cards.md.get(link["card"])
+    size = TYPED.get(code)
+    if not size or code not in GROUP_HINT:
+        return None
+    # A joined type dialog maps the selected card to its type first.
+    # Direct targets must have the matching "send to grave" instruction.
+    if "joined" not in data and (facts.get("said") or {}).get("text") != 58:
+        return None
+    choices = data["actions"]
+    if not choices or not all(a["api"] == "target" for a in choices):
+        return None
+    visible = {(c["player"], c["locate"], c["index"]): c["card_id"] for c in data["cards"]
+               if c["player"] == data["me"] and (c["locate"] == HAND or 0 <= c["locate"] < HAND and c["face_up"])}
+    for a in choices:
+        if not a["card_id"] or a["card_id"] != visible.get(tuple(a["args"][:3])):
+            raise ValueError("typed selection is not an owned hand or face-up field card")
+    return size, GROUP_HINT[code]
 
 
 class Question:
@@ -381,6 +408,17 @@ class Question:
         cards, known = self.listing(rows), bool(bounds or convert.limit)
         if not convert.going:
             self.confirm(cards)
+        if group := now.data.get("typed_group"):
+            # The native script uses SelectUnselect for every member,
+            # including the first and the last forced card. The selectable
+            # part of this group follows card_operation_sort.
+            size, hint = group
+            if self.leave is not None or self.finish is not None or len(convert.picks) >= size:
+                raise ValueError("unexpected group selection controls")
+            ordered = sorted(zip(rows, cards), key=lambda pair: pair[1][2:4])
+            rows = [i for i, _ in ordered]
+            cards = [card for _, card in ordered]
+            return self.another(rows, cards, bounds, None, size=size, purpose=hint)
         stage, hand = int(self.frame["context"][0]), self.frame["aux"][LIMITS:LIMITS + 4]
         ends = self.finish if self.finish is not None else self.leave
         low = high = 1
@@ -428,17 +466,31 @@ class Question:
             steps.append(Step("card", (dest, code)) if api == "target" else Step("list", args[0]))
         return rows[0], (*steps, Step("end")) if ends and self.now.semantic[rows[0]][5] != "list" else ()
 
-    def another(self, rows, cards, bounds, ends):
+    def another(self, rows, cards, bounds, ends, *, size=None, purpose=None):
         """A choice that goes on, or one whose cards the summon's procedure asks for one by one in YGOPro as well."""
         now = self.now
         before = [(slot, code) for _, slot, code in now.chosen] if now.data["prompt"] == "RunList" else [x[:0:-1] for x in self.convert.picks]
         shown = [(self.base(code), *(self.places.get((slot, code)) or self.at(slot, code))) for slot, code in before]
-        if len(before) > now.before and bounds:  # with cards of this very list
+        if size is not None:
+            low = high = size
+            addresses = {x[1:4] for x in (*cards, *shown)}
+            if len(addresses) != len(cards) + len(shown):
+                raise ValueError("repeated card in typed selection")
+            if not all(p == self.me and (loc == wire.HAND or loc in (wire.MZONE, wire.SZONE) and face & wire.OPEN)
+                       for _, p, loc, _, face in (*cards, *shown)):
+                raise ValueError("unexpected controller or face in typed selection")
+            if len(addresses) < size:
+                raise ValueError("incomplete typed selection")
+            # The chosen suffix represents a set. Keep the SDK's
+            # stable slot order even when the user selected in reverse.
+            shown.sort(key=lambda x: x[2:4])
+        elif len(before) > now.before and bounds:  # with cards of this very list
             low, high = now.before + bounds["min"], now.before + bounds["max"]
         else:
             low, high = len(before) + (self.finish is None), len(before) + (bounds["max"] if bounds and bounds["multi"] else len(rows))
         body = [bytes([self.me, self.finish is not None, self.leave is not None and not before, low, high, len(rows)])]
-        self.say(wire.SELECT_UNSELECT_CARD, b"".join((*body, self.shown(cards), bytes([len(shown)]), self.shown(shown))), 0 if before else self.hint())
+        hint = 0 if before else self.hint() if purpose is None else purpose
+        self.say(wire.SELECT_UNSELECT_CARD, b"".join((*body, self.shown(cards), bytes([len(shown)]), self.shown(shown))), hint)
         return lambda r: (ends, ()) if whole(r) == -1 and ends is not None else (rows[self.picked(r, 1, 1, len(rows))[0]], ())
 
     def together(self, rows):

@@ -16,7 +16,7 @@ from copy import deepcopy
 from ..layout import MESSAGES
 from ..md import seat as md
 from . import wire
-from .ask import Question, follow
+from .ask import Question, follow, typed_group
 from .tell import Teller
 
 WON = {"Win": 0, "Lose": 1, "Draw": 2}
@@ -153,6 +153,8 @@ class Seat(md.Seat):
     def ask(self):
         reader, convert = self.open.reader, self.open.convert
         self.now = now = reader.read(dict(self.said, facts=self.facts), self.main)
+        if now.rule is None and (group := typed_group(now.data, self.facts, self.cards)):
+            now.data["typed_group"] = group
         k = convert.settled(now.data, self.facts, MESSAGES[now.menu[0, 0]]) if now.rule is None else now.rule
         if k is not None:
             return self.give(k, own=False)

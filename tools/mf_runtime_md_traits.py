@@ -130,6 +130,9 @@ def traits(script, code, strings, effects):
         for n in re.findall(r":SelectSubGroup\([^,]+,[^,]+,false,(\d+),\1\)", compact):
             if all(f":FilterCount(Card.IsType,nil,TYPE_{kind})=={n}" in compact for kind in ("MONSTER", "SPELL", "TRAP")):
                 row["same_type"] = int(n)
+                if re.search(r"Duel\.Hint\(HINT_SELECTMSG,tp,HINTMSG_TOGRAVE\)"
+                             r"(?:local)?\w+=\w+:SelectSubGroup\([^,]+,[^,]+,false," + n + "," + n + r"\)", compact):
+                    row["group_hint"] = 504  # HINTMSG_TOGRAVE
     if "EFFECT_TYPE_IGNITION" in compact:
         if labels := ignition(compact, code, effects):
             row["ignition"] = labels
