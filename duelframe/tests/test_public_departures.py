@@ -115,6 +115,50 @@ class Departures(unittest.TestCase):
         self.assertEqual([(r.entry,r.arrival) for r in state.convert.log if r[0]=="CardMove"],[(0,1),(1,2)])
         self.assertFalse(hasattr(rows[-1],"entry"))
 
+    def test_second_link_repromotes_a_target_of_the_previous_prompt(self):
+        # One earlier choice from this same pile is still targeted by
+        # link one. Link two promotes it over the three new selections.
+        def lock(entry,mid):
+            item = PublicMove(["CardLockon",0,GRAVE | 3<<8,0,0])
+            item.target_entry,item.prior_card = entry,mid
+            return item
+        rows = [lock(1,8),lock(2,7),lock(3,7),["ChainSet",0,8,1,20],
+                ["CardHappen",16397,22,11<<16,22],lock(4,9),["ChainSet",257,6,2,22]]
+        links = [dict(number=n,targets=[[0,GRAVE,3]]) for n in (1,2)]
+        shown,chain = target_links(rows,links)
+        end = {(0,GRAVE):[8,7,7,9]}
+        entries = {(0,GRAVE,1):2,(0,GRAVE,2):3}
+        final = {}
+        aimed = aims(rows,end,(),shown=shown,chain=chain,final_slots=final,departures={},final_entries=entries)
+        self.assertEqual([aimed[i][0] for i in (0,1,2,5)],[8,7,7,9])
+        self.assertEqual([final[i] for i in (0,1,2,5)],[(0,GRAVE,i) for i in range(4)])
+        self.assertNotEqual(id(aimed[1]),id(aimed[2]))
+        # Reusing one public entry for a different printing is still an error.
+        rows[0].target_entry = 4
+        with self.assertRaisesRegex(ValueError,"inconsistent public target printing"):
+            aims(rows,end,(),shown=shown,chain=chain,departures={},final_entries=entries)
+        rows[0].target_entry = 1
+        rows[0].prior_card = 11
+        with self.assertRaisesRegex(ValueError,"inconsistent public target printing"):
+            aims(rows,end,(),shown=shown,chain=chain,departures={},final_entries=entries)
+        rows[0].prior_card = 8
+        rows[2].target_entry = 5
+        with self.assertRaisesRegex(ValueError,"conflicting public target entry"):
+            aims(rows,end,(),shown=shown,chain=chain,departures={},final_entries=entries)
+        # The same identified public instance can be selected again by a later link.
+        rows[2].target_entry = 3
+        rows[0] = lock(4,9)
+        aimed = aims(rows,end,(),shown=shown,chain=chain,departures={},final_entries=entries)
+        self.assertIs(aimed[0],aimed[5])
+
+    def test_unchanged_final_slot_cannot_be_rerouted_to_an_unbound_copy(self):
+        locks = [PublicMove(["CardLockon",0,GRAVE | 2<<8,0,0]) for _ in range(2)]
+        for i,row in enumerate(locks,1):
+            row.target_entry,row.prior_card = i,7
+        entries = {(0,GRAVE,0):1,(0,GRAVE,2):3}
+        with self.assertRaisesRegex(ValueError,"conflicting public target entry"):
+            aims(locks,{(0,GRAVE):[7,7,7]},(),departures={},final_entries=entries)
+
     def test_new_copy_entering_after_selection_cannot_replace_the_departed_copy(self):
         t = self.fixture()
         a,b = Card(70,wire.OPEN,arrival=1),Card(80,wire.OPEN,arrival=2)

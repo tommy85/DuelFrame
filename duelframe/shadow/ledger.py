@@ -794,9 +794,20 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, dep
                 elif (known := [c for c in mine if at(xs,c) >= 0 and (not entry or id(c) not in serials)]):
                     if not any(c is cell for c in known):
                         cell = max(known, key=lambda c: at(xs, c))
-                if (view == "CardLockon" and entry and (prior := getattr(rows[n], "prior_card", 0))
-                        and (cell[0] != prior or cid and cid != prior)):
-                    raise ValueError("inconsistent public target printing")
+                if view == "CardLockon" and entry and (prior := getattr(rows[n], "prior_card", 0)):
+                    if cell[0] != prior or cid and cid != prior:
+                        raise ValueError("inconsistent public target printing")
+                    # Two links may point to the same final slot. A
+                    # later promotion can put a target of the *previous*
+                    # prompt there. Retain that identified arrival so
+                    # it cannot replace another member of this interval.
+                    if entry not in identified:
+                        options = [c for c in xs if c[0] == prior and id(c) not in serials
+                                   and (spot[1] == GRAVE or c[1])]
+                        if id(cell) in serials:
+                            raise ValueError("conflicting public target entry")
+                        if len(options) == 1 and options[0] is cell:
+                            identify(cell,entry)
                 if (j := at(mine, cell)) >= 0:
                     del mine[j]
                 index = at(xs, cell)
