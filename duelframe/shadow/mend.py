@@ -3,7 +3,7 @@
 import pickle
 import struct
 
-from . import eligibility, engine as d
+from . import eligibility, engine as d, piles
 from .base import (
     DECK, EXTRA, FILLER, FUSIONS, GRAVE, HAND, IDS, LARGE, LEVEL_CLASSES, LEVELS, MATERIAL_ZONES, MONSTER,
     NODES, OUT, PLACEMENT, SLOTS, TRAP, Lost, card_slots,
@@ -455,6 +455,10 @@ class Mend:
         The UID's first binding may predate a return to the deck."""
         n, book, player = self.cursor, self.book, self.him
         if n + 1 >= len(self.want):
+            return
+        if (getattr(self,"waiting",None) == ("RunList",player,39,0,player) and self.want[n][0] == "CardLockon"
+                and (not self.stack or self.stack[-1].cursor != n or self.stack[-1].why != f"RunList {player} 39")
+                and piles.bind_shuffled_material(self)):
             return
         mark, move = self.want[n:n + 2]
         if (mark[0] != "CardLockon" or mark[1] & 1 != player or mark[2] & 255 != HAND or mark[3] != 1

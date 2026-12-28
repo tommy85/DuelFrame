@@ -1,10 +1,13 @@
 """Successive prompts must use the copies that actually left the pile."""
+from collections import Counter
+from contextlib import nullcontext
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from duelframe.shadow import piles
 from duelframe.shadow.base import DECK, EXTRA, GRAVE, HAND, OUT
+from duelframe.shadow.ledger import Ledger
 from duelframe.shadow.shadow import Shadow
 
 
@@ -102,6 +105,112 @@ class MaterialStays(unittest.TestCase):
         s.asked[0]["end"] += 1
         s.arrivals.by_row.pop(5)
         self.assertIsNone(piles.material(s,self.menu,[]))
+
+    def known_hand(self, same_name=False):
+        s = self.s
+        s.public.activating, s.public.locked = None,[]
+        s.want.insert(0,["HandShuffle",0,0,0,0])
+        s.cursor, s.asked = 1,[dict(end=11)]
+        s.arrivals.by_row = {i+1:x for i,x in s.arrivals.by_row.items()}
+        book = s.book = Ledger(lambda *args:True)
+        a,b = book.new(None),book.new(None)
+        book.name[a],book.name[b] = (101 if same_name else 104),103
+        self.stays = book.mix(0,[a,b])
+        book.about = [0]*11
+        book.about[2] = book.about[5] = self.stays[0]
+        s.way = lambda uid:{50:1,52:2}.get(uid,0)
+        s.owner = lambda w:{1:50,2:52}[w]
+        s.real = lambda uid:book.label(s.way(uid))
+        s.first = lambda mid:mid
+        s.card = lambda uid:s.real(uid) or s.seat.stays[uid][-1]
+        s.stats, s.exchange = Counter(),Mock()
+        self.zones[HAND] = [50,52]
+        menu = [[103,52,HAND],[101,10,GRAVE],[102,30,GRAVE]]
+        if same_name:
+            menu.insert(0,[101,50,HAND])
+        s.e = Mock(return_value=0)
+        s.e.waiting = ("RunList",0,39,0,0)
+        s.e.list.return_value = dict(multi=0,min=1,max=1,items=menu)
+        return s
+
+    def test_unique_hand_payment_preserves_both_revealed_names(self):
+        s = self.known_hand()
+        menu = s.e.list.return_value
+        rest = dict(menu,items=[r for r in menu["items"] if r[1] != 10])
+        s.e.list.side_effect = [menu,rest,menu]
+        def project(engine,calls,events):
+            self.assertIn(("DuelListSetIndex",1),calls)
+            events.append(s.e.waiting[:4])
+            return s.e.waiting[:4]
+        with patch.object(piles.d,"aside",return_value=nullcontext()),patch.object(piles.d,"after",side_effect=project):
+            self.assertTrue(piles.bind_shuffled_material(s))
+        self.assertEqual([s.book.of[k] for k in self.stays],[2,1])
+        self.assertEqual([s.real(50),s.real(52)],[104,103])
+        s.exchange.assert_called_once_with(0,HAND,0,1)
+        self.assertFalse(piles.bind_shuffled_material(s))
+
+    def test_reject_ambiguous_or_already_identified_slots(self):
+        for issue in ("visible","newer","forbidden","held","missing","ambiguous","wrong","move","unseen"):
+            with self.subTest(issue=issue):
+                self.setUp()
+                s = self.known_hand()
+                a,b = self.stays
+                items = s.e.list.return_value["items"]
+                if issue=="visible":
+                    s.e.return_value = 1
+                if issue=="newer":
+                    s.book.name[b] = 103
+                if issue=="forbidden":
+                    s.book.never[a].add(103)
+                if issue=="held":
+                    s.held.add(52)
+                if issue=="missing":
+                    items.pop()
+                if issue=="ambiguous":
+                    self.zones[HAND].append(54)
+                    s.real = lambda uid:{50:104,52:103,54:104}.get(uid,0)
+                    items.append([104,54,HAND])
+                if issue=="wrong":
+                    items[0][0] = 104
+                if issue=="move":
+                    s.book.about[5] = b
+                if issue=="unseen":
+                    s.book.name[1] = 0
+                self.assertFalse(piles.bind_shuffled_material(s))
+                s.exchange.assert_not_called()
+                self.assertEqual(s.book.swaps,0)
+
+    def test_pair_is_mutually_exclusive_only_by_an_ordered_native_transition(self):
+        for hand_first in (False,True):
+            for conflict in (None,"extra","unchanged","fewer","range"):
+                with self.subTest(hand_first=hand_first, conflict=conflict):
+                    self.check_ordered_pair(hand_first,conflict)
+
+    def check_ordered_pair(self, hand_first, conflict):
+        self.setUp()
+        s = self.known_hand(True)
+        if hand_first:
+            for i in (1,4):
+                s.want[i],s.want[i+1] = s.want[i+1],s.want[i]
+                s.book.about[i],s.book.about[i+1] = s.book.about[i+1],s.book.about[i]
+            s.arrivals.by_row[5] = s.arrivals.by_row.pop(4)
+        menu = s.e.list.return_value
+        remaining = [r for r in menu["items"] if r[1] not in (10,50)]
+        if conflict=="fewer":
+            remaining.pop()
+        if conflict=="unchanged":
+            remaining = [r for r in menu["items"] if r[1] != (50 if hand_first else 10)]
+        after = dict(menu,items=remaining,max=2 if conflict=="range" else 1)
+        s.e.list.side_effect = [menu,after]
+        def project(engine,calls,events):
+            self.assertIn(("DuelListSetIndex",0 if hand_first else 2),calls)
+            if conflict=="extra":
+                events.append(("CardMove",0,0,0))
+            events.append(s.e.waiting[:4])
+            return s.e.waiting[:4]
+        with patch.object(piles.d,"aside",return_value=nullcontext()),patch.object(piles.d,"after",side_effect=project):
+            self.assertEqual(piles.bind_shuffled_material(s), conflict is None)
+        self.assertEqual(s.exchange.call_count,int(conflict is None))
 
     def test_two_same_name_materials_in_a_resolving_link(self):
         s = self.s

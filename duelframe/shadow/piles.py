@@ -1,5 +1,6 @@
 """Public arrival numbers for the lifetime of an exposed pile card."""
 
+from . import engine as d
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, LEVEL_CLASSES, MONSTER, OUT
 from .ledger import place
 
@@ -322,6 +323,105 @@ def material_group(shadow, *, opening=False):
     elif src != p | EXTRA << 1 or name not in EXTRA_MONSTERS:
         return None
     return group, hand_slots
+
+
+def material_conflict(s, menu, group, old, new):
+    """Read the exact observed prefix in order. No alternative pick
+    or permutation is simulated. The hand slot must be incompatible
+    at the point where it was selected, not at an earlier menu."""
+    e, expected = s.e, ("RunList",s.him,39,0)
+    if e.waiting != (*expected,s.him):
+        return False
+    def advance(uid, items):
+        idx = next((i for i,x in enumerate(items) if x[1] == uid),None)
+        if idx is None:
+            return None
+        calls = d.submit(e,"RunList",39,dict(api="list",args=[idx]))
+        seen = []
+        if (d.after(e,calls,seen) != expected or seen != [expected] or e.waiting != (*expected,s.him)):
+            return None
+        result = e.list()
+        if result != dict(menu,items=result["items"]):
+            return None
+        return result["items"]
+
+    cut = group.index(old)
+    with d.aside(e):
+        items = menu["items"]
+        for uid in group[:cut]:
+            remaining = advance(uid,items)
+            if remaining is None:
+                return False
+            if remaining != [x for x in items if x[1] != uid]:
+                # The public material may also remove the other copy.
+                if (s.first(s.card(uid)) != s.first(s.card(old))
+                        or remaining != [x for x in items if x[1] not in (uid,old)]):
+                    return False
+            items = remaining
+        available = {x[1] for x in items}
+        if new not in available or not set(group[cut+1:]) <= available:
+            return False
+        if old not in available:
+            return True
+        # If the hand slot is still offered, its selection has to
+        # exclude the very next public material, in that order.
+        if cut+1 >= len(group):
+            return False
+        following = group[cut+1]
+        return (s.first(s.card(old)) == s.first(s.card(following))
+                and advance(old,items) == [x for x in items if x[1] not in (old,following)])
+
+
+def bind_shuffled_material(s):
+    """One hand slot pays alongside a fully identified grave group.
+    Match only previously revealed cards mixed in one hand shuffle.
+    No identity is assigned to an anonymous card."""
+    if (not (proof := material_group(s)) or len(proof[1]) != 1
+            or s.public.activating or s.public.locked):
+        return False
+    group, slots = proof
+    old, index = next(iter(slots.items()))
+    p, book = s.him, s.book
+    mark = s.cursor+group.index(old)
+    stay = book.about[mark]
+    m = book.mixed[stay]
+    if (not stay or m is None or book.about[mark+len(group)] != stay
+            or not 0 <= book.shuffles[m][0] < s.cursor
+            or s.want[book.shuffles[m][0]][:2] != ["HandShuffle",p]):
+        return False
+    hand = s.pile(p,HAND)
+    grave = set(group)-{old}
+    menu = s.e.list()
+    if menu["min"] != 1 or menu["max"] != 1 or menu["multi"]:
+        return False
+    offered = {uid:zone for name,uid,zone,*_ in menu["items"]}
+    if (len(offered) != len(menu["items"]) or any(offered.get(u) != GRAVE for u in grave)
+            or any(not u or not name or zone not in (HAND,GRAVE)
+                   or (zone == HAND) != (u in hand) or s.first(s.card(u)) != name
+                   for name,u,zone,*_ in menu["items"])):
+        return False
+    candidates = [u for u in hand if u != old and offered.get(u) == HAND]
+    if len(candidates) != 1:
+        return False
+    new = candidates[0]
+    x, y = s.way(old),s.way(new)
+    if (not x or not y or book.of[stay] != x or s.mixed(x,y) != m
+            or any(s.owner(w) != u or not s.real(u) or s.real(u) != s.card(u)
+                   or s.e("DuelGetHandCardOpen",p,hand.index(u)) & 255
+                   or u in s.held or s.stay.get(u,-1) >= s.cursor
+                   for u,w in ((old,x),(new,y)))):
+        return False
+    i,j = book.cut(x,m),book.cut(y,m)
+    a,b = book.ways[x],book.ways[y]
+    if (any(book.name[k] for k in a[i:]+b[j:]) or not book.sound(a[:i]+b[j:])
+            or not book.sound(b[:j]+a[i:])):
+        return False
+    if not material_conflict(s,menu,group,old,new):
+        return False
+    book.trade(m,x,y)
+    s.exchange(p,HAND,index,hand.index(new))
+    s.stats["shuffled hand material bound by public group"] += 1
+    return True
 
 
 def material_classes(shadow, at):
