@@ -104,3 +104,35 @@ class MaterialStays(unittest.TestCase):
         self.assertEqual(piles.material(s,self.menu,[20]),2)
         s.arrivals.by_row[0] = s.arrivals.by_row[1]
         self.assertIsNone(piles.material(s,self.menu,[]))
+
+    def test_source_and_all_additional_costs_need_their_own_public_references(self):
+        s = self.s
+        s.cursor = 1
+        s.stack = [SimpleNamespace()]
+        s.waiting = ("RunList",0,9,0,0)
+        s.public.activating = dict(uid=40,player=0,zone=GRAVE,card=103,effect=12)
+        s.public.said = dict(text=86,mix=[])
+        s.want = [["CardHappen",slot(GRAVE,3),103,12 << 16,103],
+                  ["CardMove",1 << 24,slot(GRAVE,3),slot(OUT,0),103],
+                  ["CardMove",1 << 24,slot(GRAVE,2),slot(OUT,1),101],
+                  ["CardMove",1 << 24,slot(GRAVE,1),slot(OUT,2),102],
+                  ["ChainSet",0,GRAVE,1,103]]
+        s.asked = [dict(end=5)]
+        refs = s.arrivals.by_row = {i:s.seat.stays[u] for i,u in enumerate((40,40,10,30))}
+        self.assertEqual(s.payment_members(self.menu,2,[]),[2,1])
+        self.assertIsNone(s.payment_members(self.menu+[(103,40,GRAVE)],2,[]))
+        self.assertIsNone(s.payment_members(self.menu+self.menu,2,[]))
+        for conflict in ((102,10,GRAVE),(101,10,HAND)):
+            self.assertIsNone(s.payment_members(self.menu+[conflict],2,[]))
+        s.arrivals.by_row = {0:refs[0]}
+        self.assertIsNone(s.payment_members(self.menu,2,[]))
+        s.arrivals.by_row = refs
+        for i in range(4):
+            ref = refs.pop(i)
+            self.assertIsNone(s.payment_members(self.menu,2,[]))
+            refs[i] = ref
+        s.public.activating["effect"] = 13
+        self.assertIsNone(s.payment_members(self.menu,2,[]))
+        s.public.activating["effect"] = 12
+        s.asked[0]["end"] = 4
+        self.assertIsNone(s.payment_members(self.menu,2,[]))

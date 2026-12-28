@@ -106,6 +106,33 @@ class Rules:
         if (not self.stack or not count or self.next >= len(self.asked)
                 or self.cursor + count + 1 >= self.asked[self.next]["end"]):
             return None
+        # In either cost list the source can leave automatically.
+        # Only the other public departures correspond to list entries.
+        history = getattr(self, "arrivals", None)
+        if history and any(n in history.by_row for n in range(self.cursor-1,self.cursor+count+1)):
+            if ((self.public.said or {}).get("text") != 86 or self.public.resolving
+                    or self.waiting not in (("RunList",self.him,8,0,self.him),("RunList",self.him,9,0,self.him))
+                    or not self.grave_source_paid(count+1)):
+                return None
+            p, source = self.him, self.public.activating["uid"]
+            event = self.want[self.cursor-1]
+            if (event[2] != event[4] or not event[3] >> 16
+                    or event[3] >> 16 != self.public.activating.get("effect")
+                    or piles.current(self,self.cursor-1) != source or piles.current(self,self.cursor) != source
+                    or any(uid == source for _,uid,_ in cards)
+                    or self.want[self.cursor+count+1] != ["ChainSet",p*257,GRAVE,len(self.public.chain)+1,event[4]]):
+                return None
+            picks = []
+            for n in range(self.cursor+1,self.cursor+count+1):
+                uid, name = piles.current(self,n), self.want[n][4]
+                if not uid or history.by_row[n][1:] != (p,GRAVE,name):
+                    return None
+                matches = [i for i,card in enumerate(cards) if card[1] == uid]
+                if (len(matches) != 1 or matches[0] in picks
+                        or tuple(cards[matches[0]]) != (name,uid,GRAVE)):
+                    return None
+                picks.append(matches[0])
+            return picks
         if fixed:
             if (self.public.said or {}).get("text") != 86 or not self.grave_source_paid(count+1):
                 return None
