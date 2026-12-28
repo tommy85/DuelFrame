@@ -1579,8 +1579,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 extra.inspected(self)
             if align_revival(self, calls):
                 self.stats["revival position bound by public departure"] += 1
-            if self.waiting and self.waiting[:3] == ("RunList",self.me,6):
-                local = piles.target_receipt(self,calls)
+            if self.waiting and self.waiting[:2] == ("RunList",self.me):
+                local = (piles.target_receipt(self,calls) if self.waiting[2] == 6
+                         else piles.target_group(self,calls))
                 if local != calls:
                     self.stats["own target bound by public receipt"] += 1
                     calls = local

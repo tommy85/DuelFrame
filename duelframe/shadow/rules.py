@@ -3802,6 +3802,9 @@ class Rules:
             return [do(him, DECK, 0, 13)]
         if view == "WaitInput" and a <= 6:
             free = a in (2, 3, 6)
+            if (a in (4,5) and not self.soon() and (phase := piles.phase_activation(self))):
+                self.stats["phase activation bound to public arrival"] += 1
+                return [phase] if phase not in self.previous_commands(a,b) else []
             if a == 4 and not self.soon() and (payment := self.maintenance(rows)):
                 return [payment]
             # A replacement effect can ask me a question before the

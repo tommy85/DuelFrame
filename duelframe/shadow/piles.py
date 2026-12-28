@@ -669,6 +669,172 @@ def selected_departure(shadow, cards, start, stop, multi):
         return matches
 
 
+def top_arrival(s, packet, at, p, z, i, uid, mid):
+    """Check the latest public promotion against both numbering systems.
+    Flips advance stay numbers but not movement numbers."""
+    board = packet["frame"]["board"]
+    visible = [c for c in board["cards"] if (c["player"],c["locate"],c["index"]) == (p,z,i)]
+    if (board["my_player"] != s.me or board["counts"][p][z] != i+1 or len(visible) != 1
+            or visible[0]["face_up"] is not True or visible[0]["card_id"] != mid):
+        return False
+    names = packet["facts"].get("pile_names",())
+    if not names:
+        return True
+    slot = (p,z,i)
+    entries = [r for r in names if tuple(r[:3]) == slot]
+    serial = getattr(s.arrivals,"movement",{}).get(s.arrivals.by_row[at][0])
+    local = getattr(s.seat,"pile_entry",{}).get(uid)
+    if len(entries) > 1 or entries and (len(entries[0]) not in (5,6) or entries[0][3] != mid):
+        return False
+    if any(len(r)==6 and r[5] in (serial,local) and tuple(r[:3]) != slot for r in names):
+        return False
+    if entries and len(entries[0]) == 6:
+        return bool(type(entries[0][5]) is int and serial and serial == entries[0][5] == local)
+    return True
+
+
+def phase_activation(s):
+    """A phase menu can contain the same effect of two public copies.
+    Require the just-announced source and its own completed link."""
+    p, at = s.him,s.cursor
+    if (not getattr(s,"arrivals",None) or at not in s.arrivals.by_row
+            or s.next >= len(s.asked) or s.waiting[:2] not in (("WaitInput",4),("WaitInput",5))
+            or s.waiting[-1] != p or s.public.resolving or s.public.activating or s.public.locked):
+        return None
+    q = s.asked[s.next]
+    if not q.get("said") or q["end"] != at+2 or at+2 > len(s.want):
+        return None
+    action,link = s.want[at:at+2]
+    owner,z,i = place(action[1])
+    mid,n = action[4],action[3]>>16
+    if (action[0] != "CardHappen" or owner != p or z not in (GRAVE,OUT)
+            or not action[1]>>14 & 1 or not mid or not n or action[2] != mid or action[3] != n<<16
+            or link != ["ChainSet",257*p,z,len(s.public.chain)+1,mid]
+            or not (uid := current(s,at)) or uid & 1 != p or s.arrivals.by_row[at][1:] != (p,z,mid)):
+        return None
+    packet = q["said"][0]
+    receipt = s.arrival_link(packet,link)
+    pile = s.pile(p,z)
+    if (not receipt or receipt.get("effect") != n or receipt.get("targets") != []
+            or receipt.get("now") != [p,z,i] or len(pile) != i+1 or not all(pile)
+            or len(set(pile)) != len(pile)):
+        return None
+    if not top_arrival(s,packet,at,p,z,i,uid,mid):
+        return None
+    items = s.items()
+    hits = [k for k,x in enumerate(items) if x[1] == uid]
+    if len(hits) != 1:
+        return None
+    k, = hits
+    item = items[k]
+    if (item[0] == mid and item[2]==z and item[3]==(n-1)<<16 | s.first(mid)
+            and item[4]>>16 & 7 == 1 and not item[5]):
+        return [("DuelComDoCommand",p,d.NOWHERE,k,3)]
+
+
+def target_group(s, calls):
+    """Only permute already selected, publicly equivalent copies.
+    Never change a model decision, a selected set or a menu index on
+    the client. Every selected UID must be witnessed by its own lock."""
+    start, n = s.cursor,len(calls)-1
+    if (n < 2 or 6+n >= 39 or s.waiting != ("RunList",s.me,6+n,0,s.me)
+            or not getattr(s,"arrivals",None) or s.next >= len(s.asked)
+            or not start+n < s.asked[s.next]["end"] <= len(s.want)
+            or calls[-1] != ("DuelListSetIndex",n) or s.public.resolving or s.public.locked):
+        return calls
+    active = s.public.activating
+    if (not active or active["player"] != s.me or not active.get("uid") or not 0 <= active["zone"] < HAND
+            or not active.get("effect") or s.card(active["uid"]) != active["card"]
+            or not start or s.uid(s.me,active["zone"],0) != active["uid"]
+            or not s.e("DuelGetCardFace",s.me,active["zone"],0) & 255
+            or s.want[start-1] != ["CardHappen",s.me | active["zone"]<<1 | 1<<14,
+                                   active["card"],active["effect"]<<16,active["card"]]
+            or s.want[start+n] != ["ChainSet",257*s.me,active["zone"],len(s.public.chain)+1,active["card"]]):
+        return calls
+    q = s.asked[s.next]
+    start_link = start+n
+    source = s.want[start_link]
+    if q["end"] == start_link+1:
+        if not q.get("said"):
+            return calls
+        packet = q["said"][0]
+        link = s.arrival_link(packet,source)
+        slots = {(row[1],row[2]&255,row[2]>>8):at for at,row in enumerate(s.want[start:start_link],start)}
+        if (not link or link.get("effect") != active["effect"]
+                or link.get("now") != [s.me,active["zone"],0]
+                or sorted(tuple(x) for x in link.get("targets",())) != sorted(slots)):
+            return calls
+        board = packet["frame"]["board"]
+        shown = [x for x in board["cards"] if (x["player"],x["locate"],x["index"]) == tuple(link["now"])]
+        if (board["my_player"] != s.me or len(shown)!=1 or not shown[0]["face_up"]
+                or shown[0]["card_id"] != active["card"]):
+            return calls
+        for (p,z,i),at in slots.items():
+            if (p not in (0,1) or z not in (GRAVE,OUT) or not (uid := current(s,at))
+                    or not top_arrival(s,packet,at,p,z,i,uid,s.card(uid))):
+                return calls
+    else:
+        # A closed link can certify the same targets by their departures
+        # in reverse order. No unrelated action can cross this boundary.
+        end = q["end"]
+        if (end != start_link+n+4 or s.want[start_link+1] != ["ChainRun",*source[1:]]
+                or s.want[start_link+2] != ["ChainStep",source[1],source[2],0,source[4]]
+                or s.want[end-1] != ["ChainEnd",*source[1:]]):
+            return calls
+        displaced = {}
+        for k in reversed(range(n)):
+            at = end-2-k
+            proof = s.arrivals.by_row.get(start+k)
+            if not proof or proof[2] != GRAVE or s.arrivals.by_row.get(at) != proof:
+                return calls
+            p = proof[1]
+            count = displaced.get(p,0)
+            src = len(s.pile(p,GRAVE))-1-count
+            out = s.pile(p,OUT)
+            if (not all(out) or len(set(out)) != len(out) or set(out).intersection(s.pile(p,GRAVE))
+                    or s.want[at] != ["CardMove",0,p | GRAVE<<1 | src<<6 | 1<<14,
+                                      p | OUT<<1 | (len(out)+count)<<6,proof[3]]):
+                return calls
+            displaced[p] = count+1
+    menu = s.e.list()
+    if not menu["multi"] or menu["min"] != n or menu["max"] != n:
+        return calls
+    items = s.items()
+    lookup = {item[1]:i for i,item in enumerate(items)}
+    if len(lookup) != len(items):
+        return calls
+    before,after = [],[]
+    for j,call in enumerate(calls[:-1]):
+        if (len(call) != 3 or call[0] != "DuelListSetCardExData" or call[2] != j+1
+                or type(call[1]) is not int or not 0 <= call[1] < len(items) or call[1] in before):
+            return calls
+        view,p,slot,kind,code = s.want[start+j]
+        z,top = slot & 255,slot >> 8
+        if (view != "CardLockon" or kind or p not in (0,1) or z not in (GRAVE,OUT)
+                or not (uid := current(s,start+j)) or uid not in lookup or lookup[uid] in after):
+            return calls
+        k,h = call[1],lookup[uid]
+        old = items[k][1]
+        pile = s.pile(p,z)
+        if (not old or old & 1 != p or uid & 1 != p or len(pile) != top+1 or not all(pile)
+                or len(set(pile))!=len(pile) or old not in pile
+                or items[k][0] != s.card(uid) or items[h][0] != s.card(old)
+                or s.card(uid) != s.card(old) or code not in (0,s.card(uid))
+                or items[k][2] != z or items[k][2:] != items[h][2:]
+                or s.arrivals.by_row[start+j][1:] != (p,z,s.card(uid))
+                or z == OUT and not s.up(p,pile.index(old))):
+            return calls
+        if k != h:
+            names = [s.e.basic(p,z,pile.index(u)) for u in (old,uid)]
+            if not all(names) or not names[0][0] or names[0][0] != names[1][0]:
+                return calls
+        before.append(k)
+        after.append(h)
+    if before == after or set(before) != set(after):
+        return calls
+    return d.submit(s.e,"RunList",6+n,dict(api="multi",args=after))
+
+
 def target_receipt(shadow, calls):
     """The recorded answer remains in the client's menu. Bind its
     receipt to a local index only when both offered copies have the
