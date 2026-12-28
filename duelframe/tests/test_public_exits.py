@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 from duelframe.shadow import pending
 from duelframe.shadow.base import DECK, GRAVE, HAND, LOW
+from duelframe.shadow.ledger import Ledger
 from duelframe.shadow.shadow import Shadow
 
 
@@ -57,6 +58,93 @@ class PublicExits(unittest.TestCase):
                 s.disclose_draw()
                 s.name.assert_not_called()
                 s.want = original
+
+    def shuffled_draw(self):
+        s = self.s
+        hand = [3,5,7]
+        s.cursor, s.next = 2, 0
+        s.uids = [7,0,0]
+        s.want = [s.want[0],["HandShuffle",1,0,0,0],["CardHappen",self.hand-64,77,0,77]]
+        ask = ["RunDialog",4,1,1]
+        board = dict(my_player=0,turn_player=1,turn=7,phase=0,counts=[[],[0]*HAND+[3]])
+        facts = dict(ask=ask,hand=[[1,77]],chain=[],locked=[],activating=None,resolving=None,
+                     happened=[dict(turn=7,player=1,zone=HAND,card=77,effect=0)])
+        frame = dict(board=board,window="RunDialog",subtype=4)
+        s.asked = [dict(ask=ask,end=3,said=[dict(frame=frame,facts=facts)])]
+        s.waiting = ("RunDialog",3,1,7,1)
+        s.e.side_effect = lambda fn,*args: {"DuelWhichTurnNow":1,"DuelGetTurnNum":7}.get(fn,0)
+        s.e.dialog.return_value = dict(mix=[[1,371],[5,77],[5,77]])
+        s.public = SimpleNamespace(chain=[],activating=None,resolving=None)
+        s.card = {3:19,5:77,7:77}.get
+        s.pile = lambda p,z: hand[:]
+        s.whose = lambda n: 7
+        book = s.book = Ledger(lambda *args: True)
+        a,b,c = (book.new(r) for r in (None,None,0))
+        book.name[b] = 77
+        s.here = {book.of[a]:3,book.of[b]:5}
+        stays = book.mix(1,[a,b,c],[0,77,0])
+        book.about = [c,0,stays[1]]
+        def exchange(p,z,i,j):
+            self.assertEqual((p,z),(1,HAND))
+            hand[i],hand[j] = hand[j],hand[i]
+        s.exchange = exchange
+        return hand, facts
+
+    def test_a_draw_revealed_after_shuffling_binds_the_new_copy_once(self):
+        hand,_ = self.shuffled_draw()
+        s = self.s
+        s.align_shown_draw()
+        self.assertEqual(hand,[3,7,5])
+        self.assertEqual(s.owner(s.book.of[s.book.about[2]]),7)
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+        s.align_shown_draw()
+        self.assertEqual(s.stats["drawn copy bound by public reveal"],1)
+        self.assertFalse(s.book.crossed)
+        s.name.assert_not_called()
+
+    def test_the_physical_draw_slot_alone_does_not_confirm_a_reveal(self):
+        hand,_ = self.shuffled_draw()
+        s = self.s
+        hand[:] = [3,7,5]
+        self.assertIsNone(s.shown_draw_slot())
+        hand[:] = [3,5,7]
+        s.align_shown_draw()
+        self.assertEqual(hand,[3,7,5])
+        self.assertIsNotNone(s.shown_draw_slot())
+        s.book.excluded[s.book.about[2]] = {s.book.about[0]}
+        self.assertIsNone(s.shown_draw_slot())
+        s.book.excluded.clear()
+        s.book.about[2] = 0
+        self.assertIsNone(s.shown_draw_slot())
+
+    def test_an_incomplete_or_contradictory_draw_cannot_swap_copies(self):
+        s = self.s
+        for reason in ("older","source","seat","private","name","occurrence","phase","truncated",
+                       "unrelated","repeated","other","conflict","open","prior","owner","link"):
+            with self.subTest(reason=reason):
+                hand, facts = self.shuffled_draw()
+                if reason=="older": s.waiting = ("RunDialog",3,1,5,1)
+                if reason=="source": s.want[0][2] ^= 1
+                if reason=="seat": s.waiting = ("RunDialog",3,1,7,0)
+                if reason=="private": facts["hand"] = []
+                if reason=="name": s.want[2][2] = 78
+                if reason=="occurrence": facts["happened"][0]["turn"] = 6
+                if reason=="phase": s.asked[0]["said"][0]["frame"]["board"]["phase"] = 1
+                if reason=="truncated": s.asked[0]["end"] = 2
+                if reason=="unrelated": s.e.dialog.return_value = dict(mix=[[1,371],[5,77],[5,78]])
+                if reason=="repeated": hand[0] = 5
+                if reason=="other": s.card = {3:19,5:88,7:77}.get
+                if reason=="conflict": s.book.excluded[s.book.about[2]] = {s.book.about[0]}
+                if reason=="open": s.e.side_effect = lambda fn,*args: 7 if fn=="DuelGetTurnNum" else int(fn!="DuelGetCurrentPhase")
+                if reason=="prior":
+                    s.next = 1
+                    s.asked.insert(0,dict(end=1))
+                if reason=="owner": s.here[2] = 3
+                if reason=="link": facts["chain"] = [dict(number=1)]
+                before = hand[:],s.book.of[:]
+                s.align_shown_draw()
+                self.assertEqual((hand,s.book.of),before)
+                self.assertFalse(s.book.crossed)
 
     def test_a_face_down_summon_requires_the_same_public_flip_and_confirmation(self):
         dest = 3 << 1 | 1 << 15

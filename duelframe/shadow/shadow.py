@@ -1438,6 +1438,66 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 self.stats["blind survivors in public grave order"] += 1
         return calls
 
+    def shown_draw_slot(self):
+        """The public hand shows the copy just drawn, even after a
+        shuffle. Require the reveal question about the drawn instance
+        as well as the matching public event and next hand snapshot."""
+        at, p = self.cursor, self.him
+        if (at < 2 or at >= len(self.want) or self.next >= len(self.asked)
+                or self.next and self.asked[self.next-1]["end"] > at-2
+                or self.want[at-1] != ["HandShuffle",p,0,0,0] or self.public.chain
+                or self.public.activating or self.public.resolving):
+            return None
+        q = self.asked[self.next]
+        if (q["end"] != at+1 or not q.get("said") or q["ask"] != ["RunDialog",4,1,1]):
+            return None
+        packet = q["said"][0]
+        board, facts = packet["frame"]["board"], packet["facts"]
+        count = board["counts"][p][HAND]
+        event = self.want[at]
+        mid, slot, uid = event[4], place(event[1])[2], self.uids[at-2]
+        if (packet["frame"].get("window") != "RunDialog" or packet["frame"].get("subtype") != 4
+                or not uid or uid & 1 != p or not mid or not 0 <= slot < count
+                or self.waiting != ("RunDialog",3,1,uid,p)
+                or self.e.dialog()["mix"] != [[1,371],[5,mid],[5,mid]]
+                or self.want[at-2] != ["CardMove",9<<16,2*DECK+p,2*HAND+p+64*(count-1),0]
+                or event != ["CardHappen",2*HAND+p+64*slot,mid,0,mid]
+                or facts.get("ask") != q["ask"] or facts.get("hand") != [[slot,mid]]
+                or facts.get("chain") != [] or facts.get("locked") != []
+                or facts.get("activating") is not None or facts.get("resolving") is not None
+                or facts.get("happened") != [dict(turn=board["turn"],player=p,zone=HAND,card=mid,effect=0)]
+                or board["my_player"] != self.me or board["turn_player"] != p or board["phase"] != 0
+                or self.e("DuelWhichTurnNow") != p or self.e("DuelGetCurrentPhase") != 0
+                or self.e("DuelGetTurnNum") != board["turn"]):
+            return None
+        hand = self.pile(p,HAND)
+        if (len(hand) != count or not all(hand) or len(set(hand)) != count or uid not in hand
+                or hand[slot] & 1 != p
+                or self.card(uid) != mid or self.card(hand[slot]) != mid):
+            return None
+        book, i, j = self.book, slot, hand.index(uid)
+        m = next((k for k in range(len(book.shuffles)-1,-1,-1) if book.shuffles[k][0] == at-1), None)
+        if m is None:
+            return None
+        stays = book.shuffles[m][1]
+        if (len(stays) != len(hand) or len(set(stays)) != len(stays) or not book.about[at-2]
+                or book.about[at] != stays[i] or book.name[stays[i]] != mid
+                or book.of[book.about[at-2]] != book.of[stays[j]]
+                or any(book.mixed[stays[k]] != m or self.owner(book.of[stays[k]]) != hand[k]
+                       or not book.sound(book.ways[book.of[stays[k]]])
+                       or self.e("DuelGetHandCardOpen",p,k) & 255 for k in {i,j})):
+            return None
+        return hand, i, j, m, stays
+
+    def align_shown_draw(self):
+        proof = self.shown_draw_slot()
+        if not proof:
+            return
+        hand, i, j, m, stays = proof
+        if i != j and self.hand_swap(m,stays,hand,i,j):
+            self.exchange(self.him,HAND,i,j)
+            self.stats["drawn copy bound by public reveal"] += 1
+
     def disclose_draw(self):
         """An effect shown on the freshly drawn card can register during
         the draw itself. The public name has to be in place before that
@@ -1745,6 +1805,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 self.waiting = asked
                 if who == self.me:  # what I am offered goes by what is so
                     self.force.rest()
+                elif view == "RunDialog" and a == 3 and b == 1:
+                    self.align_shown_draw()
                 elif view == "RunList" and b == 6 and pending.grave_target(self):
                     self.stats["opponent target confirmed by completed link"] += 1
                 return asked

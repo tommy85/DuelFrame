@@ -4103,6 +4103,8 @@ class Rules:
                 # instead can change the following response window.
                 return [say(1)]
             if a == 3:
+                if b == 1 and (draw := self.shown_draw_slot()) and draw[1] == draw[2]:
+                    return [say(1)]
                 if b == 1 and (cost := self.own_activation_cost(e.dialog()["mix"], c & 0xffff)) is not None:
                     return [say(cost)]
                 if b == 1 and not c and self.opposing_tribute(e.dialog()["mix"]):
