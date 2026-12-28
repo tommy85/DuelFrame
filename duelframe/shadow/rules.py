@@ -3966,6 +3966,10 @@ class Rules:
                     and (source := (him,HAND,proof[1])) in left):
                 self.stats["concealed comparison bound to hand slot"] += 1
                 return [do(*there[source],12)]
+            if (a == 8 and not taken and rows and rows[0][0] == "CardLockon"
+                    and (locked := piles.reactivated_lock(self,there))):
+                self.stats["target order before a second activation"] += 1
+                return [do(*there[locked],12)]
             if a == 8 and rows and rows[0][0] == "CardLockon" and (locked := self.remaining_locks(there)):
                 self.stats["target bound by promoted group"] += 1
                 return [do(*there[locked], 12)]
@@ -4103,6 +4107,8 @@ class Rules:
                 # instead can change the following response window.
                 return [say(1)]
             if a == 3:
+                if b == 93 and rows and rows[0][0] == "CardLockon" and piles.reactivated_lock(self):
+                    return [say(1)]
                 if b == 1 and (draw := self.shown_draw_slot()) and draw[1] == draw[2]:
                     return [say(1)]
                 if b == 1 and (cost := self.own_activation_cost(e.dialog()["mix"], c & 0xffff)) is not None:

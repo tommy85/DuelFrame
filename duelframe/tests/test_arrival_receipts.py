@@ -100,6 +100,65 @@ class Receipts(unittest.TestCase):
         s.arrivals.by_row[7] = s.arrivals.by_row[2]
         self.assertIs(piles.target_group(s,self.calls),self.calls)
 
+    def test_second_link_repromotes_the_first_of_two_grave_targets(self):
+        s = self.s
+        s.cursor = 1
+        self.names[10] = 83
+        s.waiting = ("WaitInput",8,83,0,0)
+        s.uid = lambda p,z,i:10 if (p,z,i)==(0,4,0) else 0
+        s.public.activating = dict(uid=10,player=0,zone=4,card=83,effect=11)
+        s.public.said = dict(text=94,mix=[])
+        s.want = [["CardHappen",16392,83,11<<16,83],["CardLockon",0,784,0,0],["CardLockon",0,784,0,0],
+                  ["ChainSet",0,4,1,83],["CardHappen",16608,72,12<<16,72],["ChainSet",0,16,2,72]]
+        s.uids = [10,6,2,0,0,0]
+        s.arrivals.by_row = {i:s.seat.stays[u] for i,u in ((1,6),(2,2),(4,6))}
+        ask = ["RunDialog",4,1,3]
+        lower = dict(player=0,zone=4,card=83,effect=11,now=[0,4,0],number=1,state=0,targets=[[0,16,3]])
+        upper = dict(player=0,zone=16,card=72,effect=12,now=[0,16,3],number=2,state=0,targets=[])
+        facts = dict(ask=ask,chain=[lower,upper],locked=[],activating=None,resolving=None,
+                     pile_refs=[[1,6],[2,2],[4,6]],happened=[
+                         dict(turn=1,player=0,zone=4,card=83,effect=11),
+                         dict(turn=1,player=0,zone=16,card=72,effect=12)])
+        counts = [[0]*18,[0]*18]
+        counts[0][4],counts[0][16] = 1,4
+        visible = [dict(player=0,locate=16,index=i,card_id=c,face_up=True)
+                   for i,c in enumerate((72,72,71,72))]
+        visible.append(dict(player=0,locate=4,index=0,card_id=83,face_up=True))
+        frame = dict(window="RunDialog",subtype=4,board=dict(my_player=1,counts=counts,cards=visible,turn=1))
+        s.asked = [dict(end=6,ask=ask,said=[dict(facts=facts,frame=frame)])]
+        offered = {(0,16,i) for i in range(4)}
+        s.stack,s.whose,s.stats = [],lambda n:0,{"target order before a second activation":0}
+        s.pairs = {}
+        s.e.slots.return_value = [(0,16,i+1) for i in range(4)]
+        s.e.side_effect = lambda fn,*args:d.TARGET if fn=="DuelComGetCommandMask" else 1
+        self.assertEqual(piles.reactivated_lock(s,offered),(0,16,2))
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",0,16,3,12)]])
+        self.assertIsNone(piles.reactivated_lock(s,offered-{(0,16,2)}))
+        for obj,key,val in ((facts,"pile_refs",[[1,6],[2,2],[4,8]]),(facts,"happened",[]),
+                            (lower,"targets",[]),(upper,"now",[0,16,2]),(upper,"effect",11),
+                            (visible[1],"card_id",71),(s.asked[0],"end",5),(s.public.activating,"uid",8)):
+            with self.subTest(key=key):
+                old,obj[key] = obj[key],val
+                self.assertIsNone(piles.reactivated_lock(s,offered))
+                obj[key] = old
+        s.cursor = 2
+        s.public.locked = [dict(slot=(0,16,3),uid=6)]
+        self.pile[:] = [2,4,8,6]
+        s.waiting = ("RunDialog",3,93,0,0)
+        s.e.dialog.return_value = dict(mix=[[1,595],[5,83]])
+        self.assertEqual(piles.reactivated_lock(s),(0,16,0))
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+        s.e.dialog.return_value = dict(mix=[[1,595],[5,72]])
+        self.assertIsNone(piles.reactivated_lock(s))
+        s.waiting = ("WaitInput",8,83,2,0)
+        self.assertEqual(piles.reactivated_lock(s,offered),(0,16,0))
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",0,16,1,12)]])
+        s.uids[1] = 8
+        self.assertIsNone(piles.reactivated_lock(s,offered))
+        s.uids[1] = 6
+        self.pile[:] = [2,4,6,8]
+        self.assertIsNone(piles.reactivated_lock(s,offered))
+
     def test_trigger_after_a_chain_is_the_just_banished_instance(self):
         s = self.s
         s.public.activating = None

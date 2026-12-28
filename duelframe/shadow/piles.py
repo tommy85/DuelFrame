@@ -747,6 +747,82 @@ def visible_order(s, packet, p, z, after):
     return True
 
 
+def reactivated_lock(s, offered=None):
+    """An immediately chained activation promotes an earlier target a
+    second time. Recover the actual locks before that promotion using
+    public arrivals, and check their resulting order against the board."""
+    p, at = s.him,s.cursor
+    if (not getattr(s,"arrivals",None) or at not in s.arrivals.by_row or s.next >= len(s.asked)
+            or s.public.chain or s.public.resolving or not s.public.activating):
+        return None
+    q = s.asked[s.next]
+    end = q["end"]
+    lower = s.asked[s.next-1]["end"] if s.next else 0
+    start = at-len(s.public.locked)
+    if (start <= lower or end-start < 5 or at >= end-3 or end > len(s.want)
+            or not q.get("said") or q["ask"] != ["RunDialog",4,1,3]):
+        return None
+    action = s.want[start-1]
+    first, again, last = s.want[end-3:end]
+    pile = s.pile(p,GRAVE)
+    z, mid, n = place(action[1])[1],action[4],action[3]>>16
+    if (not mid or not n or z >= 7 or not pile
+            or action != ["CardHappen",1<<14 | z<<1 | p,mid,n<<16,mid]
+            or first != ["ChainSet",257*p,z,1,mid]):
+        return None
+    if offered is None:
+        if (at == start or s.waiting != ("RunDialog",3,93,0,p)
+                or s.e.dialog()["mix"] != [[1,595],[5,mid]]):
+            return None
+    elif (s.waiting != ("WaitInput",8,mid,2 if at > start else 0,p)
+          or s.public.said != dict(text=94,mix=[])):
+        return None
+    uid, top = s.uid(p,z,0), len(pile)-1
+    if (not uid or uid & 1 != p or uid in pile or s.card(uid) != mid or s.uids[start-1] != uid
+            or not s.e("DuelGetCardFace",p,z,0) & 255
+            or s.public.activating != dict(player=p,zone=z,uid=uid,card=mid,effect=n)):
+        return None
+    group, refs = [], []
+    for k in range(start,end-3):
+        if (s.want[k] != ["CardLockon",p,top<<8 | GRAVE,0,0]
+                or not (u := current(s,k)) or u not in pile or u in group or u & 1 != p
+                or s.arrivals.by_row[k][1:] != (p,GRAVE,s.card(u)) or k < at and s.uids[k] != u):
+            return None
+        group.append(u)
+        refs.append([k,s.arrivals.by_row[k][0]])
+    actor = current(s,end-2)
+    card, effect = again[4],again[3]>>16
+    if (not actor or actor not in group or not card or not effect or s.card(actor) != card
+            or again != ["CardHappen",1<<14 | top<<6 | GRAVE<<1 | p,card,effect<<16,card]
+            or last != ["ChainSet",257*p,GRAVE,2,card]):
+        return None
+    refs.append([end-2,s.arrivals.by_row[end-2][0]])
+    done = group[:at-start]
+    slot = [p,GRAVE,top]
+    after = [u for u in pile if u not in group]+[u for u in group if u != actor]+[actor]
+    packet = q["said"][0]
+    frame, facts = packet["frame"],packet["facts"]
+    expected = [dict(player=p,zone=z,now=[p,z,0],number=1,state=0,card=mid,effect=n,targets=[slot]),
+                dict(player=p,zone=GRAVE,now=slot,number=2,state=0,card=card,effect=effect,targets=[])]
+    board = frame["board"]
+    history = [dict(player=p,turn=board["turn"],zone=where,card=name,effect=number)
+               for where,name,number in ((z,mid,n),(GRAVE,card,effect))]
+    if (s.public.locked != [dict(slot=tuple(slot),uid=u) for u in done] or done and pile[-len(done):] != done
+            or [r for r in facts.get("pile_refs",()) if start <= r[0] < end] != refs
+            or facts.get("chain") != expected or facts.get("ask") != q["ask"] or facts.get("locked") != []
+            or facts.get("activating") is not None or facts.get("resolving") is not None
+            or frame.get("window") != "RunDialog" or frame.get("subtype") != 4
+            or facts.get("happened",[])[-2:] != history or board["turn"] != s.e("DuelGetTurnNum")
+            or not board["counts"][p][z] or board["counts"][p][z] != s.e("DuelGetCardNum",p,z)
+            or [(c["card_id"],c["face_up"]) for c in board["cards"]
+                if (c["player"],c["locate"],c["index"]) == (p,z,0)] != [(mid,True)]
+            or not visible_order(s,packet,p,GRAVE,after)):
+        return None
+    target = p,GRAVE,pile.index(group[at-start])
+    if offered is None or target in offered:
+        return target
+
+
 def just_banished(s):
     """A just-banished card was promoted to the top to announce its
     trigger. Only this instance, before the next response window, has
