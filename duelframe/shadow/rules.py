@@ -273,6 +273,48 @@ class Rules:
                 i += 1
         return p, z, i
 
+    def opposing_tribute(self, mix):
+        """A hand summon to this seat's field asks permission to Tribute
+        its monsters. The complete payment and summon prove the answer."""
+        if (len(mix) != 2 or mix[0] != [1,337] or len(mix[1]) != 2 or mix[1][0] != 8
+                or type(mix[1][1]) is not int or not 1 <= mix[1][1] <= 7
+                or self.next >= len(self.asked) or not self.stack or self.public.chain
+                or self.public.activating or self.public.resolving):
+            return False
+        count = mix[1][1]
+        me,him = self.me,self.him
+        end = self.cursor+count
+        prev = self.stack[-1]
+        if (not 0 <= self.cursor < end+3 <= self.asked[self.next]["end"] <= len(self.want)
+                or prev.next != self.next or prev.cursor != self.cursor or not prev.waiting or prev.waiting[:2] != ("WaitInput",2)
+                or prev.waiting[-1] != him or not 1 <= prev.n <= len(prev.ways)
+                or self.e("DuelWhichTurnNow") != him or self.e("DuelGetCurrentPhase") not in (2,4)):
+            return False
+        move,summon,success = self.want[end:end+3]
+        src,dest,mid = place(move[2]),place(move[3]),move[4]
+        hand, pile = self.pile(him,HAND),self.pile(me,GRAVE)
+        if (move[:2] != ["CardMove",3 << 16] or not mid or src[:2] != (him,HAND)
+                or mid in EXTRA_MONSTERS or src[2] >= len(hand) or not all(hand) or len(hand) != len(set(hand))
+                or set(hand).intersection(pile) or hand[src[2]] != self.uid(*src)
+                or dest[0] != me or not 0 <= dest[1] < 7 or dest[2] or not move[3] >> 14 & 1
+                or prev.ways[prev.n-1] != [("DuelComDoCommand",*src,2)]
+                or not (uid := self.uid(*src)) or uid & 1 != him or self.card(uid) != mid
+                or summon != ["RunSpSummon",move[3],0,1,mid]
+                or success != ["CutinSuccess",him,0,0x4015,mid]):
+            return False
+        grave = len(pile)
+        paid,zones = set(),set()
+        for j,(view,flags,old,new,name) in enumerate(self.want[self.cursor:end]):
+            p,z,i = place(old)
+            if (view != "CardMove" or flags != 8 << 16 or not name or p != me or z >= 7 or i
+                    or z in zones or not old & new & (1 << 14) or place(new) != (me,GRAVE,grave+j)
+                    or not (member := self.uid(p,z,0)) or member in paid or member in pile or member & 1 != me
+                    or not self.e("DuelGetCardFace",p,z,0) & 255 or self.card(member) != name):
+                return False
+            paid.add(member)
+            zones.add(z)
+        return dest[1] in zones or not self.e("DuelGetCardNum",me,dest[1])
+
     def public_transfer(self, text, rows):
         """For an optional transfer, the next public destination can
         settle the question before the opponent is asked for a name."""
@@ -3989,6 +4031,9 @@ class Rules:
             if a == 3:
                 if b == 1 and (cost := self.own_activation_cost(e.dialog()["mix"], c & 0xffff)) is not None:
                     return [say(cost)]
+                if b == 1 and not c and self.opposing_tribute(e.dialog()["mix"]):
+                    self.stats["opposing tribute confirmed by public summon"] += 1
+                    return [say(1)]
                 words = [v for k, v in e.dialog()["mix"] if k == 1][:1] if b == 1 else [b]
                 if b == 96 and self.end_step_announced():
                     return [say(0)]
