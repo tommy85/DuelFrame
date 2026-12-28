@@ -212,6 +212,8 @@ class Rules:
         return picks
 
     def paid_count(self):
+        if queued.empty_cost(self):
+            return 0
         def paid(row):
             return (row[0] == "CardMove" and row[1] >> 24 & 1 and
                     place(row[2])[:2] == (self.him, GRAVE) and place(row[3])[:2] == (self.him, OUT))
@@ -4288,6 +4290,9 @@ class Rules:
             if a == 9:
                 return [say(1 << k) for k in sorted((k for k in range(1, 8) if c >> 16 + k & 1), key=lambda k: (k not in told, k))]
             if a == 13:
+                if queued.empty_cost(self):
+                    amount = queued.observed_count(self)
+                    return [say(amount)] if amount else []
                 if amount := self.counter_quantity():
                     self.stats["number bound by removed counters"] += 1
                     return [say(amount)]

@@ -1587,7 +1587,11 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             if self.waiting and (self.waiting[0] == "RunList" and self.waiting[2] == 138
                                  or self.waiting[:2] == ("RunDialog", 10)):
                 calls = self.blind_summon(calls)
-            if (self.waiting and self.waiting[:2] == ("RunDialog", 13) and self.waiting[4] == self.him
+            if pending.empty_cost(self):
+                if not pending.observed_payment(self,calls):
+                    raise Lost("unconfirmed numeric cost")
+                self.stats["numeric size bound to confirmed public payment"] += 1
+            elif (self.waiting and self.waiting[:2] == ("RunDialog", 13) and self.waiting[4] == self.him
                     and (paid := self.paid_count()) and calls == [("DuelDlgSetResult", paid)]
                     and pending.payment(e.work, self.waiting, self.him, paid, includes_source=self.inclusive_payment(paid),
                                         confirmed_source=self.confirmed_source(paid))):

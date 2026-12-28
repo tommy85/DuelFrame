@@ -119,6 +119,54 @@ def grave_target(s):
     return False
 
 
+def empty_cost(s):
+    """Route every blank cost range through validation, including
+    malformed hints that cannot provide an amount."""
+    wait = getattr(s,"waiting",None)
+    return bool(wait and wait[:2] == ("RunDialog",13) and wait[2] in (97,330)
+                and wait[3] >> 16 == 0x10 and wait[4] == s.him)
+
+
+def observed_count(s):
+    from .base import GRAVE
+    from .payments import amount,source_amount
+    if (not empty_cost(s) or s.waiting[3] & 65535 != 331 or s.e.waiting != s.waiting
+            or not s.cursor or s.next >= len(s.asked)):
+        return None
+    work = s.e.work
+    if (len(work) < COST_MASK+4 or word(work,DIALOG_KIND) != 13 or word(work,DIALOG_PLAYER) != s.him
+            or word(work,COST_MASK) or (word(work,OPERATION),word(work,STAGE)) not in ((13,2),(20,3),(1,10))):
+        return None
+    active = s.public.activating or {}
+    if active.get("zone") != GRAVE:
+        return amount(s)
+    # A grave effect that includes the source is a distinct selector.
+    # It must start with the grave activation, not a field payment that
+    # happens to be made from a graveyard.
+    end = s.asked[s.next]["end"]
+    count = end-s.cursor-1
+    if (s.waiting[2] != 97 or (word(work,OPERATION),word(work,STAGE)) != (1,10)
+            or not 0 < count < 16 or end > len(s.want) or s.public.resolving or s.public.locked
+            or s.next and s.asked[s.next-1]["end"] >= s.cursor
+            or not active.get("effect") or not active.get("card")):
+        return None
+    source = s.want[s.cursor-1]
+    if (source[2] != active["card"] or source[3] != active["effect"]<<16
+            or s.want[end-1][1] != s.him*257):
+        return None
+    return source_amount(s,count)
+
+
+def observed_payment(s, calls):
+    """Restore exactly the paid size in an otherwise empty private
+    number dialog. The normal engine must still select and pay the cost."""
+    paid = observed_count(s)
+    if not paid or calls != [("DuelDlgSetResult",paid)]:
+        return False
+    struct.pack_into("<I",s.e.work,COST_MASK,1<<paid)
+    return True
+
+
 def payment(work, prompt, player, paid, *, includes_source=False, confirmed_source=False):
     """Restore a missing count in the private numeric cost selector.
 
@@ -144,7 +192,7 @@ def payment(work, prompt, player, paid, *, includes_source=False, confirmed_sour
                 or mask & (1 << paid) or step != 1 or not 1 <= low <= high < 16
                 or mask.bit_length() != high + 1 or mask & -mask != 1 << low):
             return False
-    elif prompt[3] >> 16 != 0x10 or word(work, OPERATION) != 1 or word(work, STAGE) != 10:
+    elif prompt[3] != (1<<20 | 331) or word(work, OPERATION) != 1 or word(work, STAGE) != 10:
         return False
     struct.pack_into("<I", work, COST_MASK, mask | 1 << paid)
     return True

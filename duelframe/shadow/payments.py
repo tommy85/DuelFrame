@@ -1,5 +1,5 @@
 """Bind a whole public group paid for a summon between two exposed piles."""
-from .base import CARD_TYPES, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, OUT, PRINTED, RITUAL_MONSTERS
+from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, OUT, PRINTED, RITUAL_MONSTERS
 from .ledger import place
 from .piles import current, resolving_link
 
@@ -112,3 +112,123 @@ def menu(s, cards, taken, low, high, multi):
             return None
         output.append(hits[0])
     return output
+
+
+def source_amount(s, count):
+    """Verify the observation for a grave activation that paid itself."""
+    p,at = s.him,s.cursor
+    q,active = s.asked[s.next],s.public.activating
+    if not q.get("said") or not active or not s.inclusive_payment(count):
+        return None
+    packet = q["said"][0]
+    board = packet["frame"]["board"]
+    link = s.arrival_link(packet,s.want[at+count])
+    grave,out = s.pile(p,GRAVE),s.pile(p,OUT)
+    if (board["my_player"] != 1-p or not link or link.get("effect") != active.get("effect")
+            or link.get("now") != [p,OUT,len(out)] or link.get("targets") != []
+            or board["counts"][p][GRAVE] != len(grave)-count or board["counts"][p][OUT] != len(out)+count
+            or not all(grave+out) or len(set(grave+out)) != len(grave)+len(out)):
+        return None
+    shown = [x for x in board["cards"] if (x["player"],x["locate"]) == (p,OUT)
+             and x["index"] >= len(out)]
+    if (len(shown) != count or not all(x["face_up"] is True for x in shown)
+            or sorted((x["index"],x["card_id"]) for x in shown) !=
+               [(len(out)+i,s.want[at+i][4]) for i in range(count)]):
+        return None
+    # Earlier journals may provide no arrival labels at all. Never
+    # accept partial or contradictory evidence when labels are present.
+    history = getattr(s,"arrivals",None)
+    if history and any(n in history.by_row for n in range(at-1,at+count)):
+        members = [current(s,n) for n in range(at,at+count)]
+        if (not all(members) or len(set(members)) != count or members[0] != active["uid"]
+                or current(s,at-1) != members[0]
+                or any(u & 1 != p or history.by_row[at+i][1:] != (p,GRAVE,s.want[at+i][4])
+                       for i,u in enumerate(members))):
+            return None
+    return count
+
+
+def amount(s):
+    """The opposing field activation has already paid and set its link.
+    Require the entire published payment, its source, target and terminal
+    link snapshot inside the same interval as this numeric question."""
+    p,at = s.him,s.cursor
+    if (not s.waiting or s.waiting[:2] != ("RunDialog",13) or s.waiting[2] not in (97,330)
+            or s.waiting[3:] != (1<<20 | 331,p) or s.e.waiting != s.waiting
+            or not at or s.next >= len(s.asked) or s.public.locked or s.public.resolving
+            or s.public.chain or not (active := s.public.activating)):
+        return None
+    q = s.asked[s.next]
+    stop = q["end"]
+    if not at + 2 <= stop <= len(s.want) or not q.get("said"):
+        return None
+    z,uid,mid,effect = (active[k] for k in ("zone","uid","card","effect"))
+    start = at-1
+    if s.want[start] == ["RunDialog",p,4,(effect-1)<<16 | mid,0]:
+        start -= 1
+    if (start < 0 or s.next and s.asked[s.next-1]["end"] > start or not uid or not mid
+            or not 0 <= z < HAND or active["player"] != p or not effect or s.uid(p,z,0) != uid
+            or not s.e("DuelGetCardFace",p,z,0) & 255 or s.card(uid) != mid
+            or s.want[start] != ["CardHappen",p | z<<1 | 1<<14,mid,effect<<16,mid]
+            or s.want[stop-1] != ["ChainSet",p*257,z,1,mid]):
+        return None
+    packet = q["said"][0]
+    link = s.arrival_link(packet,s.want[stop-1])
+    board = packet["frame"]["board"]
+    def visible(zone, name):
+        entries = [x for x in board["cards"] if (x["player"],x["locate"]) == (p,zone)]
+        return (len(entries)==1 and entries[0]["index"] == 0 and entries[0]["face_up"] is True
+                and name and entries[0]["card_id"] == name
+                and board["counts"][p][zone] == s.e("DuelGetCardNum",p,zone)
+                == 1 + (entries[0].get("overlay",0) if zone < 7 else 0))
+    if (board["my_player"] != 1-p or not link or link.get("effect") != effect
+            or link.get("now") != [p,z,0] or not visible(z,mid)):
+        return None
+    equip = s.waiting[2] == 330
+    target = None
+    end = stop-1
+    if equip:
+        if z >= 7 or link.get("targets") or s.want[end-1] != ["DeckShuffle",p,0,0,0]:
+            return None
+        end -= 1
+    elif s.want[end-1][0] == "CardLockon":
+        zone = s.want[end-1][2]
+        if (not 0 <= zone < 7 or s.want[end-1] != ["CardLockon",p,zone,0,0]
+                or link.get("targets") != [[p,zone,0]] or not (target := s.uid(p,zone,0))
+                or target == uid or not s.e("DuelGetCardFace",p,zone,0) & 255
+                or not visible(zone,s.card(target))):
+            return None
+        end -= 1
+    elif link.get("targets"):
+        return None
+    count = end-at
+    if not 1 <= count < 16:
+        return None
+    source,dest = (DECK,GRAVE) if equip else (GRAVE,OUT)
+    origin,pile = s.pile(p,source),s.pile(p,dest)
+    if (len(origin) < count or not all(origin+pile) or uid in origin+pile or target in origin+pile
+            or len(set(origin+pile)) != len(origin)+len(pile)
+            or board["counts"][p][source] != len(origin)-count
+            or board["counts"][p][dest] != len(pile)+count):
+        return None
+    received = [x for x in board["cards"] if x["player"]==p and x["locate"]==dest
+                and x["index"]>=len(pile)]
+    if len(received) != count or not all(x["face_up"] is True for x in received):
+        return None
+    names = set()
+    for i,(view,flags,old,new,name) in enumerate(s.want[at:end]):
+        if (view != "CardMove" or flags != 1<<24 or not name or new != p | dest<<1 | (len(pile)+i)<<6 | 1<<14
+                or [(x["index"],x["card_id"]) for x in received if x["index"]==len(pile)+i] != [(len(pile)+i,name)]):
+            return None
+        if equip:
+            if (old != p | DECK<<1 or PRINTED.get(name,(0,))[0] & 0x40002 != 0x40002
+                    or s.first(name) in names or not any(u & 1 == p and s.card(u) == name for u in origin)):
+                return None
+            names.add(s.first(name))
+        else:
+            unit = current(s,at+i)
+            if (not unit or unit in names or unit & 1 != p or old != p | GRAVE<<1 | (len(origin)-1-i)<<6 | 1<<14
+                    or s.arrivals.by_row[at+i][1:] != (p,GRAVE,name)):
+                return None
+            names.add(unit)
+    return count
