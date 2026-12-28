@@ -140,12 +140,12 @@ internal sealed partial class Game
             // result: offline forks f12). ListSendIndex just reopens this prompt.
             var panel = Read(Read(worker, "duelHUD"), "cardSelectionList");
 #if DUELFRAME_DESKTOP
-            if (TypedMonster(subtype))
+            if (TypedMenu(subtype) is NameMenu menu)
             {
                 if (!Enabled(panel, "IsActive") || choice.api != "list" || choice.args.Length != 1
-                    || choice.args[0] < 0 || choice.args[0] >= MonsterNames.Value.Length
-                    || MonsterNames.Value[choice.args[0]] != choice.card_id)
-                    throw new InvalidOperationException("Unverified monster name");
+                    || choice.args[0] < 0 || choice.args[0] >= menu.Ids.Length
+                    || menu.Ids[choice.args[0]] != choice.card_id)
+                    throw new InvalidOperationException("Unverified card name");
                 Call("DialogSetResult", (uint)choice.card_id);
                 FinishInput(worker);
                 return;

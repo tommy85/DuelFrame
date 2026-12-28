@@ -498,37 +498,31 @@ internal sealed partial class Game
     }
 
 #if DUELFRAME_DESKTOP
-    // The empty SelAllMonst2 menu is a search field. Match the name
-    // catalogue used by duelframe.cards.monster_names, including artwork.
-    static readonly Lazy<int[]> MonsterNames = new(() =>
+    // Empty search menus share exactly the Python catalogue and order.
+    sealed record NameMenu(string Kind, int[] Ids);
+    static readonly Lazy<Dictionary<int, NameMenu>> NameMenus = new(() =>
     {
-        using Stream input = typeof(Game).Assembly.GetManifestResourceStream("DuelFrame.Cards")
-            ?? throw new InvalidOperationException("Monster name catalogue missing");
+        using Stream input = typeof(Game).Assembly.GetManifestResourceStream("DuelFrame.Declarations")
+            ?? throw new InvalidOperationException("Card name catalogue missing");
         using var tables = JsonDocument.Parse(input);
         var root = tables.RootElement;
-        var codes = root.GetProperty("cards").EnumerateArray()
-            .Where(x => (x[1].GetInt32() & 0x4001) == 1).Select(x => x[0].GetInt32()).ToHashSet();
-        var art = root.GetProperty("artworks").EnumerateArray()
-            .ToDictionary(x => x[0].GetInt32(), x => x[1].GetInt32());
-        var names = new List<int>();
-        foreach (var item in root.GetProperty("md").EnumerateArray().OrderBy(x => x[0].GetInt32()))
-        {
-            int code = item[1].GetInt32();
-            if (codes.Remove(art.GetValueOrDefault(code, code))) names.Add(item[0].GetInt32());
-        }
-        return names.ToArray();
+        if (root.GetProperty("schema").GetString() != "duelframe.declarations/1")
+            throw new InvalidOperationException("Unsupported declaration catalogue");
+        return root.GetProperty("menus").EnumerateObject().ToDictionary(x => int.Parse(x.Name),
+            x => new NameMenu(x.Value.GetProperty("kind").GetString()!,
+                x.Value.GetProperty("ids").EnumerateArray().Select(v => v.GetInt32()).ToArray()));
     });
 
-    bool TypedMonster(int type) =>
-        type == 143 && !(bool)Call("ListIsMultiMode") && Number("ListGetItemMax") == 0
-        && Number("ListGetSelectMin") == 1 && Number("ListGetSelectMax") == 0;
+    NameMenu? TypedMenu(int type) =>
+        NameMenus.Value.TryGetValue(type, out var menu) && !(bool)Call("ListIsMultiMode") && Number("ListGetItemMax") == 0
+        && Number("ListGetSelectMin") == 1 && Number("ListGetSelectMax") == 0 ? menu : null;
 
-    internal Selection? MonsterOptions(int type, List<Choice> options)
+    internal Selection? NameOptions(int type, List<Choice> options)
     {
-        if (!TypedMonster(type)) return null;
-        int[] names = MonsterNames.Value;
+        if (TypedMenu(type) is not NameMenu menu) return null;
+        int[] names = menu.Ids;
         for (int i = 0; i < names.Length; i++) options.Add(new Choice("list", new[] { i }, names[i]));
-        return new Selection(1, 1, names.Length, false, Array.Empty<int>(), declaration: "monster");
+        return new Selection(1, 1, names.Length, false, Array.Empty<int>(), declaration: menu.Kind);
     }
 #endif
 
@@ -545,7 +539,7 @@ internal sealed partial class Game
         if (type >= 140 && type <= 149)
         {
 #if DUELFRAME_DESKTOP
-            if (type == 143 && MonsterOptions(type, options) is Selection typed) return typed;
+            if (NameOptions(type, options) is Selection typed) return typed;
 #endif
             if ((bool)Call("ListIsMultiMode")) return null;
             int names = Number("ListGetItemMax");

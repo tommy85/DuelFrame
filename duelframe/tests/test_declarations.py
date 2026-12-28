@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from duelframe.cards import Cards, monster_names
+from duelframe.cards import Cards, declarations, monster_names, previous_monster_names
+from duelframe.shadow.base import plain
 from duelframe.live.clicks import Clicks
 from duelframe.live.focus import Suspended
 from duelframe.live.session import Service
@@ -14,6 +15,8 @@ from duelframe.live.solo import exchange
 from duelframe.md.server import LARGEST
 from duelframe.room import wire
 from duelframe.room.ask import Question
+from duelframe.room.field import Card, Field
+from duelframe.room.tell import Teller
 from duelframe.shadow.engine import Seat
 from duelframe.windows.actuator import MasterDuelActuator
 from duelframe.windows.il2cpp import OwnedRef
@@ -55,6 +58,101 @@ def names_menu(kind=143, low=1, high=0, multi=False, items=()):
 
 
 class Declare(unittest.TestCase):
+    def test_typed_public_filters_and_opposing_declarations(self):
+        cards = Cards.load()
+        for kind, label, packet in [(140, "card", "8e000101000000"),
+                                    (147, "normal", "8e000801000000020100401000000002010040fe7b5200000100400500004004000040")]:
+            rows, selection = names_menu(kind=kind)
+            self.assertEqual(selection["declaration"], label)
+            ids = [r["card_id"] for r in rows]
+            self.assertEqual(ids, sorted(set(ids)))
+            self.assertGreater(len(ids), 256)
+            self.assertIn(3801, ids)  # Blue-Eyes White Dragon
+            self.assertNotIn(4007, ids)  # alternate art
+            self.assertIn(4370, ids)  # original of an additional scripted name
+            self.assertEqual(13631 in ids, kind == 140)
+            self.assertEqual(4343 in ids, kind == 140)
+            self.assertLess(len(json.dumps(rows, separators=(",", ":")).encode()), LARGEST)
+            q = Question.__new__(Question)
+            q.me, q.messages, q.actions = 0, [], rows
+            q.tell = SimpleNamespace(cards=cards)
+            q.facts = dict(activating={"card": 4968 if kind == 140 else 20535})
+            q.now = SimpleNamespace(data=dict(prompt="RunList", subtype=kind, selection=selection),
+                                    semantic=[(142, 0, cards.md[c]) for c in ids])
+            accept = q.name()
+            self.assertEqual(q.messages, [bytes.fromhex("02030034020000"), bytes.fromhex(packet)])
+            for mid in (3801, 4343, 13631) if kind == 140 else (3801, 4370):
+                index, steps = accept(struct.pack("<I", cards.md[mid]))
+                self.assertEqual((ids[index], steps), (mid, ()))
+            with self.assertRaises(ValueError):
+                accept(bytes(4))
+            q.now.data["subtype"] = 143
+            with self.assertRaises(ValueError):
+                q.name()
+
+    def test_persistent_card_hint_is_bound_to_the_resolving_source(self):
+        for side in (0, 1):
+            for disabled in (False, True):
+                t = Teller(Cards.load())
+                t.field, t.me, t.out, t.made = Field(0), side, [], [None]
+                t.field.zones[0, wire.SZONE, 0] = Card(43711255, wire.OPEN)
+                t.CardHappen(0, 16398, 4968, 0, 4968)
+                t.RunDialog(0, 0, 5, 0, 3801)
+                self.assertEqual(t.out, [bytes.fromhex("020800a3a95705")] if side else [])
+                t.ChainSet(0, 0, 7, 1, 4968)
+                if disabled:
+                    t.CardDisable(0, 0, 0, 1, 4968)
+                t.ChainRun(0, 0, 7, 1, 4968)
+                t.ChainStep(0, 0, 7, 0, 4968)
+                t.ChainStep(0, 0, 7, 0, 4968)
+                self.assertEqual([m for m in t.out if m[0] == wire.CARD_HINT],
+                                 [] if disabled else [bytes.fromhex("a00008000502a3a95705")])
+
+    def test_current_catalogue_is_loaded_by_both_clients(self):
+        menus, hints, purposes = declarations()
+        self.assertEqual(set(menus), {140, 143, 147})
+        self.assertTrue(hints and hints <= purposes)
+
+    def test_chain_marker_rejects_wrong_zone_different_source_and_different_link(self):
+        for phase in ("happen", "set", "run", "step", "link", "replace"):
+            with self.subTest(phase=phase):
+                t = Teller(Cards.load())
+                t.field, t.me, t.out, t.made = Field(0), 0, [], [None]
+                src = Card(12580477 if phase == "happen" else 43711255, wire.OPEN)
+                t.field.zones[0, wire.SZONE, 0] = src
+                t.CardHappen(0, 16398, 4968, 0, 4968)
+                t.RunDialog(0, 0, 5, 0, 3801)
+                t.ChainSet(0, 0, 8 if phase == "set" else 7, 1, 4968)
+                if phase == "replace":
+                    t.field.zones[0, wire.SZONE, 0] = Card(43711255, wire.OPEN)
+                t.ChainRun(0, 1 if phase == "run" else 0, 7, 2 if phase == "link" else 1, 4968)
+                t.ChainStep(0, 0, 8 if phase == "step" else 7, 0, 4968)
+                self.assertFalse(any(m[0] == wire.CARD_HINT for m in t.out))
+
+    def test_previous_full_monster_catalogue_keeps_its_response_indices(self):
+        cards, old, new = Cards.load(), previous_monster_names(), monster_names()
+        self.assertGreater(len(old), len(new))
+        def request(names):
+            rows = [dict(api="list", args=[i], card_id=mid, text_id=0) for i, mid in enumerate(names)]
+            sel = dict(min=1, max=1, count=len(names), multi=False, picked=[], declaration="monster")
+            return dict(frame=dict(window="RunList", subtype=143, choices=rows, selection=sel),
+                        facts=dict(ask=["RunList", 0, 143, 0], texts=[[0, 0]]*len(names), field=[], players=[]))
+        original, current = request(old), request(new)
+        self.assertEqual(plain(original), plain(current))
+        q = Question.__new__(Question)
+        q.tell = SimpleNamespace(cards=cards)
+        q.me, q.messages, q.actions = 0, [], original["frame"]["choices"]
+        q.now = SimpleNamespace(data=dict(prompt="RunList", subtype=143, selection=original["frame"]["selection"]),
+                                semantic=[(142, 0, cards.md[mid]) for mid in old])
+        accept = q.name()
+        self.assertEqual(accept(struct.pack("<I", cards.md[new[-1]])), (old.index(new[-1]), ()))
+        with self.assertRaises(ValueError):
+            accept(struct.pack("<I", cards.md[next(iter(set(old)-set(new)))]))
+        q.actions[0]["card_id"] = q.actions[1]["card_id"]
+        with self.assertRaises(ValueError):
+            q.name()
+        self.assertNotEqual(plain(original)[0]["selection"], plain(current)[0]["selection"])
+
     def test_exact_catalogue_without_physical_order_or_printing_duplicates(self):
         cards = Cards.load()
         names = monster_names()
@@ -70,14 +168,20 @@ class Declare(unittest.TestCase):
         self.assertGreater(len(codes), 256)
 
     def test_complete_solo_http_body_without_a_local_engine_in_both_output_modes(self):
-        rows, selection = names_menu()
+        for kind in (140, 143, 147):
+            with self.subTest(kind=kind):
+                self.check_solo_name_request(kind)
+
+    def check_solo_name_request(self, kind):
+        rows, selection = names_menu(kind=kind)
         managed = [dict(row, own_deck_candidate=False, candidate_slot=None) for row in rows]
         board = dict(my_player=0, turn_player=0, turn=2, phase=2, lp=[8000, 8000],
                      counts=[[0] * 18 for _ in range(2)], cards=[])
-        frame = dict(board=board, choices=managed, selection=selection, window="RunList", subtype=143, gate="HUD")
+        frame = dict(board=board, choices=managed, selection=selection, window="RunList", subtype=kind, gate="HUD")
         q = dict(duel="solo", seq=1, frame=frame, armed=True, events=[], facts_version=9,
-                 facts=dict(ask=["RunList", 0, 143, 0], log_at=10, log=[]))
-        self.assertGreater(len(json.dumps(q).encode()), LARGEST)
+                 facts=dict(ask=["RunList", 0, kind, 0], log_at=10, log=[], texts=[[0, 0]] * len(rows)))
+        if kind in (140, 143):
+            self.assertGreater(len(json.dumps(q).encode()), LARGEST)
         end = dict(q, seq=2, armed=False, frame=dict(frame, choices=[]), events=[
             dict(name="Submitted", request=1, choice=7), dict(name="Outcome", result="Win"), dict(name="Detached")])
         for mode in ("engine", "mouse"):

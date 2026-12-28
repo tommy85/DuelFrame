@@ -3,7 +3,7 @@ compared."""
 
 import json
 from . import engine as d
-from ..cards import Cards
+from ..cards import Cards, monster_names, previous_monster_names
 
 HAND, EXTRA, DECK, GRAVE, OUT = d.HAND, d.EXTRA, d.DECK, d.GRAVE, d.BANISHED
 LEVELS = {"m": (0, 4), "m1": (5, 6), "m2": (7, 12)}  # of a monster that is Set without a Tribute, with one, with two
@@ -267,6 +267,20 @@ def alike(x):
 def plain(said, room=True):
     """A request without what only the engine's own numbers make different, its list in the order of what the rows say."""
     f, x = json.loads(json.dumps(said["frame"])), json.loads(json.dumps(said["facts"]))
+    if (f["window"] == "RunList" and f["subtype"] == 143
+            and (f.get("selection") or {}).get("declaration") == "monster"
+            and f["selection"]["count"] != len(monster_names())):
+        # Only normalize a fully verified older enumeration. An
+        # arbitrary subset or modified row remains a mismatch.
+        old = previous_monster_names()
+        if (f["selection"]["count"] == len(f["choices"]) == len(old)
+                and all(r == dict(api="list", args=[i], card_id=mid, text_id=0)
+                        for i, (mid, r) in enumerate(zip(old, f["choices"])))
+                and x.get("texts") == [[0, 0]] * len(old)):
+            legal = frozenset(monster_names())
+            f["choices"] = [r for r in f["choices"] if r["card_id"] in legal]
+            f["selection"]["count"] = len(f["choices"])
+            x["texts"] = [[0, 0]] * len(f["choices"])
     [x.pop(k, None) for k in ("log", "throws", "damage_steps", "battle_steps", *AHEAD)]
     if f.get("selection"):
         f["selection"]["picked"] = len(f["selection"].get("picked") or ())

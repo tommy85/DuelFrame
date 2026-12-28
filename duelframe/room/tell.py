@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from itertools import takewhile
 
+from ..cards import declarations
 from ..md.request import ATTRIBUTES, LINK, RACES
 from ..md.seat import lookup
 from ..md.view import BANISHED, DECK, EXTRA_DECK, GRAVE, HAND, PENDULUM, TOKEN, place
@@ -58,6 +59,7 @@ class Teller:
         self.pile_serial = 0
         self.staying = set()
         self.last_piles = {}
+        self.declaring, self.declared = None, {}
 
     def code(self, card):
         """A card's passcode by Master Duel's number, that of the card itself where it is one with another artwork."""
@@ -229,6 +231,10 @@ class Teller:
             elif view != "CardMove":
                 break
         x = self.leaving(b, code) or Card(code)
+        if self.declaring and self.declaring[2] is x:
+            self.declaring = None
+        if self.declared:
+            self.declared = {number: info for number, info in self.declared.items() if info[2] is not x}
         x.code = code or x.code
         reason, material = self.reason(k, why, old, x)
         was = self.field.take(x) or (self.player(old[0]), 0, 0, 0)
@@ -461,6 +467,12 @@ class Teller:
 
     def CardHappen(self, k, a, b, c, card):
         """An effect is activated; or a lasting one applies, which makes no link."""
+        p, z, i = place(a)
+        source = self.field.on(p, z) if not i and z < HAND else None
+        if source and source.code == self.code(card) and source.code in declarations()[1]:
+            self.declaring = (p, z, source, source.code, 0)
+        else:
+            self.declaring = None
         if link := self.made[k]:
             at = place(a)
             description = self.system_description(b or card, c >> 16, at)
@@ -502,14 +514,35 @@ class Teller:
     def ChainSet(self, k, a, b, c, card):
         if link := self.made[k]:  # its activation was not told
             self.chaining(link, a & 1, b, 0, self.code(card))
+        self.declared.pop(c, None)
+        if self.declaring:
+            p, z, source, code, name = self.declaring
+            if ((p, z) == (a & 1, b) and name and source.code == code == self.code(card)
+                    and source is self.field.on(p, z)):
+                self.declared[c] = self.declaring
+            self.declaring = None
         self.say(wire.CHAINED, "B", c)
 
     def ChainRun(self, k, a, b, c, card):
         self.resolving, self.acting = c, self.code(card)
+        if info := self.declared.get(c):
+            p, z, source, code, _ = info
+            if ((p, z, code) != (a & 1, b, self.acting) or source.code != code
+                    or source is not self.field.on(p, z)):
+                del self.declared[c]
         self.say(wire.CHAIN_SOLVING, "B", c)
+
+    def ChainStep(self, k, a, b, c, card):
+        """Only scripts that set a card hint when resolving keep a marker."""
+        if info := self.declared.pop(self.resolving, None):
+            p, z, source, code, name = info
+            if ((a & 1, b) == (p, z) and source is self.field.on(p, z)
+                    and source.code == code == self.acting == self.code(card) and source.position & OPEN):
+                self.say(wire.CARD_HINT, "5BI", *self.field.place(source), wire.CHINT_CARD, name)
 
     def CardDisable(self, k, a, b, c, card):
         if c:
+            self.declared.pop(c, None)
             self.say(wire.CHAIN_DISABLED, "B", c)
 
     def Ended(self, k, a, b, c, card):
@@ -518,6 +551,7 @@ class Teller:
         self.over = c
 
     def ChainEnd(self, k, a, b, c, card):
+        self.declared.pop(c, None)
         if c == self.over:
             self.over = 0
             return
@@ -745,6 +779,8 @@ class Teller:
 
     def RunDialog(self, k, a, b, c, card):
         """b: 4 an option was chosen, 5 a card declared, 6 a Type, 7 an Attribute. YGOPro tells it the other player alone."""
+        if b == 5 and self.declaring and self.declaring[0] == a:
+            self.declaring = (*self.declaring[:4], self.code(card))
         if a == self.me:
             return
         kind, value = {4: (wire.CHOSEN, self.text(self.made[k])), 5: (wire.NAME, self.code(card)), 6: (wire.RACE, RACES.get(c, 0)),

@@ -13,17 +13,28 @@ TABLE = Path(__file__).with_name("cards.json")
 
 
 @lru_cache(maxsize=1)
-def monster_names():
-    """Master Duel name choices for a free-text monster declaration.
+def declarations():
+    """Public, deck-independent filters and their YGOPro opcodes."""
+    data = json.loads((TABLE.parent / "md" / "declarations.json").read_text("utf8"))
+    if data["schema"] != "duelframe.declarations/1":
+        raise ValueError("unsupported name catalogue")
+    return ({int(k): (v["kind"], tuple(v["ids"]), tuple(v["opcodes"])) for k, v in data["menus"].items()},
+            frozenset(data["hints"]), frozenset(data["purposes"]))
 
-    The catalogue contains all printings. Give each passcode one stable
-    public name, without consulting the contents of either player's deck.
-    """
+
+def monster_names():
+    """Names that pass the public monster filter."""
+    return declarations()[0][143][1]
+
+
+@lru_cache(maxsize=1)
+def previous_monster_names():
+    """Exact older 143 enumeration, before excluding names changed by rule."""
     cards = Cards.load()
     names = {}
     for mid, code in sorted(cards.md.items()):
         base = cards.art.get(code, code)
-        if cards.stats.get(base, (0,))[0] & 0x4001 == 1:  # monster, excluding tokens
+        if cards.stats.get(base, (0,))[0] & 0x4001 == 1:
             names.setdefault(base, mid)
     return tuple(names.values())
 

@@ -196,8 +196,8 @@ internal static class DesktopTests
         Fake.Multi = false;
         worker.IsActive = true;
         var names = new List<Game.Choice>();
-        Check(game.MonsterOptions(145, names) == null);
-        var selection = game.MonsterOptions(143, names);
+        Check(game.NameOptions(145, names) == null);
+        var selection = game.NameOptions(143, names);
         Check(selection is { declaration: "monster", multi: false } && selection.count == names.Count);
         Check(names.Count > 256 && names.Select(x => x.card_id).SequenceEqual(names.Select(x => x.card_id).Distinct().OrderBy(x => x)));
         var chosen = names[^1];
@@ -212,8 +212,20 @@ internal static class DesktopTests
         }
         catch (InvalidOperationException) { }
         Check(Fake.Calls == before + 1);
+        foreach (var (type, kind) in new[] { (140, "card"), (147, "normal") })
+        {
+            var typed = new List<Game.Choice>();
+            var menu = game.NameOptions(type, typed);
+            Check(menu?.declaration == kind && menu.count == typed.Count && typed.Count > 256);
+            Check(typed.Select(row => row.card_id).SequenceEqual(typed.Select(row => row.card_id).Distinct().OrderBy(x => x)));
+            var choice = typed[typed.Count / 2];
+            Fake.Expected = (uint)choice.card_id;
+            var start = Fake.Calls;
+            game.Submit(choice, worker, "RunList", type);
+            Check(Fake.Calls == start + 1);
+        }
         Fake.Bounds = (1, 1);
-        Check(game.MonsterOptions(143, new List<Game.Choice>()) == null);
+        Check(game.NameOptions(143, new List<Game.Choice>()) == null);
         Console.WriteLine($"{checkedCount} desktop plugin checks passed");
     }
 }

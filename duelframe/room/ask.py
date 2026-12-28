@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import NamedTuple
 
-from ..cards import monster_names
+from ..cards import declarations, previous_monster_names
 from ..md.request import CANCEL, DIRECT, DUE, LINK, POSITIONS, SPECIAL, XYZ
 from ..md.view import ACTIVATE, ATTACK, EXTRA_DECK, LIMITS, NUMBERED, PURPOSE, SPOKEN, UNUSED, words
 from ..strings import FIRST, SYSTEM
@@ -511,29 +511,43 @@ class Question:
 
     def name(self):
         query = self.now.data
-        if (query.get("selection") or {}).get("declaration") == "monster":
-            names = monster_names()
-            bounds = dict(min=1, max=1, count=len(names), multi=False, picked=[], declaration="monster")
+        if (query.get("selection") or {}).get("declaration") is not None:
+            menu = declarations()[0].get(query.get("subtype"))
+            if not menu:
+                raise ValueError("unknown declaration predicate")
+            label, names, predicate = menu
+            legacy = query["subtype"] == 143 and query["selection"].get("count") != len(names)
+            legal = frozenset(names) if legacy else None
+            if legacy:
+                # Preserve the original response index. An old client
+                # does not expand today's legal declaration predicate.
+                names = previous_monster_names()
+            bounds = dict(min=1, max=1, count=len(names), multi=False, picked=[], declaration=label)
             actions = sorted(self.actions, key=lambda x: x["args"])
-            if (query.get("prompt") != "RunList" or query.get("subtype") != 143 or query["selection"] != bounds
+            if (query.get("prompt") != "RunList" or query["selection"] != bounds
                     or len(actions) != len(names) or any(v["api"] != "list" or v["args"] != [i]
                     or v["card_id"] != names[i] for i, v in enumerate(actions))):
-                raise ValueError("the monster declaration does not match the public catalogue")
-            # Duel.AnnounceCard(tp, TYPE_MONSTER, OPCODE_ISTYPE).
+                raise ValueError("the declaration does not match the public catalogue")
             if len(self.now.semantic) != len(names):
-                raise ValueError("incomplete monster declaration menu")
-            indices = {}
+                raise ValueError("incomplete declaration menu")
+            indices, seen = {}, set()
             for k, (action, row) in enumerate(zip(self.actions, self.now.semantic)):
                 code = self.base(self.tell.cards.md[action["card_id"]])
-                if self.base(row[2]) != code or code in indices:
-                    raise ValueError("monster declaration code differs from its action")
-                indices[code] = k
-            self.say(wire.ANNOUNCE_CARD, wire.pack("<2B2I", self.me, 2, 1, 0x40000102))
+                if self.base(row[2]) != code or code in seen:
+                    raise ValueError("declaration code differs from its action")
+                seen.add(code)
+                if legal is None or action["card_id"] in legal:
+                    indices[code] = k
+            facts = getattr(self, "facts", {})
+            link = facts.get("activating") or next((x for x in facts.get("chain") or ()
+                                                    if x["number"] == facts.get("resolving")), {})
+            purpose = 564 if not legacy and self.tell.cards.md.get(link.get("card")) in declarations()[2] else 0
+            self.say(wire.ANNOUNCE_CARD, wire.pack(f"<2B{len(predicate)}I", self.me, len(predicate), *predicate), purpose)
 
             def accept(response):
                 code = self.base(whole(response))
                 if code not in indices:
-                    raise ValueError("undeclarable monster in response")
+                    raise ValueError("undeclarable card in response")
                 return indices[code], ()
 
             return accept

@@ -3174,10 +3174,10 @@ class Rules:
             return [d.unoffered(e, view, a, b, c, FIRST)]
         items = e.list()
         low, high, multi, xs = items["min"], items["max"], bool(items["multi"]), self.items()
-        if b == 143 and not multi and not xs and (low, high) == (1, 0):
+        if not multi and not xs and (low, high) == (1, 0) and (menu := d.declarations()[0].get(b)):
             if rows and rows[0][:3] == ["RunDialog", him, 5]:
                 name = rows[0][4]
-                if name and self.first(name) in d.monster_names():
+                if name and (name in menu[1] or self.first(name) in menu[1]):
                     return [say(name)]
             return []
         # An anonymous card can pass the first selection yet leave a

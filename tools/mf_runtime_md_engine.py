@@ -90,7 +90,7 @@ def service(port):
     def ask(said):
         link = HTTPConnection("127.0.0.1", port, timeout=60)
         try:
-            link.request("POST", "/v1/frame", json.dumps(said), {"Content-Type": "application/json"})
+            link.request("POST", "/v1/frame", json.dumps(said, separators=(",", ":")), {"Content-Type": "application/json"})
             response = link.getresponse()
             reply = json.loads(response.read())
             if response.status != 200:

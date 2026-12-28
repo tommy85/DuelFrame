@@ -340,7 +340,7 @@ class Service:
             trace = path == "/v1/frame" and self.steps is not None
             if trace:
                 headers["X-DuelFrame-Trace"] = "1"
-            link.request("POST", path, json.dumps(body, allow_nan=False), headers)
+            link.request("POST", path, json.dumps(body, allow_nan=False, separators=(",", ":")), headers)
             response = link.getresponse()
             limit = 4 * 1024 * 1024 if trace else 65536
             payload = response.read(limit + 1)
