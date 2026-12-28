@@ -15,7 +15,7 @@ from copy import deepcopy
 
 from ..layout import MESSAGES
 from ..md import seat as md
-from . import wire
+from . import covered, wire
 from .ask import Question, follow, typed_group
 from .tell import Teller
 
@@ -35,6 +35,7 @@ class PublicMove(list):
     arrival = 0
     prior_card = 0
     source_entry = 0
+    covered_pick = None
 
 
 class Standing(md.Standing):
@@ -49,6 +50,7 @@ class Standing(md.Standing):
         self.pending_notices, self.received_notices = {}, {}
         self.pending_events, self.received_displays = [], {}
         self.departures, self.received_departures = {}, {}
+        self.covered_pick = None
 
     def hear(self, facts):
         """Bind visible target callbacks before the converter can
@@ -143,6 +145,13 @@ class Standing(md.Standing):
         self.pending_events.append((at, ["MissedEffect", 0, entry, 0, card]))
 
     def conversion_rows(self, first, rows):
+        if self.covered_pick is not None and rows:
+            pick, self.covered_pick = self.covered_pick, None
+            if first == pick.at and rows[0][0] == "CardMove":
+                rows = list(rows)
+                item = PublicMove(rows[0])
+                item.covered_pick = pick
+                rows[0] = item
         if self.departures:
             rows = list(rows)
             for at, entry in self.departures.items():
@@ -179,6 +188,7 @@ class Seat(md.Seat):
         self.asked = None  # the open question
         self.replies, self.again = [], []  # questions and their responses: since the client took an answer; those it did not take
         self.unasked = []  # public turn and phase changes since the last converted prompt
+        self.covered = None
         super().__init__(cards, main)
 
     def stand(self, late=False):
@@ -288,6 +298,7 @@ class Seat(md.Seat):
         return tell, messages
 
     def settle(self, events):
+        answer = self.given
         given = self.given and self.open
         super().settle(events)
         for event in events:
@@ -298,6 +309,11 @@ class Seat(md.Seat):
             elif event["name"] == "CardMove" and "entry" in event:
                 self.standing.moved(event)
         if given:
+            self.covered, pick = covered.acknowledge(
+                self.teller,self.covered,self.said,answer,events,self.replies
+            ) if self.standing is given else (None,None)
+            if pick is not None:
+                self.standing.covered_pick = pick
             self.again, self.replies = [] if self.standing is given else self.replies, []
 
     def ask(self):

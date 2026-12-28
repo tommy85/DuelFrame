@@ -523,7 +523,9 @@ class Teller:
                     host.code = self.code(card) or host.code
                 break
         if host:
-            self.under(self.leaving(source, code, getattr(self.rows[k], "entry", 0)) or Card(code), host, code)
+            from .covered import attached
+            selected = attached(self,getattr(self.rows[k],"covered_pick",None),k,source,new,code,host)
+            self.under(selected or self.leaving(source, code, getattr(self.rows[k], "entry", 0)) or Card(code), host, code)
 
     def under(self, x, host, code=0):
         for y in list(x.under):  # what was under it goes along
