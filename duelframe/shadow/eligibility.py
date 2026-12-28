@@ -89,6 +89,83 @@ def payment(s, at, end):
     return z, cost
 
 
+def paid_link(paid, debit, link, player, zone, card):
+    """Both halves of the same LP payment, followed by link one."""
+    return (paid[0] == "LifeDamage" and paid[1] == player and paid[2] < 0 and paid[3:] == [513, 0]
+            and debit == ["LifeDamage", player, paid[2], 512, 0]
+            and link[0] == "ChainSet" and link[1] & 1 == player and link[2:] == [zone, 1, card])
+
+
+def first_source(s, player, zone, card):
+    if s.public.chain or s.public.resolving:
+        return False
+    uid = s.uid(player, zone, 0)
+    announced = s.public.activating
+    return bool(uid and s.card(uid) == card and (not announced or announced.get("uid") == uid))
+
+
+def paid_flip(s, at, end):
+    """A continuous trap can activate a search at the same time as it
+    is flipped. The public cost proves eligibility, even if its search
+    cannot be evaluated on anonymous cards."""
+    start = end - 5
+    if start < 0 or not start <= at <= start+2 or end > len(s.want):
+        return False
+    flip, effect, paid, debit, link = s.want[start:end]
+    player, zone, index = place(flip[1])
+    if (player != s.him or not 7 <= zone < HAND or index or not flip[1] >> 14 & 1
+            or flip[0] != "CardFlipTurn" or flip[2:4] != [1, 0] or not flip[4]
+            or effect != ["CardHappen", flip[1], flip[4], 0, flip[4]]
+            or not paid_link(paid, debit, link, player, zone, flip[4])):
+        return False
+    return first_source(s, player, zone, flip[4])
+
+
+def prior_fusion(s, at, end):
+    """A confirmed grave target may require an eligible Extra Deck
+    monster before the target can even appear. A previous public Fusion
+    Summon by this same effect supplies a temporary compatibility class.
+    No named card is added to the opponent's recorded deck."""
+    start = end - 5
+    if start < 0 or not start <= at < end-1 or end > len(s.want):
+        return None
+    effect, paid, debit, lock, link = s.want[start:end]
+    p, z, index = place(effect[1])
+    if (effect[0] != "CardHappen" or p != s.him or z >= 7 or index or not effect[1] >> 14 & 1
+            or not effect[4] or not effect[3] >> 16 or effect[2] != effect[4]
+            or not paid_link(paid, debit, link, p, z, effect[4])
+            or lock[0] != "CardLockon" or lock[1] != p or lock[2] & 255 != GRAVE or lock[3:] != [0, 0]
+            or not first_source(s, p, z, effect[4]) or not s.asked[s.next].get("said")):
+        return None
+    q = s.asked[s.next]["said"][0]
+    chain = q["facts"]["chain"]
+    top = lock[2] >> 8
+    if (len(chain) != 1 or chain[0]["number"] != 1 or chain[0]["state"] or chain[0]["card"] != effect[4]
+            or chain[0]["zone"] != z or chain[0]["player"] != p or chain[0]["effect"] != effect[3] >> 16
+            or chain[0]["targets"] != [[p, GRAVE, top]]):
+        return None
+    pile = [s.card(u) for u in s.pile(p, GRAVE)]
+    visible = sorted((x["index"], x["card_id"]) for x in q["frame"]["board"]["cards"]
+                     if (x["player"], x["locate"]) == (p, GRAVE) and x["face_up"])
+    if (len(pile) != top+1 or visible != list(enumerate(pile)) or not pile[-1] or pile.count(pile[-1]) != 1):
+        return None
+    for i in range(start-1, 3, -1):
+        finish = s.want[i]
+        if finish[0] != "ChainEnd" or finish[1] & 1 != p or finish[4] != pile[-1]:
+            continue
+        move, summon, success = s.want[i-3:i]
+        step = i-4
+        while step >= 0 and s.want[step][0] == "CardMove":
+            step -= 1
+        if (step >= 0 and s.want[step] == ["ChainStep", finish[1], finish[2], 0, finish[4]]
+                and move[:2] == ["CardMove", 3 << 16] and place(move[2])[:2] == (p, EXTRA)
+                and place(move[3])[0] == p and place(move[3])[1] < 7 and move[4]
+                and summon == ["RunSpSummon", move[3], 0, 0, move[4]] and success[:2] == ["CutinSuccess", p]
+                and success[3] & 0x800 and success[4] == move[4]):
+            return move[4]
+    return None
+
+
 def constraints(s):
     """Return local witness classes only for the current public event."""
     if s.next >= len(s.asked):
@@ -116,6 +193,8 @@ def constraints(s):
             # A default monster cannot start another mandatory comparison.
             return {u: TRAP for u in anonymous(DECK, MONSTER)}
         return {}
+    if (product := prior_fusion(s, at, end)) and (slots := anonymous(EXTRA, LARGE)):
+        return {slots[0]: product}
     paid = payment(s, at, end)
     if paid is None:
         return {}

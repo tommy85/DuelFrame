@@ -1463,7 +1463,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 elif cost := self.anonymous_hand_cost(at):
                     self.force.wild.value = 1
                     self.force.unknown = frozenset((cost,))
-                elif not public.resolving and (self.visible_activation(at) or self.visible_cost(at)):
+                elif not public.resolving and (self.visible_activation(at) or self.visible_cost(at)
+                                               or self.next < len(self.asked)
+                                               and eligibility.paid_flip(self, at, self.asked[self.next]["end"])):
                     # Only anonymous objects can fill this role. A card
                     # paid to a different link may already have a name.
                     self.force.unknown = frozenset(

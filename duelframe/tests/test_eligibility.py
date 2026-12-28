@@ -43,6 +43,62 @@ class Conditions(unittest.TestCase):
         self.s.want = list(rows)
         self.s.asked = [dict(end=len(rows))]
 
+    def test_paid_activation_requires_the_same_flipped_card_and_both_debits(self):
+        s = self.s
+        spot = slot(1, 9, face=True)
+        self.trace(["CardFlipTurn", spot, 1, 0, 451], ["CardHappen", spot, 451, 0, 451],
+                   ["LifeDamage", 1, -800, 513, 0], ["LifeDamage", 1, -800, 512, 0], self.link)
+        self.assertTrue(checks.paid_flip(s, 0, 5))
+        self.assertTrue(checks.paid_flip(s, 2, 5))
+        self.assertFalse(checks.paid_flip(s, 3, 5))
+        self.assertFalse(checks.paid_flip(s, 0, 4))
+        s.public.chain = [dict(number=1)]
+        self.assertFalse(checks.paid_flip(s, 0, 5))
+        s.public.chain.clear()
+        s.public.activating = dict(uid=19)
+        self.assertFalse(checks.paid_flip(s, 2, 5))
+        s.public.activating = dict(uid=17)
+        self.assertTrue(checks.paid_flip(s, 2, 5))
+        for i, k in ((0, 1), (1, 4), (2, 2), (3, 3), (4, 2), (4, 3)):
+            with self.subTest(row=i, field=k):
+                s.want[i][k] ^= 1
+                self.assertFalse(checks.paid_flip(s, 1, 5))
+                s.want[i][k] ^= 1
+
+    def test_a_previous_public_fusion_can_establish_a_confirmed_grave_targets_eligibility(self):
+        s = self.s
+        face = slot(1, 1, face=True)
+        self.trace(["ChainStep", 257, 9, 0, 333],
+                   ["CardMove", 0, slot(1, HAND), slot(1, 17), 98],
+                   ["CardMove", 3 << 16, slot(1, EXTRA), face, 811],
+                   ["RunSpSummon", face, 0, 0, 811], ["CutinSuccess", 1, 0, 2053, 811],
+                   ["ChainEnd", 257, 9, 1, 333], ["CardHappen", face, 450, 11 << 16, 450],
+                   ["LifeDamage", 1, -800, 513, 0], ["LifeDamage", 1, -800, 512, 0],
+                   ["CardLockon", 1, GRAVE, 0, 0], ["ChainSet", 257, 1, 1, 450])
+        active = dict(number=1, state=0, card=450, zone=1, player=1, effect=11, targets=[[1, GRAVE, 0]])
+        card = dict(player=1, locate=GRAVE, index=0, face_up=True, card_id=333)
+        s.asked[0]["said"] = [dict(facts=dict(chain=[active]), frame=dict(board=dict(cards=[card])))]
+        s.cursor = 8
+        s.pile = lambda p, z: {GRAVE: [19], EXTRA: [9, 11]}[z]
+        self.assertEqual(checks.constraints(s), {11: 811})
+        s.public.activating = dict(uid=17)
+        self.assertFalse(checks.constraints(s))
+        s.public.activating = dict(uid=15)
+        s.public.chain.append(dict(number=1))
+        self.assertFalse(checks.constraints(s))
+        s.public.chain.clear()
+        self.assertEqual(checks.constraints(s), {11: 811})
+        for i, k in ((0, 4), (2, 2), (4, 4), (5, 4), (6, 2), (8, 2), (9, 2), (10, 2)):
+            with self.subTest(row=i, field=k):
+                s.want[i][k] ^= 1
+                self.assertFalse(checks.constraints(s))
+                s.want[i][k] ^= 1
+        s.public.shown[EXTRA][1][11] = 0
+        self.assertFalse(checks.constraints(s))
+        s.public.shown[EXTRA][1].clear()
+        active["targets"] = []
+        self.assertFalse(checks.constraints(s))
+
     def test_a_second_anonymous_slot_can_have_a_distinct_level_and_name(self):
         catalog = Cards.load()
         level = lambda mid: catalog.stats[catalog.md[mid]][3]
