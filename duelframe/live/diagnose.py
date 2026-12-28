@@ -47,21 +47,21 @@ def server(url, deck_key=None, *, allow_game_deck=False):
 
 
 def game(deck=None, mode=None):
-    from md_mcp.reader import MasterDuelReader
+    from ..windows.reader import MasterDuelReader
 
     with closing(MasterDuelReader()) as reader:
         ok, why = reader.ensure_connected()
         if not ok:
             raise ConnectionError(why)
         if deck and mode in ONLINE:
-            from md_mcp.actuator import MasterDuelActuator
+            from ..windows.actuator import MasterDuelActuator
 
             local_deck(deck, reader, MasterDuelActuator(reader), mode, print)
 
 
 def probe(stop):
     """A distinct, non-playing lease. It cannot open a game or send input."""
-    from md_mcp.reader import MasterDuelReader
+    from ..windows.reader import MasterDuelReader
 
     def check():
         if stop and stop.exists():
@@ -81,7 +81,6 @@ def stage(key, status):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--extra-hand", type=Path)
     parser.add_argument("--game", type=Path)
     parser.add_argument("--deck", type=Path)
     parser.add_argument("--selected", action="store_true", help="verify this mode's own game deck")
@@ -92,8 +91,6 @@ def main(argv=None):
     parser.add_argument("--out", type=Path)
     parser.add_argument("--stop", type=Path)
     args = parser.parse_args(argv)
-    if args.extra_hand:
-        sys.path.insert(0, str(args.extra_hand))
     failures = []
     if struct.calcsize("P") != 8 or sys.version_info < (3, 10):
         failures.append("请使用 64 位 Python 3.10 或更新版本")

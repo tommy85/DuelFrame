@@ -1,0 +1,253 @@
+"""Windows reader and draw controls, exercised without touching the game."""
+import io
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from duelframe import Cards
+from duelframe.live.clicks import CheckedInput, Clicks
+from duelframe.live.direct import Direct
+from duelframe.live.events import ROOM
+from duelframe.live.focus import Suspended
+from duelframe.shadow.client import OutOfSync
+from duelframe.windows import actuator, i18n, il2cpp, screen
+from duelframe.windows.deck import DeckManager
+from duelframe.windows.reader import MasterDuelReader
+from duelframe.windows.state import CardSnapshot, DuelSnapshot, PromptOption
+
+
+class WindowsClient(unittest.TestCase):
+    def test_room_target_is_bound_by_the_live_slot_not_its_label(self):
+        for me in (0, 1):
+            hand = Clicks.__new__(Clicks)
+            hand.room, hand.mode, hand.target_act = Mock(me=me), ROOM, 8
+            hand.room.at.return_value = 91
+            hand.room.card.return_value = 33
+            hand.room.DuelGetCardFace.return_value = 1
+            hand.room.DuelComGetCommandMask.return_value = 1 << 12
+            row = dict(api="target", args=[1-me, 4, 0, 12], card_id=33)
+            hand.rows = [row, dict(api="pass", args=[])]
+            snap = DuelSnapshot(current_act_type=8, my_team=me)
+            card = CardSnapshot(uid=91, cid=33, controller=1, pos_id=4)
+            snap.boards[1].mzone[4] = card
+            for field, bad in (("uid", 22), ("pos_id", 3), ("controller", 0), ("cid", 88),
+                               ("index", 1), ("face_up", False)):
+                with patch.object(card, field, bad):
+                    hand.field_targets(snap, {91: card})
+                    self.assertEqual(card.commands, [])
+            hand.room.DuelComGetCommandMask.return_value = 0
+            hand.field_targets(snap, {91: card})
+            self.assertEqual(card.commands, [])
+            hand.room.DuelComGetCommandMask.return_value = 1 << 12
+            for _ in range(2):
+                hand.field_targets(snap, {91: card})
+            self.assertEqual(card.commands, ["Decide"])
+            option = PromptOption(1, "target", "test", cid=33, uid=91, pos_id=4, slot_index=0, meta=dict(is_mine=False))
+            prompt = SimpleNamespace(kind="SELECT_TARGET", options=[None, option], act_type=8, signature="original")
+            prompt.options[0] = PromptOption(0, "target", "other", uid=32)
+            move = hand.move(prompt, ["WaitInput", 8, 49, 2], [row])
+            self.assertEqual(move, dict(index=1, field_target=[1-me, 4, 91, 33]))
+            hand.a = Mock()
+            hand.execute(prompt, move)
+            check = hand.a.execute.call_args.kwargs["sequence_check"]
+            snap.prompt = prompt
+            self.assertEqual(check(snap), "")
+            for field, bad in (("cid", 23), ("pos_id", 3), ("slot_index", 1), ("meta", dict(is_mine=True))):
+                with patch.object(option, field, bad):
+                    self.assertTrue(check(snap))
+                    self.assertIsNone(hand.move(prompt, ["WaitInput", 8, 49, 2], [row]))
+            with patch.object(prompt, "act_type", 9):
+                self.assertTrue(check(snap))
+                self.assertIsNone(hand.move(prompt, ["WaitInput", 8, 49, 2], [row]))
+            with patch.object(card, "controller", 0):
+                self.assertTrue(check(snap))
+            option.uid = 92
+            self.assertIsNone(hand.move(prompt, ["WaitInput", 8, 49, 2], [row]))
+
+    def test_direct_wait_and_opening_timing_use_the_same_seat_guard(self):
+        hand = Clicks.__new__(Clicks)
+        hand.mode, hand.counts = ROOM, {"clicked": 0}
+        hand.room, hand.reader, hand.net = SimpleNamespace(me=0), SimpleNamespace(_pid=19), Mock()
+        hand.say, hand.tend, hand.advanced = Mock(), Mock(), Mock(return_value=False)
+        hand.prompt = lambda: None
+        with patch("duelframe.live.direct.Link") as link:
+            direct = Direct(hand)
+            link.return_value.read.return_value = None
+            ready = iter((None, "answer"))
+            self.assertEqual(direct.hold(lambda: next(ready), 10), "answer")
+            hand.tend.assert_not_called()
+            link.return_value.read.return_value = dict(mode="room", me=1)
+            with self.assertRaises(OutOfSync):
+                direct.hold(lambda: None, 10)
+            with self.assertRaises(OutOfSync):
+                direct.automatic()
+            hand.tend.assert_not_called()
+            link.return_value.read.return_value = dict(mode="room", me=0)
+            ready = iter((None, "answer"))
+            self.assertEqual(direct.hold(lambda: next(ready), 10), "answer")
+            hand.tend.assert_called_once_with()
+
+    def test_overlay_blocks_a_held_button_even_when_the_game_is_active(self):
+        win = Mock()
+        win.require_foreground.side_effect = Suspended("covered")
+        focus = Mock()
+        focus.cursor.side_effect = [(1, 1), (41, 23)]
+        driver = CheckedInput(win, Mock(), focus)
+        driver.delivery = Mock()
+        driver.move_to(41, 23)
+        with self.assertRaises(Suspended):
+            driver.left_click()
+        win.require_foreground.assert_called_once_with(pointer=True)
+        driver.delivery.assert_not_called()
+        win.left_click.assert_not_called()
+
+    def test_local_reader_uses_the_same_card_ids_and_locales(self):
+        reader = MasterDuelReader()
+        self.addCleanup(reader.close)
+        self.addCleanup(reader.db.close)
+        self.assertEqual({k: v["p"] for k, v in reader.db._cid_map.items()}, Cards.load().md)
+        self.assertEqual(reader.helper_exe, Path(il2cpp.__file__).resolve().parents[2] / "DuelFrame.Reader.exe")
+        for language in ("zh", "en"):
+            with patch.dict("os.environ", DUELFRAME_LANG=language):
+                self.assertEqual(i18n.pick_language(), language)
+                self.assertEqual(i18n.check_catalog(language), ([], [], []))
+        manager = DeckManager(reader, Mock())
+        for action in ("delete_deck", "craft_card", "dismantle_card", "buy"):
+            with self.assertRaises(ValueError):
+                manager.edit_action(action, confirm=True)
+
+    def test_reader_refuses_mismatched_process_and_reordered_response(self):
+        for pid in (5, 6):
+            hello = dict(ready=True, protocol=1, pid=pid)
+            lines = json.dumps(hello) + "\n" + json.dumps(dict(id=9, ok=True, result=[])) + "\n"
+            child = Mock(stdout=io.StringIO(lines), stdin=io.StringIO(), stderr=io.StringIO())
+            child.poll.return_value = None
+            with patch.object(il2cpp.subprocess, "Popen", return_value=child), self.assertRaises(RuntimeError):
+                il2cpp.MemoryTransport(5, __file__).modules()
+            self.assertTrue(child.stdin.closed and child.stdout.closed and child.stderr.closed)
+
+    def test_broken_pipe_and_invalid_reader_output_close_all_pipes(self):
+        hello = '{"ready":true,"pid":5,"protocol":1}\n'
+        for reply in ("", "{bad", '{"ok":true,"id":1}', '{"ok":false,"id":1}', "broken"):
+            with self.subTest(reply=reply):
+                child = Mock(stdin=io.StringIO(), stderr=io.StringIO(), stdout=io.StringIO(hello + reply))
+                child.poll.return_value = None
+                if reply == "broken":
+                    child.stdin.write = Mock(side_effect=BrokenPipeError)
+                with patch.object(il2cpp.subprocess, "Popen", return_value=child):
+                    reader = il2cpp.MemoryTransport(5, __file__)
+                    with self.assertRaisesRegex(RuntimeError, "protocol failure"):
+                        reader.modules()
+                    self.assertTrue(reader.closed and child.stdin.closed and child.stdout.closed and child.stderr.closed)
+
+    def test_game_text_input_requires_focus_for_each_key(self):
+        win = Mock()
+        win.is_foreground.return_value = False
+        with patch.object(screen, "_key") as send, patch.object(screen.time, "sleep"):
+            with self.assertRaises(Suspended):
+                screen.replace_text(win, 7, "Deck", entered=0, submitted=0)
+            send.assert_not_called()
+            win.is_foreground.return_value = True
+            win.require_foreground.side_effect = [None, Suspended()]
+            with self.assertRaises(Suspended):
+                screen.replace_text(win, 7, "Deck", entered=0, submitted=0)
+            self.assertEqual(send.call_count, 2)
+            send.assert_called_with(win, 0x11, up=True)
+            send.reset_mock()
+            win.require_foreground.side_effect = [None, None, None, None, Suspended()]
+            with self.assertRaises(Suspended):
+                screen.replace_text(win, 7, "Deck", entered=0, submitted=0)
+            send.assert_called_with(win, ord("D"), up=True, unicode=True)
+            with self.assertRaises(ValueError):
+                screen.replace_text(win, 7, "Deck\n", entered=0, submitted=0)
+
+
+class DrawOperation(unittest.TestCase):
+    def setUp(self):
+        self.op = il2cpp.OwnedRef(None, 20, 0)
+        selector, items, self.button = [il2cpp.OwnedRef(None, i, 0) for i in (21, 22, 23)]
+        self.state = dict(finished=False, step=4, phase=1, isScreenOperated=False, screenSelector=selector)
+        self.op.try_get = self.state.get
+        selector.try_get = dict(items=items).get
+        items.as_list = lambda n: [self.button]
+        self.worker = dict(drawOperation=self.op)
+        worker = SimpleNamespace(try_get=self.worker.get)
+        self.actions = actuator.MasterDuelActuator(Mock())
+        self.actions._get_live_roots = lambda: (None, worker, None, None)
+        self.actions._get_pointed_addr = lambda: self.button.a
+        self.actions.win = Mock()
+        self.actions.win.is_foreground.return_value = True
+        self.actions.win.ensure_foreground.return_value = True
+        self.actions.win.get_client_geometry.return_value = (0, 0, 800, 600)
+        self.steps = []
+
+    def draw(self):
+        return self.actions._exec_draw(7, self.steps)[0]
+
+    def test_draw_and_move_to_hand_are_distinct_observed_inputs(self):
+        for stage in (1, 6):
+            self.state["phase"] = stage
+            self.assertEqual(self.actions._draw_wait_phase(), stage)
+            self.assertTrue(self.draw())
+            self.assertIsNone(self.actions._draw_wait_phase())
+            self.assertFalse(self.draw())
+            self.state["isScreenOperated"] = True
+            self.assertFalse(self.draw())
+            self.state["isScreenOperated"] = False
+            self.assertFalse(self.draw())
+        self.state["finished"] = True
+        self.assertIsNone(self.actions._draw_wait_phase())
+        self.assertEqual(len(self.steps), 2)
+        self.assertEqual(self.actions.win.left_click.call_count, 2)
+        self.assertIn("DrawFullScreen:1", self.steps[0])
+        self.assertIn("DrawFullScreen:6", self.steps[1])
+        self.state.update(finished=False, phase=1)
+        self.assertTrue(self.draw())
+
+    def test_no_input_during_animation_or_if_the_screen_changed(self):
+        for key, value in (("phase", 2), ("finished", True), ("step", 1),
+                           ("isScreenOperated", True), ("screenSelector", None)):
+            with patch.dict(self.state, {key: value}):
+                self.assertFalse(self.draw())
+        self.actions._get_pointed_addr = lambda: 0
+        self.assertFalse(self.draw())
+        self.actions._get_pointed_addr = lambda: self.state.update(phase=6) or self.button.a
+        self.assertFalse(self.draw())
+        self.actions.win.left_click.assert_not_called()
+
+    def test_lost_focus_or_window_movement_cancels_the_click(self):
+        win = self.actions.win
+        win.ensure_foreground.return_value = False
+        self.assertFalse(self.draw())
+        win.get_client_geometry.assert_not_called()
+        win.move_to.assert_not_called()
+        win.ensure_foreground.return_value = True
+        win.is_foreground.side_effect = [True, False]
+        self.assertFalse(self.draw())
+        win.is_foreground.side_effect = None
+        win.get_client_geometry.side_effect = [(0, 0, 800, 600), (100, 20, 800, 600)]
+        self.assertFalse(self.draw())
+        win.left_click.assert_not_called()
+
+    def test_incomplete_snapshot_does_not_reset_a_sent_draw(self):
+        self.assertTrue(self.draw())
+        for state, name in ((self.state, "finished"), (self.worker, "drawOperation")):
+            previous = state.pop(name)
+            self.assertIsNone(self.actions._draw_wait_phase())
+            state[name] = previous
+            self.assertFalse(self.draw())
+        self.actions.win.left_click.assert_called_once_with()
+
+    def test_unavailable_pointer_or_rejected_click_is_not_a_receipt(self):
+        self.actions.win.input_available.return_value = False
+        self.assertFalse(self.draw())
+        self.actions.win.left_click.assert_not_called()
+        self.actions.win.input_available.return_value = True
+        self.actions.win.left_click.side_effect = OSError("rejected")
+        with self.assertRaises(OSError):
+            self.draw()
+        self.assertIsNone(self.actions._sent_draw)
+        self.assertFalse(self.steps)
+        self.assertEqual(self.actions._draw_wait_phase(), 1)

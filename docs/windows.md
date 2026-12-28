@@ -1,18 +1,27 @@
 # Windows build and test notes
 
-Use Windows x64, Windows PowerShell, .NET Framework 4.x and Python 3.12 x64. Start in a clean checkout. The repository supplies source code, icons generated at build time and a local packaging script. It excludes game libraries, game data, model weights, saved decks and compiled binaries.
+## Install the release
+
+Use a 64-bit Windows PC with .NET Framework 4.8. Download the [MSI or portable ZIP](https://github.com/tommy85/DuelFrame/releases/latest) and compare the file hash against the release checksums. Both formats include the 64-bit Python runtime and the local reader. The installer creates per-user desktop and Start menu shortcuts. It does not change PATH, install a service, modify the game or download packages at install time. A separate inference service runs the model. Agent Ladder and that service share [one SDK 1.9 release](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9).
+
+Close DuelFrame before upgrading. Run the newer MSI to replace an older installation. Windows Settings can uninstall the client. Logs, backups and user settings live separately under `%LOCALAPPDATA%\DuelFrame` by default.
+
+`DuelFrame.Reader.exe` uses local pipes and read-only access to the game process. It supports the verified client layouts listed in [constants.py](../duelframe/windows/constants.py). If a game update changes the layout, stop and check for a compatible release. The [Windows client](../duelframe/windows) and [reader source](../md-steam/desktop-reader) include their own license notices.
 
 ## Mouse output in a private Room
 
-Build the desktop app, including the Python client, into a new directory.
+Select your own deck in the game, set the inference service URL in DuelFrame and choose a compatible local rules directory. The follower runs an offline simulator in a separate process. It requires `masterduel_Data/Plugins/x86_64/duel.dll` and the corresponding `sim/Data/CardData` tables. If the setting is empty, the client checks the `engine` subdirectory next to DuelFrame and then `%LOCALAPPDATA%\DuelFrame\engine`. The client validates the library in [engine.py](../duelframe/shadow/engine.py) and [diagnose.py](../duelframe/live/diagnose.py). Never distribute game files in a bundle.
+
+Keep the game in the foreground during play. F8 stops input. Open the activity viewer for commands, receipts and errors. A plugin acknowledgement means the command reached the local plugin. The game receipt and terminal verification provide separate evidence of progress.
+
+## Build from source
+
+Only the build machine needs Windows PowerShell, the .NET Framework x64 C# compiler and Python 3.12 x64. Start in a clean checkout and use a new output path. The build compiles both the application and the reader. It runs the reader self-test against a fixture in its own process.
 
 ```powershell
 .\md-steam\desktop\build.ps1 -Destination .\out\DuelFrame
+.\out\DuelFrame\DuelFrame.exe
 ```
-
-Prepare [Master Duel Extra Hand](https://github.com/Lloml/master-duel-extra-hand/tree/7d51dbe87574785cb30b92a3073fd5859dba3a16) separately. Follow its local reader and data setup instructions. In the app, point the Extra Hand setting at the folder containing `md_mcp` and the Python setting at your interpreter. A separate MCP server is unnecessary.
-
-The room follower uses a private offline engine process. Supply a compatible local rule directory with `masterduel_Data/Plugins/x86_64/duel.dll` and the corresponding `sim/Data/CardData` tables. The client validates the supported library in [engine.py](../duelframe/shadow/engine.py) and [diagnose.py](../duelframe/live/diagnose.py). If the version check fails, stop and verify the compatibility of your build before playing. Never distribute game files in a bundle.
 
 ## Optional desktop plugin
 
@@ -37,13 +46,17 @@ The packaged client's [操作说明](../md-steam/desktop/README.md) also covers 
 
 ## Build a local bundle
 
-The desktop build can use an installed Python and a separate Extra Hand checkout. For a self-contained distribution, prepare the official Windows x64 embeddable CPython 3.12 archive, an archive of Extra Hand with its files at the ZIP root, and its compiled reader. Preserve all component licenses. The following command expects the plugin build above and those input paths in PowerShell variables.
+Use the full Python 3.12 x64 interpreter for packaging. The MSI builder uses its `msilib` module. From the repository root, build the application above, then use the official [CPython 3.12.10 Windows embeddable package](https://www.python.org/downloads/release/python-31210/). The packaging script verifies its SHA-256 digest. For an offline build, copy the ZIP into `out` first and omit the download command.
 
 ```powershell
-python .\md-steam\desktop\package.py . .\out\WithPlugin\DuelFrame.exe .\out\WithPlugin\Mods\DuelFrame.Desktop.dll $PythonZip $ExtraHandZip $ReaderExe .\out\DuelFrame-Windows-x64.zip
+$PythonZip = '.\out\python-3.12.10-embed-amd64.zip'
+Invoke-WebRequest -UseBasicParsing 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip' -OutFile $PythonZip
+$Client = '.\out\DuelFrame'
+py -3.12-64 .\md-steam\desktop\package.py . "$Client\DuelFrame.exe" "$Client\DuelFrame.Reader.exe" $PythonZip .\out\DuelFrame-Windows-x64.zip
 git archive --format=zip --prefix=DuelFrame-Server/ -o .\out\DuelFrame-Server.zip HEAD
-python .\md-steam\desktop-tests\test_bundle.py
-py -3.12-64 .\md-steam\desktop\make_msi.py .\out\DuelFrame-Windows-x64.zip .\out\DuelFrame-x64.msi 1.9.9 --server .\out\DuelFrame-Server.zip
+py -3.12-64 .\md-steam\desktop-tests\test_bundle.py
+$Version = (Get-Item "$Client\DuelFrame.exe").VersionInfo.ProductVersion -replace '\.0$',''
+py -3.12-64 .\md-steam\desktop\make_msi.py .\out\DuelFrame-Windows-x64.zip .\out\DuelFrame-x64.msi $Version --server .\out\DuelFrame-Server.zip
 ```
 
-The optional `--server` check compares every shared runtime module and numeric table with the server ZIP before creating an installer. A mismatch stops the build. Use only trusted build inputs. Check all redistribution permissions before sharing any bundle. The installer is per-user. Its Python runtime runs only the client. The server remains a separate deployment with the standard SDK dependency.
+To include the optional plugin, use the `WithPlugin` build for `$Client` and add `--plugin "$Client\Mods\DuelFrame.Desktop.dll"` to the packaging command. The installer only places the plugin in the application's Mods folder. The `--server` check compares the shared modules and data files with the committed source archive before building the installer. Use only trusted build inputs. The client requires no separate Extra Hand download, MCP service or system Python.

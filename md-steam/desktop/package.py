@@ -22,7 +22,7 @@ def card_labels(path, cards):
     return labels
 
 
-def package(source, app, plugin, runtime, extra, reader, out, names_zh=None, names_en=None):
+def package(source, app, reader, runtime, out, plugin=None, names_zh=None, names_en=None):
     files = {}
 
     def put(path, data):
@@ -40,18 +40,30 @@ def package(source, app, plugin, runtime, extra, reader, out, names_zh=None, nam
         put(name, data)
 
     binary("DuelFrame.exe", app)
-    binary("Mods/DuelFrame.Desktop.dll", plugin)
-    binary("extra-hand/bin/MD.MemoryHost.exe", reader)
+    binary("DuelFrame.Reader.exe", reader)
+    if plugin:
+        binary("Mods/DuelFrame.Desktop.dll", plugin)
+    put("LICENSE.reader.txt", (source / "md-steam/desktop-reader/LICENSE").read_bytes())
+    put("duelframe/windows/LICENSE", (source / "duelframe/windows/LICENSE").read_bytes())
+    notices = source if (source / "THIRD_PARTY_NOTICES.md").is_file() else source / "duelframe"
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
-        put(name, (source / name).read_bytes())
+        put(name, (notices / name).read_bytes())
     desktop = source / "md-steam/desktop"
     for name in ("launch.py", "README.md"):
         put(name, (desktop / name).read_bytes())
-    for sub in ("", "live", "shadow", "room", "md"):
+    for sub in ("", "live", "shadow", "room", "md", "windows", "windows/locales"):
         folder = source / "duelframe" / sub
         for path in sorted(folder.iterdir()):
-            if path.is_file() and path.suffix in (".py", ".json") and path.name != "learn.py":
+            if (path.is_file() and path.suffix in (".py", ".json")
+                    and path.name not in ("learn.py", "names.zh.json", "names.en.json")):
                 put(path.relative_to(source).as_posix(), path.read_bytes())
+    for name in ("reader.py", "deck.py", "actuator.py", "il2cpp.py", "locales/zh.json", "locales/en.json"):
+        if "duelframe/windows/" + name not in files:
+            raise ValueError(f"missing Windows client module {name}")
+    # The embeddable distribution has its own standard library, SQLite,
+    # VC runtime, license and isolated import path. Never consult PATH.
+    if hashlib.sha256(runtime.read_bytes()).hexdigest() != "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3":
+        raise ValueError("expected the official python-3.12.10-embed-amd64.zip")
     with ZipFile(runtime) as z:
         if not {"python.exe", "python312.dll", "python312.zip", "LICENSE.txt"} <= set(z.namelist()):
             raise ValueError("a Windows Python 3.12 embeddable distribution is required")
@@ -62,34 +74,12 @@ def package(source, app, plugin, runtime, extra, reader, out, names_zh=None, nam
             if len(PurePosixPath(name).parts) != 1 or "duel.dll" in name.lower():
                 raise ValueError(name)
             put("python/" + name, z.read(entry))
-    with ZipFile(extra) as z:
-        for entry in z.infolist():
-            name = entry.filename
-            if not entry.is_dir() and (
-                name
-                in {
-                    "LICENSE",
-                    "README.md",
-                    "README.zh-CN.md",
-                    "fetch_data.py",
-                    "data/extra_cids.json",
-                    "native/LICENSE.yugioh-md-calculator",
-                    "native/MemoryHost.cs",
-                }
-                or name.startswith("md_mcp/")
-                and name.endswith((".py", ".json"))
-            ):
-                put("extra-hand/" + name, z.read(entry))
-    for name in ("extra-hand/LICENSE", "extra-hand/native/LICENSE.yugioh-md-calculator", "extra-hand/md_mcp/deck.py"):
-        if name not in files:
-            raise ValueError(f"missing {name}")
     cards = json.loads(files["duelframe/cards.json"])
     for lang, db in (("zh", names_zh), ("en", names_en)):
         if db:
             names = card_labels(db, cards)
             print(lang, "display names", len(names), "of", len(cards["md"]))
             put("duelframe/live/names." + lang + ".json", json.dumps(names, ensure_ascii=False).encode())
-    put("extra-hand/data/cid_map.json", json.dumps({mid: {"p": code} for mid, code in cards["md"]}).encode())
     put("SHA256SUMS", "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in sorted(files.items())).encode())
     with ZipFile(out, "x") as z:
         for name, data in sorted(files.items()):
@@ -106,6 +96,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for lang in ("zh", "en"):
         parser.add_argument("--names-" + lang, type=Path, help="optional local YGOPro CDB to label public actions")
-    for name in ("source", "app", "plugin", "runtime", "extra", "reader", "out"):
+    parser.add_argument("--plugin", type=Path, help="optional authorized test-client plugin")
+    for name in ("source", "app", "reader", "runtime", "out"):
         parser.add_argument(name, type=Path)
     package(**vars(parser.parse_args()))

@@ -6,7 +6,6 @@ import argparse
 from contextlib import ExitStack, suppress
 import json
 from pathlib import Path
-import sys
 import time
 import uuid
 
@@ -141,7 +140,6 @@ def main(argv=None):
     parser.add_argument("--deck", type=Path, help="CLI fixture override, otherwise use the game's active deck")
     parser.add_argument("--turn", choices=("first", "second"), help="when we win the toss, default first")
     parser.add_argument("--game", type=Path, help="local rule engine directory for Room")
-    parser.add_argument("--extra-hand", type=Path, help="directory containing md_mcp")
     parser.add_argument("--link", type=Path, help="directory shared with the local desktop plugin")
     parser.add_argument("--out", type=Path, default=Path("duels"))
     parser.add_argument("--stop", type=Path, help="file whose presence stops this session")
@@ -153,8 +151,6 @@ def main(argv=None):
         parser.error("Solo does not support automatic rematches")
     if args.mode in ONLINE and not args.game:
         parser.error("two-player duels require --game")
-    if args.extra_hand:
-        sys.path.insert(0, str(args.extra_hand.resolve(strict=True)))
     args.out.mkdir(parents=True, exist_ok=True)
     args.stop = args.stop or args.out / "stop"
     if args.stop.exists():

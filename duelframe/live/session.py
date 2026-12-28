@@ -139,7 +139,7 @@ def game_deck(reader, actuator, mode, *, display=None):
     Only the selected mode and this user's saved deck cache are consulted.
     A name or partial opening never decides which list to send to the SDK.
     """
-    from md_mcp.deck import DeckManager
+    from ..windows.deck import DeckManager
     from .decks import check_deck
 
     manager = DeckManager(reader, actuator)
@@ -171,8 +171,8 @@ def game_deck(reader, actuator, mode, *, display=None):
 def active_deck(mode):
     """Take one read-only snapshot. No deck navigation or input automation."""
     from contextlib import closing
-    from md_mcp.reader import MasterDuelReader
-    from md_mcp.actuator import MasterDuelActuator
+    from ..windows.reader import MasterDuelReader
+    from ..windows.actuator import MasterDuelActuator
 
     with closing(MasterDuelReader()) as reader:
         def display(row):
@@ -196,7 +196,7 @@ def compare_recipe(deck, selected, cards):
 def local_deck(deck, reader, actuator, mode=None, report=None):
     """Use an exact match from this account's saved decks for MD-specific
     artwork. The YDK, including all multiplicities, is authoritative."""
-    from md_mcp.deck import DeckManager
+    from ..windows.deck import DeckManager
 
     manager = DeckManager(reader, actuator)
     ctx, error = manager._connect_ctx()
@@ -405,7 +405,7 @@ class Remote:
         if message := public_event(row, me):
             if mid := message.get("card"):
                 db = getattr(getattr(self.hand, "reader", None), "db", None)
-                message["name"] = card_name(db, mid, os.getenv("EXTRA_HAND_LANG", "zh"))
+                message["name"] = card_name(db, mid, os.getenv("DUELFRAME_LANG", "zh"))
             self.hand.say("public", message)
 
     def __call__(self, said):

@@ -1,6 +1,6 @@
 """Build a per-user Windows Installer from a verified DuelFrame portable bundle.
 
-    py -3.12-64 make_msi.py DuelFrame-Windows-x64.zip DuelFrame-x64.msi 1.9.9 --server DuelFrame-Server.zip
+    py -3.12-64 make_msi.py DuelFrame-Windows-x64.zip DuelFrame-x64.msi 1.9.10 --server DuelFrame-Server.zip
 
 No custom actions, services, credentials, game files, or administrator login.
 Only the build machine needs Python 3.12 x64 and its msilib module.
@@ -16,6 +16,14 @@ from pathlib import Path, PurePosixPath
 
 
 UPGRADE = uuid.UUID("f731df52-329a-46c0-a0bd-a46c6119e954")
+REQUIRED = frozenset({
+    "DuelFrame.exe", "DuelFrame.Reader.exe", "LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSE.reader.txt",
+    "launch.py", "duelframe/cards.json", "duelframe/windows/LICENSE", "duelframe/windows/reader.py",
+    "duelframe/windows/il2cpp.py", "duelframe/windows/deck.py", "duelframe/windows/actuator.py",
+    "duelframe/windows/locales/en.json", "duelframe/windows/locales/zh.json",
+    "python/python.exe", "python/python312.zip", "python/python312.dll", "python/python312._pth",
+    "python/LICENSE.txt", "python/vcruntime140.dll", "python/_sqlite3.pyd", "python/sqlite3.dll",
+})
 
 
 def guid(name):
@@ -36,8 +44,13 @@ def unpack(bundle, folder):
         names = set(files.values())
         listing = archive.read("DuelFrame/SHA256SUMS").decode("utf8")
         expected = {name: digest for digest, name in (row.split("  ", 1) for row in listing.splitlines())}
-        if names != {"DuelFrame/" + name for name in (*expected, "SHA256SUMS")} or "DuelFrame.exe" not in expected:
+        if names != {"DuelFrame/" + name for name in (*expected, "SHA256SUMS")}:
             raise ValueError("the manifest does not describe this application")
+        if REQUIRED - expected.keys():
+            raise ValueError(f"missing client dependencies: {sorted(REQUIRED - expected.keys())}")
+        if any(n.lower().endswith((".cdb", ".ydk", ".bytes", "/duel.dll")) or
+               n.lower() == "duel.dll" or n.startswith("extra-hand/") for n in expected):
+            raise ValueError("unexpected external files in Windows application")
         for name in names:
             raw = archive.read(name)
             rel = name[len("DuelFrame/"):]
@@ -54,7 +67,8 @@ def check_server(folder, path):
     def shared(name):
         p = PurePosixPath(name)
         return (p.parent.as_posix() in {"duelframe", "duelframe/live", "duelframe/room",
-                                       "duelframe/md", "duelframe/shadow"}
+                                       "duelframe/md", "duelframe/shadow",
+                                       "duelframe/windows", "duelframe/windows/locales"}
                 and p.suffix in (".py", ".json") and name not in (
                     "duelframe/shadow/learn.py", "duelframe/live/names.zh.json", "duelframe/live/names.en.json"))
 

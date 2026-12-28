@@ -1,4 +1,4 @@
-"""Preview, import and independently read back a local Master Duel deck via Extra Hand."""
+"""Preview, import and independently read back a local Master Duel deck."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from collections import Counter, defaultdict
 from contextlib import closing
 import json
 from pathlib import Path
-import sys
 import time
 from uuid import uuid4
 
@@ -67,10 +66,10 @@ def check_deck(deck, cards):
 
 
 def deck_manager(reader, actuator, stopped, report):
-    """Use Extra Hand's verified clicks. While editing one recipe, read the
+    """Use verified clicks. While editing one recipe, read the
     current deck after each change without reloading the entire collection."""
-    from md_mcp.deck import DeckCardEntry, DeckEditorState, DeckManager, RegulationRules, _vp_center
-    from md_mcp.screen import send_custom_input
+    from ..windows.deck import DeckCardEntry, DeckEditorState, DeckManager, RegulationRules, _vp_center
+    from ..windows.screen import scroll
     from .clicks import CheckedInput
 
     def check_stop():
@@ -150,7 +149,7 @@ def deck_manager(reader, actuator, stopped, report):
                     # ID appears or the collection stops moving.
                     direction = 1 if button is not None and _vp_center(button)[1] / height > 0.70 else -1
                     check_stop()
-                    send_custom_input(hwnd, "scroll", x=0.84, y=0.57, delta=direction * 2, steps=1, post_wait_ms=400)
+                    scroll(self.actuator.win, hwnd, 0.84, 0.57, direction * 2, steps=1, after=0.4)
                 ctx, error = self._connect_ctx()
                 if ctx is None:
                     raise ConnectionError(error)
@@ -316,7 +315,6 @@ class Editor:
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--deck", type=Path, required=True)
-    p.add_argument("--extra-hand", type=Path)
     p.add_argument("--out", type=Path, default=Path("decks"))
     p.add_argument("--save", action="store_true", help="apply the import, otherwise preview only")
     p.add_argument("--name")
@@ -324,10 +322,8 @@ def main(argv=None):
     p.add_argument("--allow-missing", action="store_true", help="save as a template even with missing copies")
     p.add_argument("--stop", type=Path)
     a = p.parse_args(argv)
-    if a.extra_hand:
-        sys.path.insert(0, str(a.extra_hand.resolve(strict=True)))
-    from md_mcp.actuator import MasterDuelActuator
-    from md_mcp.reader import MasterDuelReader
+    from ..windows.actuator import MasterDuelActuator
+    from ..windows.reader import MasterDuelReader
 
     def report(event, **details):
         print(json.dumps(dict(event=event, **details), ensure_ascii=False), flush=True)

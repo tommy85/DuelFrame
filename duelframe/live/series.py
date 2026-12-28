@@ -108,7 +108,7 @@ class Series:
     """
 
     def __init__(self, hand, say, second=False):
-        from md_mcp.actuator import MasterDuelActuator
+        from ..windows.actuator import MasterDuelActuator
 
         self.mode, self.pid = hand.mode, hand.reader._pid
         self.check, self.say, self.second = hand.net.check, say, second

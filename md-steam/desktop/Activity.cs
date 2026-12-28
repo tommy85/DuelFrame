@@ -228,6 +228,10 @@ namespace DuelFrame
                     Write(T("游戏已自动回答开局时点。", "Game answered the opening window automatically."), true);
                 else if (body.StartsWith("draw "))
                     Write(body.StartsWith("draw true ") ? T("已执行抽卡操作。", "Draw input issued.") : T("正在等待抽卡操作。", "Draw pending."), true);
+                else if (body.StartsWith("pointer moved "))
+                    Write(T("已移动鼠标，保持对局活跃。", "Moved the pointer to keep the duel active."), true);
+                else if (body.StartsWith("engine accepted "))
+                    Write(T("桌面插件已接收指令，等待游戏回执。", "Plugin accepted the command. Waiting for game receipt."), true);
                 else if (body.StartsWith("each chance to respond "))
                     Write(T("已开启全部响应时点。", "All response windows enabled."), true);
                 else if (body.StartsWith("control retired "))

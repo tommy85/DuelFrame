@@ -1,10 +1,20 @@
 # DuelFrame
 
-[English guide](docs/guide.en.md) · [Windows 使用说明](md-steam/desktop/README.md) · [Agent Ladder SDK 1.9](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9)
+[Windows 安装包](https://github.com/tommy85/DuelFrame/releases/latest) · [Windows 使用说明](md-steam/desktop/README.md) · [English guide](docs/guide.en.md) · [Agent Ladder SDK 1.9](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9)
 
 DuelFrame 把 Master Duel 中本方可见的对局转换为 YGOPro 的单席消息。用同一个 Python 模型入口，可以回放训练样本、接入 Agent Ladder，也可以在获得授权的环境中测试 Master Duel。Windows App 负责观察游戏和执行动作，推理服务可以在本机或另一台受信任的机器上。
 
 **使用范围**　请先在自有测试环境或双方同意的私人房间验证。排位测试需要事先取得 Konami 授权，并严格遵守授权范围。软件不会授予或核验授权。请始终保留人工接管能力。项目与 Konami 没有隶属关系。
+
+## Windows 快速安装
+
+1. 在 [Releases](https://github.com/tommy85/DuelFrame/releases/latest) 下载 `DuelFrame-x64.msi`，双击安装后从桌面或开始菜单打开 DuelFrame。也可解压 `DuelFrame-Windows-x64.zip`，双击 `DuelFrame.exe`。请保留目录结构。
+2. 打开「连接设置」，填写推理服务地址，选择自己已有的离线规则引擎目录。该目录应包含 `masterduel_Data/Plugins/x86_64/duel.dll` 和配套的 `sim/Data/CardData`。程序会检查兼容版本。详情见[配置与构建](docs/windows.md)。
+3. 游戏中选好卡组。在 App 选择模式、先后攻和输出方式，检查连接，开始监听。确认就绪后手动进入第一局。鼠标模式在游戏退到后台时暂停，回到前台时自动接续。**按 F8 停止操作与后续匹配**，本局请手动接管。
+
+Windows x64 安装包自带 Python 3.12、只读组件、鼠标控制和 YDK 导入。安装可以离线完成，无需另装 Python、Master Duel Extra Hand 或 MCP 服务。随程序启动的 `DuelFrame.Reader.exe` 以只读权限连接本机游戏，通过本机管道提供游戏界面与事件。客户端会在每局开始时传送本方实际主卡组和额外卡组。模型端无需手动匹配 YDK。
+
+Windows 是客户端，推理服务可以另行部署。Room 和授权排位的鼠标模式可直接使用。Solo 和引擎直出需要在已授权的独立测试客户端上另行加载桌面插件。安装程序不会修改游戏目录。游戏、规则数据、模型和账号由用户自行准备。导出的原始日志含本方牌表与局面，分享前请检查隐私。
 
 ## 接入一个已有模型
 
@@ -17,7 +27,7 @@ python -m duelframe.room --cards cards.cdb --agent examples/first_action.py --re
 
 默认监听 `127.0.0.1:19441`。示例只返回第一个合法动作，用于检查连通性。推理服务调用 [标准 SDK](https://github.com/tommy85/ygoagent-ladder/blob/sdk-v1.9/ladder_sdk/README.md) 的 `choose(state)` 或 `open_seat(info).answer(messages)`。前者返回 `state.actions` 的下标，后者返回 YGOPro 的响应字节。无需第二种菜单或专用的模型接口。
 
-安装依赖直接引用天梯的 [Agent-Ladder-SDK-1.9.zip](https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9/Agent-Ladder-SDK-1.9.zip)，校验值固定在 [pyproject.toml](pyproject.toml)。如需离线安装，先在联网环境取得同一 ZIP、NumPy 和构建依赖，核对 [SDK 校验文件](https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9/Agent-Ladder-SDK-1.9.zip.sha256)。在已有 setuptools、wheel 和 NumPy 的环境中执行以下命令。
+Agent Ladder 和 DuelFrame 共用同一份 [SDK 1.9 发布包](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9)。SDK 源码由 Agent Ladder 维护，DuelFrame 的推理服务直接依赖其 [Agent-Ladder-SDK-1.9.zip](https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9/Agent-Ladder-SDK-1.9.zip)，校验值固定在 [pyproject.toml](pyproject.toml)。如需离线安装，先在联网环境取得同一 ZIP、NumPy 和构建依赖，核对 [SDK 校验文件](https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9/Agent-Ladder-SDK-1.9.zip.sha256)。在已有 setuptools、wheel 和 NumPy 的环境中执行以下命令。
 
 ```sh
 python -m pip install --no-build-isolation --no-deps Agent-Ladder-SDK-1.9.zip
@@ -27,21 +37,7 @@ python -c "import ladder_sdk, duelframe; print(ladder_sdk.__version__, duelframe
 
 其中 `ladder_sdk.__version__` 是推理接口版本，`duelframe.__version__` 是内部公共视图的格式版本。桌面端及 Python 发行包另有自己的软件版本。
 
-## Windows 端
-
-本仓库发布源码。请自备 Windows x64、Python 3.12、[Master Duel Extra Hand](https://github.com/Lloml/master-duel-extra-hand) 及其本地读取器。按该项目的说明构建读取器和准备本地数据。使用以下 PowerShell 命令从本仓库根目录构建 Windows Forms 程序。重复构建时指定新的空输出目录。
-
-```powershell
-.\md-steam\desktop\build.ps1 -Destination .\out\DuelFrame
-.\out\DuelFrame\DuelFrame.exe
-```
-
-1. 在「连接设置」中选好 Python、Extra Hand 根目录及本地规则引擎目录，填入推理服务地址。Windows 是客户端。跨机器时建议使用受信任的加密通道，避免将房间服务直接开放到公网。
-2. 在游戏中选择本方的实际卡组。在 App 里选择先后攻、模式和输出方式，检查连接。开局只上传本方主卡组与额外卡组，不需要在模型端预选同一副 YDK。
-3. 在匹配前开始监听，等 App 确认就绪，由用户进入首局。鼠标模式下游戏切到后台时暂停，回到前台后继续。同一局内按 F8 可停止，停止后请手动接管。
-4. 如需排查问题，展开记录查看每个输入、候选、回答和回执。原始日志含本方卡组与局面，分享前应检查隐私。
-
-Room 和授权排位的鼠标模式可以独立运行。Solo 和引擎直出需要支持 MelonLoader .NET 6 的独立测试客户端。已具备该环境时可给构建脚本传 `-GameDir`，详见[插件与打包说明](docs/windows.md)。游戏程序、规则引擎、卡库、账号、模型权重和对局录像均由使用者自行准备。
+跨机器时请使用受信任的加密通道，避免将房间服务直接开放到公网。[Windows 构建说明](docs/windows.md)涵盖使用源码构建、打包及验证。客户端、跟随器、只读组件及插件源码均在本仓库。
 
 ## 单席输入与训练
 

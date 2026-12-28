@@ -1,4 +1,4 @@
-"""Does on the screen what a seat has decided, with extra-hand's mouse clicks, and tells what the client has sent.
+"""Execute a seat's choices using foreground mouse clicks and report client receipts.
 
 The client asks for some things before it sends anything (the zone for a card of the hand, a
 monster's position and zone), and answers some by itself: so each step goes by what is on the screen, until the message of the answer has gone out.
@@ -38,7 +38,7 @@ def list_place(item):
 
 def bind_list(prompt, panel):
     """Field lists can display two hand copies in the reverse of slot
-    order. Use the button's own identity or card status. Extra Hand
+    order. Use the button's own identity or card status. The reader
     otherwise reconstructs its UID from a sorted list of matching names.
     """
     if (not panel or not prompt or prompt.kind != "SELECT_LIST"
@@ -82,6 +82,10 @@ class CheckedInput:
         if self.focus is not None:
             self.focus.require()
 
+    def require_foreground(self, hwnd=None, *, pointer=False):
+        self.ready()
+        self.controller.require_foreground(hwnd, pointer=pointer)
+
     def move_to(self, wx, wy):
         self.ready()
         self.destination = (int(wx), int(wy))
@@ -96,6 +100,10 @@ class CheckedInput:
             self.ready()
             if self.focus.cursor() != self.destination:
                 raise Suspended()
+        # List-close and rematch buttons hold a raw press until the UI
+        # acknowledges it. An overlay can cover them without taking focus.
+        if self.delivery is not None:
+            self.controller.require_foreground(pointer=True)
 
     def left_click(self, *args, **kwargs):
         self.before_button()
@@ -125,19 +133,25 @@ class CheckedInput:
 
 class Clicks:
     def __init__(self, net, say, patience=40.0, mode=ROOM):
-        from md_mcp.actuator import MasterDuelActuator
-        from md_mcp.reader import MasterDuelReader
+        from ..windows.actuator import MasterDuelActuator
+        from ..windows.reader import MasterDuelReader
 
         self.net, self.say, self.patience = net, say, patience
         self.mode = mode
         self.engine = False
         class Reader(MasterDuelReader):
+            def _build_prompt(self, *args, **kwargs):
+                if hand.target_act is not None:
+                    hand.field_targets(kwargs["snap"], kwargs["all_cards"])
+                return super()._build_prompt(*args, **kwargs)
+
             def _build_list_prompt(self, snap, act, act_name, csl, lst_data, my_team, all_cards):
                 p = super()._build_list_prompt(snap, act, act_name, csl, lst_data, my_team, all_cards)
                 self.list_source = address(csl), address(lst_data)
                 bind_list(p, csl)
                 return p
 
+        self.target_act = None
         self.reader = Reader()
         connected, why = self.reader.ensure_connected()
         if not connected:
@@ -246,6 +260,7 @@ class Clicks:
                     self.a.win.move_to(x + int(w * fraction), y + int(h * 0.30))
                     time.sleep(0.05)
                 self.counts["moved"] += 1
+                self.say("pointer moved", self.counts["moved"])
         except Suspended:
             return
         except RoomEnded:
@@ -270,11 +285,11 @@ class Clicks:
             self.box = None
         return True
 
-    def hold(self, ready, seconds):
+    def hold(self, ready, seconds, *, tend=None):
         """Waits for something while it tends the client: what ready() returns, None if it takes longer."""
         end = time.monotonic() + seconds
         while (got := ready()) is None and time.monotonic() < end:
-            self.tend()
+            (tend or self.tend)()
             time.sleep(0.004)
         return got
 
@@ -294,7 +309,7 @@ class Clicks:
         self.net.pump()
         return bool(self.net.items)
 
-    def automatic(self):
+    def automatic(self, *, tend=None):
         """The first timing packet arrives during the opening animation,
         before the HUD can be switched to ON. Wait for the client's
         receipt or an interactive prompt before asking for a decision.
@@ -308,7 +323,7 @@ class Clicks:
             if not active(self):
                 self.net.pump(0.05)
                 continue
-            self.tend()
+            (tend or self.tend)()
             if self.net.shown and (p := self.prompt()) and p.kind in ("CHECK_TIMING", "DIALOG"):
                 if any(x.action_type == "dialog" for x in p.options) and not self.advanced():
                     return None
@@ -330,6 +345,47 @@ class Clicks:
 
     def do(self, ask, rows, plan, want):
         """Clicks until the client has sent its answer to the question. What it has sent: (command, value), None if nothing has gone out."""
+        self.target_act = ask[1] if ask[0] == "WaitInput" and ask[1] in (8, 9) else None
+        try:
+            return self._drive(ask, rows, plan, want)
+        finally:
+            self.target_act = None
+
+    def field_targets(self, snap, cards):
+        """A replayed attack can target a newly arrived monster before
+        the HUD updates its per-card command flags. Use the current
+        room menu only if the live occupant matches the exact slot,
+        UID and visible name. This runs again at the click boundary.
+        """
+        if (self.mode not in ONLINE.values() or self.room is None or self.target_act not in (8, 9)
+                or snap.current_act_type != self.target_act or snap.my_team != self.room.me or snap.duel_over):
+            return
+        for row in self.rows:
+            if row.get("api") != "target" or len(row.get("args", ())) != 4:
+                continue
+            player, zone, index, command = row["args"]
+            if player not in (0, 1) or not 0 <= zone < 7 or index or command != BITS["Decide"]:
+                continue
+            uid = self.room.at(player, zone, 0)
+            seat = int(player != self.room.me)
+            card = cards.get(uid)
+            if (not card or "Decide" in card.commands or snap.boards[seat].mzone.get(zone) is not card
+                    or not self.field_matches(snap, player, zone, uid, row.get("card_id"))):
+                continue
+            card.commands.append("Decide")
+
+    def field_matches(self, snap, player, zone, uid, name):
+        seat = int(player != self.room.me)
+        card = snap.boards[seat].mzone.get(zone)
+        return bool(uid and name and card and card.uid == uid and card.cid == name
+                    and card.controller == seat and card.pos_id == zone and not card.index and card.face_up
+                    and snap.my_team == self.room.me and not snap.duel_over
+                    and self.target_act in (8, 9) and snap.current_act_type == self.target_act
+                    and self.room.at(player, zone, 0) == uid and self.room.card(uid) == name
+                    and self.room.DuelGetCardFace(player, zone, 0)
+                    and self.room.DuelComGetCommandMask(player, zone, 0) & d.TARGET)
+
+    def _drive(self, ask, rows, plan, want):
         self.rows, begun, tries, odd, was = rows, active_time(self), 0, set(), None
         command_sent = False
         while True:
@@ -471,6 +527,25 @@ class Clicks:
     def execute(self, prompt, move):
         if "reposition" in move:
             return self.reposition(prompt, *move["reposition"])
+        if "field_target" in move:
+            player, zone, uid, name = move["field_target"]
+
+            def same_target(snap):
+                current = snap.prompt
+                index = move["index"]
+                if (current is None or current.kind != "SELECT_TARGET" or current.act_type != self.target_act
+                        or not 0 <= index < len(current.options)
+                        or not self.field_matches(snap, player, zone, uid, name)):
+                    return "field target changed"
+                option = current.options[index]
+                if (option.action_type != "target" or option.uid != uid or option.cid != name
+                        or option.pos_id != zone or option.slot_index
+                        or option.meta.get("is_mine") != (player == self.room.me)):
+                    return "field target changed"
+                return ""
+
+            return self.a.execute(index=move["index"], wait_next=False,
+                                  expect_signature=prompt.signature, sequence_check=same_target)
         empty = move == {"empty": True}
         if not empty and move != {"finish": True}:
             return self.a.execute(wait_next=False, expect_signature=prompt.signature, **move)
@@ -662,6 +737,18 @@ class Clicks:
                 return one(lambda x: x.action_type == ("confirm" if api == "finish" else "cancel")) or (
                     dict(cancel=True) if api == "pass" else None
                 )
+            if (api == "target" and self.mode in ONLINE.values() and view == "WaitInput"
+                    and a in (8, 9) and 0 <= args[1] < 7 and not args[2] and args[3] == BITS["Decide"]):
+                if p.act_type != a:
+                    return None
+                uid = self.subject(args)
+                if uid:
+                    move = one(lambda x: x.action_type == "target" and x.uid == uid and x.pos_id == args[1]
+                               and not x.slot_index and x.meta.get("is_mine") == (args[0] == me)
+                               and (not row["card_id"] or x.cid == row["card_id"]))
+                    if move and row["card_id"] and self.room.DuelGetCardFace(*args[:3]):
+                        move["field_target"] = [args[0], args[1], uid, row["card_id"]]
+                    return move
             return (
                 one(lambda x: x.uid and x.uid == self.subject(args))
                 or one(

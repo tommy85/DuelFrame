@@ -84,7 +84,7 @@ def decision(said, index, duration, report=None, database=None):
     elif api == "multi":
         details["picked"] = len(args)
     if mid := reference(frame, index):
-        details.update(card=mid, name=card_name(database, mid, os.getenv("EXTRA_HAND_LANG", "zh")))
+        details.update(card=mid, name=card_name(database, mid, os.getenv("DUELFRAME_LANG", "zh")))
     return details
 
 

@@ -13,7 +13,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("DuelFrame")]
 [assembly: System.Reflection.AssemblyProduct("DuelFrame")]
 [assembly: System.Reflection.AssemblyDescription("Master Duel · Solo, private rooms and authorized ranked tests")]
-[assembly: System.Reflection.AssemblyVersion("1.9.9.0")]
+[assembly: System.Reflection.AssemblyVersion("1.9.10.0")]
 
 namespace DuelFrame
 {
@@ -35,7 +35,6 @@ namespace DuelFrame
         public string Server = "http://127.0.0.1:19441";
         public string Python = "python.exe";
         public string Engine = "";
-        public string Extra = "";
         public string Logs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DuelFrame", "runs");
         public bool Solo;
         public bool Direct;
@@ -51,6 +50,8 @@ namespace DuelFrame
             Slate = Color.FromArgb(38, 62, 83), Accent = Color.FromArgb(0, 116, 105),
             Mint = Color.FromArgb(215, 245, 237), Border = Color.FromArgb(217, 226, 234);
         static readonly string Home = AppDomain.CurrentDomain.BaseDirectory;
+        static readonly string EmbeddedPython = Path.Combine(Home, "python", "python.exe");
+        static readonly string Reader = Path.Combine(Home, "DuelFrame.Reader.exe");
         static readonly string Store = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DuelFrame");
         static readonly string SettingsFile = Path.Combine(Store, "settings.json");
         readonly JavaScriptSerializer json = new JavaScriptSerializer();
@@ -58,7 +59,7 @@ namespace DuelFrame
         readonly List<Button> nav = new List<Button>();
         readonly List<Button> actions = new List<Button>();
         readonly TextBox file = new TextBox(), server = new TextBox(), python = new TextBox(), engine = new TextBox(),
-            extra = new TextBox(), logs = new TextBox(), recipe = new TextBox(), replace = new TextBox(), replay = new TextBox();
+            logs = new TextBox(), recipe = new TextBox(), replace = new TextBox(), replay = new TextBox();
         readonly TextBox console = new TextBox();
         readonly CheckBox templates = new CheckBox();
         readonly Label title = new Label(), badge = new Label(), deckInfo = new Label(), note = new Label(), deckFile = new Label(),
@@ -145,14 +146,9 @@ namespace DuelFrame
             try { prefs = json.Deserialize<Profile>(File.ReadAllText(SettingsFile, Encoding.UTF8)); }
             catch { prefs = new Profile(); }
             if (prefs == null) prefs = new Profile();
-            string local = Path.Combine(Home, "python", "python.exe");
-            if (File.Exists(local) && (String.IsNullOrWhiteSpace(prefs.Python) || prefs.Python == "python.exe"
-                || (!File.Exists(prefs.Python) && prefs.Python.EndsWith(@"\python\python.exe", StringComparison.OrdinalIgnoreCase))))
-                prefs.Python = local;
-            if ((String.IsNullOrEmpty(prefs.Extra) || (!Directory.Exists(prefs.Extra) &&
-                prefs.Extra.EndsWith(@"\extra-hand", StringComparison.OrdinalIgnoreCase))) && Directory.Exists(Path.Combine(Home, "extra-hand", "md_mcp")))
-                prefs.Extra = Path.Combine(Home, "extra-hand");
-            if (String.IsNullOrEmpty(prefs.Engine) && Directory.Exists(Path.Combine(Home, "engine"))) prefs.Engine = Path.Combine(Home, "engine");
+            if (File.Exists(EmbeddedPython)) prefs.Python = EmbeddedPython;
+            if (String.IsNullOrEmpty(prefs.Engine))
+                prefs.Engine = FindEngine();
             strip = Place(this, new Panel { BackColor = Navy }, 0, 0, 196, 660);
             strip.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left;
             strip.Paint += Logo;

@@ -15,15 +15,13 @@ namespace DuelFrame
         {
             prefs.Deck = file.Text.Trim();
             prefs.Server = server.Text.Trim();
-            prefs.Python = python.Text.Trim();
-            prefs.Extra = extra.Text.Trim();
+            prefs.Python = File.Exists(EmbeddedPython) ? EmbeddedPython : python.Text.Trim();
             prefs.Engine = engine.Text.Trim();
             prefs.Logs = logs.Text.Trim();
             if (prefs.Logs.Length == 0) prefs.Logs = Path.Combine(Store, "runs");
             prefs.Logs = Path.GetFullPath(prefs.Logs);
             var paths = json.Deserialize<Profile>(json.Serialize(prefs));
-            if (paths.Python == Path.Combine(Home, "python", "python.exe")) paths.Python = "python.exe";
-            if (paths.Extra == Path.Combine(Home, "extra-hand")) paths.Extra = "";
+            if (paths.Python == EmbeddedPython) paths.Python = "python.exe";
             if (paths.Engine == Path.Combine(Home, "engine")) paths.Engine = "";
             File.WriteAllText(SettingsFile, json.Serialize(paths), new UTF8Encoding(false));
         }
@@ -78,7 +76,7 @@ namespace DuelFrame
                 stopKey.ForeColor = Muted;
             }
             foreach (var button in actions.Concat(room).Concat(output)) button.Enabled = !busy;
-            foreach (Control control in new Control[] { language, file, server, python, extra, engine, logs, recipe, replace, templates, replay, authorized, continuous })
+            foreach (Control control in new Control[] { language, file, server, python, engine, logs, recipe, replace, templates, replay, authorized, continuous })
                 control.Enabled = !busy;
             foreach (var t in turns) t.Enabled = !busy && Mode != "solo";
             if (!busy) UpdateListen();
@@ -148,6 +146,9 @@ namespace DuelFrame
             try
             {
                 Save();
+                if (command != "audit" && !File.Exists(Reader))
+                    throw new InvalidOperationException(T("缺少内置只读组件，请重新安装 DuelFrame。",
+                        "The bundled reader is missing. Reinstall DuelFrame."));
                 if (prefs.Python == "") throw new InvalidOperationException("请在连接设置中选择 python.exe。");
                 if (command == "decks")
                 {
@@ -167,7 +168,6 @@ namespace DuelFrame
                     if (Mode != "solo") args.AddRange(new[] { "--turn", prefs.Second ? "second" : "first" });
                     if (Mode != "solo" && continuous.Checked) args.Add("--continuous");
                 }
-                if (command != "audit" && prefs.Extra != "") args.AddRange(new[] { "--extra-hand", prefs.Extra });
                 if (command != "decks" && prefs.Engine != "") args.AddRange(new[] { "--game", prefs.Engine });
                 if (command == "decks") ResetDeckStatus();
                 if (command == "play") Switches();
@@ -186,7 +186,7 @@ namespace DuelFrame
                 stopFile = Path.Combine(controls, session);
                 bool sendsInput = command == "play" || command == "decks" && args.Contains("--save");
                 args.AddRange(new[] { "--out", running, "--stop", stopFile });
-                args.InsertRange(0, new[] { "-B", "-u", "-X", "utf8", Path.Combine(Home, "launch.py"), command });
+                args.InsertRange(0, new[] { "-I", "-B", "-u", "-X", "utf8", Path.Combine(Home, "launch.py"), command });
                 var info = new ProcessStartInfo(prefs.Python, String.Join(" ", args.Select(Quote)));
                 info.WorkingDirectory = Home;
                 info.UseShellExecute = false;
@@ -194,7 +194,7 @@ namespace DuelFrame
                 info.RedirectStandardError = info.RedirectStandardOutput = true;
                 info.StandardOutputEncoding = info.StandardErrorEncoding = Encoding.UTF8;
                 info.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
-                info.EnvironmentVariables["EXTRA_HAND_LANG"] = prefs.English ? "en" : "zh";
+                info.EnvironmentVariables["DUELFRAME_LANG"] = prefs.English ? "en" : "zh";
                 info.EnvironmentVariables["PYTHONDONTWRITEBYTECODE"] = "1";
                 info.EnvironmentVariables["DUELFRAME_SESSION"] = session;
                 var p = new Process { StartInfo = info, EnableRaisingEvents = true };

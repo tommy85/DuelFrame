@@ -12,7 +12,7 @@ from .focus import Suspended
 
 def left_button(down):
     """The corresponding up event is always sent, including on F8."""
-    from md_mcp.actuator import _INPUT, _MOUSEINPUT, _MOUSEEVENTF_LEFTDOWN, _MOUSEEVENTF_LEFTUP, _user32
+    from ..windows.actuator import _INPUT, _MOUSEINPUT, _MOUSEEVENTF_LEFTDOWN, _MOUSEEVENTF_LEFTUP, _user32
 
     flag = _MOUSEEVENTF_LEFTDOWN if down else _MOUSEEVENTF_LEFTUP
     value = _INPUT(type=0, mi=_MOUSEINPUT(0, 0, 0, flag, 0, 0))
@@ -37,7 +37,7 @@ def address(item):
 def list_control(actor, worker, panel, button):
     """Return (present, waiting) for the same Close control as the prompt.
 
-    Extra Hand recognizes two layouts. The live RunList view can still
+    The reader recognizes two layouts. The live RunList view can still
     have a usable Cancel button with both m_Open and m_IsWaitInput clear.
     A stale currentListData alone never proves an active prompt.
     """

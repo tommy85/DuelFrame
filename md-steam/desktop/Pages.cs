@@ -198,19 +198,40 @@ namespace DuelFrame
                 "Verify public events, legal choices and the recorded result.\r\nIndependent engine recordings can also validate predicted choices.");
         }
 
+        static string FindEngine()
+        {
+            // A compatible offline installation stays outside the MSI.
+            // Never copy game libraries or invoke them during discovery.
+            foreach (var path in new[] { Path.Combine(Home, "engine"), Path.Combine(Store, "engine") })
+                if (File.Exists(Path.Combine(path, @"masterduel_Data\Plugins\x86_64\duel.dll")) &&
+                    Directory.Exists(Path.Combine(path, @"sim\Data\CardData"))) return path;
+            return "";
+        }
+
         void SetupPage()
         {
             var p = pages[3];
-            string[] labels = { "SDK 推理服务", "Python 解释器", "Extra Hand", "规则引擎", "记录目录" };
-            string[] values = { prefs.Server, prefs.Python, prefs.Extra, prefs.Engine, prefs.Logs };
-            var fields = new[] { server, python, extra, engine, logs };
+            bool bundled = File.Exists(EmbeddedPython);
+            string[] labels = { "SDK 推理服务", "规则引擎", "记录目录", "Python 解释器" };
+            string[] values = { prefs.Server, prefs.Engine, prefs.Logs, prefs.Python };
+            var fields = new[] { server, engine, logs, python };
             for (int i = 0; i < fields.Length; i++)
             {
                 int n = i, y = 18 + 53 * i;
                 TextAt(p, labels[i], 23, y, 135, 37, 14, Ink, true);
                 Edit(p, fields[i], values[i], 164, y, i == 0 ? 555 : 457);
-                if (i > 0) Work(p, "浏览", 635, y, 84, delegate { Browse(fields[n], n == 1); }, false);
+                if (i == 3 && bundled)
+                {
+                    fields[i].ReadOnly = true;
+                    fields[i].TabStop = false;
+                    TextAt(p, "已内置", 635, y, 84, 37, 14, Accent, true);
+                }
+                else if (i > 0) Work(p, "浏览", 635, y, 84, delegate { Browse(fields[n], n == 3); }, false);
             }
+            bool installed = File.Exists(Reader);
+            TextAt(p, "本地读取", 23, 230, 135, 37, 14, Ink, true);
+            TextAt(p, installed ? "内置只读组件已安装" : "未找到只读组件，请重新安装。",
+                164, 230, 555, 37, 14, installed ? Accent : Color.Firebrick);
             Work(p, "检查连接", 24, 299, 149, Diagnose, false);
             Work(p, "保存设置", 570, 299, 149, delegate {
                 try { Save(); Write(T("设置已保存。", "Settings saved.")); }

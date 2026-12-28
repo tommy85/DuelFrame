@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "duelframe"
-version = "1.9.9"
+version = "1.9.10"
 description = "Single-seat Master Duel adapter for YGOPro agents using Agent Ladder SDK 1.9"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -28,3 +28,4 @@ namespaces = false
 
 [tool.setuptools.package-data]
 duelframe = ["cards.json", "md/*.json", "room/*.json"]
+"duelframe.windows" = ["LICENSE", "locales/*.json"]

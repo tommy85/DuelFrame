@@ -1,4 +1,4 @@
-"""Decision output via the managed client. Drawing and idle movement use Extra Hand."""
+"""The managed client sends decisions. The foreground mouse handles draws and idle movement."""
 
 from __future__ import annotations
 
@@ -52,16 +52,17 @@ class Direct:
                     raise OutOfSync("the desktop plugin is attached to another seat")
                 self.bound = True
                 self.say("attached", self.mode, "engine")
-        self.hand.tend()
+        if self.bound:
+            self.hand.tend()
 
     def hold(self, ready, seconds):
-        return self.hand.hold(ready, seconds)
+        return self.hand.hold(ready, seconds, tend=self.tend)
 
     def notice(self, view, kind):
         self.hand.notice(view, kind)
 
     def automatic(self):
-        return self.hand.automatic() if not self.seq else None
+        return self.hand.automatic(tend=self.tend) if not self.seq else None
 
     def do(self, ask, rows, plan, want):
         view, a, b, c = ask
@@ -83,6 +84,7 @@ class Direct:
                         if not ack or ack.get("seq") != self.seq:
                             raise OutOfSync("engine command was not acknowledged")
                         self.counts["submitted"] += 1
+                        self.say("engine accepted", self.seq)
                     self.link.read("command")
                 self.counts["answered" if receipt else "answered unseen"] += 1
                 return receipt
@@ -98,6 +100,7 @@ class Direct:
                         raise OutOfSync("stale engine acknowledgement")
                     self.counts["submitted"] += 1
                     accepted = True
+                    self.say("engine accepted", self.seq)
             elif (
                 not issued
                 and self.bound

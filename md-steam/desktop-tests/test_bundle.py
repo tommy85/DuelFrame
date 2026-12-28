@@ -10,7 +10,8 @@ from unittest import mock
 
 
 SCRIPT = str(Path(__file__).resolve().parents[1] / "desktop/make_msi.py")
-check_server = runpy.run_path(SCRIPT)["check_server"]
+tools = runpy.run_path(SCRIPT)
+check_server = tools["check_server"]
 
 
 class Bundle(unittest.TestCase):
@@ -18,16 +19,18 @@ class Bundle(unittest.TestCase):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)
             app, server, msi = root / "desktop.zip", root / "server.zip", root / "out.msi"
-            entries = {"DuelFrame.exe": b"test", "duelframe/__init__.py": b"", "duelframe/live/press.py": b"old"}
+            entries = {name: b"test" for name in tools["REQUIRED"]}
+            entries.update({"duelframe/__init__.py": b"", "duelframe/live/press.py": b"old"})
             with zipfile.ZipFile(app, "w") as z:
                 for name, body in entries.items():
                     z.writestr("DuelFrame/" + name, body)
                 z.writestr("DuelFrame/SHA256SUMS", "".join(
                     f"{hashlib.sha256(body).hexdigest()}  {name}\n" for name, body in entries.items()))
             with zipfile.ZipFile(server, "w") as z:
-                z.writestr("duelframe/__init__.py", b"")
-                z.writestr("duelframe/live/press.py", b"new")
-            args = [SCRIPT, str(app), str(msi), "1.9.9"]
+                for name, body in entries.items():
+                    if name.startswith("duelframe/"):
+                        z.writestr(name, b"new" if name.endswith("/press.py") else body)
+            args = [SCRIPT, str(app), str(msi), "1.9.10"]
             api = mock.Mock(Win64=True)
             api.init_database.side_effect = RuntimeError("reached installer creation")
             with mock.patch.dict(sys.modules, msilib=api):
@@ -41,11 +44,26 @@ class Bundle(unittest.TestCase):
                         runpy.run_path(SCRIPT, run_name="__main__")
                 api.init_database.assert_called_once()
 
+    def test_even_a_matching_manifest_cannot_omit_the_reader_or_runtime(self):
+        for removed in ("DuelFrame.Reader.exe", "duelframe/windows/LICENSE", "python/python312.dll",
+                        "duelframe/windows/locales/zh.json"):
+            with self.subTest(name=removed), tempfile.TemporaryDirectory() as path:
+                root = Path(path)
+                file = root / "broken.zip"
+                with zipfile.ZipFile(file, "w") as z:
+                    listing = []
+                    for name in tools["REQUIRED"] - {removed}:
+                        z.writestr("DuelFrame/" + name, b"test")
+                        listing.append(hashlib.sha256(b"test").hexdigest() + "  " + name)
+                    z.writestr("DuelFrame/SHA256SUMS", "\n".join(listing))
+                with self.assertRaisesRegex(ValueError, "missing client dependencies"):
+                    tools["unpack"](file, root)
+
     def test_server_and_desktop_runtime_must_match(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)
             code = {"duelframe/__init__.py": b"", "duelframe/shadow/shadow.py": b"current",
-                    "duelframe/md/effects.json": b"{}"}
+                    "duelframe/md/effects.json": b"{}", "duelframe/windows/locales/en.json": b"{}"}
             for name, data in {**code, "duelframe/live/names.zh.json": b"{}"}.items():
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_bytes(data)
@@ -54,7 +72,7 @@ class Bundle(unittest.TestCase):
                 with zipfile.ZipFile(archive, "w") as z:
                     for name, data in {**code, "duelframe/shadow/learn.py": b"server only"}.items():
                         z.writestr(prefix + name, data)
-                self.assertEqual(check_server(root, archive), 3)
+                self.assertEqual(check_server(root, archive), 4)
             (root / "duelframe/shadow/shadow.py").write_bytes(b"stale")
             with self.assertRaisesRegex(ValueError, "shadow.py"):
                 check_server(root, archive)

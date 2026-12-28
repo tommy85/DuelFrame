@@ -1,4 +1,4 @@
-"""Read the local player's selected duel events through Extra Hand.
+"""Read the local player's duel events with the bundled Windows reader.
 
 Only DATA commands, the player's input receipts and input timing signals
 belong to this interface. All other messages are ignored before reading
@@ -168,11 +168,9 @@ class Events:
         self.worker = threading.Thread(target=self.read, name="duel-events", daemon=True)
 
     def start(self, pid):
-        import md_mcp
-
         # Capturing a packet must not wait on mouse automation or the
         # interpreter lock of a busy card-list or frame conversion.
-        launch = "import sys;sys.path[:0]=sys.argv[1:3];from duelframe.live.events import listen;listen(*map(int,sys.argv[3:]))"
+        launch = "import sys;sys.path.insert(0,sys.argv[1]);from duelframe.live.events import listen;listen(*map(int,sys.argv[2:]))"
         self.child = subprocess.Popen(
             [
                 sys.executable,
@@ -182,7 +180,6 @@ class Events:
                 "-c",
                 launch,
                 str(Path(__file__).resolve().parents[2]),
-                str(Path(md_mcp.__file__).resolve().parents[1]),
                 str(pid),
                 str(self.mode),
             ],
@@ -251,7 +248,7 @@ class Events:
 
 def listen(pid, mode=ROOM):
     """Read just the local player's gameplay events, until the parent exits."""
-    from md_mcp.reader import MasterDuelReader
+    from ..windows.reader import MasterDuelReader
 
     done = threading.Event()
 

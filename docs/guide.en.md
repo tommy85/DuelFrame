@@ -20,14 +20,9 @@ The default endpoint is `http://127.0.0.1:19441`. The Windows app connects to th
 
 ## On Windows
 
-Use a 64-bit Windows environment with Python 3.12 and the local reader built from [Master Duel Extra Hand](https://github.com/Lloml/master-duel-extra-hand). Build from this repository's root in PowerShell.
+Download `DuelFrame-x64.msi` from the [latest release](https://github.com/tommy85/DuelFrame/releases/latest). Double-click to install for your Windows account and open DuelFrame from the desktop or Start menu. For portable use, extract the Windows ZIP and run `DuelFrame.exe`. Both packages include an isolated Python runtime, deck import, mouse controls and a read-only game reader. Keep the full folder together. The application starts the reader automatically. It needs no separate Python installation, Extra Hand checkout or MCP service.
 
-```powershell
-.\md-steam\desktop\build.ps1 -Destination .\out\DuelFrame
-.\out\DuelFrame\DuelFrame.exe
-```
-
-1. Select English in the app. Configure Python, Extra Hand, the local rule engine and the inference endpoint. A compatible engine and matching card data must be provided locally. See the [build notes](windows.md).
+1. Select English in the app. Configure the local rule engine and the inference endpoint. Supply a compatible engine and matching card data locally. See the [build notes](windows.md).
 2. Select your deck in the game. Set the mode, preferred turn order and output method in the app. Check the connection before enabling input. The app transmits your main and extra deck for the game, without requiring an equivalent server-side YDK.
 3. Start listening before entering the first duel. In mouse mode, keep the game in the foreground. Returning it to the foreground resumes the same session. Press F8 to stop and take over manually. Starting to listen halfway through a duel is unsupported.
 4. For a private Room, use a separate client for each seat. Solo and engine output require an authorized test client with the optional desktop plugin. A replay that contains one seat's hand and deck should be treated as private.
