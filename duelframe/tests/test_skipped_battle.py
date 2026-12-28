@@ -44,6 +44,48 @@ class SkippedBattle(unittest.TestCase):
                 self.rules.e.ints.return_value = self.record[:i] + [value] + self.record[i+1:]
                 self.assertFalse(self.rules.battle_skipped())
 
+    def test_only_verified_paired_returns_may_precede_our_placement(self):
+        s = self.rules
+        s.want.extend([["CardHappen", 36, 41, 0, 41], ["CardMove", 0, 16418, 49160, 41]])
+        q = s.asked[1] = observation(3, [])
+        packet = q["said"][0]
+        fact = packet["facts"]
+        fact.update(ask=["WaitInput", 7, 0, -1], placing=dict(seen=True, at=[1, 17, 1], card=50), chain=[])
+        q["ask"] = fact["ask"].copy()
+        cards = [dict(player=0, locate=4, index=0, face_up=True, card_id=41),
+                 dict(player=1, locate=17, index=1, face_up=True, card_id=50)]
+        counts = [[0]*18, [0]*18]
+        counts[0][4], counts[1][17] = 1, 2
+        board = dict(cards=cards, counts=counts, turn=2, turn_player=0, phase=5, my_player=1)
+        frame = packet["frame"] = dict(board=board, window="WaitInput", subtype=7)
+        slots = {(0, 17, 0): 12, (1, 17, 1): 13}
+        s.uid = lambda *slot: slots.get(slot, 0)
+        s.card = {12: 41, 13: 50}.__getitem__
+        s.up = lambda p, i: True
+        def read(api, *args):
+            if api == "DuelGetCardNum":
+                return (1, 2)[args[0]]
+            return {"DuelGetTurnNum": 2, "DuelWhichTurnNow": 0}.get(api, 1)
+        s.e.side_effect = read
+        self.assertTrue(s.battle_skipped())
+        for mapping, key, value in ((fact, "players", [self.record]), (fact, "chain", [{}]),
+                                    (q, "ask", ["RunDialog", 4, 1, 1]), (q["ask"], 2, 3),
+                                    (frame, "window", "RunDialog"), (frame, "subtype", 3),
+                                    (board, "turn", 3), (board, "turn_player", 1), (board, "phase", 0),
+                                    (board, "my_player", 0), (counts[1], 17, 1), (counts[0], 4, 0),
+                                    (counts[0], 17, 1), (board, "counts", [[]]),
+                                    (fact["placing"], "seen", False), (fact["placing"], "at", [1, 17, -1]),
+                                    (fact["placing"], "card", 51), (cards[0], "face_up", False),
+                                    (cards[1], "card_id", 55), (s.want[1], 2, 55), (s.want[2], 1, 65536),
+                                    (s.want[2], 2, 34), (s.want[2], 3, 49161)):
+            with self.subTest(key=key, value=value):
+                saved = mapping[key]
+                mapping[key] = value
+                self.assertFalse(s.battle_skipped())
+                mapping[key] = saved
+        slots[0, 4, 0] = 15
+        self.assertFalse(s.battle_skipped())
+
     def test_stale_attachment_and_source_substitution_are_not_consumption(self):
         s = self.rules
         s.asked = [observation(0, []), observation(1, [])]

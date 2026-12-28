@@ -479,6 +479,54 @@ class Rules:
         real = self.asked[self.next] if self.next < len(self.asked) else None
         return real is not None and real["end"] <= self.cursor and tuple(real["ask"][:2]) != ("RunDialog", 2)
 
+    def end_return_placement(self, rows, question):
+        """End can return the turn player's banished monster before we
+        are asked where to put ours. Check both public instances and
+        the empty destination before using this phase boundary."""
+        if len(rows) != 2:
+            return False
+        event, move = rows
+        _, reason, old, new, card = move
+        source, destination = place(old), place(new)
+        if (not card or event != ["CardHappen", 2*d.NOWHERE+self.him, card, 0, card]
+                or move[0] != "CardMove" or reason or source[:2] != (self.him, OUT)
+                or not old >> 14 & 1 or not new >> 14 & 1 or destination[0] != self.him
+                or destination[1] >= 7 or destination[2] or self.uid(*destination)):
+            return False
+        packet = question["said"][0]
+        facts, frame = packet["facts"], packet.get("frame", {})
+        board = frame.get("board", {})
+        if ((frame.get("window"), frame.get("subtype")) != ("WaitInput", 7)
+                or question.get("ask") != facts.get("ask")
+                or (board.get("my_player"), board.get("turn_player"), board.get("phase")) != (self.me, self.him, 5)
+                or board.get("turn") != self.e("DuelGetTurnNum") or self.e("DuelWhichTurnNow") != self.him):
+            return False
+        placing = facts.get("placing") or {}
+        mine = placing.get("at")
+        if (facts.get("ask", [])[:2] != ["WaitInput", 7] or facts.get("chain")
+                or not placing.get("seen") or not placing.get("card")
+                or not isinstance(mine, (list, tuple)) or len(mine) != 3
+                or tuple(mine[:2]) != (self.me, OUT) or type(mine[2]) is not int or mine[2] < 0):
+            return False
+        for slot, code in ((source, card), (mine, placing["card"])):
+            uid = self.uid(*slot)
+            if not uid or not self.up(slot[0], slot[2]) or self.card(uid) != code:
+                return False
+        cards, counts = board.get("cards", ()), board.get("counts")
+        if counts is not None:
+            if (not isinstance(counts, (list, tuple)) or len(counts) != 2
+                    or any(not isinstance(row, (list, tuple)) or len(row) <= OUT for row in counts)
+                    or counts[self.him][destination[1]] != 1
+                    or counts[self.him][OUT] != self.e("DuelGetCardNum", self.him, OUT) - 1
+                    or counts[self.me][OUT] != self.e("DuelGetCardNum", self.me, OUT)
+                    or mine[2] >= counts[self.me][OUT]):
+                return False
+        for slot, code in ((destination, card), (tuple(mine), placing["card"])):
+            here = [x for x in cards if (x["player"], x["locate"], x["index"]) == slot]
+            if len(here) != 1 or not here[0]["face_up"] or here[0]["card_id"] != code:
+                return False
+        return True
+
     def battle_skipped(self):
         """A requested Battle Phase can be consumed without a phase row.
         Only an expired skip recorded on the turn player distinguishes
@@ -494,10 +542,12 @@ class Rules:
         if not self.cursor < question["end"] <= len(self.want) or not question["said"]:
             return False
         rows = self.want[self.cursor + 1:question["end"]]
-        if [r[:3] for r in rows] not in ([], [["TurnChange", self.me, 0]],
-                                         [["TurnChange", self.me, 0], ["PhaseChange", self.me, 0]]):
+        packet = question["said"][0]
+        if ([r[:3] for r in rows] not in ([], [["TurnChange", self.me, 0]],
+                                          [["TurnChange", self.me, 0], ["PhaseChange", self.me, 0]])
+                and not self.end_return_placement(rows, question)):
             return False
-        after = question["said"][0]["facts"].get("players")
+        after = packet["facts"].get("players")
         if after is None:
             return False
 
