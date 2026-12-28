@@ -62,6 +62,29 @@ def follow(step, now, going):
     """The row of a frame a step stands for, None where the question is another one. going: it is a choice on the field, or in the hand,
     of which cards were picked before; a list says so itself, and one after another list is a question of its own."""
     kind, value = step
+    if kind == "material_effect":
+        at, expected, selected = value
+        actions = now.data["actions"]
+        if ((now.data.get("prompt"), now.data.get("subtype"), now.data.get("me")) != ("RunList", 39, at[0])
+                or len(actions) != len(now.semantic) or len(actions) != len(expected)):
+            return None
+        seen, indices = {}, set()
+        for i, (a, semantic) in enumerate(zip(actions, now.semantic)):
+            word = a.get("text_id")
+            args = a.get("args")
+            if (a.get("api") != "list" or not isinstance(args, (tuple, list)) or len(args) != 1
+                    or type(args[0]) is not int or not 0 <= args[0] < len(expected) or args[0] in indices
+                    or type(word) is not int or word in seen or word not in expected
+                    or word & 0xffff != a.get("card_id") or len(semantic) != 7
+                    or semantic[0] != wire.SELECT_OPTION or semantic[5] != "list"
+                    or tuple(args) != tuple(semantic[6])):
+                return None
+            source, slot = expected[word]
+            if semantic[2] != source or tuple(a.get("candidate_slot") or ()) != slot:
+                return None
+            seen[word] = i
+            indices.add(args[0])
+        return seen.get(selected)
     if now.data["prompt"] == "RunList":
         going = bool((now.data["selection"] or {}).get("picked"))
     for k, (a, (_, op, code, _, dest, api, args)) in enumerate(zip(now.data["actions"], now.semantic)):
@@ -235,9 +258,40 @@ class Question:
             system = self.tell.system_description(word & 0xffff, (word >> 16) + 1, at)
         if system:
             return [(system, ())]
-        out = [(self.opened(code, text, at), (Step("option", text),)) for text in (self.facts.get("opens") or {}).get(str(self.now.seen[k]), ())
-               if text != UNUSED]
+        words = tuple(t for t in (self.facts.get("opens") or {}).get(str(self.now.seen[k]), ()) if t != UNUSED)
+        if len(words) > 1 and (grant := self.material_lines(code, at, words)):
+            return grant
+        out = [(self.opened(code, text, at), (Step("option", text),)) for text in words]
         return out if len(out) > 1 and all(text is not None for text, _ in out) else [(0, ())]
+
+    def material_lines(self, code, at, words):
+        """Bind effects from a single host and its visible granting materials."""
+        if not at or at[0] != self.tell.me or not 0 <= at[1] < 7 or at[2] or len(set(words)) != len(words):
+            return None
+        field = [x for x in self.facts.get("field", ()) if x["at"] == list(at[:2])]
+        if len(field) != 1:
+            return None
+        grants = set(field[0].get("under", ())) & set(field[0].get("effects", ()))
+        sources = [self.tell.code(w & 0xffff) for w in words]
+        if not grants or code not in sources or all(c == code for c in sources):
+            return None
+        descriptions, expected = [], {}
+        for word, source in zip(words, sources):
+            mid, number = word & 0xffff, word >> 16
+            if source == code and number >= NUMBERED:
+                label = self.convert.text(mid, number+1)
+            elif mid in grants and 0 < number < NUMBERED:
+                label = self.convert.wording(source, self.convert.granted.get(str(source)))
+            else:
+                return None
+            if not label:
+                return None
+            expected[word] = source, tuple(at) if source == code else ()
+            descriptions.append(self.tell.text(label))
+        if len(set(descriptions)) != len(words):
+            return None
+        return [(desc, (Step("material_effect", (tuple(at), expected, word)),))
+                for desc, word in zip(descriptions, words)]
 
     def opened(self, code, text, at=None):
         """YGOPro's text of an effect that Master Duel offers in a dialog, None for what is a line of one effect."""

@@ -192,7 +192,9 @@ class Player:
         while True:
             said = seat.request(True)
             kind, rows = said["frame"]["subtype"], said["frame"]["choices"]
-            if self.opens and first and (view == "WaitInput" and a <= 6 or view == "RunDialog" and a in (4, 6)):
+            if self.opens and first and view == "RunList" and b == 39:
+                self.foreseen(ask, [r["text_id"] for r in rows if r["api"] == "list"])
+            elif self.opens and first and (view == "WaitInput" and a <= 6 or view == "RunDialog" and a in (4, 6)):
                 self.foreseen(ask, [r["text_id"] for r in rows] if view == "RunDialog" and a == 6 else self.opens[:1])
             if now:  # the converter has answered this one already
                 now, k = False, next((k for k, r in enumerate(rows) if r["args"] == chosen["args"]), None)

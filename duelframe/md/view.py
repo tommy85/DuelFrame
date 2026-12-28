@@ -521,6 +521,10 @@ class Converter(State):
             if code != self.acting:
                 k = self.granted.get(str(code))
             else:
+                if words >> 16 >= NUMBERED and words & 0xffff == a["card_id"]:
+                    explicit = self.text(a["card_id"], (words >> 16) + 1)
+                    if explicit:
+                        return explicit
                 own = {*self.effects.get(str(code), {}).values()}
                 k = own.pop() if len(own) == 1 else self.alone.get(str(code), {}).get(str(ZONES[self.last[3][1]]))
             return self.wording(code, k)

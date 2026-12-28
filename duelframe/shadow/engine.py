@@ -997,8 +997,37 @@ class Seat:
     def lines(self, args):
         e = self.e
         with aside(e):
-            ask = after(e, [("DuelComDoCommand", *args)])
-            return [text for text, on in e.dialog(ask[2])["items"] if on] if ask and ask[:2] == ("RunDialog", 6) else []
+            seen = []
+            ask = after(e, [("DuelComDoCommand", *args)], seen)
+            if ask and ask[:2] == ("RunDialog", 6):
+                return [text for text, on in e.dialog(ask[2])["items"] if on]
+            # An Xyz monster can open the choice of its own activation
+            # and one granted by a public material, before any card moves.
+            if (ask == ("RunList", self.me, 39, 0) and args[0] == self.me and 0 <= args[1] < 7
+                    and args[2:] in ([0, 3], (0, 3)) and e.waiting == (*ask, self.me)
+                    and seen == [("RunDialog", 0, 276, self.me), ask]):
+                return self.material_effects(args)
+            return []
+
+    def material_effects(self, args):
+        p, zone = args[:2]
+        host = self.subject(args)
+        at = self.visible.get(host)
+        group = self.e.list()
+        if (not at or not at["face_up"] or (at["player"], at["locate"], at["index"]) != (p, zone, 0)
+                or not at.get("overlay") or group["multi"] or group["min"] != 1 or group["max"] != 1):
+            return []
+        ids = {self.e("DuelGetCardUniqueID", p, zone, i) for i in range(1, at["overlay"]+1)}
+        sources = {u: self.under[u] for u in ids if u and u in self.under}
+        sources[host] = at["card_id"]
+        words, own = [], 0
+        for mid, uid, origin, word, flags, _ in group["items"]:
+            if (not mid or origin != zone or sources.get(uid) != mid or flags != 1
+                    or word & 0xffff != mid or word >> 16 <= 0 or word in words):
+                return []
+            words.append(word)
+            own += uid == host
+        return words if own and len(words) > own else []
 
     def terminal(self, result, finish, *, log=(), at=None, throws=(), battle_steps=()):
         """The last public events, including those with no subsequent question.
