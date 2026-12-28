@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from duelframe.live.events import ANSWERS, ROOM, Events, IncompleteQueue, RoomEnded, Snapshot, entries, copy_event, local_mode
+from duelframe.windows.il2cpp import FieldsUnavailable, OwnedContext, SnapshotAddressError
 
 
 class Queue:
@@ -44,6 +45,40 @@ class Receive(unittest.TestCase):
         self.assertEqual(self.source.stage,"received")
         self.assertEqual(self.source.poll(self.ctx), [])
 
+    def test_a_retired_scene_does_not_mark_a_new_queue_as_consumed(self):
+        field = self.ctx.get_class.return_value.get
+        self.ctx.invalid_address = True
+        field.side_effect = SnapshotAddressError("stale")
+        self.assertEqual(self.source.poll(self.ctx),[])
+        self.assertIsNone(self.source.link)
+        self.assertFalse(self.source.revisions or self.source.previous or self.source.handoffs or self.ctx.hot)
+        self.assertEqual(self.source.stage,"unreadable_snapshot")
+        self.ctx.invalid_address = False
+        field.side_effect = None
+        self.assertEqual(self.source.poll(self.ctx),self.expected)
+        self.assertEqual(self.source.poll(self.ctx),[])
+
+    def test_unpublished_enum_fields_use_the_declared_storage_without_a_null_read(self):
+        ctx = OwnedContext.__new__(OwnedContext)
+        ctx.fields_cache = {}
+        ctx.begin_snapshot = Mock()
+        ctx.invalid_address = False
+        ctx.u16 = lambda a: 3
+        ctx.ptr = Mock(side_effect={100128:0,100088:200000,100064:300000}.__getitem__)
+        ctx.type_class = lambda a:100000
+        ctx.name = lambda k:"System.Enum" if k == 200000 else None
+        ctx.u32 = lambda a:{90008:17,300040:8}[a] << 16
+        ctx.i32 = Mock(return_value=ROOM)
+        self.assertEqual(ctx.decode(80000,90000),ROOM)
+        ctx.i32.assert_called_once_with(80000)
+        self.assertFalse(ctx.fields_cache or ctx.invalid_address)
+        ctx.name = lambda k:"Other"
+        with self.assertRaises(FieldsUnavailable):
+            ctx.decode(80000,90000)
+        ctx.get_fields = Mock(side_effect=OSError("disconnected"))
+        with self.assertRaises(OSError):
+            ctx.decode(80000,90000)
+        ctx.i32.assert_called_once()
     def test_waiting_states_are_distinct_from_an_empty_or_changed_snapshot(self):
         with patch("duelframe.live.events.local_mode",return_value=False):
             self.source.poll(self.ctx)

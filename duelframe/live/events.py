@@ -142,6 +142,21 @@ class Snapshot:
         return True
 
     def poll(self, ctx):
+        from ..windows.il2cpp import SnapshotAddressError
+
+        try:
+            return self._poll(ctx)
+        except SnapshotAddressError:
+            # A scene transition can retire its objects between the
+            # static lookup and the instance read. Discard this whole
+            # observation before any revision or receipt is committed.
+            if getattr(ctx,"invalid_address",False) is not True:
+                raise
+            self.stage = "unreadable_snapshot"
+            ctx.hot = []
+            return []
+
+    def _poll(self, ctx):
         ctx.begin_snapshot()
         # Only prefetch the stable, typed queue handles and revisions.
         # The items and their payloads are read afresh on a change.

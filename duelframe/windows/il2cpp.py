@@ -138,6 +138,10 @@ class SnapshotAddressError(ValueError):
     """A reference in the current observation cannot be read."""
 
 
+class FieldsUnavailable(RuntimeError):
+    """The runtime knows the value type but has not published its fields."""
+
+
 class MemoryTransport:
     """Line-delimited JSON IPC transport to read-only DuelFrame.Reader.exe."""
 
@@ -610,6 +614,8 @@ class OwnedContext:
         if count > 4096:
             raise RuntimeError(f"Invalid field count {count}")
         base = self.ptr(k + 128)
+        if count and not base:
+            raise FieldsUnavailable("Field table not published")
         out: List[Dict[str, Any]] = []
         for i in range(count):
             p = base + i * 32
@@ -687,17 +693,24 @@ class OwnedContext:
             return struct.unpack("<d", self.bytes(a, 8))[0]
         if kind in (17, 21):
             if kind == 17 or (bits >> 31):
+                k = self.type_class(ftype)
                 try:
-                    k = self.type_class(ftype)
-                    for f in self.get_fields(k):
-                        if f["name"] == "value__":
-                            return self.decode(a + (f["offset"] - 16), f["type"])
-                    return OwnedRef(self, a, k, static_only=False, inline=True)
-                except Exception:
-                    # Uninitialized C# enum class in IL2CPP class table -> underlying int32
-                    if kind == 17:
-                        return self.i32(a)
-                    raise
+                    fields = self.get_fields(k)
+                except FieldsUnavailable:
+                    # An enum can have a valid element type before its
+                    # reflection fields exist. Never dereference the null
+                    # field table or turn a failed read into a mode.
+                    if kind != 17:
+                        raise
+                    parent, element = self.ptr(k+88), self.ptr(k+64)
+                    if (not parent or not element or element == k or self.name(parent) != "System.Enum"
+                            or self.u32(element+40) >> 16 & 255 not in range(4,12)):
+                        raise
+                    return self.decode(a,element+32)
+                for f in fields:
+                    if f["name"] == "value__":
+                        return self.decode(a + (f["offset"] - 16), f["type"])
+                return OwnedRef(self, a, k, static_only=False, inline=True)
         if kind in (14, 18, 20, 28, 29, 21):
             return self.obj(self.ptr(a))
         raise RuntimeError(f"Unsupported field kind {kind}")
