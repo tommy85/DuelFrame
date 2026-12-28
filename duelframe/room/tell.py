@@ -19,6 +19,7 @@ from .wire import CLOSED, OPEN
 
 GONE = 18  # the zone of what leaves the duel, as a Token does
 FUSION, RITUAL, SYNCHRO, XYZ = 0x40, 0x80, 0x2000, 0x800000  # of a card's type, with LINK
+MONSTER_TYPE, NORMAL_TYPE, EFFECT_TYPE, TRAP_MONSTER, TUNER_TYPE = 1, 0x10, 0x20, 0x100, 0x1000
 # Why a card moved (CardMove): by an effect, or as a material; to another zone; Normal Summoned, Special Summoned; a Spell or Trap
 # placed to be activated; Set; destroyed by an effect, by battle; released; drawn; discarded; by an effect, from a deck or a pile;
 # once it has resolved; placed by an effect. More than one of 256 and up: as a cost, to the top of a deck, to its bottom.
@@ -697,6 +698,18 @@ class Teller:
         if at[1] == wire.MZONE and x.position & OPEN:
             now = x.now
             rating = (shown.get("rank") if xyz else shown.get("level")) or rating
+            form = state.get("trap_form")
+            if form is not None:
+                # YGOPro adds the trap's printed types only when it is
+                # still treated as a trap after becoming a monster.
+                if (not isinstance(form, dict) or any(type(form.get(k)) is not bool for k in ("trap", "normal", "tuner"))
+                        or any(type(form.get(k)) is not int for k in ("base_attack", "base_defense"))):
+                    raise ValueError("incomplete trap monster traits")
+                kind = kind | TRAP_MONSTER if form["trap"] else 0
+                kind |= MONSTER_TYPE | (NORMAL_TYPE if form["normal"] else EFFECT_TYPE)
+                if form["tuner"]:
+                    kind |= TUNER_TYPE
+                base = form["base_attack"], form["base_defense"]
             if "race" in state:
                 attribute = sum(bit for k, bit in ATTRIBUTES.items() if state["race"] >> k & 1) or attribute
                 race = RACES.get(state["type"], race)

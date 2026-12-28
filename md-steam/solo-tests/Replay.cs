@@ -102,6 +102,29 @@ static class Traced
     public static int GetThisCardCounter(int p, int z, Counter counter) => T("DuelGetThisCardCounter", p, z, (int)counter);
     public static int IsThisEquipCard(int p, int z) => T("DuelIsThisEquipCard", p, z);
     public static int IsThisContinuousCard(int p, int z) => T("DuelIsThisContinuousCard", p, z);
+    static readonly HashSet<(int, int)> BeforeTrapForms = new();
+    internal static void ExpectedFields(JsonElement request)
+    {
+        BeforeTrapForms.Clear();
+        if (request.ValueKind != JsonValueKind.Object || !request.TryGetProperty("facts", out var facts)
+            || facts.ValueKind != JsonValueKind.Object || !facts.TryGetProperty("field", out var field)) return;
+        foreach (var row in field.EnumerateArray())
+        {
+            if (row.TryGetProperty("trap_form", out _)) continue;
+            var at = row.GetProperty("at");
+            BeforeTrapForms.Add((at[0].GetInt32(), at[1].GetInt32()));
+        }
+    }
+    public static int IsThisTrapMonster(int p, int z)
+    {
+        const string method = "DuelIsThisTrapMonster";
+        if (Strict && BeforeTrapForms.Contains((p, z)) &&
+            !Calls.ContainsKey(JsonSerializer.Serialize(new object[] { method, p, z }))) return 0;
+        return T(method, p, z);
+    }
+    public static int IsThisTrap(int p, int z) => T("DuelIsThisTrap", p, z);
+    public static int IsThisNormalMonster(int p, int z) => T("DuelIsThisNormalMonster", p, z);
+    public static int IsThisTunerMonster(int p, int z) => T("DuelIsThisTunerMonster", p, z);
     public static int[] GetThisCardEffectList(int p, int z) => L("ints DuelGetThisCardEffectList", p, z, null);
     public static int[][] GetFieldAffectIcon(int p, int z)
     {
@@ -222,10 +245,20 @@ static class Replay
     static bool Empty(JsonElement? x) => x is not JsonElement e || e.ValueKind is JsonValueKind.Null or JsonValueKind.False or JsonValueKind.Undefined;
     static readonly HashSet<string> Skipped = new() { "gate", "log_at" };
 
+    internal static bool LegacyField(string path, string name, JsonElement wanted) =>
+        (name is "current_id" or "trap_form") && Regex.IsMatch(path, @"^facts\.field\[\d+\]$")
+        && !wanted.TryGetProperty(name, out _);
+
     // Whether two values say the same, where a member left out says what null and false say. The first place they
     // differ is counted.
-    static bool Same(string what, JsonElement? got, JsonElement? wanted, string path)
+    internal static bool Same(string what, JsonElement? got, JsonElement? wanted, string path)
     {
+        bool fieldFact = Regex.IsMatch(path, @"^facts\.field\[\d+\]\.(current_id|trap_form(\.\w+)?)$");
+        if (fieldFact && got?.ValueKind != wanted?.ValueKind)
+        {
+            Differs(what, path, got?.GetRawText() ?? "missing", wanted?.GetRawText() ?? "missing");
+            return false;
+        }
         if (Empty(got) && Empty(wanted)) return true;
         if (Empty(got) || Empty(wanted) || got!.Value.ValueKind != wanted!.Value.ValueKind)
         {
@@ -238,8 +271,11 @@ static class Replay
             case JsonValueKind.Object:
                 var names = a.EnumerateObject().Select(x => x.Name).Union(b.EnumerateObject().Select(x => x.Name)).Where(n => !Skipped.Contains(n));
                 foreach (string name in names)
+                {
+                    if (LegacyField(path, name, b)) continue;
                     if (!Same(what, a.TryGetProperty(name, out var x) ? x : null, b.TryGetProperty(name, out var y) ? y : null, path + "." + name))
                         return false;
+                }
                 return true;
             case JsonValueKind.Array:
                 if (a.GetArrayLength() != b.GetArrayLength())
@@ -316,6 +352,7 @@ static class Replay
         int step = 0;
         while (file.ReadLine() is string line)
         {
+            Traced.ExpectedFields(default);
             using var doc = JsonDocument.Parse(line);
             Traced.Calls = doc.RootElement.GetProperty("calls").EnumerateObject().ToDictionary(x => x.Name, x => x.Value);
             Traced.Done.Clear();
@@ -412,7 +449,9 @@ static class Replay
                     if (armed)
                     {
                         long end;
-                        (facts, end) = side.Told.Facts(sample.Frame.board, sample.Frame.choices);
+                        Traced.ExpectedFields(op[3]);
+                        try { (facts, end) = side.Told.Facts(sample.Frame.board, sample.Frame.choices); }
+                        finally { Traced.ExpectedFields(default); }
                         side.Told.Heard(end);
                         side.Frame = sample.Frame;
                         asked = side;

@@ -41,6 +41,48 @@ internal static class DesktopTests
         Check((config with { mode = "solo", output = "mouse" }).Valid(pid));
         var game = new Game(typeof(Fake));
         var told = new Told(game, 1);
+        var fieldReader = new Told(new Game(typeof(Traced)), 1);
+        var unit = new Game.Card(1, 3, 0, true, 40);
+        var basic = new Traced.BasicVal { CardID = 55, OrgAtk = 1400, OrgDef = 700 };
+        var fieldRow = new Dictionary<string, object?>();
+        fieldReader.FieldIdentity(fieldRow, unit with { face_up = false }, basic);
+        fieldReader.FieldIdentity(fieldRow, unit with { index = 1 }, basic);
+        Check(fieldRow.Count == 0 && Traced.Missed.Count == 0);
+        fieldReader.FieldIdentity(fieldRow, unit with { locate = 8 }, basic);
+        Check((int)fieldRow["current_id"]! == 55 && !fieldRow.ContainsKey("trap_form") && Traced.Missed.Count == 0);
+        foreach (var method in new[] { "TrapMonster", "Trap", "NormalMonster", "TunerMonster" })
+            Traced.Calls[JsonSerializer.Serialize(new object[] { "DuelIsThis" + method, 1, 3 })] =
+                JsonSerializer.SerializeToElement(method == "Trap" ? 0 : 1);
+        fieldReader.FieldIdentity(fieldRow, unit, basic);
+        var form = JsonSerializer.SerializeToElement(fieldRow["trap_form"]);
+        Check(!form.GetProperty("trap").GetBoolean() && form.GetProperty("normal").GetBoolean()
+              && form.GetProperty("tuner").GetBoolean());
+        Check(form.GetProperty("base_attack").GetInt32() == 1400 && form.GetProperty("base_defense").GetInt32() == 700);
+        Check(Traced.Missed.Count == 0);
+        Traced.Calls.Clear();
+        var oldField = JsonSerializer.SerializeToElement(new { at = new[] { 1, 3 } });
+        var modernField = JsonSerializer.SerializeToElement(new { at = new[] { 1, 3 }, current_id = 40, trap_form = (object?)null });
+        void Expect(JsonElement row) => Traced.ExpectedFields(JsonSerializer.SerializeToElement(
+            new { facts = new { field = new[] { row } } }));
+        Expect(oldField);
+        Check(Traced.IsThisTrapMonster(1, 3) == 0 && Traced.Missed.Count == 0);
+        Traced.Calls["[\"DuelIsThisTrapMonster\",1,3]"] = JsonSerializer.SerializeToElement(1);
+        Check(Traced.IsThisTrapMonster(1, 3) == 1);
+        Traced.Calls.Clear();
+        Check(Replay.LegacyField("facts.field[0]", "current_id", oldField)
+              && !Replay.LegacyField("frame.board", "current_id", oldField));
+        Check(!Replay.LegacyField("facts.field[0]", "current_id", modernField)
+              && !Replay.LegacyField("facts.field[0]", "trap_form", modernField));
+        var noForm = JsonSerializer.SerializeToElement(new { at = new[] { 1, 3 }, current_id = 40 });
+        Check(Replay.Same("asked", modernField, oldField, "facts.field[0]"));
+        Check(Replay.Same("asked", modernField, modernField, "facts.field[0]"));
+        Check(!Replay.Same("asked", noForm, modernField, "facts.field[0]"));
+        var falseForm = JsonSerializer.SerializeToElement(new { at = new[] { 1, 3 }, current_id = 40, trap_form = false });
+        Check(!Replay.Same("asked", falseForm, modernField, "facts.field[0]"));
+        Check(!Replay.Same("asked", null, JsonSerializer.SerializeToElement(false), "facts.field[0].trap_form.tuner"));
+        Expect(modernField);
+        Check(Traced.IsThisTrapMonster(1, 3) == 0 && Traced.Missed["DuelIsThisTrapMonster"] == 1);
+        Traced.Missed.Clear();
         Fake.CurrentPhase = Fake.Phase.Battle;
         Fake.CurrentStep = 2;
         Fake.DamageStep = 2;

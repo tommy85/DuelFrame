@@ -722,7 +722,7 @@ class Seat:
         field, where = [], {u: [x["player"], x["locate"], x["index"]] for u, x in self.visible.items()}
         for x in board["cards"]:
             p, z = x["player"], x["locate"]
-            if z >= HAND or not x["card_id"]:
+            if not 0 <= z < HAND or x["index"] or not x["card_id"]:
                 continue
             row = dict(
                 at=[p, z],
@@ -737,6 +737,13 @@ class Seat:
                 # name of this face-up card belongs to this refresh only.
                 if v[0] > 0:
                     row["current_id"] = v[0]
+                if z < 7:
+                    row["trap_form"] = None
+                    if e("DuelIsThisTrapMonster", p, z) & 255:
+                        row["trap_form"] = dict(trap=bool(e("DuelIsThisTrap", p, z) & 255),
+                                                normal=bool(e("DuelIsThisNormalMonster", p, z) & 255),
+                                                tuner=bool(e("DuelIsThisTunerMonster", p, z) & 255),
+                                                base_attack=v[4], base_defense=v[5])
                 row.update(
                     type=v[6],
                     attribute=v[7],

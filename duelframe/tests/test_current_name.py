@@ -79,6 +79,42 @@ class CurrentName(unittest.TestCase):
         self.assertNotEqual(shadow.comparable(changed, original), shadow.plain(original))
         self.assertNotEqual(shadow.comparable(old, changed), shadow.plain(changed))
         self.assertEqual(changed["facts"]["field"][0]["current_id"], 101)
+        trap, absent = frame(trap_form=dict(normal=True)), frame(trap_form=None)
+        self.assertEqual(shadow.comparable(trap, old), shadow.plain(old))
+        self.assertNotEqual(shadow.comparable(trap, absent), shadow.plain(absent))
+
+    def test_live_trap_forms_keep_only_the_types_the_game_still_reports(self):
+        self.tell.cards.stats[200] = (0x20004, 0, 0, 0, 0, 0)
+        self.entity.update({("atk",): 800, ("def",): 1500, ("atk0",): 1200,
+                            ("def0",): 1400, ("level",): 4})
+        for trap, normal, tuner, expected in (
+            (1, 0, 0, 0x20125), (1, 1, 0, 0x20115), (0, 1, 0, 0x11),
+            (0, 1, 1, 0x1011), (1, 0, 1, 0x21125),
+        ):
+            self.room.s.place[0, 3].update(trapmonster=1, trap=trap, normal=normal, tuner=tuner)
+            card, state = self.read()
+            self.assertEqual(state["trap_form"], dict(normal=bool(normal), trap=bool(trap), tuner=bool(tuner),
+                                                      base_attack=1200, base_defense=1400))
+            data = self.emit(card, state)
+            values = struct.unpack_from("<8I4i", data, 3 + 3 * 4 + 8)
+            self.assertEqual((values[0], *values[2:5]), (200, 201, expected, 4))
+            self.assertEqual(values[8:], (800, 1500, 1200, 1400))
+        self.room.s.place[0, 3]["trapmonster"] = 0
+        visible, state = self.read()
+        self.assertIsNone(state["trap_form"])
+        self.assertEqual(struct.unpack_from("<I", self.emit(visible, state), 3 + 3 * 4 + 20)[0], 0x20004)
+        with self.assertRaises(ValueError):
+            self.emit(visible, dict(state, trap_form=dict(normal=True)))
+
+    def test_a_concealed_trap_monster_does_not_supply_form_or_base_stats(self):
+        self.room.s.place[0, 3].update(trapmonster=1, trap=1, normal=1, tuner=1)
+        board = self.seat.board()
+        board["cards"][0]["index"] = 1
+        self.assertEqual(self.seat.facts(board, [])["field"], [])
+        self.entity["flags"] = 0
+        self.assertNotIn("trap_form", self.read()[1])
+        self.seat.me = 1
+        self.assertEqual(self.seat.facts(self.seat.board(), [])["field"], [])
 
     @unittest.skipUnless(importlib.util.find_spec("ladder_sdk"), "requires Agent Ladder SDK 1.9")
     def test_sdk_and_training_export_preserve_both_codes(self):

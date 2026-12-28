@@ -306,6 +306,18 @@ class Room:
     def DuelIsThisContinuousCard(self, p, z):
         return self.s.place[p, z].get("lasting", 0)
 
+    def DuelIsThisTrapMonster(self, p, z):
+        return self.s.place[p, z].get("trapmonster", 0)
+
+    def DuelIsThisTrap(self, p, z):
+        return self.s.place[p, z].get("trap", 0)
+
+    def DuelIsThisNormalMonster(self, p, z):
+        return self.s.place[p, z].get("normal", 0)
+
+    def DuelIsThisTunerMonster(self, p, z):
+        return self.s.place[p, z].get("tuner", 0)
+
     def DuelIsThisZoneAvailable2(self, p, z, _):
         return self.s.place[p, z].get("free2", 0)
 

@@ -401,6 +401,25 @@ internal sealed class Told
 
     // Beyond the frame ------------------------------------------------------------------------------------------------
 
+#if DUELFRAME_DESKTOP
+    internal void FieldIdentity(Dictionary<string, object?> row, Game.Card x, object v)
+    {
+        int p = x.player, z = x.locate;
+        if (!x.face_up || x.card_id <= 0 || x.index != 0 || z < 0 || z >= Hand) return;
+        int currentId = game.Int(game.Read(v, "CardID"));
+        if (currentId > 0) row["current_id"] = currentId;
+        if (z >= 7) return;
+        row["trap_form"] = game.Flag("IsThisTrapMonster", p, z) ? new
+        {
+            trap = game.Flag("IsThisTrap", p, z),
+            normal = game.Flag("IsThisNormalMonster", p, z),
+            tuner = game.Flag("IsThisTunerMonster", p, z),
+            base_attack = game.Int(game.Read(v, "OrgAtk")),
+            base_defense = game.Int(game.Read(v, "OrgDef"))
+        } : null;
+    }
+#endif
+
     // The facts of a request that asks the seat, with the log since the last one heard, and the count of the log's rows
     // up to here (Heard).
     internal (Dictionary<string, object?> facts, long logEnd) Facts(Game.Board board, List<Game.Choice> rows)
@@ -425,8 +444,9 @@ internal sealed class Told
             if (x.face_up)
             {
                 var v = game.Basic(p, z, 0);
-                int currentId = game.Int(game.Read(v, "CardID"));
-                if (currentId > 0) row["current_id"] = currentId;
+#if DUELFRAME_DESKTOP
+                FieldIdentity(row, x, v);
+#endif
                 row["type"] = game.Int(game.Read(v, "Type"));
                 row["attribute"] = game.Int(game.Read(v, "Attr"));
                 row["race"] = game.Int(game.Read(v, "Element"));

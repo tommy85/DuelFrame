@@ -816,12 +816,13 @@ class Course:
         return 1
 
     def comparable(self, calculated, observed):
-        """Older journals lack the public current name. Compare each
-        supplied name, including a change back to the printed name."""
+        """Compare public field facts when supplied. An explicit change
+        back to the printed identity still counts in modern journals."""
         frame, facts = self.plain(calculated)
         for row, other in zip(facts["field"], observed["facts"]["field"]):
-            if "current_id" not in other:
-                row.pop("current_id", None)
+            for key in ("current_id", "trap_form"):
+                if key not in other:
+                    row.pop(key, None)
         return frame, facts
 
     def like(self, real):
