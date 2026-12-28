@@ -28,6 +28,7 @@ class State:
     click: float | None
     closed: bool
     releasing: bool = False
+    conflict: bool = False
 
 
 def address(item):
@@ -76,7 +77,9 @@ def list_control(actor, worker, panel, button, hud=None):
     A stale currentListData alone never proves an active prompt.
     """
     display = getattr(actor, "confirm_display", None)
-    name = display[0] if isinstance(display, tuple) else "m_CloseButton"
+    choosing = getattr(actor, "confirm_selection", None)
+    name = (choosing[0] if isinstance(choosing,tuple)
+            else display[0] if isinstance(display, tuple) else "m_CloseButton")
     if (not panel or not address(panel) or not button or not address(button)
             or name not in ("m_CloseButton", "m_DecideButton", "m_DecisionButton")
             or address(panel.try_get(name)) != address(button)
@@ -90,6 +93,18 @@ def list_control(actor, worker, panel, button, hud=None):
             or not reader._component_is_active(button) or not reader._btn_visible_on_screen(button)):
         return False, False
     visible = reader._is_csl_visible(panel)
+    if isinstance(choosing,tuple):
+        if (isinstance(display,tuple) or name not in ("m_DecideButton","m_DecisionButton")
+                or choosing[1] != (address(panel),address(data)) or not address(data)
+                or not panel.try_get("m_UseDecideButton", False)):
+            return False,False
+        selected = panel.try_get("m_SelectedList")
+        size = selected.try_get("_size") if selected else None
+        if (type(size) is not int or not size or size != len(choosing[2])
+                or tuple(selected.as_list(size)) != choosing[2]):
+            return False,False
+        return visible,bool(visible and (panel.try_get("m_IsWaitInput") or panel.try_get("m_Open")
+                                       or ASKING.get(worker.try_get("currentViewType",0)) == "RunList"))
     if isinstance(display, tuple):
         if not display[1] or display_source(panel, data) != display[1]:
             return False, False
@@ -121,29 +136,37 @@ def state(actor, button, panel=None):
     pointed = address(manager.try_get("currentPointedItem")) == target
     busy = bool(manager.try_get("mouseButtonInputBlocker", 0) or pressed and not captured
                 or not button.try_get("_interactable", True))
-    closed = False
+    closed = conflict = False
     if panel is not None:
         # Hovering can take several frames. Read the current HUD again
         # at the actual button boundary, including when Unity reuses the
         # original Close button for another list.
         _, worker, hud, _ = actor._get_live_roots()
         listed = hud.try_get("cardSelectionList")
-        closed = address(listed) != address(panel)
-        if not closed:
+        deciding = isinstance(getattr(actor,"confirm_selection",None),tuple)
+        if deciding and not address(listed):
+            conflict = True
+        else:
+            closed = address(listed) != address(panel)
+        if not closed and not conflict:
             present, waiting = list_control(actor, worker, listed, button, hud)
-            closed = not present
+            closed = bool(listed.try_get("m_Closing",False)) if deciding else not present
+            conflict = deciding and not present and not closed
             busy |= bool(listed.try_get("m_Opening") or not waiting
                          or listed.try_get("m_InputBlockCounter", 0) or worker.try_get("inputBlockActivated")
                          or worker.try_get("screenEffectBlockForScreenInput"))
-    return State(pointed, captured, busy, previous, closed, bool(manager.try_get("currentOnReleaseMouseType")))
+        if deciding and getattr(ctx,"invalid_address",False) is True:
+            closed,conflict = False,True
+    return State(pointed,captured,busy,previous,closed,bool(manager.try_get("currentOnReleaseMouseType")),conflict)
 
 
-def deliver(read, send, guard, advanced, report, *, panel=False, clock=time.monotonic):
+def deliver(read, send, guard, advanced, report, *, panel=False, deciding=False, clock=time.monotonic):
     """An OS click does not mean Unity saw a press. Release on positive
     capture by this item. Never press again once its click was observed."""
     guard()
     before = read()
-    if not before.pointed or before.busy or before.closed or before.down or before.releasing or advanced():
+    if (not before.pointed or before.busy or before.closed or before.conflict
+            or before.down or before.releasing or advanced()):
         raise Suspended()
     guard()
     started = clock()
@@ -152,8 +175,8 @@ def deliver(read, send, guard, advanced, report, *, panel=False, clock=time.mono
         while True:
             guard()
             current = read()
-            if current.closed or advanced():
-                return
+            if current.closed or current.conflict or advanced():
+                return False
             if current.down and current.pointed:
                 break
             if not current.pointed:
@@ -167,12 +190,18 @@ def deliver(read, send, guard, advanced, report, *, panel=False, clock=time.mono
         send(False)
     report("button pressed", dict(captured_ms=round((clock() - started) * 1000)))
     while True:
-        if advanced():
-            return
+        if not deciding and advanced():
+            return "progressed"
         current = read()
         clicked = current.click is not None and current.click != before.click
-        if current.closed or clicked and not panel:
-            return
+        if current.conflict:
+            return "unbound_click" if clicked else False
+        if current.closed or clicked and (not panel or deciding):
+            return "panel_changed" if current.closed else "clicked"
+        # A clock packet can be queued alongside a release. It neither
+        # confirms our selection nor authorizes a second mouse press.
+        if deciding and advanced():
+            return "unbound_click"
         guard()
         if not current.down and not current.busy and not current.releasing:
             # A pointer receipt alone cannot close the question. Unity
@@ -186,4 +215,44 @@ def deliver(read, send, guard, advanced, report, *, panel=False, clock=time.mono
 
 
 def press(actor, button, guard, advanced, report, panel=None):
-    return deliver(lambda: state(actor, button, panel), left_button, guard, advanced, report, panel=panel is not None)
+    return deliver(lambda: state(actor, button, panel), left_button, guard, advanced, report,
+                   panel=panel is not None,deciding=isinstance(getattr(actor,"confirm_selection",None),tuple))
+
+
+def confirm_selection(actor, button, hand, click):
+    """Use a checked down/up pair for the current list's Decide button.
+    The actuator's row, tick and control guard still runs at the press."""
+    _, _, hud, _ = actor._get_live_roots()
+    panel = hud.try_get("cardSelectionList")
+    source = getattr(actor.reader, "list_source", None)
+    if not panel or not address(panel) or not address(button) or not source or source[0] != address(panel):
+        raise Suspended("selection changed before confirmation")
+    found = [k for k in ("m_DecideButton","m_DecisionButton") if address(panel.try_get(k)) == address(button)]
+    selected = panel.try_get("m_SelectedList")
+    n = selected.try_get("_size") if selected else None
+    if not found or type(n) is not int or not 0 < n <= actor.reader.list_size:
+        raise Suspended("selection is not ready for confirmation")
+    ticks = tuple(selected.as_list(n))
+    if len(ticks) != n or any(type(i) is not int or i < 0 for i in ticks) or len(set(ticks)) != n:
+        raise Suspended("invalid selection state")
+    captured = False
+    def submit():
+        nonlocal captured
+        receipt = press(actor,button,actor.win.before_button,hand.advanced,hand.say,panel)
+        hand.unbound_click = receipt == "unbound_click"
+        captured = receipt in ("progressed","panel_changed","clicked")
+        hand.say("list confirmation",dict(control=found[0],count=n,captured=bool(captured),
+                                           transition=receipt or "unconfirmed"))
+    actor.confirm_selection = found[0],source,ticks
+    actor.win.delivery = submit
+    try:
+        result = click()
+        hand.confirmed_list_click = bool(result[0] and captured)
+        if result[0] and not captured:
+            # A panel change before the game acknowledged this button
+            # cannot complete an action, even if Windows sent both edges.
+            return False, "selection changed before the button captured input"
+        return result
+    finally:
+        actor.win.delivery = None
+        actor.confirm_selection = None

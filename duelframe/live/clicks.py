@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from ..shadow import engine as d
 from .events import QUEUES, ROOM, SOLO, RoomEnded, local_mode
 from .focus import Focus, Suspended, active, now as active_time
-from .press import address, display_source, list_buttons, list_control, press
+from .press import address, confirm_selection, display_source, list_buttons, list_control, press
 from .simulation import Simulation, mouse_operation
 
 BITS = {
@@ -169,6 +169,9 @@ class CheckedInput:
     def left_click(self, *args, **kwargs):
         self.before_button()
         if self.delivery is not None:
+            if verify := kwargs.get("check"):
+                verify()
+                self.before_button()
             return self.delivery()
         if self.advanced and (verify := kwargs.get("check")):
             def before_press():
@@ -221,11 +224,12 @@ class Clicks:
             def _build_list_prompt(self, snap, act, act_name, csl, lst_data, my_team, all_cards):
                 p = super()._build_list_prompt(snap, act, act_name, csl, lst_data, my_team, all_cards)
                 self.list_source = address(csl), address(lst_data)
+                self.list_size = len(p.options) if p else 0
                 bind_list(p, csl)
                 if source := display_source(csl, lst_data):
                     p.raw_data["display_source"] = source
                     p.signature += str(source)
-                if hand.simulation or getattr(hand, "checking_trigger", False):
+                if hand.simulation or getattr(hand, "checking_list", False):
                     seats = tuple((o.pos_id,o.meta.get("is_mine")) for o in p.options)
                     p.raw_data["list_binding"] = list_binding(p, csl, lst_data) + (p.signature,seats)
                     p.signature += str(p.raw_data["list_binding"])
@@ -246,11 +250,13 @@ class Clicks:
                 hand.ours()
                 if hand.responding and hand.advanced():
                     return False, "the client has already advanced"
+                if hand.responding and label == "ListDecide" and getattr(hand,"checking_list",False):
+                    if not callable(kwargs.get("check")):
+                        raise Suspended("unbound list confirmation")
+                    click = super()._click_button
+                    return confirm_selection(self,btn,hand,lambda:click(hwnd,btn,label,*args,**kwargs))
                 if label not in ("ListClose", "TimingListClose", "ListDisplay"):
-                    result = super()._click_button(hwnd, btn, label, *args, **kwargs)
-                    if hand.responding and label == "ListDecide" and result[0] and callable(kwargs.get("check")):
-                        hand.confirmed_list_click = True
-                    return result
+                    return super()._click_button(hwnd, btn, label, *args, **kwargs)
                 _, worker, hud, _ = self._get_live_roots()
                 panel = hud.try_get("cardSelectionList")
                 present, waiting = list_control(self, worker, panel, btn, hud)
@@ -481,6 +487,8 @@ class Clicks:
     def do(self, ask, rows, plan, want):
         """Clicks until the client has sent its answer to the question. What it has sent: (command, value), None if nothing has gone out."""
         self.delivered_row = None
+        self.checking_list = bool(ask[0] == "RunList" and 6 <= ask[2] <= 138
+                                  and plan and plan[-1].get("api") in ("list","multi","blind"))
         self.checking_trigger = bool(ask[0] == "RunList" and ask[2] == 39 and len(plan) == 1
                                      and plan[0].get("api") == "list" and plan[0].get("candidate_slot")
                                      and plan[0]["candidate_slot"][1] < 7 and len(rows) == 2)
@@ -493,6 +501,7 @@ class Clicks:
             self.last_input_state = None
             self.target_act = None
             self.checking_trigger = False
+            self.checking_list = False
 
     def confirmed_trigger(self, prompt, move, row):
         """A guarded ListDecide must still name the same public instance."""
@@ -628,9 +637,10 @@ class Clicks:
                 if not source or declaring is not None and source != declaring:
                     raise RuntimeError("card declaration window changed")
                 declaring = source
-            if self.simulation and delayed is None:
+            if (self.simulation or getattr(self,"checking_list",False) and p.kind == "SELECT_LIST"
+                    and "indices" in move) and delayed is None:
                 delayed = PendingClick(p, move, tries)
-                if self.simulation.wait(self):
+                if self.simulation and self.simulation.wait(self):
                     continue  # re-check focus, menu, game receipts and control identity
             self.ours()
             # Finding a zone can require a second SDK call. If a receipt
@@ -640,6 +650,7 @@ class Clicks:
             tries += 1
             self.responding = True
             self.confirmed_list_click = False
+            self.unbound_click = False
             try:
                 r = self.execute(p, move)
             except Suspended:
@@ -655,7 +666,9 @@ class Clicks:
             command_sent |= command and r.ok
             # The tick list can change before the submit receipt. A
             # confirmed list is never a second request for the same plan.
-            submitted_list = r.ok and (declaring is not None or "display" in move
+            # A native click with conflicting list state cannot certify
+            # our choice. Wait for the actual receipt without reissuing it.
+            submitted_list = self.unbound_click or r.ok and (declaring is not None or "display" in move
                                        or (self.simulation is not None or self.confirmed_list_click)
                                        and ask[0] == "RunList" and p.kind == "SELECT_LIST" and "indices" in move)
             self.counts["clicked" if r.ok else "click failed"] += 1

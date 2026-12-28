@@ -1,12 +1,16 @@
 """Only the local UI receives mouse events. Model and network choices stay single-shot."""
 
+from collections import Counter
 from dataclasses import replace
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
 
 from duelframe.live.events import RoomEnded
 from duelframe.live.focus import Suspended
-from duelframe.live.press import State, deliver, display_source, list_control, state
+from duelframe.live.clicks import CheckedInput, Clicks
+from duelframe.live.simulation import Simulation
+from duelframe.live.press import State, confirm_selection, deliver, display_source, list_control, state
 
 
 READY = State(True, False, False, None, False)
@@ -41,6 +45,137 @@ class ListControl(unittest.TestCase):
 
     def read(self):
         return state(self.actor, self.button, self.panel)
+
+    def deciding(self):
+        self.actor.confirm_display = None
+        self.actor.confirm_selection = None
+        self.actor.win = CheckedInput(Mock(),Mock())
+        self.reader._is_csl_visible.return_value = True
+        self.reader.list_size = 4
+        selected = Mock()
+        selected.try_get.return_value = 2
+        selected.as_list.return_value = [0,3]
+        self.panel.fields.update(m_UseDecideButton=True,m_Open=True,m_IsWaitInput=True,
+                                 m_DecideButton=self.button,m_SelectedList=selected)
+        hand = Mock(rows=[{"api":"multi"}],confirmed_list_click=False)
+        hand.advanced.return_value = False
+        return hand
+
+    def test_decide_holds_one_down_and_rechecks_the_entire_selection(self):
+        hand = self.deciding()
+        checked,edges = Mock(),[]
+        def click():
+            self.actor.win.left_click(check=checked)
+            return True,""
+        def send(down):
+            checked.assert_called_once()
+            edges.append(down)
+            self.selector.fields["pressedItem"] = self.button if down else None
+            self.button.fields["pointerDown"] = down
+            self.panel.fields["m_Closing"] = not down
+        with patch("duelframe.live.press.left_button",side_effect=send):
+            self.assertEqual(confirm_selection(self.actor,self.button,hand,click),(True,""))
+        self.assertEqual(edges,[True,False])
+        self.assertTrue(hand.confirmed_list_click)
+        self.assertIsNone(self.actor.win.delivery)
+        self.assertIsNone(self.actor.confirm_selection)
+        hand.say.assert_any_call("list confirmation",dict(control="m_DecideButton",count=2,
+                                                         captured=True,transition="panel_changed"))
+
+    def test_new_ticks_or_a_new_panel_prevent_press_even_at_the_same_pixel(self):
+        for changed in ("ticks","control","source","receipt","guard"):
+            with self.subTest(changed=changed):
+                self.setUp()
+                hand = self.deciding()
+                def verify():
+                    if changed == "ticks":
+                        self.panel.fields["m_SelectedList"].as_list.return_value = [0,1]
+                    if changed == "control":
+                        self.panel.fields["m_DecideButton"] = Mock(a=27)
+                    if changed == "source":
+                        self.reader.list_source = 3,23
+                    if changed == "receipt":
+                        hand.advanced.return_value = True
+                    if changed == "guard":
+                        raise Suspended()
+                def click():
+                    self.actor.win.left_click(check=verify)
+                    return True,""
+                with patch("duelframe.live.press.left_button") as send,self.assertRaises(Suspended):
+                    confirm_selection(self.actor,self.button,hand,click)
+                send.assert_not_called()
+                self.assertFalse(hand.confirmed_list_click)
+                self.assertIsNone(self.actor.win.delivery)
+                self.assertIsNone(self.actor.confirm_selection)
+
+    def test_early_panel_change_is_not_a_confirmed_local_action(self):
+        hand = self.deciding()
+        def send(down):
+            if down:
+                self.panel.fields["m_Closing"] = True
+        def click():
+            self.actor.win.left_click(check=Mock())
+            return True,""
+        with patch("duelframe.live.press.left_button",side_effect=send) as mouse:
+            ok, _ = confirm_selection(self.actor,self.button,hand,click)
+        self.assertEqual(mouse.call_args_list,[call(True),call(False)])
+        self.assertFalse(ok)
+        self.assertFalse(hand.confirmed_list_click)
+
+    def test_release_does_not_mistake_a_tick_change_for_panel_closure(self):
+        for changed,queued in ((True,False),(False,False),(True,True),(False,True)):
+            with self.subTest(changed=changed,queued=queued):
+                self.setUp()
+                hand = self.deciding()
+                def send(down):
+                    self.selector.fields["pressedItem"] = self.button if down else None
+                    self.button.fields["pointerDown"] = down
+                    if not down:
+                        hand.advanced.return_value = queued
+                        self.selector.fields.update(preClickedItem=self.button,preClickedTime=2.25)
+                        if changed:
+                            self.panel.fields["m_SelectedList"].as_list.return_value = [0,1]
+                def click():
+                    self.actor.win.left_click(check=Mock())
+                    return True,""
+                with patch("duelframe.live.press.left_button",side_effect=send) as mouse:
+                    ok,_ = confirm_selection(self.actor,self.button,hand,click)
+                self.assertEqual(mouse.call_args_list,[call(True),call(False)])
+                self.assertEqual(ok,not changed)
+                self.assertEqual(hand.confirmed_list_click,not changed)
+                self.assertEqual(hand.unbound_click,changed)
+                hand.say.assert_any_call("list confirmation",dict(control="m_DecideButton",count=2,
+                    captured=not changed,transition="unbound_click" if changed else "clicked"))
+
+    def test_real_click_waits_for_receipt_and_failed_capture_preserves_the_binding(self):
+        for sim in (None,Simulation()):
+            for outcome in ("clicked","unbound","missed"):
+                with self.subTest(sim=bool(sim),outcome=outcome):
+                    hand = Clicks.__new__(Clicks)
+                    hand.simulation,hand.patience,hand.counts = sim,10,Counter()
+                    hand.net = SimpleNamespace(shown=True,pump=Mock())
+                    hand.answer = Mock(side_effect=[None,None,None,(11,{"res":0,"multi":False})])
+                    hand.ours,hand.tend,hand.say = Mock(),Mock(),Mock()
+                    hand.advanced,hand.agree = Mock(return_value=False),Mock(return_value=False)
+                    hand.move = Mock(return_value={"indices":[0]})
+                    def menu(source):
+                        binding = (source,4,(),((0,0,0,42),),"item")
+                        return SimpleNamespace(kind="SELECT_LIST",options=[],dialog_type="",act_type=0,
+                            min_select=1,max_select=1,cancelable=False,list_type="Selectable",
+                            signature=str(binding),raw_data={"list_binding":binding})
+                    hand.prompt = Mock(side_effect=[menu(10),menu(20)])
+                    def execute(*args):
+                        hand.confirmed_list_click = outcome=="clicked"
+                        hand.unbound_click = outcome=="unbound"
+                        return SimpleNamespace(ok=hand.confirmed_list_click,steps=[],chosen_label="",message="")
+                    hand.execute = Mock(side_effect=execute)
+                    args = (("RunList",0,39,0),[],[dict(api="list",args=[0])],None)
+                    if outcome=="missed":
+                        with self.assertRaisesRegex(RuntimeError,"selection changed"):
+                            hand.do(*args)
+                    else:
+                        self.assertEqual(hand.do(*args),(11,{"res":0,"multi":False}))
+                    hand.execute.assert_called_once()
 
     def test_inspection_cannot_turn_into_a_selection_during_hover(self):
         self.reader._is_csl_visible.return_value = True

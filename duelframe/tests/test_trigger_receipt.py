@@ -151,9 +151,11 @@ class TriggerProof(unittest.TestCase):
                                          pos_id=3 if mismatch=="zone" else 2,label="monster",
                                          meta={"is_mine":mismatch!="seat","eng_idx":1 if mismatch=="index" else 0,
                                                "field_at":(0,3,0) if mismatch=="slot" else (0,2,0)})
+                binding = (2,3,(),((0,0,0,option.uid,321,option.meta["field_at"]),),"public trigger")
                 panel = SimpleNamespace(kind="SELECT_LIST",signature="public trigger",options=[option],
                                         min_select=1,max_select=1,cancelable=True,list_type="Selectable",
-                                        raw_data={"list_binding":mismatch!="binding"},act_type=0,dialog_type="")
+                                        raw_data={"list_binding":binding if mismatch!="binding" else None},
+                                        act_type=0,dialog_type="")
                 hand = Clicks.__new__(Clicks)
                 hand.room,hand.net,hand.mode = t.room,SimpleNamespace(shown=True,pump=Mock()),ROOM
                 hand.simulation,hand.patience,hand.counts = None,10,Counter()
