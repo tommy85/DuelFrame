@@ -664,7 +664,9 @@ class Teller:
                 # All copies can be selected together despite different
                 # summon histories. A partial group needs stronger proof.
                 entire = sum(choices[j] == choices[n] for j in ns) == len(choices[n])
-                if (len({(x.code, x.pile_name, x.position) for x in options}) != 1
+                # A fresh arrival has no refresh yet. Its effective
+                # name is the printing until a different name is shown.
+                if (len({(x.code, x.pile_name or x.code, x.position) for x in options}) != 1
                         or not entire and len({x.status for x in options}) > 1):
                     raise ValueError("ambiguous repeated public target")
                 result[n] = options[0]

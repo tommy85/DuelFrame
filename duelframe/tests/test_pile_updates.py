@@ -175,6 +175,28 @@ class PileRefresh(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ambiguous repeated public target"):
             self.depart_in_one_interval(2, more_targets=[1, 1])
 
+    def test_a_fresh_arrival_and_a_refreshed_printing_are_one_name(self):
+        for alias in (100, 101):
+            with self.subTest(alias=alias):
+                self.setUp()
+                self.transfer(alias=alias)
+                self.card.status = 8
+                self.t.field.zones[0, wire.MZONE, 2] = Card(200, wire.OPEN)
+                board = self.t.board
+                board["cards"] = []
+                board["counts"][0][GRAVE] = 0
+                board["counts"][0][DECK] = 2
+                lock = ["CardLockon", 0, GRAVE | 1 << 8, 0, 0]
+                rows = [["CardMove", 0, slot(0, 2), slot(0, GRAVE, 1), 100], lock, lock,
+                        ["CardMove", 0, slot(0, GRAVE, 1), slot(0, DECK, up=False), 100],
+                        ["CardMove", 0, slot(0, GRAVE), slot(0, DECK, up=False), 100]]
+                if alias != 100:
+                    with self.assertRaisesRegex(ValueError, "ambiguous repeated"):
+                        self.t.hear([(r, None) for r in rows], 1, dict(self.t.facts, pile_names=[]), board)
+                    continue
+                out = self.t.hear([(r, None) for r in rows], 1, dict(self.t.facts, pile_names=[]), board)
+                self.assertEqual([m[4] for m in out if m[0] == wire.BECOME_TARGET], [0, 1])
+
     def test_promoted_suffix_addresses_are_not_sdk_addresses(self):
         for same in (False, True):
             with self.subTest(same_printing=same):
