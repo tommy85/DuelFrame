@@ -1,6 +1,6 @@
 """Public arrival numbers for the lifetime of an exposed pile card."""
 
-from .base import DECK, GRAVE, OUT
+from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, OUT
 from .ledger import place
 
 
@@ -146,6 +146,10 @@ def selected_departure(shadow, cards, start, stop, multi):
         source = shadow.want[start-1]
         active = shadow.public.activating
         step, link = shadow.want[start+1:start+3]
+        # A public notice can name the second banished card just
+        # before this activation is registered as a link.
+        if link == ["RunDialog", p, 4, 1 << 16 | step[4], 0] and start+3 < stop:
+            link = shadow.want[start+3]
         if (source[:3] != ["CardHappen", old, name] or not source[3] >> 16 or source[4] != name
                 or not active or active.get("uid") != uid or current(shadow, start-1) != uid
                 or (active.get("player"), active.get("zone"), active.get("card"), active.get("effect")) !=
@@ -204,13 +208,14 @@ def align_revival(shadow, calls):
 
 
 def highlighted_returns(shadow, cards, low, high):
-    """Each selected card is highlighted and then put back into its
-    owner's deck. Only a complete, publicly identified group qualifies."""
+    """Match highlighted cards returned to either of the owner's decks.
+    A cost has an additional envelope from activation to chain creation."""
     start, stop = shadow.cursor, shadow.asked[shadow.next]["end"]
     if not 0 <= start < stop <= len(shadow.want):
         return None
     picks, used, sizes = [], set(), {}
     at = start
+    cost = start+1 < stop and shadow.want[start+1][1] == 1 << 24
     while at < stop and shadow.want[at][0] == "CardLockon":
         if at+1 >= stop or len(picks) == high:
             return None
@@ -218,8 +223,9 @@ def highlighted_returns(shadow, cards, low, high):
         zone, top = pos & 255, pos >> 8
         view, how, old, new, name = shadow.want[at+1]
         if (p not in (0, 1) or zone not in (GRAVE, OUT) or kind != 1 or disclosed not in (0, name)
-                or view != "CardMove" or how or not name or place(old) != (p, zone, top)
-                or not exposed(old) or place(new)[:2] != (p, DECK)):
+                or view != "CardMove" or how != (1 << 24 if cost else 0) or not name
+                or place(old) != (p, zone, top) or not exposed(old)
+                or name not in CARD_TYPES or new != p | (EXTRA if name in EXTRA_MONSTERS else DECK) << 1):
             return None
         if (p, zone) not in sizes:
             sizes[p, zone] = len(shadow.pile(p, zone))
@@ -227,7 +233,7 @@ def highlighted_returns(shadow, cards, low, high):
         if top != sizes[p, zone]:
             return None
         uid = current(shadow, at+1)
-        if not uid or uid in used:
+        if (not uid or uid in used or shadow.arrivals.by_row[at+1][1:] != (p, zone, name)):
             return None
         matches = [i for i, item in enumerate(cards) if item[1] == uid]
         if len(matches) != 1 or tuple(cards[matches[0]][:3]) != (name, uid, zone):
@@ -237,5 +243,20 @@ def highlighted_returns(shadow, cards, low, high):
         at += 2
     if at < stop and shadow.want[at][0] == "CardMove":
         return None  # the group can include a departure without a highlight
-    if len(picks) >= 2 and low <= len(picks) <= high:
+    if cost:
+        if (not start or len(picks) != 1 or low != 1 or high != 1 or at+2 > stop
+                or p != shadow.him or zone != GRAVE or new != p | DECK << 1):
+            return None
+        source = shadow.want[start-1]
+        active = shadow.public.activating
+        slot = current(shadow, start-1)
+        if (source[0] != "CardHappen" or source[1] != old or not source[3] >> 16
+                or source[2] != source[4] or not source[4] or not slot or slot in used
+                or not active or active.get("uid") != slot
+                or (active.get("player"),active.get("zone"),active.get("card"),active.get("effect")) !=
+                   (p, zone, source[4], source[3] >> 16)
+                or shadow.want[at] != ["DeckShuffle", p, 0, 0, 0]
+                or shadow.want[at+1] != ["ChainSet", p*257, zone, len(shadow.public.chain)+1, source[4]]):
+            return None
+    if len(picks) >= (1 if cost else 2) and low <= len(picks) <= high:
         return picks

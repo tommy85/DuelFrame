@@ -2,10 +2,11 @@
 from types import SimpleNamespace
 import pickle
 import unittest
+from unittest.mock import patch
 
 from duelframe.live.player import Frames
 from duelframe.room.verify import Observations
-from duelframe.shadow.engine import GRAVE, BANISHED, DECK, Seat
+from duelframe.shadow.engine import GRAVE, BANISHED, DECK, EXTRA, Seat
 from duelframe.shadow.piles import Arrivals, align_revival, current, selection
 from duelframe.shadow.mend import Mend
 
@@ -283,6 +284,38 @@ class PublicPiles(unittest.TestCase):
         actor.asked[0]["end"] = 3
         self.assertIsNone(selection(actor,menu,1,1,True,[]))
 
+        rows.insert(3,["RunDialog",0,4,1 << 16 | 102,0])
+        actor.asked[0]["end"] = 5
+        self.assertEqual(selection(actor,menu,1,1,True,[]),[1])
+        for col in (1,2,3,4):
+            rows[3][col] ^= 1
+            self.assertIsNone(selection(actor,menu,1,1,True,[]))
+            rows[3][col] ^= 1
+        actor.asked[0]["end"] = 4
+        self.assertIsNone(selection(actor,menu,1,1,True,[]))
+
+    @patch.dict("duelframe.shadow.piles.CARD_TYPES", {101:1})
+    def test_single_highlighted_cost_is_enclosed_by_its_activation_and_shuffle(self):
+        labels = {10:(1,0,GRAVE,101),20:(2,0,GRAVE,102),30:(3,0,GRAVE,101)}
+        top = slot(GRAVE)+128
+        rows = [["CardHappen",top,102,11 << 16,102],
+                ["CardLockon",0,2 << 8 | GRAVE,1,0],
+                ["CardMove",1 << 24,top,slot(DECK,False),101],
+                ["DeckShuffle",0,0,0,0],["ChainSet",0,GRAVE,1,102]]
+        actor = SimpleNamespace(arrivals=SimpleNamespace(by_row={0:labels[20],2:labels[10]}),
+                                seat=SimpleNamespace(stays=labels), cursor=1,next=0,asked=[dict(end=5)],
+                                him=0,want=rows,pile=lambda p,z:[10,20,30],card=lambda u:labels[u][-1],
+                                public=SimpleNamespace(activating=dict(uid=20,player=0,zone=GRAVE,card=102,effect=11),chain=[]))
+        menu = [(101,30,GRAVE),(101,10,GRAVE)]
+        self.assertEqual(selection(actor,menu,1,1,True,[]),[1])
+        for i,col in ((0,1),(0,2),(0,3),(1,1),(1,2),(2,1),(2,3),(2,4),(3,1),(4,3),(4,4)):
+            rows[i][col] ^= 1 << 16 if (i,col) == (0,3) else 1
+            self.assertIsNone(selection(actor,menu,1,1,True,[]))
+            rows[i][col] ^= 1 << 16 if (i,col) == (0,3) else 1
+        self.assertIsNone(selection(actor,menu,1,2,True,[]))
+        actor.asked[0]["end"] = 4
+        self.assertIsNone(selection(actor,menu,1,1,True,[]))
+
     def test_automatic_prompts_merge_once_and_never_change_the_earlier_question(self):
         frames = Frames(lambda v:v)
         first = dict(events=[], facts=dict(log_at=7, log=[["CardLockon", 0, GRAVE, 0, 0]], pile_refs=[[7, 2]]))
@@ -292,6 +325,8 @@ class PublicPiles(unittest.TestCase):
         self.assertEqual(second["facts"]["pile_refs"], [[8, 3]])
         self.assertNotIn("pile_refs", frames.post(dict(events=[], facts=dict(log_at=9, log=[])))["facts"])
 
+    @patch.dict("duelframe.shadow.piles.CARD_TYPES", {101:1,102:1})
+    @patch("duelframe.shadow.piles.EXTRA_MONSTERS",frozenset({102}))
     def test_interleaved_highlights_use_the_public_exit_not_the_last_equal_card(self):
         s = self.seat
         for i, uid in enumerate((20, 22, 24)):
@@ -306,6 +341,20 @@ class PublicPiles(unittest.TestCase):
                                 want=s.log, pile=lambda p,z:[20,22,24], card=self.game.card)
         cards = [(101,u,GRAVE) for u in (20,22,24)]
         self.assertEqual(selection(actor, cards, 1, 2, True, []), [2,0])
+        s.log[4][3] = slot(EXTRA,False)
+        self.assertIsNone(selection(actor, cards, 1, 2, True, []))
+        history.by_row[4] = seat.stays[24] = (3,0,GRAVE,102)
+        actor.card = lambda uid:seat.stays[uid][-1]
+        s.log[4][4] = 102
+        cards[2] = (102,24,GRAVE)
+        self.assertEqual(selection(actor, cards, 1, 2, True, []), [2,0])
+        for dest in (slot(DECK,False),slot(EXTRA,False) | 1,slot(EXTRA,False)+64,slot(BANISHED)):
+            s.log[4][3] = dest
+            self.assertIsNone(selection(actor, cards, 1, 2, True, []))
+        history.by_row[4] = seat.stays[24] = (3,0,GRAVE,101)
+        s.log[4][4] = 101
+        cards[2] = (101,24,GRAVE)
+        s.log[4][3] = slot(DECK,False)
         self.assertIsNone(selection(actor, cards, 1, 1, True, []))
         self.assertIsNone(selection(actor, cards, 1, 2, False, []))
         self.assertIsNone(selection(actor, cards[1:], 1, 2, True, []))
