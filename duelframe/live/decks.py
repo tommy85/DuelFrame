@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import re
 import time
+import unicodedata
 from uuid import uuid4
 
 from ..cards import Cards
@@ -49,14 +50,20 @@ def live_cards(view, *, with_finish=False):
     return tuple(result)
 
 
-def confirm_button(ui, action, pointer):
+def wording(text):
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def editor_choice(ui, action):
     """Only a single positive button on a recognizable deck dialog."""
     if not ui.connected or len(ui.dialog_stack) != 1 or ui.in_duel:
-        return False
-    buttons = {t.strip().casefold() for b in ui.buttons for t in (*b.texts, b.match_label)}
-    headers = {"confirm", "confirmation", "确认", "確認", "提示", "notice"}
-    text = " ".join(t.strip().casefold() for t in ui.dialog_texts if t.strip().casefold() not in buttons | headers)
+        return None
+    buttons = {wording(t) for b in ui.buttons for t in (*b.texts, b.match_label)}
+    headers = {"confirm", "confirmation", "确认", "確認", "提示", "notice", "お知らせ"}
+    text = " ".join(wording(t) for t in ui.dialog_texts if wording(t) not in buttons | headers)
     text = " ".join(text.split()).rstrip("?!。.？！")
+    if re.search(r"[\u3040-\u30ff\u3400-\u9fff]", text):
+        text = text.replace(" ", "")
     prefix = r"(?:do you want to |would you like to |are you sure you want to )?"
     if action == "reset_deck":
         pattern = (prefix + r"(?:(?:remove|clear|delete|reset) all (?:the )?cards (?:in|from) (?:this|the|your) deck"
@@ -64,19 +71,57 @@ def confirm_button(ui, action, pointer):
                    r"|deck reset all cards in the main and extra deck will be removed\. do you wish to proceed"
                    r"|(?:是否|确定要|確定要)?(?:清空|重置)(?:当前|目前|當前)?卡[组組][吗嗎]?"
                    r"|(?:是否|确定要|確定要)?(?:清空|移除|删除|刪除)(?:当前|目前|當前)?卡[组組]中?的?(?:所有|全部)卡片?[吗嗎]?"
-                   r"|デッキのカードを(?:全て|すべて)(?:外|削除)しますか")
-        allowed = {"yes", "ok", "remove all", "clear", "reset", "是", "确定", "確認", "确认", "清空", "はい"}
+                   r"|(?:卡[组組]重置)?(?:将|將)?(?:清空|移除|刪除|删除)主卡[组組](?:和|与|與|及)[额額]外卡[组組]中?的?(?:所有|全部)卡片?[。,，]?(?:是否|确定|確定)(?:要)?(?:继续|繼續)[吗嗎]?"
+                   r"|(?:この)?デッキを(?:リセット|クリア)しますか"
+                   r"|(?:デッキリセット)?(?:メインデッキ(?:・|と|、)エクストラデッキ|デッキ)(?:内)?のカードを"
+                   r"(?:全て|すべて)(?:外|削除)します(?:か|。よろしいですか)")
+        allowed = {"yes", "ok", "remove all", "clear", "reset", "是", "确定", "確定", "確認", "确认",
+                   "清空", "はい", "リセット", "リセットする", "すべて外す", "全て外す"}
     elif action == "save":
         pattern = (prefix + r"save (?:this|the|your) deck|deck (?:was |has been )?saved|saved (?:this|the|your) deck"
                    r"|(?:是否|确定要|確定要|已)?(?:保存|储存|儲存)(?:当前|目前|當前)?卡[组組][吗嗎]?"
-                   r"|卡[组組]已(?:保存|储存|儲存)|デッキを保存しま(?:すか|した)")
-        allowed = {"ok", "yes", "save", "是", "确认", "確認", "确定", "保存", "はい"}
+                   r"|卡[组組]已(?:保存|储存|儲存)|(?:この)?デッキを保存しま(?:すか|した)")
+        allowed = {"ok", "yes", "save", "是", "确认", "確認", "确定", "確定", "保存", "はい", "保存する"}
     else:
-        return False
+        return None
     if not re.fullmatch(pattern, text):
-        return False
-    matches = [b.btn_ptr for b in ui.buttons if b.match_label.strip().casefold() in allowed]
-    return bool(pointer and matches == [pointer])
+        return None
+    matches = [b for b in ui.buttons if wording(b.match_label) in allowed]
+    return matches[0] if len(matches) == 1 and matches[0].btn_ptr else None
+
+
+def confirm_button(ui, action, pointer):
+    selected = editor_choice(ui, action)
+    return bool(selected and selected.btn_ptr == pointer)
+
+
+def confirmed_notice(ui):
+    """Distinguish a success receipt from the request to save."""
+    return any(re.fullmatch(r"deck (?:was |has been )?saved|saved (?:your|this|the) deck|"
+                            r"卡[组組]已(?:保存|储存|儲存)|已(?:保存|储存|儲存)(?:当前|目前|當前)?卡[组組]|"
+                            r"(?:この)?デッキを保存しました", wording(t).rstrip("!。."))
+               for t in ui.dialog_texts)
+
+
+def accept_dialog(manager, hwnd, ui, action, sent, steps):
+    """One verified press per operation. A slow unchanged dialog waits
+    for its receipt. No unknown button or click failure counts as success."""
+    button = editor_choice(ui, action)
+    if not button or button.btn_ref is None:
+        raise EditorChanged("unrecognized or ambiguous deck confirmation")
+    kind = "saved" if action == "save" and confirmed_notice(ui) else action
+    if kind in sent:
+        if sent[kind] != button.btn_ptr or kind != next(reversed(sent)):
+            raise EditorChanged("different deck dialog after submission")
+        return
+    if sent and not (kind == "saved" and list(sent) == ["save"]):
+        raise EditorChanged("unexpected dialog after deck confirmation")
+    action_name = "SaveDialog" if action == "save" else "ConfirmReset"
+    sent[kind] = button.btn_ptr
+    ok, message = manager._click_selection_btn(hwnd, button.btn_ref, f"{action_name}({button.label})",
+                                                steps, post_wait=0.5)
+    if not ok:
+        raise EditorChanged("deck confirmation failed: " + message)
 
 
 class Draft:
@@ -187,6 +232,47 @@ def saved_prints(deck):
     return counts
 
 
+def saved_slot(data, slot, name):
+    """Capture the persisted version independently of the draft widget."""
+    from .session import _fields
+
+    root = _fields(data.get("Deck"), 50)
+    items = _fields(root.get("list"), 100)
+    entries = {int(n): _fields(pair, 40) for n,pair in items.items() if str(n).isdecimal()}
+    if not slot and type(root.get("num")) is int and root["num"] == 0 and not items:
+        return {}
+    if (not entries or len(entries) != len(items) or root.get("num") not in (None, len(entries))
+            or any(row.get("deck_id", key) != key for key, row in entries.items())):
+        raise EditorChanged("incomplete list of saved decks")
+    cache = _fields(data.get("DeckList"), 100)
+    result = {}
+    for key, row in entries.items():
+        versions = None
+        if slot == key or not slot and row.get("name") == name:
+            record = _fields(cache.get(str(key)), 20)
+            if record:
+                versions = saved_prints(record)
+        result[key] = (row.get("name"), row.get("et"), versions)
+    return result
+
+
+def save_received(before, after, slot, name, goal):
+    """The same stored value before and after is not a new receipt."""
+    if not slot:
+        if not before.keys() < after.keys() or len(after) != len(before)+1:
+            return False
+        slot, = after.keys()-before.keys()
+    elif slot not in before or before.keys() != after.keys():
+        return False
+    current, old = after[slot], before.get(slot)
+    if not current[2] or current[0] != name or goal is not None and current[2] != goal:
+        return False
+    renamed = old is not None and isinstance(old[0], str) and bool(old[0].strip()) and current[0] != old[0]
+    if old is None or renamed or old[2] is not None and current[2] != old[2]:
+        return True
+    return type(old[1]) is int and type(current[1]) is int and current[1] > old[1]
+
+
 def grid_offset(index, size, columns, displayed):
     """Positive means down. Unity leaves retired rows at index -1."""
     if (any(type(v) is not int for v in (index, size, columns)) or columns <= 0 or not 0 <= index < size
@@ -293,13 +379,16 @@ def deck_manager(reader, actuator, stopped, report):
             ctx, _ = self._connect_ctx(self.bound.pid)
             if ctx is None:
                 raise EditorChanged("the game is no longer available")
-            manager = ctx.get_class("YgomGame.Menu.ContentViewControllerManager").try_get("Instance")
-            stack = manager.try_get("viewStack") if isinstance(manager, OwnedRef) else None
-            pages = stack.as_list(25) if isinstance(stack, OwnedRef) else []
-            if (not pages or stack.try_get("_size") != len(pages) or not isinstance(pages[-1], OwnedRef)
-                    or pages[-1].class_name().split(".")[-1] not in ("DeckEditViewController", "DeckEditViewController2")):
-                raise EditorChanged("the editor left the foreground")
-            vc = pages[-1]
+            manager = ctx.get_class("YgomGame.Menu.ContentViewControllerManager").get("Instance")
+            stack = manager.get("viewStack") if isinstance(manager, OwnedRef) else None
+            depth = stack.get("_size") if isinstance(stack, OwnedRef) else 0
+            if type(depth) is not int or not 0 < depth <= 25:
+                raise EditorChanged("no open editor in the current view stack")
+            vc = stack.get("_items").at(depth-1)
+            if not isinstance(vc, OwnedRef):
+                raise EditorChanged("the active editor surface was not readable")
+            if vc.class_name().split(".")[-1] not in ("DeckEditViewController", "DeckEditViewController2"):
+                raise EditorChanged("the active view changed during import: " + vc.class_name().split(".")[-1])
             ids = live_cards(vc.try_get("m_DeckView"))
             self.bound.check(self.reader._pid, vc.try_get("m_DeckID"), vc.try_get("m_RegulationID"),
                              vc.try_get("m_DeckName"), sections(encode(*ids)))
@@ -425,7 +514,12 @@ def deck_manager(reader, actuator, stopped, report):
                     self.scrolling = True
                     return button
                 if not getattr(self, "scrolling", False):
-                    return None
+                    # Resuming a verified draft must not reset a large
+                    # search to the first page if it is already active.
+                    active = self._read_search_keyword(vc)
+                    if not active or wording(active) != wording(self._game_names.get(target_cid, "")):
+                        return None
+                    self.scrolling = True
                 if stopped():
                     raise InterruptedError("the user stopped the import")
                 # Search can match descriptions, sometimes thousands of
@@ -461,17 +555,31 @@ def deck_manager(reader, actuator, stopped, report):
                     remaining = abs(delta)
                     check_stop()
                     report("collection", card=target_cid, finish=premium, total=size, index=index, distance=delta)
+                    validated = None
                     def confirm_grid():
-                        self.check_selected()
+                        nonlocal validated
                         if (not self.actuator.win.is_foreground(hwnd) or self.bound is None
                                 or self.actuator.win.pid != self.bound.pid):
                             raise EditorChanged("the active deck window changed while scrolling")
+                        # Recheck the exact bytes that established the
+                        # editor, the list version and this row in a single
+                        # batched snapshot. Never chase a changed reference.
+                        if validated is not None:
+                            if not validated.validate_snapshot():
+                                raise EditorChanged("the editor or target changed during scroll")
+                            return
+                        self.check_selected()
+                        if self.reader._ctx is not ctx:
+                            raise EditorChanged("the editor reader changed during scroll")
                         listing = vc.get("m_CardCollection")
                         if (listing.a, listing.get("_version"), listing.get("_size")) != stamp:
                             raise EditorChanged("search results changed while scrolling")
                         expected = listing.get("_items").at(index)
                         if expected.get("CardID") != target_cid or expected.get("PremiumID") != premium:
                             raise EditorChanged("the target changed while scrolling")
+                        if not ctx.validate_snapshot():
+                            raise EditorChanged("the editor was changing when the scroll started")
+                        validated = ctx
                     self.scroll_guard = confirm_grid
                     try:
                         scroll(self.actuator.win, hwnd, 0.84, 0.57, -2 if delta > 0 else 2,

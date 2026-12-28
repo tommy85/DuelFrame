@@ -1988,8 +1988,7 @@ class DeckManager:
                 for b in ui.buttons
                 if b.match_label.strip().upper() == "DECK"
                 or "DECK" in [t.strip().upper() for t in b.texts]
-                or "卡组" in b.match_label
-                or "牌组" in b.match_label
+                or b.match_label.strip() in ("卡组", "卡組", "牌组", "牌組", "デッキ")
                 or "deckbutton" in b.go_path.lower()
                 or "btndeck" in b.go_path.lower()
             ),
@@ -2314,7 +2313,7 @@ class DeckManager:
                 (
                     b
                     for b in ui.buttons
-                    if button_has(b, ("edit deck", "编辑卡组", "编辑牌组", "デッキ編集", "edit"))
+                    if button_has(b, ("edit deck", "编辑卡组", "编辑牌组", "編輯卡組", "編輯牌組", "デッキ編集", "デッキを編集", "edit"))
                 ),
                 None,
             )
@@ -2384,7 +2383,7 @@ class DeckManager:
                     b
                     for b in ui.buttons
                     if b.group == "DeckSelectGroup"
-                    and any(k in b.match_label.lower() for k in ("new deck", "create", "新建"))
+                    and b.match_label.strip().lower() in ("new deck", "create", "create new deck", "新建", "新建卡组", "新規作成", "デッキ新規作成")
                 ),
                 None,
             )
@@ -2421,16 +2420,8 @@ class DeckManager:
                     (
                         b
                         for b in ui_now.buttons
-                        if any(k in b.match_label.lower() for k in ("create new", "新建", "新規作成", "从头创建"))
-                        and "copy" not in b.match_label.lower()
-                        and "复制" not in b.match_label
-                    ),
-                    None,
-                ) or next(
-                    (
-                        b
-                        for b in ui_now.buttons
-                        if "PositiveTemplate" in b.go_path
+                        if any(k in b.match_label.lower() for k in ("create new", "新建", "新規作成", "从头创建", "從頭建立", "一から作成"))
+                        and not any(k in b.match_label.lower() for k in ("copy", "复制", "複製", "コピー"))
                     ),
                     None,
                 )
@@ -2581,28 +2572,20 @@ class DeckManager:
 
         # Confirm dialog if one appears
         deadline = time.monotonic() + 5.0
+        sent = {}
         while time.monotonic() < deadline:
             ui = self.actuator.read_ui(include_duel_field=False)
-            if ui.dialog_stack and ui.buttons:
-                yes_b = next(
-                    (
-                        b
-                        for b in ui.buttons
-                        if button_has(b, ("yes", "ok", "clear", "reset", "是", "确定", "清空"))
-                        and "cancel" not in b.match_label.lower()
-                        and "no" != b.match_label.strip().lower()
-                    ),
-                    None,
-                )
-                if yes_b is None and len(ui.buttons) >= 2:
-                    yes_b = max(ui.buttons, key=lambda b: b.x)
-                if yes_b is not None and yes_b.btn_ref is not None:
-                    self._click_selection_btn(
-                        hwnd, yes_b.btn_ref, f"ConfirmReset({yes_b.label})", steps, post_wait=0.55
-                    )
-                    continue
+            if not ui.connected or ui.in_duel:
+                break
+            if ui.dialog_stack:
+                if ui.buttons:
+                    from ..live.decks import accept_dialog
+                    accept_dialog(self, hwnd, ui, "reset_deck", sent, steps)
+                time.sleep(0.1)
+                continue
             st2 = self.get_editor_state()
-            if st2.in_editor and st2.main_count == 0 and st2.extra_count == 0:
+            if (st2.ok and st2.in_editor and st2.deck_id == state.deck_id
+                    and st2.main_count == 0 and st2.extra_count == 0):
                 return DeckActionResult(
                     ok=True,
                     action="reset_deck",
@@ -2613,15 +2596,10 @@ class DeckManager:
             time.sleep(0.2)
 
         st_end = self.get_editor_state()
-        ok = st_end.main_count == 0 and st_end.extra_count == 0
         return DeckActionResult(
-            ok=ok,
+            ok=False,
             action="reset_deck",
-            message=(
-                tr("deck_edit.reset_done", deck_name=st_end.deck_name)
-                if ok
-                else tr("deck_edit.reset_partial", main_count=st_end.main_count, extra_count=st_end.extra_count)
-            ),
+            message=tr("deck_edit.reset_partial", main_count=st_end.main_count, extra_count=st_end.extra_count),
             steps=steps,
             editor_state=st_end,
         )
@@ -3118,6 +3096,10 @@ class DeckManager:
         if not isinstance(save_btn, OwnedRef):
             return DeckActionResult(ok=False, action="save", message=tr("deck_edit.no_save_button"))
 
+        from ..live.decks import saved_slot, save_received, EditorChanged
+        slot = vc.get("m_DeckID")
+        name = vc.get("m_DeckName")
+        before = saved_slot(self._get_s_data(ctx), slot, name)
         ok1, err1 = self._click_selection_btn(
             hwnd, save_btn, "SaveDeck", steps, post_wait=0.7
         )
@@ -3127,32 +3109,35 @@ class DeckManager:
         # Handle save confirmation / notice dialog if one pops up
         deadline = time.monotonic() + 6.0
         saw_dialog = False
+        sent = {}
         notices: List[str] = []
         while time.monotonic() < deadline:
             ui = self.actuator.read_ui(include_duel_field=False)
-            if ui.dialog_stack and ui.buttons:
+            if not ui.connected or ui.in_duel:
+                raise RuntimeError("deck editor not available after save")
+            if ui.dialog_stack:
                 saw_dialog = True
+                if not ui.buttons:
+                    time.sleep(0.1)
+                    continue
                 on_buttons = {t for b in ui.buttons for t in b.texts}
                 notices.extend(t for t in ui.dialog_texts if t not in notices and t not in on_buttons)
-                ok_btn = next(
-                    (
-                        b
-                        for b in ui.buttons
-                        if button_has(b, ("ok", "yes", "save", "确认", "确定", "保存", "关闭"))
-                    ),
-                    None,
-                )
-                if ok_btn is None and len(ui.buttons) == 1:
-                    ok_btn = ui.buttons[0]
-                if ok_btn is not None and ok_btn.btn_ref is not None:
-                    self._click_selection_btn(
-                        hwnd, ok_btn.btn_ref, f"SaveDialog({ok_btn.label})", steps, post_wait=0.5
-                    )
-                    continue
-                break
+                from ..live.decks import accept_dialog
+                accept_dialog(self, hwnd, ui, "save", sent, steps)
+                time.sleep(0.1)
+                continue
             if saw_dialog:
+                if not sent:
+                    raise RuntimeError("no recognized deck save confirmation")
                 break
             time.sleep(0.25)
+        else:
+            if saw_dialog:
+                raise RuntimeError("deck save dialog did not close")
+            ctx, _ = self._connect_ctx()
+            if ctx is None or not save_received(before, saved_slot(self._get_s_data(ctx), slot, name),
+                                               slot, name, getattr(self, "goal", None)):
+                raise EditorChanged("no new deck save receipt")
 
         state = self.get_editor_state()
         return DeckActionResult(
