@@ -142,6 +142,47 @@ class ArrivalChoice(unittest.TestCase):
         facts["pile_names"][0][-1] = 2
         self.assertIsNone(s.entry_targets(xs, locks, [9, 13, 15, 17]))
 
+    def test_first_list_uses_its_own_slice_of_the_promoted_group(self):
+        s = self.s
+        self.pile[:] = [7, 13, 11, 9, 15, 17]
+        s.card = {7: 100, 9: 100, 11: 300, 13: 200, 15: 100, 17: 300}.__getitem__
+        s.seat.pile_entry.update({13: 8, 15: 9, 17: 10})
+        locks = [["CardLockon", 1, 5 << 8 | GRAVE, 0, 0] for _ in range(4)]
+        s.want = locks + [["ChainSet", 257, 16, 1, 44]]
+        facts = self.observation(GRAVE, [200, 100, 100, 100, 300, 300], [(1, 9), (2, 5), (3, 2)])
+        counts = [[0] * 18 for _ in range(2)]
+        s.asked[0]["said"][0]["frame"]["board"]["counts"] = counts
+        counts[1][GRAVE] = len(self.pile)
+        facts["chain"][0]["targets"] = [[1, GRAVE, 5]]
+        s.asked[0]["end"] = len(s.want)
+        xs = [(100, u, GRAVE) for u in (7, 9, 15)]
+        self.assertEqual(s.split_targets(xs, [0, 1], True, [], 1, 2), [1, 0])
+        self.assertEqual(s.split_targets(xs, [2, 0], True, [], 2, 3), [1, 0])
+        for params in ((True, [], 1, 1), (True, [], 3, 3), (False, [], 1, 2), (True, [15], 1, 2)):
+            self.assertIsNone(s.split_targets(xs, [0, 1], *params))
+        for index in (-1, 3, True, 1.0):
+            self.assertIsNone(s.split_targets(xs, [0, index], True, [], 1, 2))
+        counts[1][GRAVE] += 1
+        self.assertIsNone(s.split_targets(xs, [0, 1], True, [], 1, 2))
+        counts[1][GRAVE] -= 1
+        facts["pile_names"].append([0, GRAVE, 0, 300, 301, 2])
+        self.assertIsNone(s.split_targets(xs, [0, 1], True, [], 1, 2))
+        facts["pile_names"].pop()
+        self.assertIsNone(s.entry_targets(xs + [(300, 11, GRAVE)], locks, [7, 9]))
+        self.assertIsNone(s.entry_targets(xs[1:], locks, [9, 15]))
+        self.assertIsNone(s.entry_targets(xs, locks, [7, 7]))
+        locks[-1][4] = 200
+        self.assertIsNone(s.entry_targets(xs, locks, [7, 9]))
+        locks[-1][4] = 0
+        facts["pile_names"][0][-1] = 8
+        self.assertIsNone(s.entry_targets(xs, locks, [7, 9]))
+        facts["pile_names"][0][-1] = 9
+        s.seat.pile_entry[13] = 2
+        self.assertIsNone(s.entry_targets(xs, locks, [7, 9]))
+        s.seat.pile_entry[13] = 8
+        self.pile[:] = [15, 13, 11, 9, 7, 17]
+        self.assertIsNone(s.entry_targets(xs, locks, [7, 9]))
+
     def test_departure_in_a_multi_card_cost_cannot_steal_another_pick(self):
         s = self.s
         s.want = [["CardMove", 1 << 24, 16545, 16419, 300],

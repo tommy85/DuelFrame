@@ -1554,18 +1554,20 @@ class Rules:
             visible[i] = x["card_id"]
         if len(visible) != size:
             return None
-        marks, occupied = {}, set()
+        marks, occupied, stamps = {}, set(), set()
         for r in facts.get("pile_names", ()):
             if not isinstance(r, (tuple, list)) or len(r) not in (5, 6) or any(type(x) is not int for x in r):
                 return None
+            if len(r) == 6:
+                if r[5] <= 0 or r[5] in stamps or r[3] == r[4]:
+                    return None
+                stamps.add(r[5])
             if tuple(r[:2]) != (p, z):
                 continue
             if r[2] in occupied or visible.get(r[2]) != r[3] or r[4] <= 0:
                 return None
             occupied.add(r[2])
             if len(r) == 6:
-                if r[5] <= 0 or r[5] in marks.values() or r[3] == r[4]:
-                    return None
                 marks[r[2]] = r[5]
         if marks:
             return visible, marks
@@ -1629,6 +1631,57 @@ class Rules:
                 and all(serials.get(order[i]) == value for i, value in marks.items())):
             return wanted
 
+    def promoted_prefix(self, p, z, pile, packet, locks, offered, prior):
+        """A single group of promoted targets can cross disjoint lists.
+        Keep the existing split and printed choices. Bind just the labelled
+        copies in this list, without assigning equal cards in a later one."""
+        shown = self.arrival_board(packet, p, z, len(pile))
+        if not shown or len(set(pile)) != len(pile) or len(locks) > len(pile):
+            return None
+        counts = packet["frame"]["board"].get("counts")
+        if (not isinstance(counts, list) or len(counts) <= p or not isinstance(counts[p], list)
+                or len(counts[p]) <= z or type(counts[p][z]) is not int or counts[p][z] != len(pile)):
+            return None
+        visible, marks = shown
+        start, stop = len(pile) - len(locks), len(pile) - len(locks) + len(prior)
+        offered_names = {self.card(u) for u in offered}
+        if (not any(start <= i < stop for i in marks)
+                or any(visible[i] in offered_names for i in range(stop, len(pile)))
+                or any(r[4] and r[4] != visible[i] for i, r in enumerate(locks, start))
+                or collections.Counter(visible.values()) != collections.Counter(map(self.card, pile))):
+            return None
+        serials = self.seat.pile_entry
+        labelled = {}
+        for i, serial in marks.items():
+            found = [u for u in pile if serials.get(u) == serial]
+            if len(found) != 1 or self.card(found[0]) != visible[i]:
+                return None
+            labelled[i] = found[0]
+        selected = [labelled.get(i, u) for i, u in enumerate(prior, start)]
+        if (not set(selected) <= offered.keys() or len(set(selected)) != len(prior)
+                or any(self.card(u) != visible[i] for i, u in enumerate(prior, start))):
+            return None
+        # The unmoved prefix must embed in order after excluding every
+        # known target. Reserve all labels, including those in other lists.
+        fixed = set(labelled.values())
+        excluded = set(selected) | {u for i, u in labelled.items() if i >= stop}
+        remaining = (u for u in pile if u not in excluded)
+        for i in range(start):
+            if not any(u == labelled[i] if i in labelled else u not in fixed and self.card(u) == visible[i]
+                       for u in remaining):
+                return None
+        return selected
+
+    def split_targets(self, cards, picks, multi, taken, low, high):
+        """Only a complete, legal multi-selection fixes this list's size."""
+        if (not multi or taken or not low <= len(picks) <= high or len(picks) < 2
+                or any(type(i) is not int or not 0 <= i < len(cards) for i in picks)
+                or self.next >= len(self.asked) or not getattr(getattr(self, "seat", None), "pile_entry", {})):
+            return None
+        rows = self.want[self.cursor:self.asked[self.next]["end"]]
+        if len(rows) > len(picks)+1 and rows[-1][0] == "ChainSet":
+            return self.entry_targets(cards, rows[:-1], [cards[i][1] for i in picks])
+
     def entry_targets(self, cards, locks, prior=()):
         """A single response can finish a chain's group of identical locks.
         The group may have started in an earlier selection window."""
@@ -1636,7 +1689,9 @@ class Rules:
             return None
         q = self.asked[self.next]
         p, z, top = locks[0][1] & 1, locks[0][2] & 255, locks[0][2] >> 8
-        if (z != GRAVE or q["end"] != self.cursor + len(locks) + 1
+        if (z != GRAVE or locks[0][0] != "CardLockon" or locks[0][3]
+                or any(r[:4] != locks[0][:4] for r in locks)
+                or q["end"] != self.cursor + len(locks) + 1
                 or not q["said"] or self.want[q["end"]-1][0] != "ChainSet"):
             return None
         packet = q["said"][0]
@@ -1649,7 +1704,12 @@ class Rules:
         offered = {u: i for i, (name, u, zone) in enumerate(cards)
                    if zone == z and u in pile and self.card(u) == name}
         if (len(offered) != len(cards) or prior and
-                (len(prior) != len(locks) or len(set(prior)) != len(prior) or not set(prior) <= offered.keys())):
+                (len(prior) > len(locks) or len(set(prior)) != len(prior) or not set(prior) <= offered.keys())):
+            return None
+        if prior and len(prior) < len(locks):
+            if selected := self.promoted_prefix(p, z, pile, packet, locks, offered, prior):
+                self.stats["target list bound by disclosed pile entries"] += 1
+                return [offered[u] for u in selected]
             return None
         selected = self.promoted_entries(p, z, pile, packet, len(locks), offered, prior)
         if selected and all(not r[4] or r[4] == self.card(u) for r, u in zip(locks, selected)):
@@ -4249,7 +4309,7 @@ class Rules:
                            if r[1] >> 16 & 255 == 3 and place(r[2])[1] == EXTRA), None)
             if summon:
                 near = [i for i, x in enumerate(xs) if x[0] == summon[4]][:1] or near
-        near = self.copies(cards, near)
+        near = self.split_targets(cards, near, multi, taken, low, high) or self.copies(cards, near)
         if (
             not near and rows and not rows[0][4] and (rows[0][0] == "CardLockon" or rows[0][0] == "CardMove")
         ):  # what he takes from his hand has no name, but it is of the kind that is offered
