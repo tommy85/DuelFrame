@@ -21,7 +21,7 @@ def word(work, at):
     return struct.unpack_from("<I", work, at)[0]
 
 
-def payment(work, prompt, player, paid):
+def payment(work, prompt, player, paid, *, includes_source=False):
     """Restore a missing count in the private numeric cost selector.
 
     A hidden Extra Deck cannot enumerate the payable sizes. In that case
@@ -30,11 +30,21 @@ def payment(work, prompt, player, paid):
     still builds the material list and must reproduce every actual move.
     """
     if (not 0 < paid < 16 or prompt[:3] != ("RunDialog", 13, 97) or prompt[4] != player
-            or prompt[3] >> 16 != 0x10 or word(work, COST_MASK)
-            or word(work, OPERATION) != 1 or word(work, STAGE) != 10
             or word(work, DIALOG_KIND) != 13 or word(work, DIALOG_PLAYER) != player):
         return False
-    struct.pack_into("<I", work, COST_MASK, 1 << paid)
+    mask = word(work, COST_MASK)
+    if mask:
+        # A hidden deck can narrow this selector to a different range.
+        # Only add the disclosed cost to an internally consistent mask.
+        spec = prompt[3]
+        low, step, high = spec >> 16 & 15, spec >> 20 & 15, spec >> 24 & 255
+        if (not includes_source or word(work, OPERATION) != 0x15 or word(work, STAGE) != 2 or spec & 0xffff != 331
+                or mask & (1 << paid) or step != 1 or not 1 <= low <= high < 16
+                or mask.bit_length() != high + 1 or mask & -mask != 1 << low):
+            return False
+    elif prompt[3] >> 16 != 0x10 or word(work, OPERATION) != 1 or word(work, STAGE) != 10:
+        return False
+    struct.pack_into("<I", work, COST_MASK, mask | 1 << paid)
     return True
 
 

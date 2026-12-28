@@ -53,6 +53,34 @@ class Rules:
         indices = [i for i, x in enumerate(items) if x[2] == EXTRA and x[1] == uid and x[0] == row[4]]
         return indices[0] if uid and len(indices) == 1 else None
 
+    def inclusive_payment(self, paid):
+        """Require the source, exact cost and resulting public activation."""
+        if (not self.cursor or not self.waiting or self.waiting[:3] != ("RunDialog", 13, 97)
+                or self.waiting[3] & 0xffff != 331 or self.waiting[4] != self.him or not 0 < paid < 16):
+            return False
+        end = self.cursor + paid
+        if end >= len(self.want):
+            return False
+        source, link = self.want[self.cursor - 1], self.want[end]
+        group = self.want[self.cursor:end]
+        active = self.public.activating or {}
+        if (source[0] != "CardHappen" or not source[4] or source[1] != group[0][2]
+                or source[4] != group[0][4] or link[0] != "ChainSet"
+                or link[3] != len(self.public.chain) + 1 or not active.get("uid")
+                or (link[1] & 1, link[2], link[4]) != (self.him, GRAVE, source[4])
+                or (active.get("player"), active.get("zone"), active.get("card")) != (self.him, GRAVE, source[4])):
+            return False
+        grave = self.pile(self.him, GRAVE)
+        start = self.e("DuelGetCardNum", self.him, OUT)
+        if (paid > len(grave) or grave[-1] != active["uid"] or self.card(grave[-1]) != source[4]
+                or len(set(grave)) != len(grave)
+                or collections.Counter(r[4] for r in group) - collections.Counter(map(self.card, grave))):
+            return False
+        return all(v == "CardMove" and a == 1 << 24 and name
+                   and place(b) == (self.him, GRAVE, len(grave) - 1 - i)
+                   and place(c) == (self.him, OUT, start + i) and b & c & 1 << 14
+                   for i, (v, a, b, c, name) in enumerate(group))
+
     def paid_count(self):
         def paid(row):
             return (row[0] == "CardMove" and row[1] >> 24 & 1 and
@@ -63,6 +91,11 @@ class Rules:
         if group and self.cursor:
             source = self.want[self.cursor - 1]
             if source[0] == "CardHappen" and source[1] == group[0][2] and source[4] == group[0][4]:
+                # The graveyard count selector includes the activating
+                # monster itself. The private deck may offer different
+                # levels. The public cost and link close the whole group.
+                if self.inclusive_payment(len(group)):
+                    return len(group)
                 return len(group) - 1
         return len(group)
 
@@ -1777,6 +1810,94 @@ class Rules:
         if len(matches) == 1 and about[1]:
             return matches[0]
 
+    def sent_from_deck(self, cards, rows, low, high):
+        """A group sent from deck to grave is removed last selection
+        first. All names and the resulting consecutive slots are public.
+        """
+        if (not rows or high < 2 or (self.public.said or {}).get("text") != 58
+                or not cards or any(z != DECK or not u or u & 1 != self.him for _, u, z in cards)
+                or len({u for _, u, _ in cards}) != len(cards)):
+            return None
+        group = list(itertools.takewhile(lambda r: r[0] == "CardMove", rows))
+        if len(group) == len(rows) or not max(2, low) <= len(group) <= high:
+            return None
+        first = self.e("DuelGetCardNum", self.him, GRAVE)
+        pile = self.pile(self.him, DECK)
+        if (len(pile) != self.e("DuelGetCardNum", self.him, DECK) or len(set(pile)) != len(pile)
+                or len(group) > len(pile) or rows[len(group)][:2] != ["DeckShuffle", self.him]
+                or any(a or not name or place(b) != (self.him, DECK, 0)
+                       or place(c) != (self.him, GRAVE, first + i) or not c >> 14 & 1
+                       for i, (_, a, b, c, name) in enumerate(group))):
+            return None
+        selected = []
+        for *_, name in reversed(group):
+            pick = next((i for i, (card, uid, _) in enumerate(cards)
+                         if card == name and uid in pile and self.card(uid) == name
+                         and self.real(uid) in (0, name) and i not in selected), None)
+            if pick is None:
+                return None
+            selected.append(pick)
+        return selected
+
+    def hidden_extra_group(self, cards, rows, low, high):
+        """A face-down group from the other Extra Deck has a visible
+        count but no disclosed names. Bind only anonymous instances.
+        """
+        if (not rows or not cards or (self.public.said or {}).get("text") != 70
+                or any(z != EXTRA or not u or u & 1 != self.him for _, u, z in cards)
+                or len({u for _, u, _ in cards}) != len(cards)):
+            return None
+        group = list(itertools.takewhile(lambda r: r[0] == "CardMove" and
+                                         place(r[2])[:2] == (self.him, EXTRA), rows))
+        if (not max(2, low) <= len(group) <= high or len(group) == len(rows)
+                or any(r[0] == "CardMove" and place(r[2])[:2] == (self.him, EXTRA)
+                       for r in itertools.takewhile(lambda r: r[0] == "CardMove", rows[len(group):]))):
+            return None
+        start = self.e("DuelGetCardNum", self.him, OUT)
+        if any(a or name or b != (self.him | EXTRA << 1) or c != (self.him | OUT << 1 | (start + k) << 6)
+               for k, (_, a, b, c, name) in enumerate(group)):
+            return None
+        pile = self.pile(self.him, EXTRA)
+        if len(set(pile)) != len(pile) or len(pile) != self.e("DuelGetCardNum", self.him, EXTRA):
+            return None
+        unknown = [j for j, (_, u, _) in enumerate(cards) if u in pile and self.loose(u)
+                   and u not in self.public.shown[EXTRA][self.him]
+                   and not self.e("DuelGetCardFace", self.him, EXTRA, pile.index(u)) & 255]
+        if len(unknown) >= len(group):
+            return unknown[:len(group)]
+        return None
+
+    def mixed_reveal(self, cards, rows, count):
+        """Bind a group of same-name copies offered from the graveyard and
+        deck. Repeated grave locks name the same top slot. Each refers to
+        a distinct copy. Only the deck entry publishes a name here.
+        """
+        if (count < 2 or len(rows) <= count or len(cards) != count or rows[count][0] == "CardLockon"
+                or not all(r[0] == "CardLockon" and r[1] == self.him for r in rows[:count])):
+            return None
+        name = rows[count - 1][4]
+        if (not name or rows[count-1][2:4] != [DECK, 2]
+                or len({u for _, u, _ in cards}) != len(cards)):
+            return None
+        pile = self.pile(self.him, GRAVE)
+        if (not pile or len(set(pile)) != len(pile) or any(r[2:] != [(len(pile) - 1) << 8 | GRAVE, 1, 0]
+                                                         for r in rows[:count-1])):
+            return None
+        same = self.first(name)
+        if any(not u or not c or self.first(c) != same or self.card(u) != c for c, u, _ in cards):
+            return None
+        offered = {uid: i for i, (_, uid, z) in enumerate(cards) if z == GRAVE}
+        positions = [offered[u] for u in pile if u in offered]
+        deck = [i for i, (_, _, z) in enumerate(cards) if z == DECK]
+        if len(positions) != count - 1 or len(deck) != 1:
+            return None
+        uid = cards[deck[0]][1]
+        shown = self.public.shown[DECK][self.him]
+        if (self.pile(self.him, DECK).count(uid) != 1 or shown.get(uid, 0)
+                or any(u != uid and index == 0 for u, index in shown.items())):
+            return None
+        return positions + deck
+
     def revived_group(self, cards, rows, about, low, high):
         """One group can emit a summon and cut-in per monster. These
         notifications do not finish the selection. Require all the
@@ -3055,6 +3176,13 @@ class Rules:
                 p.offer[call[1]] for call in p.ways[p.n - 1] if call[0] == "DuelListSetCardExData" and call[2] == 1 and call[1] < len(p.offer)
             ] + taken
         cards = [x[:3] for x in xs]
+        if multi and not taken:
+            if selection := self.sent_from_deck(cards, rows, low, high):
+                self.stats["deck group bound by public grave order"] += 1
+                return [d.submit(e, view, b, dict(api="multi", args=selection))]
+            if selection := self.hidden_extra_group(cards, rows, low, high):
+                self.stats["anonymous extra group bound by exit count"] += 1
+                return [d.submit(e, view, b, dict(api="multi", args=selection))]
         if (b == 39 and not multi and not taken and rows and rows[0][0] == "CardLockon"
                 and not rows[0][3] and rows[0][2] & 255 in (GRAVE, OUT)):
             player, zone = rows[0][1] & 1, rows[0][2] & 255
@@ -3065,6 +3193,9 @@ class Rules:
                 self.stats["listed target bound by public pile order"] += 1
                 return [d.submit(e, view, b, dict(api="list", args=[slots[target]]))]
         if b == 9 and multi and low == high and not taken:
+            if (indices := self.mixed_reveal(cards, rows, low)) is not None:
+                self.stats["mixed reveals bound by origin"] += 1
+                return [d.submit(e, view, b, dict(api="multi", args=indices))]
             if (indices := self.detached_materials(cards, low)) is not None:
                 self.stats["materials bound by current overlay depth"] += 1
                 return [d.submit(e, view, b, dict(api="multi", args=indices))]
