@@ -181,8 +181,11 @@ class Mend:
         return matches[0] if len(matches) == 1 else None
 
     def turn_about(self):
-        """Two cards that were shuffled together lay the other way round since: nobody could tell them apart until one of them was shown, so nothing
-        that was done would have been done otherwise. They change places in the states kept, and no way is gone again. Whether there were any."""
+        """Apply identities disclosed after a shuffle to the saved states.
+        If the identities affected a pending link or a shuffled monster
+        left the field, mark where to replay the public history.
+        Return whether any exchanges were reported.
+        """
         some, self.book.crossed = self.book.crossed, []
         for row, x, y in some:
             if row >= max(p.cursor for p in self.stack):
@@ -201,11 +204,32 @@ class Mend:
                 start = self.begin(self.cursor)
                 if row < start or self.activated_after_shuffle(row, active):
                     self.book.changed = start if self.book.changed is None else min(self.book.changed, start)
+            monsters = self.want[row][0] == "MonstShuffle"
+            if monsters:
+                # Once either card has left its slot, the surviving
+                # monster's field state cannot be reconstructed from a
+                # four-byte pile entry. Reapply that exit with the two
+                # complete field records in their disclosed positions.
+                left = self.first_shuffled_exit(row, one, two)
+                if left is not None:
+                    start = max(row, self.begin(left))
+                    self.book.changed = start if self.book.changed is None else min(self.book.changed, start)
+                    self.stats["monster shuffle resolved after an exit"] += 1
             for p in self.stack:
                 if p.cursor > row:
-                    self.exchange_history(p, one, two, row + 1, self.want[row][0] == "MonstShuffle")
+                    self.exchange_history(p, one, two, row + 1, monsters)
             self.stats["cards that lay the other way round"] += 1
         return bool(some)
+
+    def first_shuffled_exit(self, row, one, two):
+        point = self.stack[-1]
+        for n in range(row + 1, min(point.cursor, len(point.came))):
+            if point.came[n] not in (one, two):
+                continue
+            view, _, b, _, _ = self.want[n]
+            if view == "CardMove" and place(b)[1] < HAND and not place(b)[2]:
+                return n
+        return None
 
     def activated_after_shuffle(self, row, active):
         """A hand can shuffle after ChainEnd but before the next link.
