@@ -59,8 +59,13 @@ class Rules:
         if (not self.cursor or not prompt or prompt[:3] != ("RunDialog", 13, 97)
                 or prompt[3] & 0xffff != 331 or prompt[4] != self.him or not 0 < paid < 16):
             return False
+        return self.grave_source_paid(paid)
+
+    def grave_source_paid(self, paid):
+        """The activating instance leaves first and its same-name
+        copies are separate candidates for the rest of the payment."""
         end = self.cursor + paid
-        if end >= len(self.want):
+        if not self.cursor or paid <= 0 or end >= len(self.want):
             return False
         source, link = self.want[self.cursor - 1], self.want[end]
         group = self.want[self.cursor:end]
@@ -94,18 +99,22 @@ class Rules:
                     and prompt and prompt[:3] == ("RunDialog", 2, 1) and prompt[3] & 0xffff == uid
                     and before.ways[before.n-1] == [("DuelDlgSetResult", 1)])
 
-    def payment_members(self, cards, count, about):
+    def payment_members(self, cards, count, about, *, fixed=False):
         """An inclusive grave cost pays the active card automatically.
         Its list is for the remaining public exits, in their actual order."""
-        if not self.stack or not count:
+        if (not self.stack or not count or self.next >= len(self.asked)
+                or self.cursor + count + 1 >= self.asked[self.next]["end"]):
             return None
-        previous = self.stack[-1]
-        if (previous.cursor != self.cursor or not previous.n or not previous.waiting
-                or previous.waiting[:3] != ("RunDialog", 13, 97)
-                or previous.ways[previous.n-1] != [("DuelDlgSetResult", count + 1)]
-                or self.next >= len(self.asked) or self.cursor + count + 1 >= self.asked[self.next]["end"]
-                or not self.inclusive_payment(count + 1, previous.waiting)):
-            return None
+        if fixed:
+            if (self.public.said or {}).get("text") != 86 or not self.grave_source_paid(count+1):
+                return None
+        else:
+            previous = self.stack[-1]
+            if (previous.cursor != self.cursor or not previous.n or not previous.waiting
+                    or previous.waiting[:3] != ("RunDialog", 13, 97)
+                    or previous.ways[previous.n-1] != [("DuelDlgSetResult", count + 1)]
+                    or not self.inclusive_payment(count + 1, previous.waiting)):
+                return None
         source = self.public.activating["uid"]
         if not about or about[0] != source or any(uid == source for _, uid, _ in cards):
             return None
@@ -1963,29 +1972,99 @@ class Rules:
         if len(matches) == 1 and about[1]:
             return matches[0]
 
+    def sequential_send(self, cards, kind):
+        """A single hand/deck payment can start with a mandatory pick
+        and continue with optional picks. Count the initial pick too.
+        The public grave entries and shuffle close the entire payment."""
+        p = self.him
+        if (kind not in (6, 39) or self.next >= len(self.asked) or not self.cursor
+                or (self.public.said or {}).get("text") != 58 or self.public.resolving):
+            return None
+        effect = self.want[self.cursor-1]
+        if effect[0] != "CardHappen" or not effect[4] or not effect[3] >> 16 or place(effect[1])[:2] != (p, HAND):
+            return None
+        source = self.public.activating
+        if (not source or not source.get("uid") or source["player"] != p or source["zone"] != HAND or source["card"] != effect[4]
+                or source["uid"] != self.uid(*place(effect[1]))):
+            return None
+        rows = self.want[self.cursor:self.asked[self.next]["end"]]
+        group = list(itertools.takewhile(lambda r: r[0] == "CardMove", rows))
+        n = len(group)
+        if (n < 2 or len(rows) < n+2 or rows[n] != ["DeckShuffle", p, 0, 0, 0]
+                or rows[n+1][0] != "ChainSet" or rows[n+1][1] & 1 != p
+                or rows[n+1][2:] != [HAND, len(self.public.chain)+1, effect[4]]
+                or len({r[4] for r in group}) != n or {place(r[2])[1] for r in group} != {HAND, DECK}):
+            return None
+        picked = []
+        if kind == 39:
+            for point in reversed(self.stack):
+                if point.cursor != self.cursor or point.why not in (f"RunList {p} 6", f"RunList {p} 39") or not point.n:
+                    return None
+                ids = [point.offer[c[1]] for c in point.ways[point.n-1] if c[0] == "DuelListSetCardExData"
+                       and c[2] == 1 and 0 <= c[1] < len(point.offer)]
+                if len(ids) != 1:
+                    return None
+                picked.extend(ids)
+                if point.why == f"RunList {p} 6":
+                    break
+            else:
+                return None
+            picked.reverse()
+        if len(picked) > n or len(set(picked)) != len(picked):
+            return None
+        grave = self.e("DuelGetCardNum", p, GRAVE)
+        deck = set(self.pile(p, DECK))
+        match = None
+        for k, (_, reason, src, dest, name) in enumerate(group):
+            owner, zone, index = place(src)
+            if (reason != 1 << 24 or owner != p or not name or not dest >> 14 & 1
+                    or place(dest) != (p, GRAVE, grave+k) or zone == DECK and index):
+                return None
+            hand = self.uid(*self.was(place(src), k)) if zone == HAND else None
+            if k < len(picked):
+                u = picked[k]
+                if (not u or self.card(u) != name or self.real(u) not in (0, name)
+                        or (u != hand if zone == HAND else u not in deck)):
+                    return None
+            else:
+                hits = [i for i, (card, u, z) in enumerate(cards)
+                        if u and z == zone and name == card == self.card(u) and self.real(u) in (0, name)
+                        and (u == hand if z == HAND else u in deck) and u not in picked]
+                if len(hits) != 1:
+                    return None
+                if k == len(picked):
+                    match = hits[0]
+        return dict(api="pass", args=[]) if match is None else dict(api="list", args=[match])
+
     def sent_from_deck(self, cards, rows, low, high):
         """A group sent from deck to grave is removed last selection
         first. All names and the resulting consecutive slots are public.
         """
         if (not rows or high < 2 or (self.public.said or {}).get("text") != 58
-                or not cards or any(z != DECK or not u or u & 1 != self.him for _, u, z in cards)
+                or not cards or any(z not in (DECK, EXTRA) or not u or u & 1 != self.him for _, u, z in cards)
                 or len({u for _, u, _ in cards}) != len(cards)):
             return None
         group = list(itertools.takewhile(lambda r: r[0] == "CardMove", rows))
         if len(group) == len(rows) or not max(2, low) <= len(group) <= high:
             return None
         first = self.e("DuelGetCardNum", self.him, GRAVE)
-        pile = self.pile(self.him, DECK)
-        if (len(pile) != self.e("DuelGetCardNum", self.him, DECK) or len(set(pile)) != len(pile)
-                or len(group) > len(pile) or rows[len(group)][:2] != ["DeckShuffle", self.him]
-                or any(a or not name or place(b) != (self.him, DECK, 0)
+        zones = {place(row[2])[1] for row in group}
+        if DECK not in zones or not zones <= {DECK, EXTRA}:
+            return None
+        piles = {z: self.pile(self.him, z) for z in zones}
+        if (any(len(pile) != self.e("DuelGetCardNum", self.him, z) for z, pile in piles.items())
+                or len({u for pile in piles.values() for u in pile}) != sum(map(len, piles.values()))
+                or rows[len(group)][:2] != ["DeckShuffle", self.him]
+                or any(a or not name or b != (place(b)[1] << 1 | self.him)
                        or place(c) != (self.him, GRAVE, first + i) or not c >> 14 & 1
                        for i, (_, a, b, c, name) in enumerate(group))):
             return None
         selected = []
-        for *_, name in reversed(group):
-            pick = next((i for i, (card, uid, _) in enumerate(cards)
-                         if card == name and uid in pile and self.card(uid) == name
+        for _, _, source, _, name in reversed(group):
+            zone = place(source)[1]
+            pick = next((i for i, (card, uid, z) in enumerate(cards)
+                         if card == name and z == zone and uid in piles[zone] and self.card(uid) == name
+                         and (zone == DECK or not self.e("DuelGetCardFace", self.him, z, piles[z].index(uid)) & 255)
                          and self.real(uid) in (0, name) and i not in selected), None)
             if pick is None:
                 return None
@@ -3458,6 +3537,10 @@ class Rules:
                 p.offer[call[1]] for call in p.ways[p.n - 1] if call[0] == "DuelListSetCardExData" and call[2] == 1 and call[1] < len(p.offer)
             ] + taken
         cards = [x[:3] for x in xs]
+        if (not multi and b in (6, 39) and low == high == 1 and rows and rows[0][:2] == ["CardMove", 1 << 24]
+                and (decision := self.sequential_send(cards, b)) is not None):
+            self.stats["hand and deck payment bound by public grave exits"] += 1
+            return [d.submit(e, view, b, decision)]
         if (not multi and not taken and b == 6 and low == high == 1 and rows and rows[0][0] == "DeckShuffle"
                 and self.next < len(self.asked) and self.cursor+4 <= self.asked[self.next]["end"]
                 and (top := returned_top(rows)) and top[0][0] == him):
@@ -3477,7 +3560,8 @@ class Rules:
                 self.stats["deck selections bound by disclosed destinations"] += 1
                 return [d.submit(e, view, b, dict(api="list", args=[index]))]
         if multi and not taken:
-            if selection := self.sent_from_deck(cards, rows, low, high):
+            current = self.want[self.cursor:self.asked[self.next]["end"]] if self.next < len(self.asked) else []
+            if selection := self.sent_from_deck(cards, current, low, high):
                 self.stats["deck group bound by public grave order"] += 1
                 return [d.submit(e, view, b, dict(api="multi", args=selection))]
             if selection := self.hidden_extra_group(cards, rows, low, high):
@@ -3492,10 +3576,11 @@ class Rules:
             if len(slots) == len(cards) and (target := self.remaining_locks(slots)) is not None:
                 self.stats["listed target bound by public pile order"] += 1
                 return [d.submit(e, view, b, dict(api="list", args=[slots[target]]))]
-        if b == 9 and multi and low == high and not taken:
-            if (indices := self.payment_members(cards, low, about)) is not None:
+        if b in (8, 9) and multi and low == high and not taken:
+            if (indices := self.payment_members(cards, low, about, fixed=b == 8)) is not None:
                 self.stats["grave costs bound after the automatic source"] += 1
                 return [d.submit(e, view, b, dict(api="multi", args=indices))]
+        if b == 9 and multi and low == high and not taken:
             if (indices := self.mixed_reveal(cards, rows, low)) is not None:
                 self.stats["mixed reveals bound by origin"] += 1
                 return [d.submit(e, view, b, dict(api="multi", args=indices))]

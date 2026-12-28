@@ -39,6 +39,62 @@ class HiddenGroup(unittest.TestCase):
         self.s.real = lambda uid: 13
         self.assertIsNone(self.s.sent_from_deck(cards, rows, 1, 3))
 
+    def test_mixed_main_and_extra_sends_keep_both_source_and_grave_order(self):
+        s = self.s
+        self.piles[base.DECK] = [3, 5]
+        self.piles[base.EXTRA] = [7]
+        cards = [(10, 3, base.DECK), (20, 5, base.DECK), (30, 7, base.EXTRA)]
+        rows = [["CardMove", 0, src, 33 | (i+2) << 6 | 1 << 14, name]
+                for i, (src, name) in enumerate(((31, 10), (29, 30), (31, 20)))]
+        rows.append(["DeckShuffle", 1, 0, 0, 0])
+        self.assertEqual(s.sent_from_deck(cards, rows, 3, 3), [1, 2, 0])
+        for invalid in (31, 29 | 1 << 14, 29 + 64):
+            rows[1][2] = invalid
+            self.assertIsNone(s.sent_from_deck(cards, rows, 3, 3))
+        rows[1][2] = 29
+        s.e = lambda k, p, z, *args: 1 if args else len(self.piles[z])
+        self.assertIsNone(s.sent_from_deck(cards, rows, 3, 3))
+
+    def test_initial_mandatory_pick_counts_towards_the_public_payment(self):
+        s = self.s
+        self.piles[base.DECK] = [3, 7]
+        self.piles[base.HAND] = [5, 9]
+        self.piles[base.GRAVE] = []
+        s.uid = lambda p, z, i: self.piles[z][i]
+        s.public.resolving = None
+        s.public.activating = dict(uid=9, card=40, player=1, zone=base.HAND)
+        s.next, s.asked, s.stack = 0, [dict(end=5)], []
+        s.want = [["CardHappen", 91 | 1 << 14, 40, 11 << 16, 40],
+                  ["CardMove", 1 << 24, 31, 16417, 10], ["CardMove", 1 << 24, 27, 16481, 20],
+                  ["DeckShuffle", 1, 0, 0, 0], ["ChainSet", 257, 13, 1, 40]]
+        cards = [(20, 5, base.HAND), (10, 3, base.DECK), (30, 7, base.DECK)]
+        def picked(kind, i):
+            return SimpleNamespace(cursor=1, n=1, why=f"RunList 1 {kind}", offer=[5, 3, 7],
+                                   ways=[[("DuelListSetCardExData", i, 1), ("DuelListSetIndex", i)]])
+        self.assertEqual(s.sequential_send(cards, 6), dict(api="list", args=[1]))
+        s.public.activating["uid"] = self.piles[base.HAND][1] = 0
+        self.assertIsNone(s.sequential_send(cards, 6))
+        s.public.activating["uid"] = self.piles[base.HAND][1] = 9
+        s.real = lambda u: 9 if u == 3 else 0
+        self.assertIsNone(s.sequential_send(cards, 6))
+        self.assertIsNone(s.sequential_send(cards, 39))
+        s.stack.append(picked(6, 1))
+        self.assertIsNone(s.sequential_send(cards, 39))
+        s.real = lambda u: 0
+        self.assertEqual(s.sequential_send(cards, 39), dict(api="list", args=[0]))
+        s.stack.append(picked(39, 0))
+        self.assertEqual(s.sequential_send(cards, 39), dict(api="pass", args=[]))
+        s.stack[-1] = picked(39, 2)
+        self.assertIsNone(s.sequential_send(cards, 39))
+        s.stack.pop()
+        for i, k in ((0, 4), (1, 3), (2, 1), (3, 1), (4, 3)):
+            with self.subTest(row=i, field=k):
+                s.want[i][k] ^= 1
+                self.assertIsNone(s.sequential_send(cards, 39))
+                s.want[i][k] ^= 1
+        s.asked[0]["end"] = 4
+        self.assertIsNone(s.sequential_send(cards, 39))
+
     def test_hidden_extra_group_consumes_only_free_slots(self):
         cards = [(9, uid, base.EXTRA) for uid in (3, 5, 7, 9)]
         s = self.s
@@ -168,6 +224,13 @@ class HiddenGroup(unittest.TestCase):
                   ["ChainSet", 257, base.GRAVE, 1, 7]]
         cards = [(7, 7, base.GRAVE), (8, 5, base.GRAVE)]
         self.assertEqual(s.payment_members(cards, 1, [3, 5]), [1])
+        s.public.said = dict(text=86)
+        s.stack = [SimpleNamespace()]
+        self.assertEqual(s.payment_members(cards, 1, [3, 5], fixed=True), [1])
+        s.public.said = dict(text=58)
+        self.assertIsNone(s.payment_members(cards, 1, [3, 5], fixed=True))
+        s.stack = [SimpleNamespace(cursor=1, n=1, waiting=("RunDialog", 13, 97, 0x0311014B, 1),
+                                   ways=[[("DuelDlgSetResult", 2)]])]
         self.assertIsNone(s.payment_members(cards, 1, [7, 5]))
         self.assertIsNone(s.payment_members(cards, 1, [3, 7]))
         self.assertIsNone(s.payment_members([*cards, cards[1]], 1, [3, 5]))
