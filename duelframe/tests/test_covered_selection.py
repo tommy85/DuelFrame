@@ -52,10 +52,10 @@ class CoveredSelection(unittest.TestCase):
     def confirmed(self):
         return covered.acknowledge(self.t,self.picked_row(),self.second,(57,0),self.events,[])[1]
 
-    def post(self,at=12):
+    def post(self,at=12,tail=()):
         fake = SimpleNamespace(covered_pick=self.confirmed(),departures={},pending_events=[])
         self.assertIsNotNone(fake.covered_pick)
-        self.t.rows = Standing.conversion_rows(fake,at,[self.move,self.end])
+        self.t.rows = Standing.conversion_rows(fake,at,[self.move,self.end,*tail])
         self.assertIsNone(fake.covered_pick)
         self.t.skip = 1
         self.t.CardMove(0,*self.t.rows[0][1:])
@@ -92,6 +92,62 @@ class CoveredSelection(unittest.TestCase):
         self.assertEqual(self.t.field.pile(0,17),[self.a,self.open])
         self.assertEqual(self.a.code,0)
         self.assertEqual(self.t.out[0][5:9],bytes([0,wire.REMOVED,1,wire.CLOSED]))
+
+    def test_two_piles_share_the_menu_but_not_the_slot_numbers(self):
+        t = self.t
+        for board in (self.board,t.board):
+            board["counts"][1][17] = 1
+            board["cards"].append(dict(player=1,locate=17,index=0,face_up=True,card_id=9))
+        t.field.pile(1,17).append(Card(90,wire.OPEN,arrival=2))
+        self.first["frame"]["selection"]["count"] = 4
+        self.second["frame"]["selection"] = dict(min=1,max=1,count=4,multi=True,picked=[1])
+        self.second["frame"]["choices"][0]["args"] = [1]
+        self.rows.insert(0,dict(api="pick",args=[0],candidate_slot=[1,17,0],card_id=9))
+        for i,row in enumerate(self.rows):
+            row["args"] = [i]
+        self.picked[0]["choice"] = 1
+        self.events.extend([dict(name="TurnChange"),dict(name="PhaseChange")])
+        raw = self.reply[0][0][0]
+        packet = raw[:5]+bytes([4])+wire.pack("<I4B",90,1,wire.REMOVED,0,wire.OPEN)+raw[6:]
+        self.reply = [([packet],bytes([1,1]))]
+        self.board.update(turn=5,turn_player=1,phase=5)
+        self.board["counts"][0][15] = 12
+        t.board.update(turn=6,turn_player=0,phase=0)
+        t.board["counts"][0][15] = 11
+        t.board["counts"][0][13] = 1
+        self.assertEqual(self.confirmed().index,0)
+        self.rows[0]["candidate_slot"][2] = 1
+        self.assertIsNone(self.confirmed())
+        self.rows[0]["candidate_slot"][2] = 0
+        tail = [["TurnChange",0,0,0,0],["PhaseChange",0,0,0,0],["CardMove",9 << 16,30,26,0]]
+        with self.assertRaisesRegex(ValueError,"another link"):
+            self.post(tail=tail[:2])
+        tail[-1][-1] = 7
+        with self.assertRaisesRegex(ValueError,"another link"):
+            self.post(tail=tail)
+        self.assertFalse(t.out)
+        tail[-1][-1] = 0
+        for obj,key,bad in ((tail[-1],3,26 | 255 << 6),(self.board["counts"][0],15,0),
+                            (t.board["counts"][0],13,0),(t.board["counts"][0],15,12),
+                            (t.board,"turn",5),(t.board,"turn_player",1),(t.board,"phase",1)):
+            old,obj[key] = obj[key],bad
+            with self.assertRaisesRegex(ValueError,"another link"):
+                self.post(tail=tail)
+            obj[key] = old
+        self.assertFalse(t.out)
+        self.post(tail=tail)
+        self.assertEqual(self.host.under,[self.a])
+        self.assertEqual(self.t.out[0][5:9],bytes([0,wire.REMOVED,0,wire.CLOSED]))
+
+    def test_an_unlisted_pile_does_not_shift_the_menu(self):
+        for board in (self.board,self.t.board):
+            board["counts"][1][17] = 1
+            board["cards"].append(dict(player=1,locate=17,index=0,face_up=True,card_id=9))
+        self.assertEqual(self.confirmed().prefix,())
+        for board in (self.board,self.t.board):
+            board["cards"][-1]["face_up"] = False
+        self.post()
+        self.assertEqual(self.host.under,[self.a])
 
     def test_wrong_movement_survivor_and_host_are_rejected_before_placement(self):
         for obj,key,bad in ((self.move,2,34),(self.move,3,16384+128+11),(self.end,3,2),

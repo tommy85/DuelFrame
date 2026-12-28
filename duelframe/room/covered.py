@@ -4,7 +4,7 @@ from typing import NamedTuple
 from collections import Counter
 
 from . import wire
-from ..md.view import BANISHED as OUT, place
+from ..md.view import BANISHED as OUT, DECK, HAND, place
 
 
 class Pick(NamedTuple):
@@ -17,6 +17,14 @@ class Pick(NamedTuple):
     actor: tuple
     printing: int
     materials: tuple
+    prefix: tuple
+    turned: bool
+    timing: tuple
+
+
+def timing(board, player):
+    return (board.get("turn"), board.get("turn_player"), board.get("phase"),
+            board["counts"][player][HAND],board["counts"][player][DECK])
 
 
 def host_snapshot(tell, board, facts, actor):
@@ -74,42 +82,75 @@ def acknowledge(tell, previous, said, answer, events, replies):
     if not host:
         return None, None
     order = appearance(frame["board"],player)
-    if not order or len(order) > 255:
+    if not order:
+        return None,None
+    # Some effects list only the opposing pile, even when this
+    # player has banished cards too. Use the actual menu width.
+    count = (frame.get("selection") or {}).get("count")
+    prefix = () if count == len(order) else appearance(frame["board"],tell.me)
+    if not order or prefix is None or not all(prefix) or len(order)+len(prefix) > 255:
         return None, None
     action = frame["choices"][row]
-    count = len(order)
+    count = len(prefix)+len(order)
     bounds = dict(min=1,max=1,count=count,multi=True,picked=[])
+    when = timing(frame["board"],player)
     ack = dict(choice=row,request=q)
     if previous is not None:
-        selected = [previous.index]
+        selected = [len(prefix)+previous.index]
+        changes = [x["name"] for x in events[1:] if x["name"] != "CardUpdate"]
         if (q != previous.request+1 or facts.get("log_at") != previous.at or facts.get("log") != []
                 or row or len(frame["choices"]) != 1 or action.get("card_id") or action.get("text_id")
                 or frame.get("selection") != dict(bounds,picked=selected)
                 or action.get("api") != "multi" or action.get("args") != selected
-                or previous.before != order or previous.owner != player
+                or previous.before != order or previous.owner != player or previous.prefix != prefix
+                or when != previous.timing
                 or host != (previous.printing,previous.materials)
                 or (previous.link,previous.actor) != (tell.resolving,tell.running_link)
                 or events[0] != dict(ack,name="Submitted")
-                or [x["name"] for x in events[1:] if x["name"] != "CardUpdate"] != ["CardMove","ChainEnd"]):
+                or changes not in (["CardMove","ChainEnd"],["CardMove","ChainEnd","TurnChange"],
+                                   ["CardMove","ChainEnd","TurnChange","PhaseChange"])):
             return None, None
-        return None, previous
+        return None, previous._replace(turned=len(changes)>2)
     if (events != [dict(ack,name="Picked")] or frame.get("selection") != bounds
-            or len(frame["choices"]) != count or len(replies) != 1 or order[row]
+            or len(frame["choices"]) != count or len(replies) != 1 or row < len(prefix) or order[row-len(prefix)]
             or type(facts.get("log_at")) is not int):
         return None, None
-    for i,(item,card) in enumerate(zip(frame["choices"],order)):
+    for i,(item,card) in enumerate(zip(frame["choices"],prefix+order)):
+        owner, index = (tell.me,i) if i < len(prefix) else (player,i-len(prefix))
         if (item.get("api") != "pick" or item.get("args") != [i] or item.get("card_id") != card
                 or item.get("text_id") or item.get("own_deck_candidate")
-                or item.get("candidate_slot") != ([player,OUT,i] if card else None)
+                or item.get("candidate_slot") != ([owner,OUT,index] if card else None)
                 or not card and item.get("candidate_pile") != [player,OUT]):
             return None, None
     messages, response = replies[0]
-    raw = bytes([wire.SELECT_CARD,tell.player(tell.me),0,1,1,count]) + b"".join(
+    if not all(tell.code(mid) for mid in prefix):
+        return None,None
+    raw = bytes([wire.SELECT_CARD,tell.player(tell.me),0,1,1,count])
+    raw += b"".join(wire.pack("<I4B",tell.code(mid),tell.player(tell.me),wire.REMOVED,i,wire.OPEN)
+                    for i,mid in enumerate(prefix))
+    raw += b"".join(
         wire.pack("<I4B",0,tell.player(player),wire.REMOVED,i,wire.OPEN if card else wire.CLOSED)
         for i,card in enumerate(order))
     if not messages or messages[-1] != raw or response != bytes([1,row]):
         return None, None
-    return Pick(q,facts["log_at"]+len(facts["log"]),player,row,order,tell.resolving,tell.running_link,*host), None
+    return Pick(q,facts["log_at"]+len(facts["log"]),player,row-len(prefix),order,
+                tell.resolving,tell.running_link,*host,prefix,False,when), None
+
+
+def after_link(pick, rows, board):
+    """The next question may already be in the other player's Draw Phase."""
+    tail = [x for x in rows if x[0] != "Idle"]
+    if not pick.turned:
+        return not tail
+    p = pick.owner
+    turn, previous, phase, hand, deck = pick.timing
+    after = timing(board,p)
+    return (all(type(n) is int for n in (*pick.timing,*after))
+            and previous == 1-p and phase == 5 and turn >= 0 and 0 <= hand < 255 and deck > 0
+            and after == (turn+1,p,0,hand+1,deck-1)
+            and len(tail) == 3 and tail[0] == ["TurnChange",p,0,0,0]
+            and tail[1] == ["PhaseChange",p,0,0,0]
+            and tail[2] == ["CardMove",9 << 16,p | DECK << 1,p | HAND << 1 | hand << 6,0])
 
 
 def attached(tell, pick, k, source, dest, code, host):
@@ -127,7 +168,8 @@ def attached(tell, pick, k, source, dest, code, host):
         raise ValueError("unmatched blind attachment")
     end = tell.rows[k+1]
     if (end[:4] != ["ChainEnd",dest[0]*257,dest[1],pick.link] or tell.code(end[4]) != host.code
-            or any(r[0] != "Idle" for r in tell.rows[k+2:])):
+            or not after_link(pick,tell.rows[k+2:],tell.board)
+            or pick.prefix and appearance(tell.board,tell.me) != pick.prefix):
         raise ValueError("blind attachment belongs to another link")
     expected = tuple(sorted((*pick.materials,tell.rows[k][4])))
     if (host_snapshot(tell,tell.board,tell.facts,pick.actor) != (pick.printing,expected)
