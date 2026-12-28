@@ -193,7 +193,7 @@ def resolving_link(public, player):
 
 
 def released_revival(s, cards, start, stop):
-    """A highlighted grave target returns to the released monster's zone."""
+    """Bind the highlighted grave copy before the Tribute enters the pile."""
     p = s.him
     if (start < 2 or start+6 > stop or s.next and s.asked[s.next-1]["end"] > start-2
             or s.waiting != ("RunList",p,39,0,p)
@@ -204,20 +204,32 @@ def released_revival(s, cards, start, stop):
     if not link:
         return None
     grave = s.pile(p,GRAVE)
-    before = place(release[2])
+    before, after = place(release[2]),place(move[3])
     target = current(s,start+2)
     if (not target or not grave or len(set(grave)) != len(grave) or run != ["ChainRun",*link]
             or step != ["ChainStep",link[0],link[1],0,link[3]] or end != ["ChainEnd",*link]
             or lock != ["CardLockon",p,(len(grave)-1) << 8 | GRAVE,1,0]
             or release[:2] != ["CardMove",8 << 16] or not release[4] or before[0] != p
-            or before[1] >= 7 or before[2] or not release[2] & release[3] & (1 << 14)
-            or not (uid := s.uid(*before)) or uid in grave or s.card(uid) != release[4]
-            or not s.e("DuelGetCardFace",*before) & 255
-            or place(release[3]) != (p,GRAVE,len(grave)) or move[:2] != ["CardMove",3 << 16]
-            or place(move[2]) != (p,GRAVE,len(grave)-1) or place(move[3]) != before
+            or not release[3] >> 14 & 1 or place(release[3]) != (p,GRAVE,len(grave))
+            or move[:2] != ["CardMove",3 << 16] or place(move[2]) != (p,GRAVE,len(grave)-1)
+            or after[0] != p or after[1] >= 7 or after[2]
             or not move[2] & move[3] & (1 << 14) or s.arrivals.by_row[start+2][1:] != (p,GRAVE,move[4])
             or summon != ["RunSpSummon",move[3],0,0,move[4]]
             or success[:3] != ["CutinSuccess",p,0] or success[4] != move[4]):
+        return None
+    if before[1] == HAND:
+        # The public exit names the payment now. The summon cannot
+        # occupy an unrelated monster's zone or another player's field.
+        hand = s.pile(p,HAND)
+        if (before[2] >= len(hand) or not all(hand) or len(set(hand)) != len(hand)
+                or release[2] >> 14 & 1 or s.e("DuelGetCardNum",p,after[1])
+                or s.uid(*before) != hand[before[2]]):
+            return None
+    elif (before != after or not release[2] >> 14 & 1
+          or not s.e("DuelGetCardFace",*before) & 255):
+        return None
+    uid = s.uid(*before)
+    if not uid or uid in grave or s.card(uid) != release[4]:
         return None
     hits = [k for k,item in enumerate(cards) if item[1] == target]
     if len(hits) == 1 and tuple(cards[hits[0]][:3]) == (move[4],target,GRAVE):

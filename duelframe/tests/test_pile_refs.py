@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from duelframe.live.player import Frames
 from duelframe.room.verify import Observations
-from duelframe.shadow.engine import GRAVE, BANISHED, DECK, EXTRA, Seat
+from duelframe.shadow.engine import GRAVE, BANISHED, DECK, EXTRA, HAND, Seat
 from duelframe.shadow.piles import Arrivals, align_revival, current, selection
 from duelframe.shadow.mend import Mend
 
@@ -372,6 +372,37 @@ class PublicPiles(unittest.TestCase):
             self.assertIsNone(selection(s,menu,1,1,False,[]))
             rows[i][j] ^= 1
         s.asked[0]["end"] = 7
+        self.assertIsNone(selection(s,menu,1,1,False,[]))
+
+    def test_tribute_from_hand_does_not_occupy_the_revival_zone(self):
+        stays = {i:(i,0,GRAVE,100) for i in (10,12)}
+        rows = [["ChainRun",0,9,1,150],["ChainStep",0,9,0,150],["CardLockon",0,272,1,0],
+                ["CardMove",8 << 16,slot(HAND,False)+64,slot(GRAVE)+128,98],
+                ["CardMove",3 << 16,slot(GRAVE)+64,slot(4),100],
+                ["RunSpSummon",slot(4),0,0,100],["CutinSuccess",0,0,5,100],["ChainEnd",0,9,1,150]]
+        state = {HAND:[18,20], GRAVE:[10,12]}
+        s = SimpleNamespace(him=0,cursor=2,next=0,asked=[dict(end=8)],want=rows,
+            seat=SimpleNamespace(stays=stays),waiting=("RunList",0,39,0,0),
+            arrivals=SimpleNamespace(by_row={4:stays[10]}),uid=lambda p,z,i:state[z][i],
+            e=lambda op,p,z:len(state.get(z,[])),pile=lambda p,z:state.get(z,[]),
+            card=lambda u:98 if u==20 else 100,
+            public=SimpleNamespace(resolving=1,said=dict(text=285),chain=[dict(number=1,state=1,player=0,zone=9,card=150)]))
+        menu = [(100,12,GRAVE),(100,10,GRAVE)]
+        self.assertEqual(selection(s,menu,1,1,False,[]),[1])
+        self.assertEqual(selection(s,menu[::-1],1,1,False,[]),[0])
+        for field,wrong in ((1,0),(2,slot(HAND,False)),(2,slot(HAND,False)+128),
+                            (2,slot(HAND)+64),(3,slot(GRAVE)),(4,0),(4,100)):
+            saved, rows[3][field] = rows[3][field], wrong
+            self.assertIsNone(selection(s,menu,1,1,False,[]))
+            rows[3][field] = saved
+        state[4] = [28]
+        self.assertIsNone(selection(s,menu,1,1,False,[]))
+        del state[4]
+        rows[3][4] = 100
+        s.card = lambda uid:100
+        self.assertEqual(selection(s,menu,1,1,False,[]),[1])
+        self.assertIsNone(selection(s,[(100,12,GRAVE),(100,20,HAND)],1,1,False,[]))
+        s.arrivals.by_row.clear()
         self.assertIsNone(selection(s,menu,1,1,False,[]))
 
     @patch.dict("duelframe.shadow.piles.CARD_TYPES",{101:1})
