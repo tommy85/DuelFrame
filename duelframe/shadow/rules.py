@@ -1351,6 +1351,44 @@ class Rules:
             out += [call[1:4] for call in p.ways[p.n - 1] if call[0] == "DuelComDoCommand" and call[-1] == 12]
         return out
 
+    def counter_payment(self, there, taken):
+        """Several units can be removed from the same card. A battle
+        replacement collects the answers before publishing the removals."""
+        if self.next >= len(self.asked):
+            return None
+        end = self.asked[self.next]["end"]
+        if self.cursor >= end:
+            return None
+        start = self.cursor + (self.want[self.cursor][0] == "BattleRun")
+        if start >= end or self.want[start][0] != "ManaSet" or self.want[start][2] != -1:
+            return None
+        hint = self.public.said or {}
+        mix = hint.get("mix", ())
+        if (hint.get("text") != 1 or len(mix) != 2 or mix[0] != [1, 284]
+                or len(mix[1]) != 2 or mix[1][0] != 8):
+            return None
+        amount = mix[1][1]
+        if amount <= len(taken) or start + amount > end:
+            return None
+        # Only this public interval is evidence. Check the requested
+        # count and one boundary, independent of rows()'s lookahead.
+        stop = start + amount
+        if stop < end and self.want[stop][0] == "ManaSet" and self.want[stop][2] == -1:
+            return None
+        costs = self.want[start:stop]
+        if len(costs) != amount or any(r[0] != "ManaSet" or r[2] != -1 for r in costs):
+            return None
+        if len({(r[1], r[3]) for r in costs}) != 1:
+            return None
+        _, address, _, kind, _ = costs[0]
+        slot = address & 1, address >> 8, 0
+        if (slot not in there or address & 255 != self.him or not 0 <= slot[1] < HAND
+                or not 0 <= kind < d.COUNTERS or any(old != there[slot] for old in taken)):
+            return None
+        if self.e("DuelGetThisCardCounter", *slot[:2], kind) < amount - len(taken):
+            return None
+        return there[slot]
+
     def replacement_target(self, subject, rows, left):
         """An unnumbered effect is applied by the source. The following
         field highlight identifies the chosen monster independently."""
@@ -2721,6 +2759,9 @@ class Rules:
                     zone = next((s for s in there if s[:2] == place(rows[0][3])[:2]), None)  # a card that is not named
                 return [do(*there[zone], 12)] if zone else [do(*s, 12) for s in there.values()]
             taken = self.picked("%s %d %d" % (view, a, b))
+            if a == 8 and rows and rows[0][0] in ("ManaSet", "BattleRun") and (cost := self.counter_payment(there, taken)):
+                self.stats["counter target from public removals"] += 1
+                return [do(*cost, 12)]
             left = [s for s in there if there[s] not in taken]
             if a == 8 and rows and rows[0][0] == "CardLockon" and (locked := self.remaining_locks(there)):
                 self.stats["target bound by promoted group"] += 1
