@@ -492,6 +492,7 @@ class Clicks:
                     cancelable=p.cancelable,
                     options=[] if p.list_type == "BlindSelect" else [o.label for o in p.options][:12],
                     move=move,
+                    **({"declaration": p.raw_data.get("declaration_status")} if declaring is not None else {}),
                     bindings=[(x.index, x.meta.get("ui_idx"), x.uid, x.meta["field_at"])
                               for x in p.options if "field_at" in x.meta] if p.kind == "SELECT_LIST" else [],
                     chosen=r.chosen_label,
@@ -503,9 +504,12 @@ class Clicks:
                 ),
             )
             if not r.ok:
-                if declaring is not None and any(step.startswith("declare_search[") for step in r.steps):
+                if declaring is None:
+                    was = None
+                elif any(step.startswith("declare_search[") for step in r.steps):
                     raise RuntimeError(r.message)
-                was = None
+                # Re-read a declaration only when its panel, active
+                # controls, selection or displayed results have changed.
                 self.net.pump(0.2)
 
     def held(self):

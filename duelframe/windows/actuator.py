@@ -483,6 +483,8 @@ class MasterDuelActuator:
     ) -> Tuple[bool, str]:
         """Move to btn.viewPoints center, verify SelectorManager.currentPointedItem, then click."""
         if not self.win.input_available():
+            if check or hand is not None:
+                raise Suspended(_NO_INPUT_MSG)
             return False, _NO_INPUT_MSG
         if not self.win.ensure_foreground(hwnd):
             raise Suspended("game window is not active")
@@ -1215,9 +1217,10 @@ class MasterDuelActuator:
         work, _ = self.reader._get_engine_work(engine)
         data = work and work.try_get("currentListData")
         if (not source or MasterDuelReader.declaration_source(panel, data) != source
-                or worker.try_get("duelOver", False) or panel.try_get("m_Opening", False)
-                or panel.try_get("m_Closing", False) or not self.reader._is_csl_visible(panel)
-                or not (panel.try_get("m_IsWaitInput", False) or worker.try_get("currentViewType") == 56)):
+                or worker.try_get("duelOver", False)):
+            raise RuntimeError(tr("act.prompt_changed"))
+        status = self.reader.declaration_status(worker, panel, data)
+        if not MasterDuelReader.declaration_ready(source, status):
             raise RuntimeError(tr("act.prompt_changed"))
         inp = panel.try_any("m_InputFiled", "m_InputField")
         if typing:
@@ -2229,6 +2232,8 @@ class MasterDuelActuator:
             return ActionResult(ok=False, message=tr("act.no_visible_window"))
 
         if not self.win.input_available():
+            if declare_cid:
+                raise Suspended(_NO_INPUT_MSG)
             return ActionResult(ok=False, message=_NO_INPUT_MSG, snapshot=self.reader.read_snapshot())
 
         self._wait_input_ready(timeout_sec=3.0)

@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from duelframe.cards import Cards, monster_names
 from duelframe.live.clicks import Clicks
+from duelframe.live.focus import Suspended
 from duelframe.live.session import Service
 from duelframe.live.solo import exchange
 from duelframe.md.server import LARGEST
@@ -18,6 +19,7 @@ from duelframe.windows.actuator import MasterDuelActuator
 from duelframe.windows.il2cpp import OwnedRef
 from duelframe.windows.reader import MasterDuelReader
 from duelframe.windows.screen import replace_text
+from duelframe.windows.state import DuelSnapshot
 
 
 def ref(address=8, **fields):
@@ -169,7 +171,10 @@ class Window(unittest.TestCase):
                          m_GroupedDataList=group([ref(cardid=17, dataindex=2)]),
                          m_SelectedList=group([]), m_DecideButton=ref(40, _interactable=True))
         self.hud = ref(cardSelectionList=self.panel)
-        self.worker = ref(currentViewType=56)
+        self.worker = ref(currentViewType=56, inputting=True)
+        a.reader.declaration_status.side_effect = lambda *args: MasterDuelReader.declaration_status(a.reader, *args)
+        a.reader._component_is_active.return_value = a.reader._btn_visible_on_screen.return_value = True
+        a.reader._is_csl_visible.return_value = True
         a._get_live_roots = Mock(return_value=(None, self.worker, self.hud, None))
         a._read_list_item_table = Mock(return_value={2: ref(35)})
         a._is_csl_vertical = Mock(return_value=True)
@@ -199,6 +204,54 @@ class Window(unittest.TestCase):
         self.assertTrue(self.choose()[0])
         self.assertEqual(self.steps, ["ListItem[2:17]", "ListDecide"])
 
+    def test_enumerated_panel_has_a_visible_control_while_standard_list_flags_are_clear(self):
+        self.panel.fields.update(m_IsWaitInput=False, m_Open=False)
+        self.work.try_get("currentListData").fields.update(itemMax=1)
+        self.worker.fields.update(currentViewType=11)
+        self.actor.reader._is_csl_visible.return_value = False
+        self.after.side_effect = self.tick
+        self.assertTrue(self.choose()[0])
+        self.assertEqual(self.steps, ["ListItem[2:17]", "ListDecide"])
+
+    def test_a_stale_list_without_visible_controls_is_not_an_input(self):
+        self.panel.fields.update(m_IsWaitInput=False, m_Open=False)
+        self.work.try_get("currentListData").fields.update(itemMax=1)
+        self.worker.fields.update(currentViewType=11)
+        self.actor.reader._is_csl_visible.return_value = False
+        self.actor.reader._btn_visible_on_screen.return_value = False
+        with self.assertRaises(RuntimeError):
+            self.choose()
+        self.assertEqual(self.steps, [])
+
+    def test_reader_and_actuator_use_the_same_live_enumerated_panel(self):
+        self.panel.fields.update(m_IsWaitInput=False, m_Open=False, m_ListType=27)
+        self.panel.fields.pop("m_InputFiled")
+        self.work.try_get("currentListData").fields.update(listType=148, itemMax=1)
+        self.worker.fields.update(currentViewType=11)
+        reader = self.actor.reader = MasterDuelReader.__new__(MasterDuelReader)
+        reader.db = Mock()
+        reader.db.name_by_cid.return_value = "visible name"
+        reader._get_engine_work = Mock(return_value=(self.work, None))
+        reader._ctx = Mock()
+        reader._is_csl_visible = Mock(return_value=False)
+        reader._component_is_active = Mock(return_value=True)
+        reader._btn_visible_on_screen = Mock(return_value=False)
+        def read():
+            return reader._build_prompt(DuelSnapshot(), ref(), self.worker, self.hud, self.work, 0, {}, {}, {})
+        self.assertIsNone(read())
+        reader._btn_visible_on_screen.return_value = True
+        for ui in (27, 148):
+            self.panel.fields["m_ListType"] = ui
+            self.prompt = read()
+            self.assertEqual(self.prompt.kind, "SELECT_LIST")
+            self.assertTrue(self.prompt.raw_data["is_card_declare"])
+            self.assertEqual(self.prompt.raw_data["declaration_source"][2:4], (148, ui))
+        self.after.side_effect = self.tick
+        self.assertTrue(self.choose()[0])
+        self.assertEqual(self.steps, ["ListItem[2:17]", "ListDecide"])
+        self.panel.fields["m_Closing"] = True
+        self.assertIsNone(read())
+
     def test_no_confirm_for_the_next_window_even_if_its_index_matches(self):
         def swap(*args):
             self.tick()
@@ -224,6 +277,24 @@ class Window(unittest.TestCase):
                     self.choose()
                 self.assertEqual(self.steps, [])
                 self.panel.fields.update(old)
+
+    def test_ended_input_even_with_the_same_view_blocks_both_presses(self):
+        self.work.try_get("currentListData").fields.update(itemMax=1)
+        for selected in (False, True):
+            self.worker.fields["inputting"] = True
+            if selected:
+                self.tick()
+            self.before.side_effect = lambda *args: self.worker.fields.update(inputting=False)
+            with self.assertRaises(RuntimeError):
+                self.choose()
+            self.assertEqual(self.steps, [])
+
+    def test_unavailable_pointer_does_not_consume_a_declaration(self):
+        self.actor.reader.ensure_connected.return_value = True, ""
+        self.actor.win.input_available.return_value = False
+        with patch("duelframe.windows.actuator.IS_WINDOWS", True), self.assertRaises(Suspended):
+            self.actor.execute(declare_cid=17, wait_next=False)
+        self.actor.win.left_click.assert_not_called()
 
     def test_already_selected_must_still_match_at_confirmation(self):
         self.tick()

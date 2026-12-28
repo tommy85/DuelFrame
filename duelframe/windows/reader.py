@@ -152,6 +152,49 @@ class MasterDuelReader:
             return None
         return panel.a, data.a, api, ui, getattr(field, "a", None)
 
+    def declaration_status(self, worker, panel, data):
+        """A name panel can remain on screen during CardUpdate with
+        both normal list flags clear. Inspect its live controls too."""
+        if not isinstance(panel, OwnedRef) or not isinstance(data, OwnedRef):
+            return {}
+        def size(key):
+            group = panel.try_get(key)
+            return group.try_get("_size") if isinstance(group, OwnedRef) else None
+
+        def visible(button):
+            return bool(isinstance(button, OwnedRef) and self._component_is_active(button, False)
+                        and self._btn_visible_on_screen(button))
+
+        field = panel.try_any("m_InputFiled", "m_InputField")
+        decide = [panel.try_get(key) for key in ("m_DecideButton", "m_DecisionButton")]
+        count = data.try_get("itemMax", 0)
+        return dict(view=worker.try_get("currentViewType"), engine=data.try_get("listType"),
+                    inputting=bool(worker.try_get("inputting", False)),
+                    items=count if type(count) is int else 0, grouped=size("m_GroupedDataList"),
+                    selected=size("m_SelectedList"), opening=bool(panel.try_get("m_Opening")),
+                    closing=bool(panel.try_get("m_Closing")), opened=bool(panel.try_get("m_Open")),
+                    waiting=bool(panel.try_get("m_IsWaitInput")), visible=self._is_csl_visible(panel),
+                    search=isinstance(field, OwnedRef) and visible(field.try_get("m_InputButtonCache")),
+                    confirm=any(visible(b) for b in decide),
+                    enabled=any(visible(b) and b.try_get("_interactable", False) for b in decide))
+
+    @staticmethod
+    def declaration_type(ui, engine):
+        return type(ui) is int and (16 <= ui <= 30 or type(engine) is int and engine >= 140 and ui == engine)
+
+    @staticmethod
+    def declaration_ready(source, status):
+        if (not source or not status or source[2] < 140 or source[2] != status["engine"]
+                or not status["inputting"] or status["opening"] or status["closing"]):
+            return False
+        regular = status["visible"] and status["waiting"]
+        listed = status["view"] == 56 and status["items"] > 0
+        # CardUpdate can be the most recent view while the name
+        # selector is still open. A cached list alone cannot prove it.
+        controls = status["confirm"] and (status["search"] or status["items"] > 0)
+        declaration = MasterDuelReader.declaration_type(source[3], source[2])
+        return (declaration or status["search"]) and (regular or listed or controls)
+
     @staticmethod
     def _btn_visible_on_screen(btn: Any) -> bool:
         """True if a SelectionButton's viewPoints quad has positive y (not slid off-screen below)."""
@@ -1452,8 +1495,20 @@ class MasterDuelReader:
             csl_visible
             or (cur_view == 56 and lst_type_i > 0 and lst_item_max > 0)
         )
+        status = None
+        if lst_type_i >= 140:
+            source = self.declaration_source(csl, lst_data)
+            status = self.declaration_status(w, csl, lst_data)
+            if source and (status.get("search") or self.declaration_type(source[3], source[2])):
+                list_active = self.declaration_ready(source, status)
         if list_active:
-            return self._build_list_prompt(snap, act, act_name, csl, lst_data, my_team, all_cards)
+            prompt = self._build_list_prompt(snap, act, act_name, csl, lst_data, my_team, all_cards)
+            if prompt.raw_data.get("is_card_declare"):
+                if status is None:
+                    status = self.declaration_status(w, csl, lst_data)
+                prompt.raw_data["declaration_status"] = status
+                prompt.signature += str(tuple(status.values()))
+            return prompt
 
         # Check field-based target / material / attack-target selection (act==9 LockOn OR act==8 with CSL closed)
         if act in (8, 9):
@@ -1676,7 +1731,8 @@ class MasterDuelReader:
                     is_card_declare = True
 
         lt_name = LIST_TYPES[list_type_i] if 0 <= list_type_i < len(LIST_TYPES) else f"List#{list_type_i}"
-        if lt_name.startswith("SelAll") or (16 <= list_type_i <= 30):
+        api_type = lst_data.try_get("listType") if isinstance(lst_data, OwnedRef) else None
+        if lt_name.startswith("SelAll") or self.declaration_type(list_type_i, api_type):
             is_card_declare = True
 
         # Cap reads at 50 for CardDeclare (10,000+ cards) and 120 for normal lists
