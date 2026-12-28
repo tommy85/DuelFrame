@@ -11,6 +11,12 @@ from pathlib import Path
 
 TABLE = Path(__file__).with_name("cards.json")
 
+# Master Duel's monster Type numbers as YGOPro race bits. The standalone
+# shadow and the observation converter need the same public mapping.
+RACES = dict(enumerate((
+    0x2000, 0x10, 8, 0x80, 0x40000, 0x100, 0x20, 0x20000, 0x10000, 0x800, 0x4000, 0x8000, 0x400, 0x40, 1, 0x200, 4, 2,
+    0x1000, 0x80000, 0x100000, 0x800000, 0x1000000, 0x200000, 0x2000000), 1))
+
 
 @lru_cache(maxsize=1)
 def declarations():

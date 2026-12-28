@@ -6,9 +6,10 @@ The ledger, saved answers and both players' observable state are unchanged.
 
 import ctypes as C
 
+from ..cards import RACES
 from .base import (
     CARD_TYPES, DECK, DISTINCT_MONSTER, EXTRA, FUSION_LEVELS, GRAVE, HAND, LARGE, LOW, MONSTER,
-    FUSION_GROUPS, OUT, PRINTED, SERIES, TRAP, XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS,
+    FUSION_GROUPS, OUT, PRINTED, SERIES, SYNCHROS, TRAP, TUNERS, XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS,
 )
 from .ledger import place
 
@@ -337,6 +338,69 @@ def xyz_target(s, at, end):
     return min(options)
 
 
+def grave_tuner(s, at, end):
+    """A disclosed Tuner and a second face-up monster supply an
+    eligibility class. The opponent's actual Extra Deck stays unknown."""
+    start = end-3
+    if (start < 0 or at not in (start, start+1) or s.public.resolving or s.public.chain
+            or not s.asked[s.next].get("said")):
+        return None
+    action, lock, link = s.want[start:end]
+    p, z, i = place(action[1])
+    source = action[4]
+    if (action[0] != "CardHappen" or p != s.him or z != GRAVE or not action[1] >> 14 & 1
+            or not action[3] >> 16 or action[2] != source or source not in TUNERS
+            or lock != ["CardLockon",p,i << 8 | GRAVE,0,0]
+            or link != ["ChainSet",p*257,GRAVE,1,source]):
+        return None
+    packet = s.asked[s.next]["said"][0]
+    board, chain = packet["frame"]["board"], packet["facts"].get("chain", ())
+    pile = s.pile(p, GRAVE)
+    counts = board.get("counts")
+    if (not i or len(pile) != i+1 or len(set(pile)) != len(pile) or board.get("my_player") != s.me
+            or not isinstance(counts, (list, tuple)) or len(counts) != 2
+            or not isinstance(counts[p], (list, tuple)) or len(counts[p]) <= GRAVE
+            or type(counts[p][GRAVE]) is not int or counts[p][GRAVE] != len(pile)
+            or not isinstance(chain, (list, tuple)) or len(chain) != 1 or not isinstance(chain[0], dict)
+            or chain[0].get("number") != 1 or chain[0].get("state") != 0 or chain[0].get("player") != p
+            or chain[0].get("card") != source or chain[0].get("effect") != action[3] >> 16
+            or chain[0].get("zone") != GRAVE or chain[0].get("now") != [p,GRAVE,i-1]
+            or chain[0].get("targets") != [[p,GRAVE,i]]):
+        return None
+    visible = []
+    for x in board.get("cards", ()):
+        if (x.get("player"), x.get("locate")) != (p, GRAVE):
+            continue
+        if (x.get("face_up") is not True or type(x.get("index")) is not int
+                or type(x.get("card_id")) is not int or x["card_id"] <= 0):
+            return None
+        visible.append((x["index"], x["card_id"]))
+    visible.sort()
+    before = list(map(s.card, pile))
+    if len(visible) != len(pile) or not all(before) or before.count(source) != 1:
+        return None
+    target = visible[-1][1]
+    if (target in TUNERS or before.count(target) != 1 or target not in PRINTED
+            or s.public.activating and s.public.activating.get("uid") != pile[before.index(source)]):
+        return None
+    after = [name for name in before if name not in (target,source)] + [source, target]
+    if visible != list(enumerate(after)):
+        return None
+    race, total = PRINTED[source][2], 0
+    for mid in (source, target):
+        kind, _, _, level = PRINTED[mid]
+        if not kind & 1 or kind & (0x800000 | 0x4000000) or not level & 255:
+            return None
+        current = s.e.basic(p, GRAVE, before.index(mid))
+        if (not race or not isinstance(current, (list, tuple)) or len(current) < 7
+                or type(current[6]) is not int or RACES.get(current[6]) != race):
+            return None
+        total += level & 255
+    options = {mid for mid in SYNCHROS if PRINTED[mid][2] == race and PRINTED[mid][3] & 255 == total}
+    if options and not any(s.card(u) in options for u in s.pile(p, EXTRA)):
+        return min(options)
+
+
 def constraints(s):
     """Return local witness classes only for the current public event."""
     if s.next >= len(s.asked):
@@ -367,6 +431,8 @@ def constraints(s):
     if (product := prior_fusion(s, at, end)) and (slots := anonymous(EXTRA, LARGE)):
         return {slots[0]: product}
     if (product := xyz_target(s, at, end)) and (slots := anonymous(EXTRA, LARGE)):
+        return {slots[0]: product}
+    if (product := grave_tuner(s, at, end)) and (slots := anonymous(EXTRA, LARGE)):
         return {slots[0]: product}
     paid = payment(s, at, end)
     if paid is None:

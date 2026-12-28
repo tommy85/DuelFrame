@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ..cards import RACES as RACES
 from ..layout import MESSAGES, TYPES
 from ..seat import Unclear
 from ..traits import HALVES, LAID as LAID, TYPED
@@ -70,11 +71,8 @@ CHOSEN = (0x2000, 4), (XYZ, 8), (LINK, 16)  # a monster's type, and what "summon
 ANOTHER = 33, 35, 81, 83, 93, 117, 134, 312, 315  # "Select another card?", "Destroy another card?" and the like
 NOTICES = 16, 17  # a notice that is the client's sentence for a choice of cards ("Tribute the necessary monsters ...")
 SUMMON_ANOTHER = 35  # "Special Summon another monster?": asked once the monster picked before has been summoned
-# Master Duel's numbers of the Attributes (light, dark, water, fire, earth, wind, divine) and Types as YGOPro's bits.
+# Master Duel's numbers of the Attributes (light, dark, water, fire, earth, wind, divine) as YGOPro's bits.
 ATTRIBUTES = dict(enumerate((0x10, 0x20, 2, 4, 1, 8, 0x40), 1))
-RACES = dict(enumerate((
-    0x2000, 0x10, 8, 0x80, 0x40000, 0x100, 0x20, 0x20000, 0x10000, 0x800, 0x4000, 0x8000, 0x400, 0x40, 1, 0x200, 4, 2,
-    0x1000, 0x80000, 0x100000, 0x800000, 0x1000000, 0x200000, 0x2000000), 1))
 KINDS = {440: 1, 441: 2, 442: 4}  # a type as an option's text (Monster, Spell, Trap), and its bit
 WHOSE = 39  # RunList after an activation is commanded: the card's own effect, or that of a card that gives it one
 TRIGGERED = 402, 403  # the texts of a list of the effects triggered together: which that have to be activated goes first; one that need not
