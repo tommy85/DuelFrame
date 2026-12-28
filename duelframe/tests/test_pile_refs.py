@@ -1,0 +1,246 @@
+"""Public pile labels survive a promotion and end with the exposed stay."""
+from types import SimpleNamespace
+import pickle
+import unittest
+
+from duelframe.live.player import Frames
+from duelframe.room.verify import Observations
+from duelframe.shadow.engine import GRAVE, BANISHED, DECK, Seat
+from duelframe.shadow.piles import Arrivals, current, selection
+from duelframe.shadow.mend import Mend
+
+
+def slot(z, up=True):
+    return (z << 1) | (int(up) << 14)
+
+
+class Game:
+    def __init__(self):
+        self.face = True
+
+    def __call__(self, op, *args):
+        if op == "DuelGetCardFace":
+            return int(self.face)
+        if op == "DuelGetCardUniqueID":
+            return self.flipped
+        if op == "DuelGetCurrentPhase":
+            return 2
+        raise AssertionError(op)
+
+    def card(self, uid):
+        return 101
+
+
+class PublicPiles(unittest.TestCase):
+    def setUp(self):
+        self.game = Game()
+        self.state = SimpleNamespace(told=[], locked=[])
+        self.seat = Seat(self.game, self.state, 1, "test")
+
+    def lock(self, uid, zone):
+        self.state.locked.append(dict(slot=(0, zone, 0), uid=uid))
+        self.seat.event("CardLockon", 0, zone, 0, None)
+
+    def test_public_callbacks_use_only_arrival_numbers(self):
+        s = self.seat
+        s.event("CardMove", 400, slot(0), slot(GRAVE), None)
+        self.lock(400, GRAVE)
+        s.event("CardHappen", slot(GRAVE), 101, 11 << 16 | 400, None)
+        s.event("CardMove", 400, slot(GRAVE), slot(BANISHED), None)
+        self.lock(400, BANISHED)
+        s.event("CardMove", 400, slot(BANISHED), slot(DECK, False), None)
+        self.lock(400, BANISHED)
+        self.assertEqual(s.pile_refs, [[1, 1], [2, 1], [3, 1], [4, 2], [5, 2]])
+        book = Arrivals()
+        book.read(0, s.log[:4], s.pile_refs[:3])
+        book.read(4, s.log[4:], s.pile_refs[3:])
+        self.assertEqual(book.by_row[4], (2, 0, BANISHED, 101))
+        self.assertFalse(book.visible)
+        self.assertFalse(any(400 in r for r in s.log))
+
+    def test_hidden_and_wrong_zone_targets_supply_no_reference(self):
+        s = self.seat
+        for zone in (DECK, BANISHED):
+            s.event("CardMove", 502, slot(DECK, False), slot(zone, False), None)
+            self.lock(502, zone)
+        s.event("CardMove", 601, slot(0), slot(BANISHED), None)
+        self.lock(601, GRAVE)
+        self.game.face = False
+        self.lock(601, BANISHED)
+        self.assertFalse(s.pile_refs)
+
+    def test_turning_one_card_down_preserves_the_other_stay(self):
+        s = self.seat
+        s.event("CardMove", 81, slot(0), slot(BANISHED), None)
+        s.event("CardMove", 82, slot(1), slot(BANISHED) + 64, None)
+        self.game.flipped = 81
+        s.event("CardFlipTurn", slot(BANISHED, False), 0, 0, None)
+        self.assertEqual(s.log[-1][-1], 0)
+        self.assertEqual(s.pile_entry, {82: 2})
+        self.lock(82, BANISHED)
+        self.assertEqual(s.pile_refs, [[2, 1], [3, 2]])
+        observed = Arrivals()
+        observed.read(0, s.log, s.pile_refs)
+        self.assertEqual(observed.visible, {2: (0, BANISHED, 101)})
+        self.assertFalse(current(SimpleNamespace(arrivals=observed), 2))
+        with self.assertRaisesRegex(ValueError, "origin"):
+            observed.read(4, [s.log[-1]], [[4, 1]])
+
+    def test_fresh_flip_and_departure_do_not_expire_another_copy(self):
+        for exit_row in (["CardFlipTurn", slot(BANISHED, False), 0, 0, 0],
+                         ["CardMove", 0, slot(BANISHED), slot(DECK, False), 101]):
+            rows = [["CardMove", 0, slot(0), slot(BANISHED), 101],
+                    ["CardMove", 0, slot(1), slot(BANISHED)+64, 101],
+                    ["CardFlipTurn", slot(BANISHED, False), 0, 0, 0],
+                    ["CardFlipTurn", slot(BANISHED), 1, 0, 101], exit_row,
+                    ["CardLockon", 0, BANISHED, 0, 0]]
+            book = Arrivals()
+            book.read(0, rows, [[2, 1], [4, 3], [5, 2]])
+            self.assertEqual(book.visible, {2: (0, BANISHED, 101)})
+
+    def test_multiple_reveals_shift_with_public_departures_and_promotions(self):
+        out, hidden = slot(BANISHED), slot(BANISHED, False)
+        rows = [["CardMove", 0, slot(0), out, 101],
+                ["CardMove", 0, slot(DECK, False), hidden+64, 0],
+                ["CardMove", 0, slot(DECK, False), hidden+128, 0],
+                ["CardMove", 0, slot(1), out+192, 101],
+                ["CardFlipTurn", out+64, 1, 0, 101],
+                ["CardFlipTurn", out+128, 1, 0, 102],
+                ["CardLockon", 0, 3 << 8 | BANISHED, 0, 0],
+                ["CardMove", 0, out+192, slot(DECK, False), 101],
+                ["CardFlipTurn", hidden, 0, 0, 0],
+                ["CardLockon", 0, 2 << 8 | BANISHED, 0, 0]]
+        book = Arrivals()
+        book.read(0, rows, [[6, 1], [7, 1], [8, 3], [9, 2]])
+        self.assertEqual(book.visible, {2: (0, BANISHED, 101), 4: (0, BANISHED, 102)})
+
+    def test_two_identical_reveals_have_fresh_independent_public_anchors(self):
+        s = self.seat
+        for i in range(2):
+            s.event("CardMove", 700+i, slot(DECK, False), slot(BANISHED, False)+64*i, None)
+        s.event("CardMove", 880, slot(0), slot(BANISHED)+128, None)
+        for i in range(2):
+            self.game.flipped = 700+i
+            s.event("CardFlipTurn", slot(BANISHED)+64*i, 1, 0, None)
+        s.event("CardMove", 701, slot(BANISHED)+128, slot(DECK, False), None)
+        self.lock(880, BANISHED)
+        self.assertEqual(s.pile_refs, [[5, 3], [6, 1]])
+        self.assertEqual(s.pile_entry, {880: 1})
+        book = Arrivals()
+        book.read(0, s.log, s.pile_refs)
+        self.assertEqual(book.visible, {1: (0, BANISHED, 101), 2: (0, BANISHED, 101)})
+
+    def test_invalid_or_reused_references_are_rejected(self):
+        rows = [["CardMove", 0, slot(0), slot(GRAVE), 101], ["CardLockon", 0, GRAVE, 0, 0],
+                ["CardMove", 0, slot(GRAVE), slot(DECK, False), 101], ["CardLockon", 0, GRAVE, 0, 0]]
+        for refs in ([[1, 1], [1, 1]], [[1, True]], [[1.0, 1]], [[1, 2]], [[0, 1]], [[4, 1]], [[3, 1]],
+                     [[2, 1], [3, 1]], [[1, 1, 8]], [[1, 0]], [[2, 1], [1, 1]]):
+            with self.subTest(refs=refs), self.assertRaises(ValueError):
+                Arrivals().read(0, rows, refs)
+        for row in (["CardLockon", 1, GRAVE, 0, 0], ["CardLockon", 0, GRAVE, 2, 101],
+                    ["CardMove", 0, slot(GRAVE), slot(1), 102], ["CardHappen", slot(BANISHED, False), 101, 0, 101]):
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                Arrivals().read(0, [rows[0], row], [[1, 1]])
+        with self.assertRaisesRegex(ValueError, "origin"):
+            Arrivals().read(0, [rows[0], rows[2], rows[0], rows[3]], [[3, 1]])
+        with self.assertRaisesRegex(ValueError, "origin"):
+            Arrivals().read(0, [["CardMove", 0, slot(0), slot(BANISHED), 101],
+                                ["CardFlipTurn", slot(BANISHED, False), 0, 0, 0],
+                                ["CardLockon", 0, BANISHED, 0, 0]], [[2, 1]])
+
+    def test_saved_state_exchanges_the_entire_visible_stay(self):
+        seat = dict(pile_entry={40: 19, 80: 10}, pile_prints={40: (0, GRAVE, 101), 80: (0, GRAVE, 101)})
+        valid = dict(slot=(0, GRAVE, 0), uid=40)
+        stale = dict(slot=(0, GRAVE, 0), uid=56)
+        active = dict(uid=40, player=0, zone=16, effect=11, card=101)
+        public = dict(locked=[valid], chain=[dict(uid=80, targets=[valid, stale])], activating=active,
+                      happened=[dict(active, turn=1), dict(active, uid=56, effect=22, turn=1), dict(active, turn=2)])
+        point = SimpleNamespace(came=[40, 0, 40, 80], here={}, low=[], mind=pickle.dumps([public, seat]))
+        actor = Mend()
+        actor.cross = lambda *args: None
+        actor.exchange_history(point, 40, 56, 1)
+        public, restored = pickle.loads(point.mind)
+        self.assertEqual(restored["pile_entry"], {56: 19, 80: 10})
+        self.assertEqual(public["locked"][0]["uid"], 56)
+        self.assertEqual(public["activating"]["uid"], 56)
+        self.assertEqual([h["uid"] for h in public["happened"]], [40, 56, 56])
+        self.assertEqual(next(h["effect"] for h in reversed(public["happened"]) if h["uid"] == 56), 11)
+        self.assertEqual([t["uid"] for t in public["chain"][0]["targets"]], [56, 40])
+        self.assertEqual(restored["pile_prints"], {56: (0, GRAVE, 101), 80: (0, GRAVE, 101)})
+        self.assertEqual(point.came, [40, 0, 56, 80])
+        actor.exchange_history(point, 56, 80, 1)
+        self.assertEqual(pickle.loads(point.mind)[1]["pile_entry"], {80: 19, 56: 10})
+
+    def test_revealed_again_stay_moves_with_a_snapshot_and_keeps_both_counts(self):
+        s = self.seat
+        s.event("CardMove", 88, slot(0), slot(BANISHED), None)
+        self.game.flipped = 88
+        s.event("CardFlipTurn", slot(BANISHED, False), 0, 0, None)
+        s.event("CardFlipTurn", slot(BANISHED), 1, 0, None)
+        self.assertFalse(s.pile_entry)
+        self.assertEqual(s.stays[88], (2, 0, BANISHED, 101))
+        state = {k: v for k, v in vars(s).items() if k not in ("e", "public")}
+        point = SimpleNamespace(came=[88], here={}, low=[], mind=pickle.dumps([{}, state]))
+        actor = Mend()
+        actor.cross = lambda *args: None
+        actor.exchange_history(point, 88, 96, 0)
+        vars(s).update(pickle.loads(point.mind)[1])
+        self.assertEqual(s.stays, {96: (2, 0, BANISHED, 101)})
+        s.event("CardMove", 96, slot(BANISHED), slot(GRAVE), None)
+        self.assertEqual(s.pile_refs, [[1, 1], [3, 2]])
+        self.assertEqual((s.pile_entry[96], s.stays[96][0]), (2, 3))
+        observed = Arrivals()
+        observed.read(0, s.log, s.pile_refs)
+        self.assertEqual(observed.visible, {3: (0, GRAVE, 101)})
+
+    def test_first_and_second_group_are_bound_to_their_own_visible_stays(self):
+        s = self.seat
+        for u in (80, 90, 100, 110):
+            s.event("CardMove", u, slot(0), slot(GRAVE), None)
+        for u in (90, 80, 110, 100):
+            self.lock(u, GRAVE)
+        observation = Arrivals()
+        observation.read(0, s.log, s.pile_refs)
+        actor = SimpleNamespace(arrivals=observation, seat=s, cursor=4, next=0, asked=[dict(end=8)],
+                                want=s.log, pile=lambda p,z: [80, 90, 100, 110], card=self.game.card)
+        first = [(101, 80, GRAVE), (101, 90, GRAVE)]
+        other = [(101, 100, GRAVE), (101, 110, GRAVE)]
+        self.assertEqual(selection(actor, first, 1, 3, True, []), [1, 0])
+        for conflict in ((102, 80, GRAVE), (101, 80, BANISHED)):
+            self.assertIsNone(selection(actor, [conflict, first[1]], 1, 3, True, []))
+        self.assertIsNone(selection(actor, first, 3, 4, True, []))
+        self.assertIsNone(selection(actor, first, 2, 2, True, [80]))
+        self.assertIsNone(selection(actor, first * 2, 1, 1, False, []))
+        actor.cursor = 6
+        self.assertEqual(selection(actor, other, 2, 2, True, []), [1, 0])
+        self.assertEqual(selection(actor, other, 1, 1, False, []), [1])
+        s.stays[100] = s.stays[110]
+        self.assertIsNone(current(actor, 6))
+
+    def test_automatic_prompts_merge_once_and_never_change_the_earlier_question(self):
+        frames = Frames(lambda v:v)
+        first = dict(events=[], facts=dict(log_at=7, log=[["CardLockon", 0, GRAVE, 0, 0]], pile_refs=[[7, 2]]))
+        frames.keep(first)
+        second = dict(events=[], facts=dict(log_at=8, log=[["CardLockon", 0, GRAVE, 0, 0]], pile_refs=[[8, 3]]))
+        self.assertEqual(frames.post(second)["facts"]["pile_refs"], [[7, 2], [8, 3]])
+        self.assertEqual(second["facts"]["pile_refs"], [[8, 3]])
+        self.assertNotIn("pile_refs", frames.post(dict(events=[], facts=dict(log_at=9, log=[])))["facts"])
+
+    def test_journal_checks_every_reference_in_the_posted_interval(self):
+        for refs in ([[0, 1], [1, 2]], [[1, 2]], [[0, 1], [1, 1]], [[0, True], [1, 2]]):
+            seen, frames = Observations(), Frames(lambda v:v)
+            for i in range(2):
+                question = dict(frame={"subtype":i}, prediction={}, events=[],
+                                facts=dict(log_at=i, log=[["CardLockon", 0, GRAVE, 0, 0]],
+                                           ask=["RunList", 0, 6, 0], pile_refs=[[i, i+1]]))
+                seen.observe(question)
+                if not i:
+                    frames.keep(question)
+            posted = frames.post(question)
+            posted["facts"]["pile_refs"] = refs
+            if len(refs) == 2 and type(refs[0][1]) is int and refs[-1][1] == 2:
+                seen.compare(posted, 0)
+                self.assertEqual(seen.matched, 1)
+            else:
+                with self.assertRaisesRegex(ValueError, "pile references"):
+                    seen.compare(posted, 0)

@@ -1,5 +1,6 @@
 """What to do where the engine did something else than the log says: which card has to have another name or place, or which answer was another one."""
 
+import pickle
 import struct
 
 from . import eligibility, engine as d
@@ -339,6 +340,37 @@ class Mend:
         """
         self.cross(point.low, one, two, whole)
         swap = {one: two, two: one}
+        # The saved seat belongs to this exact engine snapshot. A later
+        # disclosure may have exchanged a hidden UID with one already in
+        # a visible pile. Its public stay follows the same exchange.
+        if getattr(point, "mind", None):
+            mind = pickle.loads(point.mind)
+            public, seat = mind
+            if any(u in seat.get("stays", {}) or u in seat.get("pile_entry", {}) for u in swap):
+                for name in ("stays", "pile_entry", "pile_prints", "visible", "under"):
+                    if name in seat:
+                        seat[name] = {swap.get(u, u): value for u, value in seat[name].items()}
+                if "met" in seat:
+                    seat["met"] = {swap.get(u, u) for u in seat["met"]}
+                # Slot validity is an equality test. Apply the same
+                # permutation to the references as to the occupants,
+                # including stale targets that must remain stale.
+                references = list(public.get("locked", ()))
+                for link in public.get("chain", ()):
+                    references.extend(link["targets"])
+                    references.append(link)
+                if public.get("activating"):
+                    active = public["activating"]
+                    references.append(active)
+                    # ChainSet looks up the last occurrence by UID. Only
+                    # the pending activation changes, never an older use.
+                    last = next((h for h in reversed(public.get("happened", ()))
+                                 if all(h.get(k) == v for k, v in active.items())), None)
+                    if last:
+                        references.append(last)
+                for item in {id(item): item for item in references}.values():
+                    item["uid"] = swap.get(item["uid"], item["uid"])
+                point.mind = pickle.dumps(mind, -1)
         point.came = [swap.get(u, u) if n >= since else u for n, u in enumerate(point.came)]
         point.here = {w: swap.get(u, u) if self.book.first[w] is not None and self.book.first[w] >= since else u
                       for w, u in point.here.items()}

@@ -118,6 +118,7 @@ class Course:
                     or rows[at - len(self.want)][0] != "CardHappen" or at in timing):
                 raise ValueError("invalid Battle Phase activation")
             timing[at] = step, sub
+        self.arrivals.read(len(self.want), rows, q["facts"].get("pile_refs", ()))
         self.battle_steps.update(timing)
         for at, event, result in q["facts"].get("throws", ()):
             if not len(self.want) <= at <= len(self.want) + len(rows) or event not in ("RunCoin", "RunDice"):

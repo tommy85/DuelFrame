@@ -53,6 +53,7 @@ from .force import Force
 from .land import Land
 from .ledger import Ledger, place
 from .mend import Mend
+from .piles import Arrivals
 from .rules import Rules
 from .whose import Whose
 
@@ -94,6 +95,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         self.trail = []
         self.throws = collections.defaultdict(list)
         self.battle_steps = {}
+        self.arrivals = Arrivals()
         self.book, self.uids, self.binds, self.told, self.waive = (
             Ledger(self.fits, self.suits),
             [],
@@ -920,6 +922,10 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         if self.cursor >= (self.asked[self.next]["end"] if self.next < len(self.asked) else len(self.want)):
             raise Off(None, row, raw)  # I am asked before that
         want = self.want[self.cursor]
+        if (row == want and (history := getattr(self, "arrivals", None))
+                and (proof := history.by_row.get(self.cursor))):
+            if not self.seat.pile_refs or self.seat.pile_refs[-1] != [self.cursor, proof[0]]:
+                raise Lost(f"different public pile arrival at {self.cursor}")
         if (row[0] == "CardHappen" and row == want and self.cursor in self.battle_steps
                 and d.battle_step(self.e) != self.battle_steps[self.cursor]):
             raise Lost(f"activation outside the public battle timing at {self.cursor}")

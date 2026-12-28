@@ -27,12 +27,19 @@ class Observations:
     def __init__(self):
         self.questions = deque()
         self.log = []
+        self.pile_refs = {}
         self.terminal = None
         self.previous = None
         self.matched = self.early = self.predicted = 0
 
     def observe(self, x):
+        start = len(self.log)
         self.log.extend(x["facts"]["log"])
+        previous = start-1
+        for at, serial in x["facts"].get("pile_refs", ()):
+            require(type(at) is int and type(serial) is int and previous < at < len(self.log) and serial > 0,
+                    "invalid journal pile reference")
+            self.pile_refs[at], previous = serial, at
         self.questions.append((len(self.log), x))
 
     def preselected(self, q, row, previous, end):
@@ -52,7 +59,7 @@ class Observations:
                 or source["card_id"] != placing["card"]):
             return False
         for key in (old["facts"].keys() | expected.keys()) - {
-                "log", "log_at", "ask", "texts", "placing", "opens", "forced", "pendulum", "throws", "damage_steps", "battle_steps"}:
+                "log", "log_at", "ask", "texts", "placing", "opens", "forced", "pendulum", "throws", "damage_steps", "battle_steps", "pile_refs"}:
             require(old["facts"].get(key) == expected.get(key), f"wrong facts before placement at {q['seq']}")
         for pos, x in self.questions:
             if pos < end or x["facts"]["ask"] != expected["ask"]:
@@ -78,6 +85,10 @@ class Observations:
         begin = expected["log_at"]
         end = begin + len(expected["log"])
         require(0 <= begin <= end <= len(self.log) and self.log[begin:end] == expected["log"], f"wrong public log at {seq}")
+        refs = [[i, self.pile_refs[i]] for i in range(begin, end) if i in self.pile_refs]
+        expected_refs = expected.get("pile_refs", [])
+        require(refs == expected_refs and all(type(x) is int for pair in expected_refs for x in pair),
+                f"wrong public pile references at {seq}")
         previous, self.previous = self.previous, (q, row)
         if self.preselected(q, row, previous, end):
             return
@@ -100,6 +111,9 @@ class Observations:
                 observed.update(happened=expected["happened"], said=expected["said"])
                 self.early += 1
             observed.update(log=expected["log"], log_at=begin)
+            observed.pop("pile_refs", None)
+            if refs:
+                observed["pile_refs"] = refs
             require(observed == expected, f"wrong facts or prediction at {seq}")
             require(all(x.get(k) == q.get(k) for k in ("armed", "gy_command", "ed_command", "attack_targets")),
                     f"wrong commands at {seq}")

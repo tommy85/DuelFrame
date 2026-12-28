@@ -1,0 +1,101 @@
+"""Public arrival numbers for the lifetime of an exposed pile card."""
+
+from .base import GRAVE, OUT
+from .ledger import place
+
+
+def exposed(slot):
+    zone = slot >> 1 & 31
+    return zone == GRAVE or zone == OUT and slot >> 14 & 1
+
+
+class Arrivals:
+    def __init__(self):
+        self.count = 0
+        self.visible = {}
+        self.by_row = {}
+
+    def read(self, start, rows, pairs):
+        """Validate absolute offsets against this interval and its history.
+        Older recordings contain no references. Count their arrivals too."""
+        refs, previous = {}, start-1
+        for item in pairs:
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                raise ValueError("expected an event and an arrival")
+            n, entry = item
+            if (type(n) is not int or type(entry) is not int or entry <= 0
+                    or not previous < n < start+len(rows)):
+                raise ValueError("invalid public pile reference")
+            refs[n], previous = entry, n
+        for n, row in enumerate(rows, start):
+            view, a, b, c, name = row
+            if n in refs:
+                entry = refs[n]
+                if view == "CardLockon" and c == 0:
+                    zone = a & 1, b & 255
+                elif view == "CardFlipTurn" and place(a)[1] == OUT and not exposed(a):
+                    zone = place(a)[:2]
+                elif view in ("CardHappen", "CardMove") and name and exposed(slot := a if view == "CardHappen" else b):
+                    zone = place(slot)[:2]
+                else:
+                    raise ValueError("not a public pile action")
+                origin = self.visible.get(entry)
+                if not origin or origin[:2] != zone or name and origin[2] != name:
+                    raise ValueError("invalid public pile origin")
+                self.by_row[n] = (entry, *zone, 0 if view == "CardFlipTurn" else origin[2])
+                if view in ("CardMove", "CardFlipTurn"):
+                    del self.visible[entry]
+            elif view == "CardMove" and exposed(b) or view == "CardFlipTurn" and place(a)[1] == OUT and not exposed(a):
+                # With legacy data we can no longer certify the duration
+                # of an indistinguishable stay across an unlabelled exit.
+                zone = place(b if view == "CardMove" else a)[:2]
+                self.visible = {i: v for i, v in self.visible.items()
+                                if v[:2] != zone or name and v[2] != name}
+            if view == "CardMove" and exposed(c) or view == "CardFlipTurn" and place(a)[1] == OUT and exposed(a):
+                self.count += 1
+                if name:
+                    self.visible[self.count] = (*place(c if view == "CardMove" else a)[:2], name)
+
+
+def current(shadow, n):
+    """Resolve a public number against the shadow's own visible stays."""
+    history = getattr(shadow, "arrivals", None)
+    proof = history and history.by_row.get(n)
+    if not proof or not proof[-1]:
+        return None
+    entry, p, z, name = proof
+    possible = [u for i, u in enumerate(shadow.pile(p, z)) if shadow.seat.stays.get(u) == proof
+                and shadow.card(u) == name
+                and (z == GRAVE or shadow.up(p, i))]
+    if len(possible) == 1:
+        return possible[0]
+
+
+def selection(shadow, cards, low, high, multi, taken):
+    """Bind a selection only within the currently observed interval.
+    Adjacent lists can share the same promoted slot. Stop at the first
+    target outside this menu, and never change the legal count."""
+    if taken or shadow.next >= len(shadow.asked) or not cards:
+        return None
+    start = shadow.cursor
+    stop = shadow.asked[shadow.next]["end"]
+    if start >= stop or shadow.want[start][0] != "CardLockon" or shadow.want[start][3]:
+        return None
+    result = []
+    for n in range(start, stop):
+        if shadow.want[n][0] != "CardLockon" or shadow.want[n][3]:
+            break
+        uid = current(shadow, n)
+        if not uid:
+            return None
+        _, _, zone, name = shadow.arrivals.by_row[n]
+        matches = [i for i, row in enumerate(cards) if row[1] == uid]
+        if not matches:
+            break
+        if len(matches) != 1 or matches[0] in result or tuple(cards[matches[0]][:3]) != (name, uid, zone):
+            return None
+        result.append(matches[0])
+        if not multi or len(result) == high:
+            break
+    if result and low <= len(result) <= high and (multi or low == high == 1):
+        return result

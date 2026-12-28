@@ -415,6 +415,10 @@ class Seat:
         self.copies = None
         self.pile_serial, self.pile_entry = 0, {}
         self.pile_prints = {}
+        self.pile_refs = []
+        # The converter counts movements only. The shadow also assigns a
+        # fresh number when a banished card becomes visible without moving.
+        self.stay_count, self.stays = 0, {}
         self.met = set()  # the unique ids of cards this seat has seen or a list has named to it since its last free choice
         self.commanded = 0  # the unique id of the card it has just commanded to activate
         self.scales = False  # it has just commanded a Pendulum Summon
@@ -464,6 +468,9 @@ class Seat:
         elif view == "CardFlipTurn":
             known, uid = own(a) or seen(a), self.e("DuelGetCardUniqueID", *at(a)[:3])
             if not seen(a):
+                # The flip ends just this public stay. Name no hidden
+                # card and never transfer the number to a later reveal.
+                self.pile_entry.pop(uid, None)
                 self.pile_prints.pop(uid, None)
             if not known:
                 self.met.discard(uid)
@@ -479,6 +486,18 @@ class Seat:
         self.log.append([view, *args, self.e.card(uid) if known and uid else 0])
         if view == "CardMove" and uid in self.pile_entry and self.log[-1][4]:
             self.pile_prints[uid] = (*at(c)[:2], self.log[-1][4])
+        if view == "CardMove" or view == "CardFlipTurn" and at(a)[1] == BANISHED:
+            source, dest = (b, c) if view == "CardMove" else (a, a)
+            old = self.stays.pop(uid, None)
+            event = self.told + len(self.log)-1
+            if (old and old[1:3] == at(source)[:2]
+                    and (view == "CardFlipTurn" and not seen(a)
+                         or view == "CardMove" and seen(b) and old[3] == self.log[-1][4])):
+                self.pile_refs.append([event, old[0]])
+            if at(dest)[1] in (GRAVE, BANISHED) and seen(dest):
+                self.stay_count += 1
+                if uid and self.log[-1][4]:
+                    self.stays[uid] = (self.stay_count, *at(dest)[:2], self.log[-1][4])
 
     def event(self, view, a, b, c, asked):
         self.log += [list(x) for x in self.public.told]
@@ -494,6 +513,24 @@ class Seat:
             self.throws.append([self.told + len(self.log), view, c])
         if view in LOGGED and not (view == "CardLockon" and c == 2):  # Public.tell's, with the card
             self.note(view, a, b, c)
+        # Observe a stay only while it remains public. A lock advertises
+        # the current slot, never the old position before promotion. Keep
+        # the ordinal of its visible arrival, never the client object ID.
+        if view == "CardLockon" and not c:
+            slot = a & 1, b & 255, b >> 8
+            targets = getattr(self.public, "locked", ())
+            if targets and targets[-1]["slot"] == slot and slot[1] in (GRAVE, BANISHED):
+                uid = targets[-1]["uid"]
+                stay = self.stays.get(uid)
+                if (stay and stay[1:3] == slot[:2]
+                        and (slot[1] == GRAVE or self.e("DuelGetCardFace", *slot) & 255)):
+                    self.pile_refs.append([self.told + len(self.log)-1, stay[0]])
+        elif view == "CardHappen":
+            uid, z = c & 0xffff, a >> 1 & 31
+            stay = self.stays.get(uid)
+            if (stay and (z == GRAVE or z == BANISHED and a >> 14 & 1)
+                    and stay[1:] == (a & 1, z, self.log[-1][4])):
+                self.pile_refs.append([self.told + len(self.log)-1, stay[0]])
         if view == "CardHappen":
             # Several response windows can have exactly the same public
             # log offset. Bind the activation to the displayed subphase.
@@ -1045,7 +1082,7 @@ class Seat:
             own += uid == host
         return words if own and len(words) > own else []
 
-    def terminal(self, result, finish, *, log=(), at=None, throws=(), battle_steps=()):
+    def terminal(self, result, finish, *, log=(), at=None, throws=(), battle_steps=(), pile_refs=()):
         """The last public events, including those with no subsequent question.
         Result and LP are in player order, not relative to the viewing seat."""
         end = dict(board=self.board(), result=result, finish=finish,
@@ -1053,6 +1090,8 @@ class Seat:
                    throws=[*throws, *self.throws])
         if battle_steps or self.battle_steps:
             end["battle_steps"] = [*battle_steps, *self.battle_steps]
+        if pile_refs or self.pile_refs:
+            end["pile_refs"] = [*pile_refs, *self.pile_refs]
         return end
 
     def request(self, armed):
@@ -1082,6 +1121,8 @@ class Seat:
                 out["facts"]["throws"], self.throws = self.throws, []
             if self.battle_steps:
                 out["facts"]["battle_steps"], self.battle_steps = self.battle_steps, []
+            if self.pile_refs:
+                out["facts"]["pile_refs"], self.pile_refs = self.pile_refs, []
             out["facts"].update(self.ahead(frame, out["facts"]))
             self.told, self.log = self.told + len(self.log), []
         return out

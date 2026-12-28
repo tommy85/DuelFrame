@@ -114,6 +114,7 @@ class Room:
         self.opening = None
         self.throws = []
         self.battle_steps = []
+        self.pile_refs = []
         self.sent, self.events = 0, []
         self.count = dict.fromkeys(("alone", "looks", "wrong", "unknown", "differs", "behind", "landed", "stood", "mismatch"), 0)
 
@@ -161,6 +162,9 @@ class Room:
         if self.battle_steps or "battle_steps" in facts:
             facts["battle_steps"] = self.battle_steps + facts.get("battle_steps", [])
             self.battle_steps = facts["battle_steps"] if row is not None else []
+        if self.pile_refs or "pile_refs" in facts:
+            facts["pile_refs"] = self.pile_refs + facts.get("pile_refs", [])
+            self.pile_refs = facts["pile_refs"] if row is not None else []
         return dict(said, facts=dict(facts, texts=[x[:1] for x in facts["texts"]], log=log, log_at=at)), row
 
     def look(self, said):
@@ -208,7 +212,8 @@ class Room:
                 self.deck = None
             e = self.seat.e
             result["terminal"] = self.seat.terminal(e("DuelGetDuelResult"), e("DuelGetDuelFinish"),
-                                                   log=self.log, at=self.at, throws=self.throws, battle_steps=self.battle_steps)
+                                                   log=self.log, at=self.at, throws=self.throws, battle_steps=self.battle_steps,
+                                                   pile_refs=self.pile_refs)
             result["tail"] = self.follower.finish(result["terminal"])
         except Exception as err:
             result["tail_error"] = str(err)

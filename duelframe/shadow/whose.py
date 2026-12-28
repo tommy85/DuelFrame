@@ -5,6 +5,7 @@ import itertools
 
 from .base import DECK, ERRORS, EXTRA, EXTRA_MONSTERS, FILLER, FILLERS, GRAVE, HAND, OUT, Drawn
 from .ledger import place
+from .piles import current
 
 
 class Whose:
@@ -434,6 +435,8 @@ class Whose:
 
     def whose(self, n):
         """The unique id of the card a row to come is about: 0 for one still in a deck."""
+        if uid := current(self, n):
+            return uid
         s = self.book.about[self.paired(n) or n]
         return self.owner(self.book.of[s]) if s else 0
 

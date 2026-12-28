@@ -62,18 +62,23 @@ class Frames:
 
     def __init__(self, ask):
         self.ask, self.seq, self.log, self.at, self.events = ask, 0, [], None, []
+        self.pile_refs = []
 
     def keep(self, said):
         """A question the converter is not asked: what was told with it comes with the next one."""
         facts = said["facts"]
         self.at = facts["log_at"] if self.at is None else self.at
         self.log += facts["log"]
+        self.pile_refs.extend(facts.get("pile_refs", ()))
         self.events += said["events"]
 
     def post(self, said, ahead=None):
         self.seq += 1
         facts = said["facts"]
         if facts is not None:
+            if self.pile_refs:
+                facts = dict(facts, pile_refs=self.pile_refs + facts.get("pile_refs", []))
+                self.pile_refs = []
             facts, self.log, self.at = (
                 dict(facts, **(ahead or {}), log=self.log + facts["log"], log_at=facts["log_at"] if self.at is None else self.at),
                 [],

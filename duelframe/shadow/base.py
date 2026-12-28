@@ -307,7 +307,7 @@ def plain(said, room=True):
             f["choices"] = [r for r in f["choices"] if r["card_id"] in legal]
             f["selection"]["count"] = len(f["choices"])
             x["texts"] = [[0, 0]] * len(f["choices"])
-    [x.pop(k, None) for k in ("log", "throws", "damage_steps", "battle_steps", *AHEAD)]
+    [x.pop(k, None) for k in ("log", "throws", "damage_steps", "battle_steps", "pile_refs", *AHEAD)]
     if f.get("selection"):
         f["selection"]["picked"] = len(f["selection"].get("picked") or ())
         x.pop("log_at", None)

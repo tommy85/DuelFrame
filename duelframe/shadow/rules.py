@@ -5,6 +5,7 @@ import itertools
 
 from . import engine as d
 from . import pending as queued
+from . import piles
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, FIRST, GRAVE, HAND, OUT, RITUAL_MONSTERS, SYNCHROS, SYSTEM, TUNERS
 from .ledger import place, returned_top
 
@@ -1065,6 +1066,8 @@ class Rules:
         rows = self.want[self.cursor + n:ask["end"]]
         if not rows or rows[0][0] != "CardHappen" or place(rows[0][1])[:2] != (p, z):
             return prior
+        if (uid := piles.current(self, self.cursor + n)) and self.card(uid) == card:
+            return uid
         pile = self.pile(p, z)
         names = [self.card(u) for u in pile]
         if names.count(card) < 2:
@@ -4131,6 +4134,10 @@ class Rules:
                 p.offer[call[1]] for call in p.ways[p.n - 1] if call[0] == "DuelListSetCardExData" and call[2] == 1 and call[1] < len(p.offer)
             ] + taken
         cards = [x[:3] for x in xs]
+        if (getattr(self, "arrivals", None)
+                and (indices := piles.selection(self, cards, low, high, multi, taken))):
+            self.stats["selected by public pile arrival"] += 1
+            return [d.submit(e, view, b, dict(api="multi" if multi else "list", args=indices))]
         if (not multi and b in (6, 39) and low == high == 1 and rows and rows[0][:2] == ["CardMove", 1 << 24]
                 and (decision := self.sequential_send(cards, b)) is not None):
             self.stats["hand and deck payment bound by public grave exits"] += 1
