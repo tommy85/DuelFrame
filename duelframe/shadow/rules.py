@@ -2065,6 +2065,93 @@ class Rules:
             out += [call[1:4] for call in p.ways[p.n - 1] if call[0] == "DuelComDoCommand" and call[-1] == 12]
         return out
 
+    def counter_quantity(self, *, offered=True):
+        """Bind a numeric payment only to consecutive removals on public
+        cards. The current link and the observed balances must agree."""
+        if (not self.cursor or self.next >= len(self.asked) or self.public.resolving):
+            return None
+        if offered:
+            dialog = self.waiting
+            if (not dialog or len(dialog) != 5 or dialog[:3] != ("RunDialog",13,317)
+                    or dialog[4] != self.him or type(dialog[3]) is not int or dialog[3] & 65535 != 318):
+                return None
+            spec = dialog[3]
+            low, step, high = spec >> 16 & 15, spec >> 20 & 15 or 1, spec >> 24 & 255
+        q = self.asked[self.next]
+        end = q["end"]
+        if not (self.cursor+1 < end <= len(self.want)) or not q.get("said"):
+            return None
+        if self.want[self.cursor][0] != "ManaSet":
+            return None
+        source = self.want[self.cursor-1]
+        p, z, i = place(source[1])
+        active = self.public.activating or {}
+        if (source[0] != "CardHappen" or p != self.him or z >= HAND or i or not source[1] >> 14 & 1
+                or source[2] != source[4] or not source[4] or not source[3] >> 16 or not active.get("uid")
+                or active["uid"] != self.uid(p,z,0) or self.card(active["uid"]) != source[4]
+                or (active.get("player"),active.get("zone"),active.get("card"),active.get("effect")) !=
+                   (p,z,source[4],source[3] >> 16)):
+            return None
+        number = len(self.public.chain)+1
+        if self.want[end-1] != ["ChainSet",p*257,z,number,source[4]]:
+            return None
+        packet = q["said"][0]
+        facts, board = packet["facts"], packet.get("frame",{}).get("board",{})
+        field, counts = facts.get("field"), board.get("counts")
+        if (not isinstance(field, list) or not all(isinstance(v,dict) for v in field)
+                or board.get("my_player") != self.me or not isinstance(board.get("cards"), list)
+                or not isinstance(counts,list) or len(counts) != 2 or not isinstance(counts[p],list)
+                or len(counts[p]) < HAND):
+            return None
+        chain = facts.get("chain", ())
+        if (not isinstance(chain,list) or len(chain) != number or not isinstance(chain[-1],dict)
+                or not all(chain[-1].get(k) == v for k,v in
+                dict(number=number, player=p, zone=z, card=source[4], effect=source[3] >> 16,
+                     now=[p,z,0],state=0).items())):
+            return None
+        for expected, (prior, observed) in enumerate(zip(self.public.chain, chain[:-1]), 1):
+            if (not isinstance(observed,dict) or prior.get("number") != expected
+                    or any(key not in prior or prior[key] != observed.get(key)
+                           for key in ("number","state","player","zone","card","effect"))):
+                return None
+        origin = [x for x in board["cards"] if isinstance(x,dict) and (x.get("player"),x.get("locate")) == (p,z)]
+        if (len(origin) != 1 or type(counts[p][z]) is not int or counts[p][z] < 1
+                or origin[0].get("index") != 0 or origin[0].get("face_up") is not True
+                or origin[0].get("card_id") != source[4] or not self.e("DuelGetCardFace",p,z,0) & 255):
+            return None
+        spent = collections.Counter()
+        for view, addr, delta, spec, mid in self.want[self.cursor:end-1]:
+            if (view != "ManaSet" or addr & 255 != p or not 0 <= addr >> 8 < HAND
+                    or delta != -1 or spec >> 16 != 1 or not 0 <= spec & 65535 < d.COUNTERS or mid):
+                return None
+            spent[addr >> 8,spec & 65535] += 1
+        if len({kind for _,kind in spent}) != 1:
+            return None
+        for (zone,kind), amount in spent.items():
+            uid = self.uid(p,zone,0)
+            seen = [x for x in board["cards"] if isinstance(x,dict)
+                    and (x.get("player"),x.get("locate")) == (p,zone)]
+            shown = [x for x in field if x.get("at") == [p,zone]]
+            if (not uid or type(counts[p][zone]) is not int or counts[p][zone] < 1
+                    or len(seen) != 1 or seen[0].get("face_up") is not True or seen[0].get("index") != 0
+                    or not seen[0].get("card_id") or self.card(uid) != seen[0]["card_id"]
+                    or len(shown) != 1 or not self.e("DuelGetCardFace",p,zone,0) & 255):
+                return None
+            current = self.e.basic(p,zone,0)
+            counters = shown[0].get("counters")
+            if (not isinstance(current,(tuple,list)) or not current or type(current[0]) is not int or current[0] <= 0
+                    or shown[0].get("current_id") != current[0] or not isinstance(counters,dict)
+                    or kind in counters and str(kind) in counters):
+                return None
+            value = counters.get(str(kind),counters.get(kind,0))
+            if (type(value) is not int or value < 0
+                    or self.e("DuelGetThisCardCounter",p,zone,kind) != amount + value):
+                return None
+        paid = sum(spent.values())
+        if offered and (paid < low or paid > high or (paid - low) % step):
+            return None
+        return paid
+
     def counter_payment(self, there, taken):
         """Several units can be removed from the same card. A battle
         replacement collects the answers before publishing the removals."""
@@ -2095,6 +2182,8 @@ class Rules:
         if len({(r[1], r[3]) for r in costs}) != 1:
             return None
         _, address, _, kind, _ = costs[0]
+        if kind >> 16 == 1:
+            kind &= 65535
         slot = address & 1, address >> 8, 0
         if (slot not in there or address & 255 != self.him or not 0 <= slot[1] < HAND
                 or not 0 <= kind < d.COUNTERS or any(old != there[slot] for old in taken)):
@@ -3977,6 +4066,9 @@ class Rules:
             if a == 9:
                 return [say(1 << k) for k in sorted((k for k in range(1, 8) if c >> 16 + k & 1), key=lambda k: (k not in told, k))]
             if a == 13:
+                if amount := self.counter_quantity():
+                    self.stats["number bound by removed counters"] += 1
+                    return [say(amount)]
                 # The next public moves give the size of a cost even
                 # when an unknown deck makes the private engine's
                 # number range narrower than the one the player saw.

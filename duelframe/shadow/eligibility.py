@@ -9,7 +9,8 @@ import ctypes as C
 from ..cards import RACES
 from .base import (
     CARD_TYPES, DECK, DISTINCT_MONSTER, EXTRA, FUSION_LEVELS, GRAVE, HAND, LARGE, LOW, MONSTER,
-    FUSION_GROUPS, OUT, PRINTED, SERIES, SYNCHROS, TRAP, TUNERS, XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS,
+    EXTRA_MONSTERS, FUSION_GROUPS, OUT, PRINTED, SERIES, SYNCHROS, TRAP, TUNERS,
+    XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS,
 )
 from .ledger import place
 
@@ -428,6 +429,23 @@ def constraints(s):
             # A default monster cannot start another mandatory comparison.
             return {u: TRAP for u in anonymous(DECK, MONSTER)}
         return {}
+    if s.want[at][0] == "ManaSet" and (amount := s.counter_quantity(offered=False)):
+        # The number can be limited by the Level of an eligible
+        # search result. An exposed counter holder supplies the public
+        # series and race for a transient class at this activation.
+        zones = {s.want[n][1] >> 8 for n in range(at, end-1)}
+        if len(zones) == 1 and (slots := anonymous(DECK, MONSTER)):
+            payer = s.card(s.uid(p, next(iter(zones)), 0))
+            groups = SERIES.get(payer)
+            if payer in PRINTED and PRINTED[payer][0] & 1 and PRINTED[payer][2]:
+                # A holder with no series only establishes its own race.
+                # Use a non-effect representative for that class.
+                options = {mid for mid, (kind, _, race, level) in PRINTED.items()
+                           if race == PRINTED[payer][2] and level & 255 == amount
+                           and mid not in EXTRA_MONSTERS and kind & 1
+                           and (groups & SERIES.get(mid, set()) if groups else kind == 0x11)}
+                if options and not any(s.card(u) in options for u in s.pile(p, DECK)):
+                    return {slots[0]: min(options)}
     if (product := prior_fusion(s, at, end)) and (slots := anonymous(EXTRA, LARGE)):
         return {slots[0]: product}
     if (product := xyz_target(s, at, end)) and (slots := anonymous(EXTRA, LARGE)):
