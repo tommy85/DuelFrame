@@ -693,13 +693,11 @@ def top_arrival(s, packet, at, p, z, i, uid, mid):
     return True
 
 
-def phase_activation(s):
-    """A phase menu can contain the same effect of two public copies.
-    Require the just-announced source and its own completed link."""
+def activation_receipt(s):
+    """Identify a public pile effect by arrival, link and visible slot."""
     p, at = s.him,s.cursor
     if (not getattr(s,"arrivals",None) or at not in s.arrivals.by_row
-            or s.next >= len(s.asked) or s.waiting[:2] not in (("WaitInput",4),("WaitInput",5))
-            or s.waiting[-1] != p or s.public.resolving or s.public.activating or s.public.locked):
+            or s.next >= len(s.asked) or s.public.resolving or s.public.activating or s.public.locked):
         return None
     q = s.asked[s.next]
     if not q.get("said") or q["end"] != at+2 or at+2 > len(s.want):
@@ -721,6 +719,91 @@ def phase_activation(s):
         return None
     if not top_arrival(s,packet,at,p,z,i,uid,mid):
         return None
+    return uid, mid, z, n
+
+
+def visible_order(s, packet, p, z, after):
+    """Check a whole pile after public promotions. An older packet can
+    omit movement labels. Every supplied label must match the same
+    physical card by both the local and the observed arrival history."""
+    board = packet["frame"]["board"]
+    if (board["my_player"] != s.me or board["counts"][p][z] != len(after) or not all(after)
+            or len(set(after)) != len(after)
+            or any(c.get("face_up") is not True for c in board["cards"] if (c["player"],c["locate"]) == (p,z))):
+        return False
+    shown = s.arrival_board(packet,p,z,len(after),require_marks=False)
+    if not shown:
+        return False
+    names, marks = shown
+    for i,u in enumerate(after):
+        if names[i] != s.card(u):
+            return False
+        if i in marks:
+            stay = s.seat.stays.get(u)
+            if (not stay or stay[1:] != (p,z,names[i])
+                    or getattr(s.arrivals,"movement",{}).get(stay[0]) != marks[i]
+                    or getattr(s.seat,"pile_entry",{}).get(u) != marks[i]):
+                return False
+    return True
+
+
+def just_banished(s):
+    """A just-banished card was promoted to the top to announce its
+    trigger. Only this instance, before the next response window, has
+    public proof of passing a potentially private eligibility check.
+    None leaves unrelated commands alone. Zero rejects conflicting
+    evidence and must never grant permission to the prior top card."""
+    at, p = s.cursor, s.him
+    if (at < 2 or at >= len(s.want) or s.want[at][0] != "CardHappen"
+            or place(s.want[at][1])[:2] != (p,OUT) or s.want[at-1][0] != "ChainEnd"
+            or not getattr(s,"arrivals",None) or at not in s.arrivals.by_row
+            or s.next >= len(s.asked) or not at < s.asked[s.next]["end"] <= at+2):
+        return None
+    if (s.asked[s.next]["end"] != at+2 or s.public.chain or s.want[at-1][3] != 1
+            or s.want[at-1][1] != 257*s.me or not s.want[at-1][4]
+            or not s.uids[at-1] or s.card(s.uids[at-1]) != s.want[at-1][4]
+            or not (proof := activation_receipt(s))):
+        return 0
+    uid, mid, _, effect = proof
+    q = s.asked[s.next]
+    packet = q["said"][0]
+    facts, frame = packet["facts"], packet["frame"]
+    if (q.get("ask") != ["RunDialog",4,1,3] or facts.get("ask") != q["ask"]
+            or frame.get("window") != q["ask"][0] or frame.get("subtype") != q["ask"][1]
+            or facts.get("locked") != [] or facts.get("activating") is not None
+            or facts.get("resolving") is not None or not facts.get("happened")
+            or facts["happened"][-1] != dict(player=p,zone=OUT,turn=frame["board"]["turn"],card=mid,effect=effect)
+            or [r for r in facts.get("pile_refs",()) if r[0] == at] != [[at,s.arrivals.by_row[at][0]]]):
+        return 0
+    pile = s.pile(p,OUT)
+    after = [u for u in pile if u != uid] + [uid]
+    if not visible_order(s,packet,p,OUT,after) or not all(s.up(p,i) for i in range(len(pile))):
+        return 0
+    start = s.asked[s.next-1]["end"] if s.next else 0
+    i, sources = len(pile)-1, set()
+    for k in range(at-2,start-1,-1):
+        move = s.want[k]
+        spot = place(move[2])
+        if (i < 0 or move[:2] != ["CardMove",0] or not move[2] >> 14 & 1
+                or spot[0] != p or spot[1] >= 7 or spot[2] or spot in sources
+                or move[3] != (1<<14 | i<<6 | OUT<<1 | p) or not move[4]
+                or s.uids[k] != pile[i] or s.card(pile[i]) != move[4]):
+            return 0
+        if pile[i] == uid and move[4] == mid:
+            return uid
+        sources.add(spot)
+        i -= 1
+    return 0
+
+
+def phase_activation(s):
+    """A phase menu can contain the same effect of two public copies.
+    Require the just-announced source and its own completed link."""
+    p = s.him
+    if (s.waiting[:2] not in (("WaitInput",4),("WaitInput",5))
+            or s.waiting[-1] != p or not (proof := activation_receipt(s))):
+        return None
+    uid, mid, z, n = proof
     items = s.items()
     hits = [k for k,x in enumerate(items) if x[1] == uid]
     if len(hits) != 1:

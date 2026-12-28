@@ -1069,6 +1069,11 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         before it is used, and there may be several. First the one that is used next, then those that are let. able: the card the engine lets him use
         needs none until it is used: the first of its effects would be taken for it."""
         out, now, first = [], self.cursor, 0
+        if (source := piles.just_banished(self)) is not None:
+            # Only this link is observed. Even when revisiting a pushed
+            # row, its published post-activation slot can still be occupied
+            # by a different card in the pre-activation pile.
+            return (source if now in self.pushed else 0), ([source] if source and source != able else [])
         if (n := self.begun(now)) is not None and n in self.pushed:
             k = next(k for k in range(n, now) if self.want[k][0] == "CardHappen")
             out.append(self.uids[k])

@@ -100,6 +100,81 @@ class Receipts(unittest.TestCase):
         s.arrivals.by_row[7] = s.arrivals.by_row[2]
         self.assertIs(piles.target_group(s,self.calls),self.calls)
 
+    def test_trigger_after_a_chain_is_the_just_banished_instance(self):
+        s = self.s
+        s.public.activating = None
+        s.cursor = 3
+        s.pile = lambda p,z:[4,2] if (p,z)==(0,piles.OUT) else []
+        s.want = [["CardMove",0,16388,16418,72],["CardMove",0,49158,16482,71],
+                  ["ChainEnd",257,4,1,81],["CardHappen",16482,72,12<<16,72],["ChainSet",0,17,1,72]]
+        s.uids = [4,2,11,0,0]
+        s.seat.stays = {4:(21,0,17,72),2:(22,0,17,71)}
+        s.arrivals.by_row = {3:s.seat.stays[4]}
+        link = dict(player=0,zone=17,now=[0,17,1],number=1,state=0,card=72,effect=12,targets=[])
+        ask = ["RunDialog",4,1,3]
+        facts = dict(ask=ask,chain=[link],locked=[],resolving=None,activating=None,pile_refs=[[3,21]],
+                     happened=[dict(player=0,zone=17,turn=3,card=72,effect=12)])
+        counts = [[0]*18,[0]*18]
+        counts[0][17] = 2
+        shown = [dict(player=0,locate=17,index=i,card_id=mid,face_up=True) for i,mid in enumerate((71,72))]
+        frame = dict(window="RunDialog",subtype=4,board=dict(cards=shown,counts=counts,my_player=1,turn=3))
+        s.asked = [dict(end=5,ask=ask,said=[dict(facts=facts,frame=frame)])]
+        self.assertEqual(piles.just_banished(s),4)
+        s.uid = lambda p,z,i: 2 if (p,z,i)==(0,piles.OUT,1) else 0
+        s.pushed = set()
+        self.assertEqual(s.next_used(0),(0,[4]))
+        self.assertEqual(s.next_used(4),(0,[]))
+        s.pushed = {3}
+        self.assertEqual(s.next_used(0),(4,[4]))
+        self.assertEqual(s.next_used(4),(4,[]))
+        self.assertEqual(s.next_used(2),(4,[4]))
+        s.asked[0]["end"] = 3
+        self.assertIsNone(piles.just_banished(s))
+        s.asked[0]["end"] = 4
+        self.assertEqual(s.next_used(0),(0,[]))
+        self.assertEqual(s.next_used(4),(0,[]))
+        s.asked[0]["end"] = 5
+        s.arrivals.movement = {21:101,22:102}
+        s.seat.pile_entry = {4:101,2:102}
+        for entry in ([],[[0,17,0,71,71]],[[0,17,0,71,73,102]]):
+            facts["pile_names"] = entry
+            self.assertEqual(piles.just_banished(s),4)
+        for entry in ([[0,17,0,71,73,103]],[[0,17,0,72,72]],[[0,17,2,71,71]],
+                      [[0,17,0,71,71],[0,17,0,71,71]],[[0,17,0,71,73,102],[0,17,1,72,74,102]]):
+            facts["pile_names"] = entry
+            self.assertEqual(piles.just_banished(s),0)
+            self.assertEqual(s.next_used(0),(0,[]))
+            self.assertEqual(s.next_used(4),(0,[]))
+        facts["pile_names"] = [[0,17,0,71,73,102]]
+        s.seat.pile_entry[2] = 103
+        self.assertFalse(piles.just_banished(s))
+        s.seat.pile_entry[2] = 102
+        s.arrivals.movement[22] = 103
+        self.assertFalse(piles.just_banished(s))
+        s.arrivals.movement[22] = 102
+        for i,j in ((0,1),(0,2),(0,3),(1,3),(2,1),(2,3),(2,4),(3,1),(3,2),(3,4),(4,2),(4,3)):
+            with self.subTest(row=i,field=j):
+                s.want[i][j] ^= 1
+                self.assertFalse(piles.just_banished(s))
+                s.want[i][j] ^= 1
+        for idx in (0,1,2):
+            uid,s.uids[idx] = s.uids[idx],0
+            self.assertFalse(piles.just_banished(s))
+            s.uids[idx] = uid
+        for obj,key,value in ((shown[0],"card_id",72),(shown[0],"face_up",False),
+                              (link,"effect",11),(link,"targets",[[0,17,0]]),(link,"state",1),
+                              (facts,"pile_refs",[[3,22]]),(facts,"pile_refs",[[3,21],[3,22]]),
+                              (facts,"happened",[]),(facts,"locked",[[0,17,0]]),
+                              (s.asked[0],"end",4),(frame,"subtype",3)):
+            with self.subTest(key=key,value=value):
+                old,obj[key] = obj[key],value
+                self.assertFalse(piles.just_banished(s))
+                obj[key] = old
+        self.assertEqual(piles.just_banished(s),4)
+        s.asked.insert(0,dict(end=1))
+        s.next = 1
+        self.assertFalse(piles.just_banished(s))
+
     def test_phase_copies_bind_to_the_announced_instance_and_effect(self):
         s = self.s
         s.public.activating = None

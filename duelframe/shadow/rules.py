@@ -1692,8 +1692,8 @@ class Rules:
         return None
 
     @staticmethod
-    def arrival_board(packet, p, z, size):
-        """A complete visible pile with unique arrival labels."""
+    def arrival_board(packet, p, z, size, *, require_marks=True):
+        """A complete visible pile with unique arrival labels when supplied."""
         facts = packet.get("facts", {})
         visible = {}
         for x in packet["frame"]["board"]["cards"]:
@@ -1721,7 +1721,7 @@ class Rules:
             occupied.add(r[2])
             if len(r) == 6:
                 marks[r[2]] = r[5]
-        if marks:
+        if marks or not require_marks:
             return visible, marks
 
     def arrival_link(self, packet, row):
