@@ -427,6 +427,55 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             if len(matches) == 1 and self.hand_swap(m, stays, want, i, matches[0]):
                 self.stats["hand copies identified by open slot"] += 1
 
+    def own_hand_commands(self, q):
+        """A newly added copy can trigger while the older copy cannot.
+        A timing menu right after a shuffle tells us which slot it is in.
+        Exchange only when the full missing and surplus commands correspond."""
+        frame = q["frame"]
+        if (frame.get("window") != "WaitInput" or frame["subtype"] not in (4, 5) or not self.cursor
+                or self.want[self.cursor-1][:2] != ["HandShuffle", self.me]):
+            return
+        facts, board = q["facts"], frame["board"]
+        if (board["my_player"] != self.me or facts["ask"][:2] != ["WaitInput", frame["subtype"]]
+                or self.waiting != (*facts["ask"], self.me)
+                or self.public.chain or self.public.activating or facts["chain"] or facts.get("activating")):
+            return
+        m = next((k for k in range(len(self.book.shuffles)-1, -1, -1)
+                  if self.book.shuffles[k][0] == self.cursor - 1), None)
+        if m is None:
+            return
+        stays = self.book.shuffles[m][1]
+        hand = self.pile(self.me, HAND)
+        names = [self.card(u) for u in hand]
+        if len(hand) != len(stays) or len(set(names)) == len(hand):
+            return
+        seen = sorted((c["index"], c["card_id"], c["face_up"]) for c in board["cards"]
+                      if c["player"] == self.me and c["locate"] == HAND)
+        if ([item[:2] for item in seen] != list(enumerate(names))
+                or any(bool(self.e("DuelGetCardFace", self.me, HAND, i) & 255) != up for i, _, up in seen)):
+            return
+        masks = [0] * len(hand)
+        for row in frame["choices"]:
+            if row["api"] != "command" or row["args"][:2] != [self.me, HAND]:
+                continue
+            _, _, slot, action = row["args"]
+            if not 0 <= slot < len(hand) or row["card_id"] != self.card(hand[slot]) or not 0 <= action <= 10:
+                return
+            masks[slot] |= 1 << action
+        offered = [self.e("DuelComGetCommandMask", self.me, HAND, i) & ((1 << 11) - 1) & ~2 for i in range(len(hand))]
+        changed = [i for i, (a, b) in enumerate(zip(offered, masks)) if a != b]
+        if len(changed) != 2:
+            return
+        i, j = changed
+        if (offered[i] != masks[j] or offered[j] != masks[i] or not names[i] or names[i] != names[j]
+                or names.count(names[i]) != 2 or seen[i][2] or seen[j][2]
+                or not hand[i] or not hand[j] or hand[i] == hand[j]
+                or any(self.owner(self.book.of[stays[k]]) != hand[k] for k in changed)):
+            return
+        if self.hand_swap(m, stays, hand, i, j):
+            self.exchange(self.me, HAND, i, j)
+            self.stats["hand copies identified by timing commands"] += 1
+
     def hand_faces(self, m, p, have, want):
         """An activated copy remains exposed while another copy can
         enter the shuffled hand face-down. The public source flags of
@@ -737,6 +786,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 if len(kept) != len(link["targets"]):
                     link["targets"] = kept
                     self.stats["resolved targets no longer visible"] += 1
+        self.own_hand_commands(q)
         self.here = {
             self.book.of[s]: u
             for p, z, i, s in lies
