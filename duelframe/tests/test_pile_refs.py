@@ -501,6 +501,66 @@ class PublicPiles(unittest.TestCase):
             self.assertIsNone(selection(s,menu,2,2,True,[]))
             rows[i][j] ^= 1
 
+    @patch.dict("duelframe.shadow.piles.CARD_TYPES",{101:1,102:2})
+    @patch("duelframe.shadow.piles.EXTRA_MONSTERS",frozenset())
+    def test_grave_recovery_selects_one_copy_then_adds_the_source(self):
+        stays = {10:(1,0,GRAVE,101),12:(2,0,GRAVE,101),14:(3,0,GRAVE,102)}
+        rows = [["ChainRun",0,GRAVE,1,102],["ChainStep",0,GRAVE,0,102],
+                ["CardMove",0,slot(GRAVE)+128,slot(HAND,False)+64,101],["CardLockon",0,269,2,101],
+                ["CardMove",0,slot(GRAVE)+64,slot(HAND,False)+128,102],["CardLockon",0,525,2,102],
+                ["ChainEnd",0,GRAVE,1,102]]
+        link = dict(player=0,zone=GRAVE,card=102,uid=14,state=1,number=1)
+        s = SimpleNamespace(him=0,cursor=2,next=0,asked=[dict(end=7)],want=rows,
+            waiting=("RunList",0,73,0,0),public=SimpleNamespace(resolving=1,chain=[link],said=dict(text=88,mix=[])),
+            seat=SimpleNamespace(stays=stays),arrivals=SimpleNamespace(by_row={2:stays[10],4:stays[14]}),
+            pile=lambda p,z:[10,12,14] if z==GRAVE else [18],card=lambda u:stays[u][3])
+        menu = [(101,12,GRAVE),(101,10,GRAVE)]
+        self.assertEqual(selection(s,menu,1,1,True,[]),[1])
+        self.assertIsNone(selection(s,menu+[(102,14,GRAVE)],1,1,True,[]))
+        self.assertIsNone(selection(s,menu+[menu[1]],1,1,True,[]))
+        for mid in (101,102):
+            with patch("duelframe.shadow.piles.EXTRA_MONSTERS",frozenset({mid})):
+                self.assertIsNone(selection(s,menu,1,1,True,[]))
+        for i,j in ((0,3),(1,4),(2,2),(2,3),(3,2),(4,2),(4,4),(5,4),(6,3)):
+            rows[i][j] ^= 1
+            self.assertIsNone(selection(s,menu,1,1,True,[]))
+            rows[i][j] ^= 1
+        s.arrivals.by_row[4] = stays[12]
+        self.assertIsNone(selection(s,menu,1,1,True,[]))
+
+    @patch.dict("duelframe.shadow.piles.CARD_TYPES",{101:1,102:1})
+    @patch("duelframe.shadow.piles.EXTRA_MONSTERS",frozenset({101}))
+    def test_extra_deck_insertion_index_is_visible_only_to_its_owner(self):
+        stays = {10:(1,0,GRAVE,101),12:(2,0,GRAVE,101),14:(3,0,GRAVE,102)}
+        rows = [["CardLockon",0,528,1,0],["CardMove",0,slot(GRAVE)+128,slot(EXTRA,False)+128,101],
+                ["CardLockon",0,272,1,0],["CardMove",0,slot(GRAVE)+64,slot(DECK,False),102]]
+        s = SimpleNamespace(him=1,cursor=0,next=0,asked=[dict(end=4)],want=rows,
+            seat=SimpleNamespace(stays=stays),arrivals=SimpleNamespace(by_row={1:stays[10],3:stays[14]}),
+            pile=lambda p,z:[10,12,14] if z==GRAVE else [16,18],card=lambda u:stays[u][3])
+        menu = [(101,12,GRAVE),(101,10,GRAVE),(102,14,GRAVE)]
+        self.assertEqual(selection(s,menu,1,2,True,[]),[1,2])
+        s.him = 0
+        self.assertIsNone(selection(s,menu,1,2,True,[]))
+        rows[1][3] = slot(EXTRA,False)
+        self.assertEqual(selection(s,menu,1,2,True,[]),[1,2])
+        s.him = 1
+        self.assertIsNone(selection(s,menu,1,2,True,[]))
+        rows[1][3] = slot(EXTRA,False)+128
+        rows[2] = ["CardLockon",0,BANISHED,1,0]
+        rows[3] = ["CardMove",0,slot(BANISHED),slot(EXTRA,False)+192,101]
+        stays[14] = (3,0,BANISHED,101)
+        s.arrivals.by_row[3] = stays[14]
+        state = {GRAVE:[10,12,16],BANISHED:[14],EXTRA:[18,20]}
+        s.pile = lambda p,z:state[z]
+        s.up = lambda p,i:True
+        menu[2] = (101,14,BANISHED)
+        self.assertEqual(selection(s,menu,1,2,True,[]),[1,2])
+        rows[3][3] -= 64
+        self.assertIsNone(selection(s,menu,1,2,True,[]))
+        rows[3][3] += 64
+        state[EXTRA][0] = 14
+        self.assertIsNone(selection(s,menu,1,2,True,[]))
+
     @patch.dict("duelframe.shadow.piles.CARD_TYPES", {101:1,102:1})
     @patch("duelframe.shadow.piles.EXTRA_MONSTERS",frozenset({102}))
     def test_interleaved_highlights_use_the_public_exit_not_the_last_equal_card(self):
@@ -513,7 +573,7 @@ class PublicPiles(unittest.TestCase):
         history = Arrivals()
         history.read(0, s.log, s.pile_refs)
         seat = SimpleNamespace(stays={u:(i+1,0,GRAVE,101) for i,u in enumerate((20,22,24))})
-        actor = SimpleNamespace(arrivals=history, seat=seat, cursor=3, next=0, asked=[dict(end=7)],
+        actor = SimpleNamespace(him=0, arrivals=history, seat=seat, cursor=3, next=0, asked=[dict(end=7)],
                                 want=s.log, pile=lambda p,z:[20,22,24], card=self.game.card)
         cards = [(101,u,GRAVE) for u in (20,22,24)]
         self.assertEqual(selection(actor, cards, 1, 2, True, []), [2,0])

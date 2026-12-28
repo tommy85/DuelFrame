@@ -597,6 +597,33 @@ def selected_departure(shadow, cards, start, stop, multi):
                 or shadow.uid(p,link[1],0) != host["uid"]
                 or not shadow.e("DuelGetCardFace",p,link[1],0) & 255 or shadow.card(host["uid"]) != link[3]):
             return None
+    elif multi and not how and zone == GRAVE and place(new)[:2] == (p,HAND):
+        # An effect can add the selected monster and its own source.
+        # Each arrival in hand is separately shown before the link ends.
+        if (p != shadow.him or start < 2 or start+5 > stop
+                or shadow.next and shadow.asked[shadow.next-1]["end"] > start-2
+                or shadow.waiting != ("RunList",p,73,0,p)
+                or shadow.public.said != dict(text=88,mix=[])
+                or not (link := resolving_link(shadow.public,p)) or link[1] != GRAVE
+                or shadow.want[start-2:start] != [["ChainRun",*link],["ChainStep",p*257,GRAVE,0,link[3]]]):
+            return None
+        source = current(shadow,start+2)
+        grave = shadow.pile(p,GRAVE)
+        hand = shadow.pile(p,HAND)
+        count = len(hand)
+        if (not source or source == uid or source != shadow.public.chain[link[2]-1].get("uid")
+                or any(x not in CARD_TYPES or x in EXTRA_MONSTERS for x in (name,link[3]))
+                or uid & 1 != p or source & 1 != p or count != len(set(hand)) or not all(hand)
+                or set(hand).intersection(grave)
+                or any(x[1] == source for x in cards)
+                or top < 1 or top != len(grave)-1 or len(set(grave)) != len(grave) or not all(grave)
+                or not old >> 14 & 1 or new != p | HAND << 1 | count << 6
+                or shadow.arrivals.by_row[start+2][1:] != (p,GRAVE,link[3])
+                or shadow.want[start+1:start+5] != [
+                    ["CardLockon",p,count << 8 | HAND,2,name],
+                    ["CardMove",0,old-64,new+64,link[3]],
+                    ["CardLockon",p,(count+1) << 8 | HAND,2,link[3]],["ChainEnd",*link]]):
+            return None
     elif multi and how == 1 << 24 and zone == GRAVE:
         if (not start or start+3 > stop or top != len(shadow.pile(p, zone))-1
                 or p != shadow.him or place(new) != (p, OUT, len(shadow.pile(p, OUT)))
@@ -731,7 +758,19 @@ def highlighted_returns(shadow, cards, low, high):
         if (p not in (0, 1) or zone not in (GRAVE, OUT) or kind != 1 or disclosed not in (0, name)
                 or view != "CardMove" or how != (1 << 24 if cost else 0) or not name
                 or place(old) != (p, zone, top) or not exposed(old)
-                or name not in CARD_TYPES or new != p | (EXTRA if name in EXTRA_MONSTERS else DECK) << 1):
+                or name not in CARD_TYPES):
+            return None
+        destination = p | (EXTRA if name in EXTRA_MONSTERS else DECK) << 1
+        if name in EXTRA_MONSTERS and p != shadow.him:
+            # Only the seat's own face-down Extra Deck retains its
+            # public insertion index. Other hidden indices stay zero.
+            extra = shadow.pile(p,EXTRA)
+            if not all(extra) or len(set(extra)) != len(extra) or set(extra).intersection(shadow.pile(p,zone)):
+                return None
+            sizes.setdefault((p,EXTRA),len(extra))
+            destination |= sizes[p,EXTRA] << 6
+            sizes[p,EXTRA] += 1
+        if new != destination:
             return None
         if (p, zone) not in sizes:
             sizes[p, zone] = len(shadow.pile(p, zone))
