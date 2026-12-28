@@ -5,13 +5,98 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 from contextlib import closing
+import hashlib
 import json
 from pathlib import Path
+import re
 import time
 from uuid import uuid4
 
 from ..cards import Cards
 from .session import load_deck
+
+
+class EditorChanged(RuntimeError):
+    """The requested editor or its contents can no longer be confirmed."""
+
+
+def sections(deck):
+    return tuple(tuple(sorted(deck[k]["ids"])) for k in ("m", "e"))
+
+
+def live_cards(view):
+    """Both lists and every ID must be readable, including on an empty draft."""
+    from ..windows.il2cpp import OwnedRef
+    if not isinstance(view, OwnedRef) or view.try_get("isLoading", False):
+        raise EditorChanged("editor view unavailable")
+    result = []
+    for key, limit in (("mainCardDataList", 100), ("extraCardDataList", 50)):
+        group = view.try_get(key)
+        length = group.try_get("_size") if isinstance(group, OwnedRef) else None
+        if (type(length) is not int or not 0 <= length <= limit
+                or not isinstance(group.try_get("_items"), OwnedRef)):
+            raise EditorChanged("editor section unavailable")
+        cards = group.as_list(limit)
+        values = [x.try_get("CardID") for x in cards if isinstance(x, OwnedRef)]
+        if len(values) != length or any(type(cid) is not int or cid <= 0 for cid in values):
+            raise EditorChanged("incomplete section of the editor")
+        result.append(values)
+    return tuple(result)
+
+
+def confirm_button(ui, action, pointer):
+    """Only a single positive button on a recognizable deck dialog."""
+    if not ui.connected or len(ui.dialog_stack) != 1 or ui.in_duel:
+        return False
+    buttons = {t.strip().casefold() for b in ui.buttons for t in (*b.texts, b.match_label)}
+    headers = {"confirm", "confirmation", "确认", "確認", "提示", "notice"}
+    text = " ".join(t.strip().casefold() for t in ui.dialog_texts if t.strip().casefold() not in buttons | headers)
+    text = " ".join(text.split()).rstrip("?!。.？！")
+    prefix = r"(?:do you want to |would you like to |are you sure you want to )?"
+    if action == "reset_deck":
+        pattern = (prefix + r"(?:(?:remove|clear|delete|reset) all (?:the )?cards (?:in|from) (?:this|the|your) deck"
+                   r"|(?:clear|reset) (?:this|the|your) deck)"
+                   r"|deck reset all cards in the main and extra deck will be removed\. do you wish to proceed"
+                   r"|(?:是否|确定要|確定要)?(?:清空|重置)(?:当前|目前|當前)?卡[组組][吗嗎]?"
+                   r"|(?:是否|确定要|確定要)?(?:清空|移除|删除|刪除)(?:当前|目前|當前)?卡[组組]中?的?(?:所有|全部)卡片?[吗嗎]?"
+                   r"|デッキのカードを(?:全て|すべて)(?:外|削除)しますか")
+        allowed = {"yes", "ok", "remove all", "clear", "reset", "是", "确定", "確認", "确认", "清空", "はい"}
+    elif action == "save":
+        pattern = (prefix + r"save (?:this|the|your) deck|deck (?:was |has been )?saved|saved (?:this|the|your) deck"
+                   r"|(?:是否|确定要|確定要|已)?(?:保存|储存|儲存)(?:当前|目前|當前)?卡[组組][吗嗎]?"
+                   r"|卡[组組]已(?:保存|储存|儲存)|デッキを保存しま(?:すか|した)")
+        allowed = {"ok", "yes", "save", "是", "确认", "確認", "确定", "保存", "はい"}
+    else:
+        return False
+    if not re.fullmatch(pattern, text):
+        return False
+    matches = [b.btn_ptr for b in ui.buttons if b.match_label.strip().casefold() in allowed]
+    return bool(pointer and matches == [pointer])
+
+
+class Draft:
+    """Identity and allowed changes at each stage of a confirmed import."""
+    def __init__(self, pid, state, name, deck):
+        self.pid, self.slot, self.rule = pid, state.deck_id, state.regulation_id
+        self.before, self.after = state.deck_name, name
+        self.start, self.goal = sections(contents(state)), sections(deck)
+        self.action = "preview"
+
+    def check(self, pid, slot, rule, name, cards):
+        names = (self.before, self.after) if self.action == "rename_deck" else (
+            self.before if self.action == "preview" else self.after,)
+        if (pid, slot, rule) != (self.pid, self.slot, self.rule) or name not in names:
+            raise EditorChanged("active game, slot, rules or deck name changed")
+        if self.action == "sync_deck":
+            for original, now, goal in zip(self.start, cards, self.goal, strict=True):
+                a, b, c = map(Counter, (original, now, goal))
+                if not (a & c) <= b <= (a | c):
+                    raise EditorChanged("unexpected card change during import")
+        elif self.action == "save":
+            if cards != self.goal:
+                raise EditorChanged("the deck changed before the save click")
+        elif cards != self.start:
+            raise EditorChanged("the initial draft changed")
 
 
 def encode(main, extra):
@@ -76,24 +161,88 @@ def deck_manager(reader, actuator, stopped, report):
         if stopped():
             raise InterruptedError("the user stopped the import")
 
-    actuator.win = CheckedInput(actuator.win, check_stop)
+    class EditorInput(CheckedInput):
+        def before_button(self):
+            super().before_button()
+            manager.check_selected()
+            if manager.bound is not None and (self.controller.pid != manager.bound.pid
+                    or not manager.button or actuator._get_pointed_addr() != manager.button):
+                raise EditorChanged("the selected window or button changed")
+            check_stop()
+
+        def require_foreground(self, hwnd=None, *, pointer=False):
+            if manager.bound is not None:
+                manager.check_selected()
+                if self.controller.pid != manager.bound.pid:
+                    raise EditorChanged("the selected window changed")
+            super().require_foreground(hwnd, pointer=pointer)
+
+    actuator.win = EditorInput(actuator.win, check_stop)
 
     class BatchManager(DeckManager):
         batch = None
+        strict = False
+        bound = None
+        button = None
+        confirming = False
+
+        def _read_live_deck_cids(self, vc):
+            return live_cards(vc.try_get("m_DeckView")) if self.strict else super()._read_live_deck_cids(vc)
+
+        def check_selected(self):
+            if self.bound is None:
+                return
+            from ..windows.il2cpp import OwnedRef
+            ctx, _ = self._connect_ctx(self.bound.pid)
+            if ctx is None:
+                raise EditorChanged("the game is no longer available")
+            manager = ctx.get_class("YgomGame.Menu.ContentViewControllerManager").try_get("Instance")
+            stack = manager.try_get("viewStack") if isinstance(manager, OwnedRef) else None
+            pages = stack.as_list(25) if isinstance(stack, OwnedRef) else []
+            if (not pages or stack.try_get("_size") != len(pages) or not isinstance(pages[-1], OwnedRef)
+                    or pages[-1].class_name().split(".")[-1] not in ("DeckEditViewController", "DeckEditViewController2")):
+                raise EditorChanged("the editor left the foreground")
+            vc = pages[-1]
+            ids = live_cards(vc.try_get("m_DeckView"))
+            self.bound.check(self.reader._pid, vc.try_get("m_DeckID"), vc.try_get("m_RegulationID"),
+                             vc.try_get("m_DeckName"), sections(encode(*ids)))
+            dialogs = ctx.get_class("YgomGame.Menu.DialogViewControllerManager").try_get("Instance")
+            stack = dialogs.try_get("viewStack") if isinstance(dialogs, OwnedRef) else None
+            size = stack.try_get("_size") if isinstance(stack, OwnedRef) else None
+            if size != 0 or self.confirming:
+                ui = self.actuator.read_ui()
+                if (not self.confirming or size != 1 or ui.pid != self.bound.pid
+                        or not confirm_button(ui, self.bound.action, self.button)):
+                    raise EditorChanged("unexpected dialog in the editor")
+
+        def _require_window(self):
+            result = super()._require_window()
+            if self.bound is not None and (not result[0] or self.actuator.win.pid != self.bound.pid):
+                raise EditorChanged("the window does not belong to the selected game")
+            self.check_selected()
+            return result
 
         def _act_sync_deck(self, *args, **kwargs):
             before = super().get_editor_state()
             if not before.in_editor:
                 raise RuntimeError("open the deck editor first")
+            if self.bound is not None and before.deck_id != self.bound.slot:
+                raise EditorChanged("the selected editor changed before synchronising")
             self.batch = before.deck_id
             try:
                 return super()._act_sync_deck(*args, **kwargs)
             finally:
                 self.batch = None
 
-        def _click_selection_btn(self, *args, **kwargs):
+        def _click_selection_btn(self, hwnd, btn, label, *args, **kwargs):
             check_stop()
-            return super()._click_selection_btn(*args, **kwargs)
+            self.button = btn.a
+            self.confirming = label.startswith(("ConfirmReset(", "SaveDialog("))
+            try:
+                self.check_selected()
+                return super()._click_selection_btn(hwnd, btn, label, *args, **kwargs)
+            finally:
+                self.button, self.confirming = None, False
 
         def _act_add_card(self, *args, **kwargs):
             self.search_until = 0
@@ -184,13 +333,15 @@ def deck_manager(reader, actuator, stopped, report):
                 show_unowned=self._read_show_unowned(ctx, vc),
             )
 
-    return BatchManager(reader, actuator)
+    manager = BatchManager(reader, actuator)
+    return manager
 
 
 class Editor:
     def __init__(self, manager, folder, report, stopped=lambda: False):
         self.m, self.folder, self.report, self.stopped = manager, Path(folder), report, stopped
         self.cards = Cards.load()
+        self.draft = None
 
     def context(self):
         ctx, error = self.m._connect_ctx()
@@ -221,6 +372,9 @@ class Editor:
     def edit(self, action, **kwargs):
         if self.stopped():
             raise InterruptedError("the user stopped the import")
+        if self.draft is not None:
+            self.draft.action = action
+            self.m.check_selected()
         result = self.m.edit_action(action, **kwargs)
         if not result.ok or result.dry_run:
             raise RuntimeError(f"{action}: {result.message}")
@@ -237,18 +391,65 @@ class Editor:
         self.report("backup", path=str(target))
         return target
 
-    def import_deck(self, path, name, replace=None, allow_missing=False):
+    def current(self, deck, expected=None, *, announce=False):
+        """Bind confirmation to this draft and the proposed YDK, including printings."""
+        self.m.strict = True
+        ui = self.m.actuator.read_ui()
+        if (not ui.connected or not ui.pid or ui.top_view not in ("DeckEditViewController", "DeckEditViewController2")
+                or ui.dialog_stack or ui.in_duel):
+            raise EditorChanged("the deck editor is not the active screen")
+        self.m.reader.editor_pid = ui.pid
+        state = self.m.get_editor_state(pid=ui.pid)
+        if (not state.ok or not state.in_editor or type(state.deck_id) is not int
+                or not isinstance(state.deck_name, str)):
+            raise EditorChanged("open the intended deck in the editor first")
+        before = contents(state)
+        data = [ui.pid, state.deck_id, state.deck_name, state.regulation_id, sections(before), sections(deck)]
+        stamp = hashlib.sha256(json.dumps(data, separators=(",", ":")).encode()).hexdigest()
+        if expected is not None and expected != stamp:
+            raise EditorChanged("the editor or YDK changed since the preview")
+        if announce:
+            self.report("target", name=state.deck_name, slot=state.deck_id, main=state.main_count,
+                        extra=state.extra_count, stamp=stamp)
+        self.pid = ui.pid
+        return state, stamp
+
+    def import_deck(self, path, name, replace=None, allow_missing=False, *, current=False, expected=None):
+        if (current and replace is not None) or (not current and expected is not None):
+            raise ValueError("choose one import target")
         deck, missing = self.plan(path)
         if missing and not allow_missing:
             raise ValueError("missing copies, enable templates to save unowned cards")
         if not name.strip() or len(name) > 30 or any(ord(c) < 32 for c in name):
             raise ValueError("invalid deck name")
-        summary = self.m.get_account_summary()
+        if current:
+            active, stamp = self.current(deck, expected)
+        summary = self.m.get_account_summary(pid=self.pid) if current else self.m.get_account_summary()
         if not summary.connected or summary.error:
             raise RuntimeError(summary.error or "could not read your decks")
         existing = {x.deck_id: x.name for x in summary.decks}
         requested = next((k for k, v in existing.items() if str(k) == replace or v == replace), None)
-        if replace is not None:
+        if current:
+            # An unsaved new draft may have no persistent slot yet.
+            if (summary.pid != self.pid or len(existing) != len(summary.decks) or len(existing) != summary.deck_count
+                    or active.deck_id != 0 and active.deck_id not in existing):
+                raise EditorChanged("the list of saved decks is incomplete")
+            requested = active.deck_id or None
+            if requested is None and summary.deck_max and summary.deck_count >= summary.deck_max:
+                raise EditorChanged("the draft has no available deck slot")
+            self.draft = self.m.bound = Draft(self.pid, active, name, deck)
+            self.m.check_selected()
+            backup = self.backup(active)
+            if requested is not None:
+                _, data = self.context()
+                saved = self.m._read_deck_list_cache(data).get(requested)
+                if saved is not None:
+                    cached = encode(*saved)
+                    (backup / "saved.ydk").write_text(export(cached, self.cards), encoding="utf8")
+                    (backup / "saved.json").write_text(json.dumps(dict(cached, name=existing[requested]),
+                                                                  ensure_ascii=False), encoding="utf8")
+            self.current(deck, stamp)
+        elif replace is not None:
             if requested is None or sum(str(k) == replace or v == replace for k, v in existing.items()) != 1:
                 raise ValueError("specify the exact name or ID of a single deck to replace")
             active = self.m.get_editor_state()
@@ -284,6 +485,11 @@ class Editor:
             want = Counter(x for part in "me" for x in deck[part]["ids"])
             if sum((have - want).values()) > sum((have & want).values()):
                 self.edit("reset_deck", confirm=True)
+                if current:
+                    self.draft.start = ((), ())
+        if current:
+            self.draft.action = "ready"
+            self.m.check_selected()
         self.edit("sync_deck", cards=spec, confirm=True, allow_unowned=allow_missing)
         after = self.m.get_editor_state()
         if (
@@ -295,7 +501,13 @@ class Editor:
             raise RuntimeError("the editor contents differ from the YDK, save cancelled")
         self.edit("save")
         # Read the saved deck list, independently of the still-open editor.
-        summary = self.m.get_account_summary()
+        summary = self.m.get_account_summary(pid=self.pid) if current else self.m.get_account_summary()
+        if current:
+            latest = {x.deck_id for x in summary.decks}
+            if (not summary.connected or summary.error or summary.pid != self.pid or len(latest) != len(summary.decks)
+                    or len(latest) != summary.deck_count or not set(existing) <= latest
+                    or len(latest - set(existing)) != int(requested is None)):
+                raise EditorChanged("the saved deck list changed unexpectedly")
         ids = [
             x.deck_id
             for x in summary.decks
@@ -318,10 +530,15 @@ def main(argv=None):
     p.add_argument("--out", type=Path, default=Path("decks"))
     p.add_argument("--save", action="store_true", help="apply the import, otherwise preview only")
     p.add_argument("--name")
-    p.add_argument("--replace", help="exact deck name or numeric ID to replace after backup")
+    target = p.add_mutually_exclusive_group()
+    target.add_argument("--replace", help="exact deck name or numeric ID to replace after backup")
+    target.add_argument("--current", action="store_true", help="use only the current in-game editor, including unsaved changes")
+    p.add_argument("--expect-current", help="require the draft and YDK confirmed by a --current preview")
     p.add_argument("--allow-missing", action="store_true", help="save as a template even with missing copies")
     p.add_argument("--stop", type=Path)
     a = p.parse_args(argv)
+    if a.expect_current is not None and not (a.current and a.save):
+        p.error("--expect-current requires --current --save")
     from ..windows.actuator import MasterDuelActuator
     from ..windows.reader import MasterDuelReader
 
@@ -336,9 +553,12 @@ def main(argv=None):
         manager = deck_manager(reader, MasterDuelActuator(reader), stopped, report)
         editor = Editor(manager, a.out, report, stopped)
         if a.save:
-            editor.import_deck(a.deck, a.name or a.deck.stem, a.replace, a.allow_missing)
+            editor.import_deck(a.deck, a.name or a.deck.stem, a.replace, a.allow_missing,
+                               current=a.current, expected=a.expect_current)
         else:
-            editor.plan(a.deck)
+            proposed, _ = editor.plan(a.deck)
+            if a.current:
+                editor.current(proposed, announce=True)
 
 
 if __name__ == "__main__":

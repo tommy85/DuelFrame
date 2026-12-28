@@ -154,7 +154,14 @@ namespace DuelFrame
             TextAt(p, "要替换的卡组名或 ID，留空则新建", 378, 95, 345, 28, 14, Ink, true);
             Edit(p, recipe, "", 24, 130, 332);
             Edit(p, replace, "", 378, 130, 342);
-            Place(p, templates, 24, 182, 650, 30);
+            Place(p, currentEditor, 24, 182, 339, 30);
+            currentEditor.Text = "导入到当前编辑的卡组";
+            currentEditor.ForeColor = Ink;
+            currentEditor.CheckedChanged += delegate {
+                replace.Enabled = !currentEditor.Checked && child == null;
+                ResetDeckStatus();
+            };
+            Place(p, templates, 378, 182, 342, 30);
             templates.Text = "缺卡时允许保存模板";
             templates.ForeColor = Ink;
             Place(p, deckProgress, 24, 217, 693, 59);
@@ -287,6 +294,14 @@ namespace DuelFrame
         void ResetDeckStatus()
         {
             deckTotal = deckAdded = 0;
+            editorStamp = editorTarget = null;
+            if (currentEditor.Checked)
+            {
+                deckProgress.Text = T("请在游戏中打开目标卡组。导入前将显示卡组名称及卡片数量，确认后备份并保存。",
+                    "Open the deck in the game. Check its name and size before confirming the backup and import.");
+                deckProgress.ForeColor = Muted;
+                return;
+            }
             deckProgress.Text = T("只导入主卡组和额外卡组。替换前会备份，保存后回读核对。\r\n此功能不会合成、购买或分解卡片。",
                 "Only the Main and Extra Decks are imported. Back up before replacement and verify after saving.\r\nThis tool never crafts, buys or dismantles cards.");
             deckProgress.ForeColor = Muted;

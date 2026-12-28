@@ -95,6 +95,11 @@ class MasterDuelReader:
         self._pid = None
 
     def ensure_connected(self, pid: Optional[int] = None) -> Tuple[bool, str]:
+        pinned = getattr(self, "editor_pid", None)
+        if pinned is not None:
+            if pid is not None and pid != pinned:
+                return False, tr("prompt.no_process")
+            pid = pinned
         now = time.monotonic()
         if pid is None and self._mem is not None and self._ctx is not None and now - self._pid_checked < 3.0 and self._mem.is_alive():
             return True, ""

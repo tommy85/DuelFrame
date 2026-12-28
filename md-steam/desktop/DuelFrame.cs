@@ -61,7 +61,8 @@ namespace DuelFrame
         readonly TextBox file = new TextBox(), server = new TextBox(), python = new TextBox(), engine = new TextBox(),
             logs = new TextBox(), recipe = new TextBox(), replace = new TextBox(), replay = new TextBox();
         readonly TextBox console = new TextBox();
-        readonly CheckBox templates = new CheckBox();
+        readonly CheckBox templates = new CheckBox(), currentEditor = new CheckBox();
+        string editorStamp, editorTarget;
         readonly Label title = new Label(), badge = new Label(), deckInfo = new Label(), note = new Label(), deckFile = new Label(),
             deckProgress = new Label(), replayStatus = new Label();
         readonly Button[] room = new Button[3], output = new Button[2], turns = new Button[2];

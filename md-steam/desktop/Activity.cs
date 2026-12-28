@@ -56,6 +56,9 @@ namespace DuelFrame
             string why;
             switch (failureCode)
             {
+                case "editor":
+                    why = T("请打开目标卡组并重新核对。编辑器已关闭、切换或内容已改变。",
+                        "Open the target deck and check again. The editor closed or the selection changed."); break;
                 case "deck":
                     why = T("无法读取当前卡组。请在所选模式中查看本方自组卡组后返回。", "Cannot read the selected deck. Open your own deck in this mode, then return."); break;
                 case "mismatch":
@@ -132,8 +135,15 @@ namespace DuelFrame
                     deckProgress.Text = String.Format(T("主卡组 {0} 张    额外 {1} 张    缺少 {2} 张",
                         "Main {0}    Extra {1}    Missing {2}"), data["main"], data["extra"], missing);
                     deckProgress.ForeColor = missing == 0 ? Accent : Color.Firebrick; break;
+                case "target":
+                    editorStamp = Convert.ToString(data["stamp"]);
+                    editorTarget = String.Format(T("当前卡组「{0}」    主卡组 {1}    额外 {2}    ID {3}",
+                        "Open deck “{0}”    Main {1}    Extra {2}    ID {3}"),
+                        data["name"], data["main"], data["extra"], data["slot"]);
+                    deckProgress.Text = editorTarget + Environment.NewLine + deckProgress.Text;
+                    break;
                 case "backup":
-                    deckProgress.Text = T("已备份原卡组，正在打开编辑器。", "Backed up the original deck. Opening the editor."); break;
+                    deckProgress.Text = T("已备份原卡组，正在核对编辑器。", "Backed up the original deck. Checking the editor."); break;
                 case "editing":
                     deckTotal = Convert.ToInt32(data["distinct"]);
                     deckAdded = 0;

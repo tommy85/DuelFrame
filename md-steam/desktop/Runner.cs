@@ -78,6 +78,8 @@ namespace DuelFrame
             foreach (var button in actions.Concat(room).Concat(output)) button.Enabled = !busy;
             foreach (Control control in new Control[] { language, file, server, python, engine, logs, recipe, replace, templates, replay, authorized, continuous })
                 control.Enabled = !busy;
+            currentEditor.Enabled = !busy;
+            replace.Enabled = !busy && !currentEditor.Checked;
             foreach (var t in turns) t.Enabled = !busy && Mode != "solo";
             if (!busy) UpdateListen();
             stopDeck.Enabled = stopAudit.Enabled = stop.Enabled = busy;
@@ -139,7 +141,7 @@ namespace DuelFrame
             return buffer.Append('\\', n * 2).Append('"').ToString();
         }
 
-        void Run(string command, List<string> args)
+        void Run(string command, List<string> args, bool confirmEditor = false)
         {
             if (child != null) return;
             bool probe = args.Contains("--plugin-only");
@@ -228,7 +230,9 @@ namespace DuelFrame
                             Switches();
                         }
                         UpdateListen();
+                        bool confirm = confirmEditor && !stopped && p.ExitCode == 0 && currentEditor.Checked;
                         p.Dispose();
+                        if (confirm) ConfirmOpenEditor();
                     }));
                 };
                 logPath = Path.Combine(running, "client.log");
@@ -271,6 +275,13 @@ namespace DuelFrame
         void DeckAction(bool apply)
         {
             var args = new List<string>();
+            if (currentEditor.Checked)
+            {
+                // Read the exact draft before showing a confirmation that identifies it.
+                args.Add("--current");
+                Run("decks", args, apply);
+                return;
+            }
             if (apply)
             {
                 string name = recipe.Text.Trim(), target = replace.Text.Trim();
@@ -285,6 +296,25 @@ namespace DuelFrame
                 if (target != "") args.AddRange(new[] { "--replace", target });
                 if (templates.Checked) args.Add("--allow-missing");
             }
+            Run("decks", args);
+        }
+
+        void ConfirmOpenEditor()
+        {
+            if (String.IsNullOrEmpty(editorStamp) || String.IsNullOrEmpty(editorTarget))
+            {
+                Write(T("未能确认当前卡组，未执行导入。", "No changes made. Could not identify the open deck."));
+                return;
+            }
+            string name = recipe.Text.Trim();
+            if (name == "") { Write(T("请填写卡组的保存名称。", "Enter a deck name.")); return; }
+            string summary = deckProgress.Text + Environment.NewLine + Environment.NewLine
+                + String.Format(T("备份当前内容并保存为「{0}」？请保持卡组编辑器打开。", "Back up the open deck and save as “{0}”? Keep the deck editor open."), name);
+            if (MessageBox.Show(this, summary, T("核对导入目标", "Confirm import"),
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2)
+                    != DialogResult.Yes) return;
+            var args = new List<string> { "--current", "--expect-current", editorStamp, "--name", name, "--save" };
+            if (templates.Checked) args.Add("--allow-missing");
             Run("decks", args);
         }
     }

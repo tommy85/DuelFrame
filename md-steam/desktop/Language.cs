@@ -24,6 +24,7 @@ namespace DuelFrame
             { "检查连接", "Check setup" }, { "YDK 文件", "YDK file" }, { "选择 YDK", "Browse YDK" },
             { "保存名称", "Deck name" }, { "要替换的卡组名或 ID，留空则新建", "Replace name or ID (blank for new)" },
             { "缺卡时允许保存模板", "Allow templates if cards are missing" },
+            { "导入到当前编辑的卡组", "Import into the open deck" },
             { "预览持有情况", "Check collection" }, { "导入并核对", "Import and verify" },
             { "本方对局录像复验", "Verify a local replay" },
             { "选择一个本地席位的 .jsonl.gz 文件。复验使用本机规则引擎，只读取该席位当时可见的信息。",
