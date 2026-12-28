@@ -325,6 +325,80 @@ class PublicPiles(unittest.TestCase):
         self.assertEqual(second["facts"]["pile_refs"], [[8, 3]])
         self.assertNotIn("pile_refs", frames.post(dict(events=[], facts=dict(log_at=9, log=[])))["facts"])
 
+    def test_public_multi_costs_leave_the_source_in_place(self):
+        stays = {i:(i,0,GRAVE,100+i%2) for i in (10,11,12,13)}
+        rows = [["CardHappen",slot(GRAVE)+192,101,12 << 16,101],
+                ["CardMove",1 << 24,slot(GRAVE)+192,slot(BANISHED),100],
+                ["CardMove",1 << 24,slot(GRAVE)+128,slot(BANISHED)+64,101],
+                ["ChainSet",0,GRAVE,1,101]]
+        s = SimpleNamespace(him=0,cursor=1,next=0,asked=[dict(end=4)],want=rows,
+            seat=SimpleNamespace(stays=stays),waiting=("RunList",0,8,0,0),
+            arrivals=SimpleNamespace(by_row={0:stays[13],1:stays[10],2:stays[11]}),
+            pile=lambda p,z:[10,11,12,13] if z==GRAVE else [],card=lambda u:stays[u][-1],
+            public=SimpleNamespace(resolving=None,chain=[],activating=dict(player=0,zone=GRAVE,card=101,effect=12,uid=13)))
+        menu = [(100,12,GRAVE),(101,11,GRAVE),(100,10,GRAVE)]
+        self.assertEqual(selection(s,menu,2,2,True,[]),[2,1])
+        s.waiting = ("RunList",0,76,0,0)
+        self.assertEqual(selection(s,menu,1,3,True,[]),[2,1])
+        self.assertIsNone(selection(s,menu,3,3,True,[]))
+        for i,j in ((0,1),(1,1),(1,2),(2,3),(2,4),(3,3)):
+            rows[i][j] ^= 1
+            self.assertIsNone(selection(s,menu,1,3,True,[]))
+            rows[i][j] ^= 1
+        s.arrivals.by_row[2] = stays[13]
+        self.assertIsNone(selection(s,menu,1,3,True,[]))
+
+    def test_released_monster_and_revival_are_not_the_same_grave_stay(self):
+        stays = {i:(i,0,GRAVE,100) for i in (10,12)}
+        rows = [["ChainRun",0,9,1,150],["ChainStep",0,9,0,150],["CardLockon",0,272,1,0],
+                ["CardMove",8 << 16,slot(3),slot(GRAVE)+128,98],
+                ["CardMove",3 << 16,slot(GRAVE)+64,slot(3),100],
+                ["RunSpSummon",slot(3),0,0,100],["CutinSuccess",0,0,5,100],["ChainEnd",0,9,1,150]]
+        s = SimpleNamespace(him=0,cursor=2,next=0,asked=[dict(end=8)],want=rows,
+            seat=SimpleNamespace(stays=stays),waiting=("RunList",0,39,0,0),
+            arrivals=SimpleNamespace(by_row={4:stays[10]}),uid=lambda *args:20,e=lambda *args:1,
+            pile=lambda p,z:[10,12],card=lambda u:98 if u==20 else 100,
+            public=SimpleNamespace(resolving=1,said=dict(text=285),chain=[dict(number=1,state=1,player=0,zone=9,card=150)]))
+        menu = [(100,12,GRAVE),(100,10,GRAVE)]
+        self.assertEqual(selection(s,menu,1,1,False,[]),[1])
+        s.public.chain.append(dict(number=2,state=1))
+        self.assertIsNone(selection(s,menu,1,1,False,[]))
+        s.public.chain.pop()
+        s.public.resolving = 2
+        self.assertIsNone(selection(s,menu,1,1,False,[]))
+        s.public.resolving = 1
+        for i,j in ((0,4),(1,2),(2,2),(3,3),(4,3),(5,4),(6,1),(7,3)):
+            rows[i][j] ^= 1
+            self.assertIsNone(selection(s,menu,1,1,False,[]))
+            rows[i][j] ^= 1
+        s.asked[0]["end"] = 7
+        self.assertIsNone(selection(s,menu,1,1,False,[]))
+
+    @patch.dict("duelframe.shadow.piles.CARD_TYPES",{101:1})
+    @patch("duelframe.shadow.piles.EXTRA_MONSTERS",frozenset({101}))
+    def test_a_draw_can_follow_a_complete_extra_return_group(self):
+        stays = {i:(i,0,GRAVE,101) for i in (20,22)}
+        rows = [["CardLockon",0,272,1,0],["CardMove",0,slot(GRAVE)+64,slot(EXTRA,False),101],
+                ["CardLockon",0,16,1,0],["CardMove",0,slot(GRAVE),slot(EXTRA,False),101],
+                ["CardMove",9 << 16,slot(DECK,False),26,0],["ChainEnd",0,8,1,80]]
+        s = SimpleNamespace(him=0,cursor=0,next=0,asked=[dict(end=6)],want=rows,
+            arrivals=SimpleNamespace(by_row={1:stays[22],3:stays[20]}),seat=SimpleNamespace(stays=stays),
+            pile=lambda p,z:[20,22] if z==GRAVE else [],card=lambda u:101,
+            public=SimpleNamespace(resolving=1,chain=[dict(number=1,state=1,player=0,zone=8,card=80)]))
+        menu = [(101,20,GRAVE),(101,22,GRAVE)]
+        s.e = lambda *args:0
+        self.assertIsNone(selection(s,menu,2,2,True,[]))
+        s.e = lambda op,p,z:1 if z==DECK else 0
+        s.public.chain.append(dict(number=2,state=1))
+        self.assertIsNone(selection(s,menu,2,2,True,[]))
+        s.public.chain.pop()
+        self.assertEqual(selection(s,menu,2,2,True,[]),[1,0])
+        self.assertIsNone(selection(s,menu,1,2,True,[]))
+        for i,j in ((4,1),(4,2),(4,3),(4,4),(5,1),(5,2),(5,4)):
+            rows[i][j] ^= 1
+            self.assertIsNone(selection(s,menu,2,2,True,[]))
+            rows[i][j] ^= 1
+
     @patch.dict("duelframe.shadow.piles.CARD_TYPES", {101:1,102:1})
     @patch("duelframe.shadow.piles.EXTRA_MONSTERS",frozenset({102}))
     def test_interleaved_highlights_use_the_public_exit_not_the_last_equal_card(self):

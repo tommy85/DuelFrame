@@ -103,12 +103,18 @@ def selection(shadow, cards, low, high, multi, taken):
     stop = shadow.asked[shadow.next]["end"]
     if not 0 <= start < stop <= len(shadow.want):
         return None
+    if multi and shadow.want[start][:2] == ["CardMove",1 << 24] and high > 1:
+        return grave_costs(shadow,cards,start,stop,low,high)
     if shadow.want[start][0] == "CardMove" and low == high == 1:
         return selected_departure(shadow, cards, start, stop, multi)
     if shadow.want[start][0] != "CardLockon":
         return None
     if shadow.want[start][3] == 1:
-        return highlighted_returns(shadow, cards, low, high) if multi else None
+        if multi:
+            return highlighted_returns(shadow, cards, low, high)
+        if low == high == 1:
+            return released_revival(shadow,cards,start,stop)
+        return None
     if shadow.want[start][3]:
         return None
     result = []
@@ -129,6 +135,92 @@ def selection(shadow, cards, low, high, multi, taken):
             break
     if result and low <= len(result) <= high and (multi or low == high == 1):
         return result
+
+
+def grave_costs(s, cards, start, stop, low, high):
+    """All listed costs leave before the announced link. A source
+    which pays itself is dealt with separately from the offered list."""
+    if (not start or not getattr(s,"arrivals",None) or s.public.resolving
+            or s.next and s.asked[s.next-1]["end"] > start-1):
+        return None
+    effect = s.want[start-1]
+    p,z,index = place(effect[1])
+    active = s.public.activating or {}
+    uid = active.get("uid")
+    if (not uid or effect[0] != "CardHappen" or not effect[1] >> 14 & 1
+            or p != s.him or z >= HAND and z != GRAVE or z < HAND and index
+            or s.waiting not in (("RunList",p,8,0,p),("RunList",p,9,0,p),("RunList",p,76,0,p))
+            or not effect[4] or effect[4] != effect[2] or not effect[3] >> 16
+            or (active.get("player"),active.get("zone"),active.get("card"),active.get("effect")) !=
+               (p,z,effect[4],effect[3] >> 16)
+            or (current(s,start-1) if z == GRAVE else s.uid(p,z,0)) != uid
+            or s.card(uid) != effect[4]):
+        return None
+    grave, base = s.pile(p,GRAVE), len(s.pile(p,OUT))
+    if (not grave or len(grave) != len(set(grave)) or z == GRAVE and index != len(grave)-1
+            or z < HAND and not s.e("DuelGetCardFace",p,z,0) & 255):
+        return None
+    picks = []
+    for n in range(start,stop):
+        row = s.want[n]
+        if row == ["ChainSet",p*257,z,len(s.public.chain)+1,effect[4]]:
+            if 2 <= len(picks) and low <= len(picks) <= high:
+                return picks
+            return None
+        i = n-start
+        member = current(s,n)
+        if (i >= high or row[:2] != ["CardMove",1 << 24] or not row[4]
+                or not member or member == uid or not row[2] & row[3] & (1 << 14)
+                or place(row[2]) != (p,GRAVE,len(grave)-1-i) or place(row[3]) != (p,OUT,base+i)
+                or s.arrivals.by_row[n][1:] != (p,GRAVE,row[4])):
+            return None
+        hits = [k for k,item in enumerate(cards) if item[1] == member]
+        if len(hits) != 1 or hits[0] in picks or tuple(cards[hits[0]][:3]) != (row[4],member,GRAVE):
+            return None
+        picks.append(hits[0])
+
+
+def resolving_link(public, player):
+    number = public.resolving
+    if (type(number) is not int or not 1 <= number <= len(public.chain)
+            or any(x.get("number") != i or x.get("state") != (0 if i < number else 1 if i == number else 2)
+                   for i,x in enumerate(public.chain,1))):
+        return None
+    link = public.chain[number-1]
+    if link.get("player") == player and link.get("card") and "zone" in link:
+        return [player*257,link["zone"],number,link["card"]]
+
+
+def released_revival(s, cards, start, stop):
+    """A highlighted grave target returns to the released monster's zone."""
+    p = s.him
+    if (start < 2 or start+6 > stop or s.next and s.asked[s.next-1]["end"] > start-2
+            or s.waiting != ("RunList",p,39,0,p)
+            or (s.public.said or {}).get("text") != 285 or not s.public.resolving):
+        return None
+    run, step, lock, release, move, summon, success, end = s.want[start-2:start+6]
+    link = resolving_link(s.public,p)
+    if not link:
+        return None
+    grave = s.pile(p,GRAVE)
+    before = place(release[2])
+    target = current(s,start+2)
+    if (not target or not grave or len(set(grave)) != len(grave) or run != ["ChainRun",*link]
+            or step != ["ChainStep",link[0],link[1],0,link[3]] or end != ["ChainEnd",*link]
+            or lock != ["CardLockon",p,(len(grave)-1) << 8 | GRAVE,1,0]
+            or release[:2] != ["CardMove",8 << 16] or not release[4] or before[0] != p
+            or before[1] >= 7 or before[2] or not release[2] & release[3] & (1 << 14)
+            or not (uid := s.uid(*before)) or uid in grave or s.card(uid) != release[4]
+            or not s.e("DuelGetCardFace",*before) & 255
+            or place(release[3]) != (p,GRAVE,len(grave)) or move[:2] != ["CardMove",3 << 16]
+            or place(move[2]) != (p,GRAVE,len(grave)-1) or place(move[3]) != before
+            or not move[2] & move[3] & (1 << 14) or s.arrivals.by_row[start+2][1:] != (p,GRAVE,move[4])
+            or summon != ["RunSpSummon",move[3],0,0,move[4]]
+            or success[:3] != ["CutinSuccess",p,0] or success[4] != move[4]):
+        return None
+    hits = [k for k,item in enumerate(cards) if item[1] == target]
+    if len(hits) == 1 and tuple(cards[hits[0]][:3]) == (move[4],target,GRAVE):
+        return hits
 
 
 def material_group(shadow, *, opening=False):
@@ -402,7 +494,19 @@ def highlighted_returns(shadow, cards, low, high):
         picks.append(matches[0])
         at += 2
     if at < stop and shadow.want[at][0] == "CardMove":
-        return None  # the group can include a departure without a highlight
+        # A draw after a complete group returned to the Extra Deck
+        # is not another unmarked departure from the selected pile.
+        draw = shadow.want[at]
+        if (cost or len(picks) != low or high != low or at+1 >= stop or p != shadow.him
+                or any(shadow.want[i][3] != p | EXTRA << 1 for i in range(start+1,at,2))
+                or draw[:3] != ["CardMove",9 << 16,p | DECK << 1]
+                or place(draw[3]) != (p,HAND,len(shadow.pile(p,HAND)))
+                or draw[3] >> 14 or draw[4] or not shadow.public.resolving):
+            return None
+        link = resolving_link(shadow.public,p)
+        if (not link or shadow.want[at+1] != ["ChainEnd",*link]
+                or shadow.e("DuelGetCardNum",p,DECK) <= 0):
+            return None
     if cost:
         if (not start or len(picks) != 1 or low != 1 or high != 1 or at+2 > stop
                 or p != shadow.him or zone != GRAVE or new != p | DECK << 1):
