@@ -57,6 +57,7 @@ class Teller:
         self.moved = None
         self.pile_serial = 0
         self.staying = set()
+        self.last_piles = {}
 
     def code(self, card):
         """A card's passcode by Master Duel's number, that of the card itself where it is one with another artwork."""
@@ -201,6 +202,11 @@ class Teller:
 
     def CardMove(self, k, a, b, c, card):
         why, old, new, code = a >> 16, place(b), place(c), self.code(card)
+        # A copy can leave and come back during one interval. Even if
+        # the object set is then the same, the old order has expired.
+        for p, z, _ in (old, new):
+            if z in (GRAVE, BANISHED):
+                self.last_piles.pop((self.player(p), spot(z)[0]), None)
         if old[1] < 7 and not old[2] and (new[1] >= 7 or new[2]):
             leaving = self.field.on(*old[:2])
             self.arriving.pop(leaving, None)
@@ -544,6 +550,14 @@ class Teller:
                 if (p, z) in (start[:2], place(new)[:2]):
                     return
 
+    def observed_order(self, p, z):
+        """Use a previous snapshot only while it contains these exact objects."""
+        key, pile = (self.player(p), spot(z)[0]), self.field.pile(p, z)
+        if key in self.field.promoted:
+            return self.field.promoted[key]
+        order = self.last_piles.get(key)
+        return order if order is not None and set(order) == set(pile) else pile
+
     def untouched(self, p, z, count, prefix):
         """Copies whose order in the unselected part proves they stayed there."""
         if not prefix or not all(prefix):
@@ -555,7 +569,7 @@ class Teller:
             elif (view == "CardLockon" and (a & 1, b & 255) == (p, z)
                   or view in ("CardHappen", "CardFlipTurn") and place(a)[:2] == (p, z)):
                 return set()
-        order = self.field.promoted.get((self.player(p), spot(z)[0]), self.field.pile(p, z))
+        order = self.observed_order(p, z)
         if not all(x.code and x.position & OPEN for x in order) or len(order) != len(prefix) + count:
             return set()
         # Promotions keep the other cards in order. Only positions
@@ -621,7 +635,7 @@ class Teller:
                     raise ValueError("ambiguous repeated public target")
                 result[n] = options[0]
             if all((other, loc & 255) != (p, z) or loc == slot for other, loc in groups):
-                order = self.field.promoted.get((self.player(p), spot(z)[0]), pile)
+                order = self.observed_order(p, z)
                 raised = [result[n] for n in ns]
                 self.field.promoted[self.player(p), spot(z)[0]] = [
                     x for x in order if x not in raised] + raised
@@ -663,7 +677,10 @@ class Teller:
                 x.code = code
         places = [(code, *self.field.place(x)) for x, code in cards if x]
         if c == 0 and places:
-            self.say(wire.BECOME_TARGET, f"B{4 * len(places)}B", len(places), *(n for _, *at in places for n in at))
+            # YGOPro's SelectTarget emits one message per chosen card,
+            # including several cards selected in a single response.
+            for _, *at in places:
+                self.say(wire.BECOME_TARGET, "5B", 1, *at)
         elif c == 2 and places:
             deck = places[0][2] == wire.DECK
             player = self.player(a & 1)
@@ -834,14 +851,12 @@ class Teller:
                 x.under = []
             self.slots[p, zone, i] = *(self.player(p), spot(zone)[0], k), x.position
         if self.moved is None and zone in (GRAVE, BANISHED):
-            # Earlier journals have no pile_names block. The last
-            # observed permutation still describes the next interval.
+            # Without arrival numbers, the permutation helps identify
+            # the unchanged prefix. It cannot prove a particular copy
+            # was promoted merely because its name fits the top slot.
             key = self.player(p), spot(zone)[0]
-            order = [pile[self.slots[p, zone, i][2]] for i in range(len(pile))]
-            if order != pile:
-                self.field.promoted[key] = order
-            else:
-                self.field.promoted.pop(key, None)
+            self.last_piles[key] = [pile[self.slots[p, zone, i][2]] for i in range(len(pile))]
+            self.field.promoted.pop(key, None)
         if turned:
             self.zone(p, zone)
 

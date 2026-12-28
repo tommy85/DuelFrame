@@ -168,8 +168,8 @@ class PileRefresh(unittest.TestCase):
             with self.subTest(first=slot_number):
                 self.setUp()
                 _, out = self.depart_in_one_interval(2, more_targets=[slot_number])
-                target, = [m for m in out if m[0] == wire.BECOME_TARGET]
-                self.assertEqual(target[1:], bytes((2, 0, wire.GRAVE, 1, wire.OPEN, 0, wire.GRAVE, 0, wire.OPEN)))
+                targets = [m for m in out if m[0] == wire.BECOME_TARGET]
+                self.assertEqual(targets, [bytes.fromhex("530100100105"), bytes.fromhex("530100100005")])
 
     def test_three_locks_for_two_copies_have_no_valid_binding(self):
         with self.assertRaisesRegex(ValueError, "ambiguous repeated public target"):
@@ -199,8 +199,8 @@ class PileRefresh(unittest.TestCase):
                     board["counts"][0][BANISHED] = 1
                 facts = dict(self.t.facts, pile_names=[[0, GRAVE, 1, 100, 102, 3]] if same else [])
                 out = self.t.hear([(r, None) for r in rows], 1, facts, board)
-                msg, = [m for m in out if m[0] == wire.BECOME_TARGET]
-                self.assertEqual((msg[4], msg[8]), (2, 0) if same else (0, 2))
+                indices = [m[4] for m in out if m[0] == wire.BECOME_TARGET]
+                self.assertEqual(indices, [2, 0] if same else [0, 2])
                 if same:
                     self.assertEqual(self.t.field.pile(0, BANISHED), [a])
                     self.assertEqual((c.arrival, c.pile_name), (3, 202))
@@ -230,14 +230,41 @@ class PileRefresh(unittest.TestCase):
         rows = [lock, lock, ["ChainSet", 257, 5, 1, 125], lock, ["ChainSet", 256, 5, 2, 126]]
         facts = dict(self.t.facts, pile_names=[], chain=[dict(number=i, targets=[[0, GRAVE, 2]]) for i in (1, 2)])
         out = self.t.hear([(r, None) for r in rows], 1, facts, self.t.board)
-        first, second = [m for m in out if m[0] == wire.BECOME_TARGET]
-        self.assertEqual((first[4], first[8], second[4]), (0, 2, 2))
+        indices = [m[4] for m in out if m[0] == wire.BECOME_TARGET]
+        self.assertEqual(indices, [0, 2, 2])
 
     def test_partial_repeat_uses_legacy_order_and_grave_is_always_public(self):
         for mixed in (False, True):
             with self.subTest(both_graves=mixed):
                 self.setUp()
                 self.partial_repeat(mixed)
+
+    def test_same_set_after_exit_and_return_has_a_new_order(self):
+        self.transfer(legacy=True)
+        self.t.cards.art.clear()
+        pile = self.t.field.pile(0, GRAVE)
+        other = Card(200, wire.OPEN, arrival=3)
+        pile.extend([Card(201, wire.OPEN, arrival=2), other, Card(202, wire.OPEN, arrival=4)])
+        self.card.status = 8
+        self.t.pile_serial = 4
+        board, template = self.t.board, self.t.board["cards"][0]
+        board["counts"][0][GRAVE] = 4
+        board["cards"] = [dict(template, index=i, card_id=mid) for i, mid in enumerate([100, 101, 100, 102])]
+        self.t.hear([], 1, self.t.facts, board)
+        board["cards"] = board["cards"][:2]
+        board["counts"][0][GRAVE] = 2
+        lock = ["CardLockon", 0, GRAVE | 3 << 8, 0, 0]
+        rows = [["CardMove", 0, slot(0, GRAVE), slot(0, BANISHED), 100],
+                ["CardMove", 0, slot(0, GRAVE), slot(0, BANISHED, 1), 101],
+                ["CardMove", 0, slot(0, BANISHED, 1), slot(0, GRAVE, 2), 101],
+                ["CardMove", 0, slot(0, BANISHED), slot(0, GRAVE, 3), 100],
+                lock, lock,
+                ["CardMove", 0, slot(0, GRAVE, 3), slot(0, DECK, up=False), 102],
+                ["CardMove", 0, slot(0, GRAVE, 2), slot(0, DECK, up=False), 100]]
+        out = self.t.hear([(r, None) for r in rows], 1, self.t.facts, board)
+        self.assertEqual([m[4] for m in out if m[0] == wire.BECOME_TARGET], [3, 1])
+        self.assertIs(pile[0], other)
+        self.assertEqual(other.arrival, 3)
 
     def partial_repeat(self, mixed):
         self.transfer(legacy=True)
@@ -263,11 +290,11 @@ class PileRefresh(unittest.TestCase):
         if mixed:
             rows.insert(2, ["CardLockon", 1, GRAVE, 0, 0])
         out = self.t.hear([(r, None) for r in rows], 1, self.t.facts, board)
-        first, = [m for m in out if m[0] == wire.BECOME_TARGET]
-        self.assertEqual((first[4], first[8]), (0, 3))
+        targets = [m for m in out if m[0] == wire.BECOME_TARGET]
+        self.assertEqual([m[4] for m in targets], [0, 3, 0] if mixed else [0, 3])
         self.assertEqual((original[1].status, original[1].arrival), (0, 3))
         if mixed:
-            self.assertEqual(first[10:14], bytes((1, wire.GRAVE, 0, wire.OPEN)))
+            self.assertEqual(targets[2][2:], bytes((1, wire.GRAVE, 0, wire.OPEN)))
 
     def test_a_concealed_banished_card_moves_past_the_public_survivor(self):
         for me in (0, 1):
