@@ -161,14 +161,27 @@ class Mend:
                 or any(self.uids[n] == uid and self.want[n][0] == "CardMove" for n in range(departure, self.cursor))):
             return False
         before = next((p for p in reversed(self.stack) if p.cursor <= departure), None)
-        if before is None or not before.why.startswith("RunList "):
+        if before is None:
             return False
+        direct = (before.why.startswith("RunList ") and
+                  all(row[0] == "CardMove" for row in self.want[before.cursor:departure]))
+        if not direct:
+            before = self.resolved_return_target(owner, source, player, card, uid, other, departure)
+            if before is None:
+                return False
         # Both UIDs had the same public name and were in the same pile
         # at the selection. A later independently banished copy cannot
         # acquire this record.
         start = SLOTS[OUT][player]
+        printed, artwork = card.to_bytes(2, "little"), 0
+        if hasattr(self, "forms"):
+            self.first(card)
+            printed, artwork = self.forms[card]
         for candidate in (uid, other):
-            name = before.low[IDS + 8 * candidate:IDS + 8 * candidate + 2]
+            offset = IDS + 8 * candidate
+            name = before.low[offset:offset+2]
+            if name != printed or before.low[offset+4] != artwork:
+                return False
             if not any(start <= pos < start + 600 for pos in card_slots(before.low, candidate, name)):
                 return False
         matches = []
@@ -180,6 +193,49 @@ class Mend:
                     and old == (*new[:2], other << 4 | flags, *new[3:])):
                 matches.append((at, uid << 4 | flags))
         return matches[0] if len(matches) == 1 else None
+
+    def resolved_return_target(self, owner, source, player, card, uid, other, departure):
+        """A target selected before responses may leave only on resolution.
+        The end-phase command can cover several returns. Its presence alone
+        cannot establish that this particular copy also returned."""
+        if (departure < 4 or self.cursor+2 >= len(self.want) or owner == player
+                or self.want[self.cursor] != ["CardHappen", 2*d.NOWHERE+owner, source, 0, source]):
+            return None
+        # Only moves already reported, immediately following this public
+        # activation. The command and placement can occupy separate prompts.
+        arrived = {}
+        for view, why, old, new, name in self.want[self.cursor+1:]:
+            if view != "CardMove" or why or place(old)[1] != OUT or place(new)[1] >= 7:
+                break
+            who = place(old)[0]
+            if (who in arrived or place(new)[0] != who or place(new)[2] or not old >> 14 & 1
+                    or name != (source if who == owner else card)):
+                return None
+            arrived[who] = old
+        if (set(arrived) != {owner, player} or self.uid(*place(arrived[player])) != uid
+                or self.card(self.uid(*place(arrived[owner]))) != source):
+            return None
+        for prompt in self.asked[self.next:]:
+            if prompt["end"] > self.cursor+2:
+                break
+            if prompt["end"] > self.cursor and prompt["ask"][:2] != ["WaitInput", 7]:
+                return None
+        lock, link, run, step = self.want[departure-4:departure]
+        _, why, frm, to, name = self.want[departure]
+        p, z, i = place(frm)
+        if (why or (p, z, name) != (player, OUT, card) or not frm >> 14 & 1 or place(to)[:2] != (player, HAND)
+                or lock != ["CardLockon", player, i << 8 | OUT, 0, 0]
+                or link[0] != "ChainSet" or link[1] & 1 != player or link[2] != OUT or link[3] <= 0 or link[4] != card
+                or run != ["ChainRun", *link[1:]] or step != ["ChainStep", *link[1:3], 0, card]
+                or self.uids[departure-4:departure] != [other, uid, uid, 0]):
+            return None
+        chosen = next((q for q in reversed(self.stack)
+                       if q.cursor == departure-4 and q.why == f"RunList {player} 6"), None)
+        if not chosen or not 0 < chosen.n <= len(chosen.ways) or chosen.offer.count(other) != 1:
+            return None
+        index = chosen.offer.index(other)
+        if chosen.ways[chosen.n-1] == [("DuelListSetCardExData", index, 1), ("DuelListSetIndex", index)]:
+            return chosen
 
     def turn_about(self):
         """Apply identities disclosed after a shuffle to the saved states.
