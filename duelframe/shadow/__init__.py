@@ -120,7 +120,7 @@ class Follower:
         if s.landing:
             s.depart()
         if terminal is not None:
-            if terminal.keys() - {"damage_steps", "battle_steps", "pile_refs"} != {"log_at", "log", "throws", "board", "result", "finish"}:
+            if terminal.keys() - {"damage_steps", "battle_steps", "pile_refs", "inspections"} != {"log_at", "log", "throws", "board", "result", "finish"}:
                 raise ValueError("expected only the terminal public observation")
             visible_board(terminal["board"], s.me)
             if terminal["log_at"] != len(s.want):
@@ -132,7 +132,7 @@ class Follower:
                      facts=dict(ask=["DuelEnd", terminal["result"], terminal["finish"], 0], hand=[], field=[], chain=[],
                                 log=terminal["log"], log_at=terminal["log_at"], throws=terminal["throws"],
                                 damage_steps=terminal.get("damage_steps", ()), battle_steps=terminal.get("battle_steps", ()),
-                                pile_refs=terminal.get("pile_refs", ())))
+                                pile_refs=terminal.get("pile_refs", ()), inspections=terminal.get("inspections", ())))
             s.tell(q)
             s.follow(q, goal=len(s.asked) - 1)
             s.asked.pop()

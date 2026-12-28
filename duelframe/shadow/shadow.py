@@ -96,6 +96,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         self.throws = collections.defaultdict(list)
         self.battle_steps = {}
         self.arrivals = Arrivals()
+        self.inspections = {}
+        self.seat.verified_inspections = set()
         self.book, self.uids, self.binds, self.told, self.waive = (
             Ledger(self.fits, self.suits),
             [],
@@ -1522,6 +1524,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             ended_externally = True
             self.stats["public forfeits"] += 1
         else:
+            if self.waiting and self.waiting[:3] == ("RunList", self.him, d.FUSION_DISPLAY):
+                extra.inspected(self)
             if align_revival(self, calls):
                 self.stats["revival position bound by public departure"] += 1
             if self.waiting and (self.waiting[0] == "RunList" and self.waiting[2] == 138

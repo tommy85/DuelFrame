@@ -416,6 +416,7 @@ class Seat:
         self.pile_serial, self.pile_entry = 0, {}
         self.pile_prints = {}
         self.pile_refs = []
+        self.inspections = []
         # The converter counts movements only. The shadow also assigns a
         # fresh number when a banished card becomes visible without moving.
         self.stay_count, self.stays = 0, {}
@@ -580,8 +581,12 @@ class Seat:
             return
         # A display gives the multiset. Its order is no evidence of a
         # future draw. Only our client sees an inspection of our main deck.
-        self.events.append(dict(name="CardsShown", player=owner, zone=zone, link=link,
-                                cards=sorted(x[0] for x in items), log_at=self.told + len(self.log)))
+        names, at = sorted(x[0] for x in items), self.told + len(self.log)
+        self.events.append(dict(name="CardsShown", player=owner, zone=zone, link=link, cards=names, log_at=at))
+        if zone == EXTRA and viewer == self.me:
+            # A non-interactive packet can drain events before the local
+            # shadow is asked. Retain just the visible multiset for it.
+            self.inspections.append([at, owner, link, names.copy()])
 
     def missed_effect(self):
         """A missed trigger is a private notice, never a selection.
@@ -1085,7 +1090,7 @@ class Seat:
             own += uid == host
         return words if own and len(words) > own else []
 
-    def terminal(self, result, finish, *, log=(), at=None, throws=(), battle_steps=(), pile_refs=()):
+    def terminal(self, result, finish, *, log=(), at=None, throws=(), battle_steps=(), pile_refs=(), inspections=()):
         """The last public events, including those with no subsequent question.
         Result and LP are in player order, not relative to the viewing seat."""
         end = dict(board=self.board(), result=result, finish=finish,
@@ -1095,6 +1100,8 @@ class Seat:
             end["battle_steps"] = [*battle_steps, *self.battle_steps]
         if pile_refs or self.pile_refs:
             end["pile_refs"] = [*pile_refs, *self.pile_refs]
+        if inspections or self.inspections:
+            end["inspections"] = [*inspections, *self.inspections]
         return end
 
     def request(self, armed):
@@ -1126,6 +1133,8 @@ class Seat:
                 out["facts"]["battle_steps"], self.battle_steps = self.battle_steps, []
             if self.pile_refs:
                 out["facts"]["pile_refs"], self.pile_refs = self.pile_refs, []
+            if self.inspections:
+                out["facts"]["inspections"], self.inspections = self.inspections, []
             out["facts"].update(self.ahead(frame, out["facts"]))
             self.told, self.log = self.told + len(self.log), []
         return out

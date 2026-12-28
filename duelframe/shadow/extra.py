@@ -1,9 +1,81 @@
 """Identify a complete face-down Extra Deck as it is banished face-up."""
 from __future__ import annotations
 
+from collections import Counter
 from . import engine
-from .base import EXTRA, EXTRA_MONSTERS, OUT
+from .base import EXTRA, EXTRA_MONSTERS, Lost, OUT
 from .ledger import place
+
+
+def register(s, inspections, start, end):
+    """Only a public multiset can be recorded. Order and UIDs are private."""
+    updates = {}
+    for at, owner, link, names in inspections:
+        if (any(type(v) is not int for v in (at, owner, link)) or not start <= at <= end
+                or owner != s.him or not 1 <= link <= 255 or not isinstance(names, list)
+                or not 1 <= len(names) <= 255 or any(type(v) is not int or v <= 0 for v in names)
+                or names != sorted(names)):
+            raise ValueError("invalid public Extra Deck inspection")
+        key, value = (len(s.asked), at, link), tuple(names)
+        if key in updates and updates[key] != value or key in s.inspections and s.inspections[key] != value:
+            raise ValueError("conflicting public Extra Deck inspection")
+        updates[key] = value
+    s.inspections.update(updates)
+
+
+def verify(s, question):
+    """The accepted path must have consumed each disclosure at its
+    original callback. A restored seat carries its own receipt set."""
+    for r in question["said"]:
+        for at, owner, link, names in r["facts"].get("inspections", ()):
+            key = (s.next, at, link)
+            if (owner != s.him or key not in s.seat.verified_inspections
+                    or s.inspections.get(key) != tuple(names)):
+                raise Lost("the public Extra Deck inspection was not confirmed")
+
+
+def inspected(s):
+    """Bind already disclosed names before the next effect option is built.
+    Do not change the order of the pile or any previously known name."""
+    link = s.public.resolving
+    key = (s.next, s.cursor, link)
+    names = s.inspections.get(key)
+    if not names:
+        return
+    active = [x for x in s.public.chain if x["number"] == link and x["state"] == 1]
+    if (s.waiting[:3] != ("RunList", s.him, engine.FUSION_DISPLAY) or s.waiting[-1] != s.him
+            or len(active) != 1 or active[0]["player"] != s.me or not active[0]["card"]):
+        raise Lost("wrong link for the visible Extra Deck")
+    data = s.e.list()
+    pile = s.pile(s.him, EXTRA)
+    items = data["items"]
+    if (data["min"] or data["max"] or data["multi"] or not len(pile) == len(items) == len(names)
+            or len(set(pile)) != len(pile) or {x[1] for x in items} != set(pile)
+            or any(x[0] <= 0 or x[1] <= 0 or x[1] & 1 != s.him
+                   or x[2] != EXTRA or x[4] & 0x803f != 0x8010 for x in items)):
+        raise Lost("incomplete public Extra Deck inspection")
+    remaining, unknown = Counter(names), []
+    for i, uid in enumerate(pile):
+        if (s.e("DuelGetCardFace", s.him, EXTRA, i) & 255 or uid in s.public.shown[EXTRA][s.him]
+                or uid in s.shown or uid in s.held or s.real(uid)):
+            mid = s.card(uid)
+            if (remaining[mid] <= 0 or s.shown.get(uid, mid) != mid or s.real(uid) not in (0,mid)):
+                raise Lost("visible Extra Deck contradicts an earlier disclosure")
+            remaining[mid] -= 1
+        else:
+            if s.stay.get(uid, -1) >= s.cursor or (s.cursor, uid) in s.excluded:
+                raise Lost("Extra Deck inspection conflicts with a reserved instance")
+            unknown.append(uid)
+    if any(mid not in EXTRA_MONSTERS for mid in remaining.elements()):
+        raise Lost("invalid face-down Extra Deck member")
+    # This is a multiset assignment to local anonymous objects only.
+    # No row of the inspection identifies a physical deck position.
+    for uid, mid in zip(unknown, remaining.elements()):
+        s.name(uid, mid)
+    for uid in pile:
+        s.shown[uid] = s.card(uid)
+    s.seat.verified_inspections.add(key)
+    s.stats["public Extra Deck inspections"] += 1
 
 
 def disclosed(s, at):

@@ -1,4 +1,5 @@
 """Read-only inspections must reach the seat before the next choice."""
+from collections import Counter
 from types import SimpleNamespace
 import struct
 import unittest
@@ -10,13 +11,15 @@ from duelframe.room.ask import Question
 from duelframe.room.field import Field, Card
 from duelframe.room.seat import Standing
 from duelframe.room.tell import Teller
-from duelframe.shadow import engine
+from duelframe.shadow import engine, extra
+from duelframe.shadow.base import Lost
 
 
 class Displays(unittest.TestCase):
     def setUp(self):
         self.cards = Cards.load()
         s = self.s = engine.Seat.__new__(engine.Seat)
+        s.inspections = []
         s.public = SimpleNamespace(resolving=1, chain=[dict(player=0, number=1, state=1, card=18196)])
         s.told, s.log, s.me, s.events = 5, [["ChainStep", 0, 8, 0, 18196]], 0, []
         s.e = Mock(return_value=3)
@@ -27,6 +30,7 @@ class Displays(unittest.TestCase):
         self.s.displayed_list(1, 1)
         self.assertEqual(self.s.events, [dict(name="CardsShown", player=1, zone=engine.EXTRA, link=1,
                                              cards=[4386, 11263, 11263], log_at=6)])
+        self.assertEqual(self.s.inspections, [[6, 1, 1, [4386,11263,11263]]])
         self.s.e.card.assert_not_called()
         self.s.e.assert_called_once_with("DuelGetCardNum", 1, engine.EXTRA)
         self.s.events = []
@@ -47,6 +51,7 @@ class Displays(unittest.TestCase):
                               for i, m in enumerate((7788, 4028, 7788))]
         self.s.me = 1
         self.s.displayed_list(0, 5)
+        self.assertFalse(self.s.inspections)
         self.s.e.list.assert_not_called()
         self.s.me = 0
         self.s.displayed_list(0, 5)
@@ -106,3 +111,85 @@ class Displays(unittest.TestCase):
             self.s.displayed_list(1, 1)
         self.assertFalse(self.s.events)
         self.s.e.list.assert_not_called()
+
+    def inspection(self):
+        s = self.s
+        s.displayed_list(1, 1)
+        s.cursor, s.him = 6, 1
+        s.public.shown = {engine.EXTRA: ({},{})}
+        s.waiting = ("RunList", 1, engine.FUSION_DISPLAY, 0, 1)
+        s.e.return_value = 0
+        s.pile = lambda p,z:[105,101,103]
+        s.names = {101:4386,103:9601,105:9601}
+        s.shown, s.held = {101:4386}, set()
+        s.stay, s.excluded = {}, {}
+        s.real = lambda u:0
+        s.card, s.name = s.names.get, s.names.__setitem__
+        s.stats = Counter()
+        s.asked, s.next, s.seat = [], 0, SimpleNamespace(verified_inspections=set())
+        s.received, s.inspections = s.inspections, {}
+        extra.register(s, s.received, 3, 6)
+        return s
+
+    def test_complete_disclosure_precedes_the_next_dialog_without_using_extra_order(self):
+        s = self.inspection()
+        extra.inspected(s)
+        self.assertEqual(s.names, {101:4386,103:11263,105:11263})
+        self.assertEqual(s.shown, s.names)
+        self.assertEqual(s.pile(1,engine.EXTRA), [105,101,103])
+        self.assertEqual(s.stats["public Extra Deck inspections"],1)
+
+    def test_skipping_the_display_or_reusing_another_receipt_is_rejected(self):
+        s = self.inspection()
+        question = dict(said=[dict(facts=dict(inspections=s.received))])
+        with self.assertRaises(Lost):
+            extra.verify(s,question)
+        extra.inspected(s)
+        extra.verify(s,question)
+        s.next = 1
+        with self.assertRaises(Lost):
+            extra.verify(s,question)
+        s.next = 0
+        s.seat.verified_inspections.clear()
+        with self.assertRaises(Lost):
+            extra.verify(s,question)
+        extra.inspected(s)
+        extra.verify(s,question)
+
+    def test_reserved_slots_prevent_any_changes_even_if_seen_last(self):
+        for record in ("stay", "excluded", "held"):
+            with self.subTest(record=record):
+                self.setUp()
+                s = self.inspection()
+                if record == "stay":
+                    s.stay[103] = s.cursor
+                elif record == "excluded":
+                    s.excluded[s.cursor,103] = {11263}
+                else:
+                    s.held.add(103)
+                names, shown = s.names.copy(), s.shown.copy()
+                with self.assertRaises(Lost):
+                    extra.inspected(s)
+                self.assertEqual((s.names, s.shown), (names, shown))
+
+    def test_missing_disclosure_or_wrong_display_cannot_name_anonymous_slots(self):
+        s = self.inspection()
+        saved = s.names.copy()
+        s.cursor = 5
+        extra.inspected(s)
+        self.assertEqual(s.names, saved)
+        s.cursor = 6
+        for obj,key,value in ((s.public.chain[0],"state",0), (s.public.chain[0],"player",1),
+                              (self.group,"max",1), (self.group["items"][1],1,101), (self.group["items"][1],0,0),
+                              (self.group["items"][1],2,engine.DECK), (s.shown,101,99),
+                              (s.inspections,(0,6,1),(4386,11263))):
+            with self.subTest(key=key,value=value):
+                old, obj[key] = obj[key], value
+                with self.assertRaises(Lost):
+                    extra.inspected(s)
+                self.assertEqual(s.names,saved)
+                obj[key] = old
+        for row in ([2,1,1,[4386]], [7,1,1,[4386]], [5,0,1,[4386]], [6,1,1,[11263]],
+                    [5,1,1,[11263,4386]], [5,1,True,[4386]], [5,1,1,[0]], [5,1,1,[]]):
+            with self.assertRaises(ValueError):
+                extra.register(s,[row],3,6)

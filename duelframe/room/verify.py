@@ -59,7 +59,8 @@ class Observations:
                 or source["card_id"] != placing["card"]):
             return False
         for key in (old["facts"].keys() | expected.keys()) - {
-                "log", "log_at", "ask", "texts", "placing", "opens", "forced", "pendulum", "throws", "damage_steps", "battle_steps", "pile_refs"}:
+                "log", "log_at", "ask", "texts", "placing", "opens", "forced", "pendulum", "throws",
+                "damage_steps", "battle_steps", "pile_refs", "inspections"}:
             require(old["facts"].get(key) == expected.get(key), f"wrong facts before placement at {q['seq']}")
         for pos, x in self.questions:
             if pos < end or x["facts"]["ask"] != expected["ask"]:

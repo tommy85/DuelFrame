@@ -9,7 +9,7 @@ import time
 import traceback
 from contextlib import contextmanager
 
-from . import engine as d
+from . import engine as d, extra
 from .base import ERRORS, EXTRA, HAND, OUT, PENDING_PHASE, Drawn, Fail, Lost, Off, Point, differ
 from .land import ASKED
 from .ledger import orders, place
@@ -119,6 +119,8 @@ class Course:
                 raise ValueError("invalid Battle Phase activation")
             timing[at] = step, sub
         self.arrivals.read(len(self.want), rows, q["facts"].get("pile_refs", ()))
+        if q["facts"].get("inspections"):
+            extra.register(self, q["facts"]["inspections"], len(self.want), len(self.want)+len(rows))
         self.battle_steps.update(timing)
         for at, event, result in q["facts"].get("throws", ()):
             if not len(self.want) <= at <= len(self.want) + len(rows) or event not in ("RunCoin", "RunDice"):
@@ -543,6 +545,7 @@ class Course:
                     board = q["frame"]["board"]
                     expected = (*q["facts"]["ask"][1:3], board["turn"], board["lp"])
                     if actual == expected:
+                        extra.verify(self, self.asked[self.next])
                         return self.won(runs, low < deep)
                     went(f"terminal result {actual}, expected {expected}", fail=False)
                     continue
@@ -803,6 +806,7 @@ class Course:
             return self.automatic(p)
         if self.cursor != real["end"] or now[:2] != tuple(ask[:2]) or now[0] != "WaitInput" and now[2] != ask[2]:
             return 0
+        extra.verify(self, real)
         self.early, self.seat.prompt, self.seat.placed = early, now, None
         self.next += 1
         if self.next > goal >= 0:
