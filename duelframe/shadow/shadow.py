@@ -771,26 +771,36 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 # Other ordering dialogs (top or bottom) share the
                 # "return these cards in order" instruction. Never
                 # treat an unrestricted deck search as this reveal.
-                if kind not in (8, 9) and (kind not in (10, 11) or (data["facts"].get("said") or {}).get("text") != 245):
-                    continue
                 frame = data["frame"]
                 group, rows = frame.get("selection"), frame["choices"]
-                if kind in (10, 11) and (request["ask"][1] != self.me or not group or group.get("picked") != []
-                                         or group.get("count") != len(rows) or len(rows) < 2
-                                         or any(r.get("args") != [n] for n, r in enumerate(rows))):
+                # Fixed-size selections start at kind 7 for a single
+                # card. The same ordering instruction can return a
+                # smaller group after removing a revealed card.
+                if ((data["facts"].get("said") or {}).get("text") != 245 or not 7 <= kind < 39
+                        or len(rows) > kind-6 or kind not in (10, 11) and len(rows) != kind-6):
                     continue
-                if (group and group["multi"] and group["min"] == group["max"] == len(rows)
-                        and all(r.get("own_deck_candidate") and r["api"] == "pick" for r in rows)):
-                    # A public excavation can precede the order of the
-                    # cards left over. That order must not overwrite the
-                    # excavated card that has already left the deck.
-                    end = request["end"]
-                    part = itertools.takewhile(lambda r: r[0] not in ("ChainRun", "ChainEnd", "DeckShuffle", "TurnChange"),
-                                                reversed(self.want[:end]))
-                    if not any(r[0] == "CardLockon" and r[3] == 2 and r[1] & 1 == p and r[2] & 255 == DECK for r in part):
-                        top.setdefault(end, [r["card_id"] for r in rows])
+                if (request["ask"][1] != self.me or not group or group.get("picked") != []
+                        or not rows or len(rows) == 1 and kind != 7 or group.get("multi") is not True
+                        or any(type(group.get(key)) is not int or group[key] != len(rows) for key in ("count","min","max"))
+                        or any(r.get("args") != [n] or r.get("api") != "pick" or r.get("own_deck_candidate") is not True
+                               or type(r.get("card_id")) is not int or not 0 < r["card_id"] <= 65535
+                               for n, r in enumerate(rows))):
+                    continue
+                # A public excavation can precede the order of the
+                # cards left over. That order must not overwrite the
+                # excavated card that has already left the deck.
+                end = request["end"]
+                part = itertools.takewhile(lambda r: r[0] not in ("ChainRun", "ChainEnd", "DeckShuffle", "TurnChange"),
+                                            reversed(self.want[:end]))
+                if not any(r[0] == "CardLockon" and r[3] == 2 and r[1] & 1 == p and r[2] & 255 == DECK for r in part):
+                    top.setdefault(end, [r["card_id"] for r in rows])
         for n in range(self.cursor, len(self.want) + 1):
             if n in top:
+                if gone or lies or len(deck)-at < len(top[n]):
+                    break
+                available = collections.Counter(self.first(self.card(uid)) for uid in deck[at:])
+                if collections.Counter(map(self.first, top[n])) - available:
+                    break
                 for k, card in enumerate(top[n], at):
                     put(k, card, original=True)
                 break
