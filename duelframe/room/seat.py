@@ -27,6 +27,12 @@ class Refused(ValueError):
     """What the player sent answers no question like the open one. That one stays open."""
 
 
+class PublicMove(list):
+    """The same public log row with its origin preserved across
+    conversion, even when notices are interleaved or a row is deferred."""
+    entry = 0
+
+
 class Standing(md.Standing):
     """Insert private notices before conversion changes public row numbering."""
 
@@ -34,6 +40,17 @@ class Standing(md.Standing):
         super().__init__(cards, late)
         self.pending_notices, self.received_notices = {}, {}
         self.pending_events, self.received_displays = [], {}
+        self.departures, self.received_departures = {}, {}
+
+    def moved(self, event):
+        at, entry = event.get("log_at"), event.get("entry")
+        if type(at) is not int or at < 0 or type(entry) is not int or entry < 1:
+            raise ValueError("invalid public departure")
+        if at in self.received_departures:
+            if self.received_departures[at] != entry:
+                raise ValueError("conflicting public departure")
+            return
+        self.received_departures[at] = self.departures[at] = entry
 
     def displayed(self, event):
         at, link, p, zone, names = (event.get(k) for k in ("log_at", "link", "player", "zone", "cards"))
@@ -65,6 +82,18 @@ class Standing(md.Standing):
         self.pending_events.append((at, ["MissedEffect", 0, entry, 0, card]))
 
     def conversion_rows(self, first, rows):
+        if self.departures:
+            rows = list(rows)
+            for at, entry in self.departures.items():
+                if not first <= at < first + len(rows):
+                    raise ValueError("public departure outside the observed interval")
+                item = PublicMove(rows[at-first])
+                if (len(item) != 5 or item[0] != "CardMove" or not item[4]
+                        or not (item[2] >> 1 & 31 == 16 or item[2] >> 1 & 31 == 17 and item[2] >> 14 & 1)):
+                    raise ValueError("departure must reference a public pile")
+                item.entry = entry
+                rows[at-first] = item
+            self.departures.clear()
         if not self.pending_events:
             return rows
         result, used = [], 0
@@ -204,6 +233,8 @@ class Seat(md.Seat):
                 self.standing.missed(event)
             elif event["name"] == "CardsShown":
                 self.standing.displayed(event)
+            elif event["name"] == "CardMove" and "entry" in event:
+                self.standing.moved(event)
         if given:
             self.again, self.replies = [] if self.standing is given else self.replies, []
 

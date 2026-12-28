@@ -598,13 +598,14 @@ def orders(q, start, me, before=None):
     return order, aimed, same
 
 
-def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None):
+def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, departures=None):
     """Back from the piles at the end over the rows: the card each row that names a place of a pile is about, and whether it lay face-up. faces: which
     do at the end, shown: by row the link it was aimed at for, chain: where what the links aim at lies at the end.
     final_slots, if supplied, records only the cells still in that pile at the snapshot."""
     aimed, piles = {}, {z: [(card, faces.get((*z, i))) for i, card in enumerate(xs)] for z, xs in end.items()}
     if final_slots is not None:
         original = {z: tuple(xs) for z, xs in piles.items()}
+    removed = []
     left = {
         link: {pile: [piles[pile][i] for p, z, i in spots if (p, z) == pile and i < len(piles[pile])] for pile in piles}
         for link, spots in chain.items()
@@ -620,7 +621,10 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None):
                     i = next((k for k in range(len(xs) - 1, -1, -1) if xs[k][0] == cid), i)  # one that was used since lies behind it
                 xs.pop(i)
             if frm[1] in (GRAVE, OUT):
-                piles[frm[:2]].insert(frm[2], (cid, y >> 14 & 1))
+                cell = (cid, y >> 14 & 1)
+                piles[frm[:2]].insert(frm[2], cell)
+                if departures is not None and getattr(rows[n], "entry", None):
+                    removed.append((cell, rows[n].entry))
         elif view in ("CardLockon", "CardHappen"):
             spot = (x & 1, y & 255, y >> 8) if view == "CardLockon" else place(x)
             if spot[1] in (GRAVE, OUT) and spot[2] < len(piles[spot[:2]]):  # it was put on the end when it was chosen: it lay further in before
@@ -646,6 +650,9 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None):
             index = at(original[pile], cell)
             if index >= 0:
                 final_slots[n] = (*pile, index)
+    if departures is not None and removed:
+        by_cell = {id(cell): entry for cell, entry in removed}
+        departures.update((n, by_cell[id(cell)]) for n, cell in aimed.items() if id(cell) in by_cell)
     return aimed
 
 

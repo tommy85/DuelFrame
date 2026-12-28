@@ -1,0 +1,125 @@
+"""Public movement paths retain identity when several copies are selected."""
+from types import SimpleNamespace
+import unittest
+
+from duelframe import Cards
+from duelframe.room import wire
+from duelframe.room.field import Card, Field
+from duelframe.room.seat import PublicMove, Standing
+from duelframe.room.tell import Teller
+from duelframe.shadow.engine import BANISHED, DECK, GRAVE, Seat
+
+
+def slot(zone, index=0, up=True):
+    return zone * 2 + index * 64 + int(up) * 16384
+
+
+class Departures(unittest.TestCase):
+    def test_only_uninterrupted_open_stays_are_numbered(self):
+        for zone, disclosed in ((GRAVE,True), (BANISHED,True), (BANISHED,False), (DECK,False)):
+            with self.subTest(zone=zone, disclosed=disclosed):
+                s = Seat(SimpleNamespace(card=lambda uid: 71), SimpleNamespace(told=[]), 1, "test")
+                address = slot(zone,up=disclosed)
+                s.event("CardMove",84,slot(2),address,0)
+                s.event("CardMove",84,address,slot(3),0)
+                expected = dict(name="CardMove")
+                if disclosed:
+                    expected.update(log_at=1, entry=1)
+                self.assertEqual(s.events, [dict(name="CardMove"),expected])
+                self.assertNotIn(84,s.log[1])
+
+    def test_offset_validation_and_duplicate_receipts(self):
+        state = Standing(Cards.load())
+        event = dict(log_at=15,entry=8)
+        state.moved(event)
+        state.moved(event)
+        with self.assertRaises(ValueError):
+            state.moved(dict(event,entry=9))
+        move = ["CardMove",0,slot(GRAVE),slot(1),71]
+        row, = state.conversion_rows(15,[move])
+        self.assertEqual(row,move)
+        self.assertEqual(row.entry,8)
+        state.moved(event)
+        self.assertFalse(state.departures)
+        for bad in (slot(DECK),slot(BANISHED,up=False),slot(2)):
+            state = Standing(Cards.load())
+            state.moved(event)
+            with self.assertRaises(ValueError):
+                state.conversion_rows(15,[["CardMove",0,bad,slot(1),71]])
+
+    def fixture(self):
+        t = Teller(SimpleNamespace(md={7:70,8:80},art={},stats={70:(33,1,1,3,400,500)}))
+        t.me, t.field, t.facts, t.skip = 1,Field(0),{},2
+        t.board = dict(counts=[[0]*18,[0]*18], cards=[])
+        return t
+
+    def test_public_departures_distinguish_copies_with_different_status(self):
+        t = self.fixture()
+        a,b,c = Card(70,wire.OPEN,arrival=1), Card(70,wire.OPEN,status=8,arrival=2), Card(80,wire.OPEN,arrival=3)
+        t.field.pile(0,GRAVE).extend((a,b,c))
+        t.board["counts"][0][GRAVE] = 1
+        t.board["cards"] = [dict(player=0,locate=GRAVE,index=0,face_up=True,card_id=7)]
+        lock = ["CardLockon",0,GRAVE | 2 << 8,0,0]
+        last = PublicMove(["CardMove",0,slot(GRAVE,2),slot(DECK,up=False),8])
+        first = PublicMove(["CardMove",0,slot(GRAVE,1),slot(DECK,up=False),7])
+        t.rows = [lock,lock,last,first]
+        with self.assertRaisesRegex(ValueError,"ambiguous"):
+            t.repeated_targets(0,t.rows[:2])
+        first.entry, last.entry = 2,3
+        self.assertEqual(t.repeated_targets(0,t.rows[:2]),{0:b,1:c})
+        self.assertIs(t.leaving(first[2],70,2), b)
+        with self.assertRaises(ValueError):
+            t.leaving(first[2],70,3)
+        t.staying.add((0,GRAVE,70,2))
+        with self.assertRaises(ValueError):
+            t.leaving(first[2],70,2)
+
+    def test_only_equivalent_unknowns_can_supply_a_newly_revealed_card(self):
+        t = self.fixture()
+        a,b,seen = Card(),Card(),Card(70,wire.OPEN,arrival=1)
+        t.field.pile(0,BANISHED).extend((a,b,seen))
+        t.board["counts"][0][BANISHED] = 2
+        t.board["cards"] = [dict(player=0,locate=BANISHED,index=i,face_up=i==1,card_id=7*i) for i in range(2)]
+        t.rows = []
+        address = slot(BANISHED,2,False)
+        self.assertIs(t.leaving(address,70),a)
+        self.assertEqual([a.code,b.code],[0,0])
+        b.status = 8
+        with self.assertRaises(ValueError):
+            t.leaving(address,70)
+
+    def test_the_last_hidden_cell_is_not_necessarily_the_original_cell(self):
+        t = self.fixture()
+        a,b,seen = Card(),Card(),Card(70,wire.OPEN,arrival=1)
+        t.field.pile(0,BANISHED).extend((a,seen,b))
+        t.board["counts"][0][BANISHED] = 2
+        t.board["cards"] = [dict(player=0,locate=BANISHED,index=i,face_up=i==0,card_id=7*(1-i)) for i in range(2)]
+        t.rows = []
+        address = slot(BANISHED,2,False)
+        self.assertIs(t.leaving(address,70),a)
+        b.status = 8
+        with self.assertRaises(ValueError):
+            t.leaving(address,70)
+        b.status = 0
+        b.code = 70
+        with self.assertRaises(ValueError):
+            t.leaving(address,70)
+        b.code = 0
+        t.board["cards"][0]["card_id"] = 99
+        with self.assertRaises(ValueError):
+            t.leaving(address,70)
+
+    def test_old_snapshot_order_is_available_until_move_commits(self):
+        t = self.fixture()
+        a,b,seen = Card(),Card(),Card(70,wire.OPEN,arrival=1)
+        pile = t.field.pile(0,BANISHED)
+        pile.extend((a,b,seen))
+        t.last_piles[0,wire.REMOVED] = [seen,a,b]
+        t.board["counts"][0][BANISHED] = 2
+        t.board["cards"] = [dict(player=0,locate=BANISHED,index=i,face_up=i==0,card_id=7*(1-i)) for i in range(2)]
+        t.out, t.me, t.skip = [],1,1
+        row = ["CardMove",0,slot(BANISHED,2,False),slot(GRAVE),7]
+        t.rows = [row]
+        t.CardMove(0,*row[1:])
+        self.assertEqual(pile,[b,seen])
+        self.assertEqual(t.last_piles,{})

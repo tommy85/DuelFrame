@@ -290,14 +290,54 @@ class Teller:
         self.summon_source.clear()
         self.summoned, self.fight, self.resolving = 0, (), 0
 
-    def leaving(self, source, code):
+    def concealed_exit(self, p, index, options):
+        """A previously anonymous banished card is first revealed on
+        departure. Use only a block of interchangeable closed objects
+        whose removal agrees with the entire observed pile."""
+        if (p == self.me or not options or any(x.code or x.position != CLOSED or x.pile_name or x.arrival
+                or x.status or x.under or x.counters or x.kinds or x.now != (0, 0) for x in options)):
+            return None
+        for view, a, b, c, _ in self.rows[self.skip:]:
+            if (view in ("CardSwap", "MonstShuffle")
+                    or view == "CardMove" and (p, BANISHED) in (place(b)[:2], place(c)[:2])
+                    or view == "CardLockon" and (a & 1, b & 255) == (p, BANISHED)
+                    or view in ("CardHappen", "CardFlipTurn") and place(a)[:2] == (p, BANISHED)):
+                return None
+        order = self.observed_order(p, BANISHED)
+        if index != len(order)-1 or self.board["counts"][p][BANISHED] != index:
+            return None
+        seen = [x for x in self.board["cards"] if (x["player"], x["locate"]) == (p, BANISHED)]
+        if (len(seen) != index or sorted(x["index"] for x in seen) != list(range(index))
+                or any(bool(x["face_up"]) != bool(x["card_id"]) or x["face_up"] and not self.code(x["card_id"])
+                       for x in seen)):
+            return None
+        before = [(True, x.code) if x.position & OPEN else (False, 0) for x in order]
+        after = [(bool(x["face_up"]), self.code(x["card_id"])) for x in sorted(seen, key=lambda x: x["index"])]
+        if any(x.position & OPEN and not x.code for x in order):
+            return None
+        # The original SDK order supplies a stable representative.
+        # The move itself supplies the name. No other slot is named.
+        for i, x in enumerate(order):
+            if x in options and before[:i] + before[i+1:] == after:
+                return x
+
+    def leaving(self, source, code, entry=0):
         """Keep public arrivals that are still present in this exact pile."""
         p, z, i = place(source)
+        if entry:
+            if z != GRAVE and not (z == BANISHED and source >> 14 & 1):
+                raise ValueError("non-public pile departure")
+            matches = [x for x in self.field.pile(p, z) if x.arrival == entry and x.code == code
+                       and x.position & OPEN and (p, z, code, entry) not in self.staying]
+            if len(matches) != 1:
+                raise ValueError("unmatched public pile departure")
+            return matches[0]
         obj = self.field.find(p, z, i, code)
         if z not in (GRAVE, BANISHED) or not obj:
             return obj
         up = z == GRAVE or bool(source & (1 << 14))
-        if (bool(obj.position & OPEN) == up
+        promoted_hidden = (not up and p != self.me and code and i == len(self.field.pile(p,z))-1)
+        if (not promoted_hidden and bool(obj.position & OPEN) == up
                 and (p, z, obj.code, obj.arrival) not in self.staying):
             return obj
         # A previously concealed card can be named for the first
@@ -305,21 +345,27 @@ class Teller:
         others = [x for x in self.field.pile(p, z) if bool(x.position & OPEN) == up
                   and (not code or x.code in (0, code))
                   and (p, z, x.code, x.arrival) not in self.staying]
+        if not up and code and len(others) > 1:
+            if equivalent := self.concealed_exit(p, i, others):
+                return equivalent
         if len(others) != 1:
             raise ValueError("ambiguous public pile departure")
         return others[0]
 
     def CardMove(self, k, a, b, c, card):
+        self.move_card(k, a, b, c, card)
+        # Keep the pre-move order until the departing object has been
+        # identified. A returned copy starts another stay thereafter.
+        for p, z, _ in (place(b), place(c)):
+            if z in (GRAVE, BANISHED):
+                self.last_piles.pop((self.player(p), spot(z)[0]), None)
+
+    def move_card(self, k, a, b, c, card):
         why, old, new, code = a >> 16, place(b), place(c), self.code(card)
         if old[1] == EXTRA_DECK and new[:2] != old[:2]:
             self.extra_departure(old[0])
         if EXTRA_DECK in (old[1], new[1]):
             self.extra_display = None
-        # A copy can leave and come back during one interval. Even if
-        # the object set is then the same, the old order has expired.
-        for p, z, _ in (old, new):
-            if z in (GRAVE, BANISHED):
-                self.last_piles.pop((self.player(p), spot(z)[0]), None)
         if old[1] < 7 and not old[2] and (new[1] >= 7 or new[2]):
             leaving = self.field.on(*old[:2])
             self.arriving.pop(leaving, None)
@@ -341,7 +387,7 @@ class Teller:
                 up, side, code = at >> 14 & 1, at >> 15 & 1, code or self.code(shown)
             elif view != "CardMove":
                 break
-        x = self.leaving(b, code) or Card(code)
+        x = self.leaving(b, code, getattr(self.rows[k], "entry", 0)) or Card(code)
         if self.declaring and self.declaring[2] is x:
             self.declaring = None
         if self.declared:
@@ -446,7 +492,7 @@ class Teller:
                     host.code = self.code(card) or host.code
                 break
         if host:
-            self.under(self.leaving(source, code) or Card(code), host, code)
+            self.under(self.leaving(source, code, getattr(self.rows[k], "entry", 0)) or Card(code), host, code)
 
     def under(self, x, host, code=0):
         for y in list(x.under):  # what was under it goes along
@@ -795,7 +841,8 @@ class Teller:
         serials = {tuple(r[:3]): r[5] for r in self.facts.get("pile_names", ()) if len(r) == 6}
         events = self.rows[k:]
         shown, chain = target_links(events, self.facts.get("chain"))
-        aimed = aims(events, end, (), faces, shown, chain, final_slots=final)
+        departed = {}
+        aimed = aims(events, end, (), faces, shown, chain, final_slots=final, departures=departed)
         for (p, slot), ns in groups.items():
             if len(ns) == 1:
                 continue
@@ -809,7 +856,7 @@ class Teller:
             for n in ns:
                 mid, face = aimed.get(n, (0, None))
                 code = self.code(rows[n][4] or mid)
-                entry = serials.get(final.get(n))
+                entry = serials.get(final.get(n)) or departed.get(n)
                 choices[n] = [x for x in pile if (not code or x.code == code) and x not in retained
                               and (z == GRAVE or face is None or bool(x.position & OPEN) == bool(face))
                               and (x.arrival == entry if entry else (p, z, x.code, x.arrival) not in self.staying)]

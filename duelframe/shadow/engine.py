@@ -414,6 +414,7 @@ class Seat:
         self.battle_steps = []
         self.copies = None
         self.pile_serial, self.pile_entry = 0, {}
+        self.pile_prints = {}
         self.met = set()  # the unique ids of cards this seat has seen or a list has named to it since its last free choice
         self.commanded = 0  # the unique id of the card it has just commanded to activate
         self.scales = False  # it has just commanded a Pendulum Summon
@@ -448,6 +449,7 @@ class Seat:
             args[k] = args[k] & ~0xFFFF if half == "lo" else args[k] & 0xFFFF if half == "hi" else 0
         if view == "CardMove":
             self.pile_entry.pop(uid, None)
+            self.pile_prints.pop(uid, None)
             if at(c)[1] in (GRAVE, BANISHED) and seen(c):
                 self.pile_serial += 1
                 if uid:
@@ -461,6 +463,8 @@ class Seat:
             known = known or any(at(v)[1] == EXTRA and at(v)[3] for v in (b, c))  # face-up there, or turned up to be shown
         elif view == "CardFlipTurn":
             known, uid = own(a) or seen(a), self.e("DuelGetCardUniqueID", *at(a)[:3])
+            if not seen(a):
+                self.pile_prints.pop(uid, None)
             if not known:
                 self.met.discard(uid)
         elif view in ("RunSummon", "RunSpSummon"):
@@ -473,9 +477,17 @@ class Seat:
                 and self.sees(uid)
             )
         self.log.append([view, *args, self.e.card(uid) if known and uid else 0])
+        if view == "CardMove" and uid in self.pile_entry and self.log[-1][4]:
+            self.pile_prints[uid] = (*at(c)[:2], self.log[-1][4])
 
     def event(self, view, a, b, c, asked):
         self.log += [list(x) for x in self.public.told]
+        # A public stay ends here. The log strips game IDs, but the
+        # sequential number of a visible arrival is already public.
+        departure = origin = None
+        if view == "CardMove" and (b >> 1 & 31 == GRAVE or b >> 1 & 31 == BANISHED and b >> 14 & 1):
+            departure = self.pile_entry.get(a & 0xffff)
+            origin = self.pile_prints.get(a & 0xffff)
         if view in ("RunCoin", "RunDice"):
             # The animation is public. Only its dispatched result belongs
             # to this seat. No seed, internal UID or future roll is shared.
@@ -502,7 +514,10 @@ class Seat:
             self.prompt, self.picks = (view, a, b, c), []
         if view in TOLD:
             known = view == "CardHappen" and b > 0 and b in self.shown
-            self.events.append(dict(name=view, card_id=b) if known else dict(name=view))
+            message = dict(name=view, card_id=b) if known else dict(name=view)
+            if departure and origin == (b & 1, b >> 1 & 31, self.log[-1][4]):
+                message.update(log_at=self.told+len(self.log)-1, entry=departure)
+            self.events.append(message)
 
     def displayed_list(self, owner, kind):
         """Capture the explicit list at display time. Use only names
