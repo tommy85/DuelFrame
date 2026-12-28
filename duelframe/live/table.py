@@ -7,6 +7,7 @@ for what, x in table.packet(body):  # a DATA message of the server's
     "end", (result, finish)         # the duel is over
 """
 
+from collections import Counter
 from struct import unpack_from
 
 from ..cards import Cards
@@ -29,6 +30,7 @@ class Table:
     def __init__(self, name, deck=None, display=None):
         self.deck = deck
         self.display = display
+        self.transport = Counter()
         self.name, self.room, self.me, self.names, self.flip, self.clock, self.over = name, None, None, None, None, (0, 0), None
 
     def check_opening(self, state, at, cards):
@@ -93,6 +95,15 @@ class Table:
             raise ValueError(where)
         if self.room is None:
             self.begin(commands)
+        # The server can package the same public events differently
+        # for each seat. Keep counts only, never the received bytes.
+        self.transport["packets"] += 1
+        self.transport["commands"] += len(commands)
+        self.transport.update(f"type_{t}" for _, t, _, _ in commands)
+        if not commands:
+            self.transport["empty"] += 1
+        elif all(t == CLOCK for _, t, _, _ in commands):
+            self.transport["clock_only"] += 1
         for _, t, v, data in commands:
             yield from self.take(t, v, data)
 

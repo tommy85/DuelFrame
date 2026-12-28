@@ -523,7 +523,7 @@ class MasterDuelReader:
         if not ok or self._ctx is None:
             return DuelSnapshot(connected=False, error=err)
 
-        last_err = ""
+        last_err = failure = ""
         for attempt in range(max(1, retries)):
             ctx = self._ctx
             if ctx is None:
@@ -544,6 +544,7 @@ class MasterDuelReader:
                 return snap
             except Exception as exc:
                 last_err = str(exc)
+                failure = type(exc).__name__
                 if "MemoryHost" in last_err:
                     self.close()
                     ok, err = self.ensure_connected(pid)
@@ -551,7 +552,8 @@ class MasterDuelReader:
                         return DuelSnapshot(connected=False, error=err)
                 else:
                     time.sleep(0.04)
-        return DuelSnapshot(connected=False, pid=self._pid, error=tr("prompt.state_read_failed", last_err=last_err))
+        return DuelSnapshot(connected=False, pid=self._pid, read_failure=failure,
+                            error=tr("prompt.state_read_failed", last_err=last_err))
 
     def _read_snapshot_once(self, ctx: OwnedContext) -> DuelSnapshot:
         snap = DuelSnapshot(connected=True, pid=self._pid)
@@ -600,6 +602,8 @@ class MasterDuelReader:
         snap.duel_over = bool(w.try_get("duelOver", False))
         snap.inputting = bool(w.try_get("inputting", False))
         snap.input_available = bool(w.try_get("inputAvailable", False))
+        view = w.try_get("currentViewType", 0)
+        snap.current_view = view if isinstance(view, int) else 0
 
         act = w.try_get("currentActType", 0)
         snap.current_act_type = act if isinstance(act, int) else 0

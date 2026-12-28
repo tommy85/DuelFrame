@@ -183,6 +183,8 @@ class DuelSnapshot:
     duel_start: bool = False
     duel_over: bool = False
     error: str = ""
+    read_failure: str = ""
+    current_view: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {

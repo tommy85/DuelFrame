@@ -415,15 +415,48 @@ class Clicks:
     # A question ------------------------------------------------------------------------------------------------------------
     def prompt(self):
         s = self.reader.read_snapshot()
+        if getattr(self, "last_input_state", None) is not None:
+            state = {} if s.needs_action else self.input_state(s)
+            if state and state != self.last_input_state:
+                self.say("input state", state)
+            self.last_input_state = state
         return s.prompt if s.needs_action else None
+
+    def input_state(self, snap):
+        """Explain why the desktop has no prompt, without recording
+        handles, error text, hidden cards or any internal identifiers."""
+        state = dict(connected=snap.connected, duel=snap.in_duel, over=snap.duel_over,
+                     inputting=snap.inputting, available=snap.input_available,
+                     act=snap.current_act_type, view=snap.current_view, read_failure=snap.read_failure)
+        if (self.mode not in ONLINE.values() or self.room is None
+                or self.target_act not in (8, 9) or not snap.in_duel or snap.duel_over):
+            return state
+        state["seat_matches"] = self.room.me == snap.my_team
+        targets = state["field"] = []
+        for row in self.rows:
+            if row.get("api") != "target" or len(row.get("args", ())) != 4:
+                continue
+            p, z, i, command = row["args"]
+            if p not in (0, 1) or not 0 <= z < 7 or i or command != BITS["Decide"]:
+                continue
+            uid = self.room.at(p, z, 0)
+            card = snap.boards[int(p != self.room.me)].mzone.get(z)
+            targets.append(dict(mine=p == self.room.me, zone=z, present=bool(card), public=bool(card and card.face_up),
+                                same=bool(uid and card and card.uid == uid), index_zero=bool(card and not card.index),
+                                native=bool(card and card.command_mask & (1 << BITS["Decide"])),
+                                offered=bool(card and "Decide" in card.commands),
+                                ready=self.field_matches(snap, p, z, uid, row.get("card_id"))))
+        return state
 
     def do(self, ask, rows, plan, want):
         """Clicks until the client has sent its answer to the question. What it has sent: (command, value), None if nothing has gone out."""
         self.target_act = ask[1] if ask[0] == "WaitInput" and ask[1] in (8, 9) else None
+        self.last_input_state = {}
         try:
             with mouse_operation(self):
                 return self._drive(ask, rows, plan, want)
         finally:
+            self.last_input_state = None
             self.target_act = None
 
     def field_targets(self, snap, cards):

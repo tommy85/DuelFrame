@@ -20,6 +20,38 @@ from duelframe.windows.state import CardSnapshot, DuelSnapshot, PromptOption
 
 
 class WindowsClient(unittest.TestCase):
+    def test_pending_target_diagnostics_have_no_card_identity_or_reader_error_message(self):
+        hand = Clicks.__new__(Clicks)
+        hand.mode, hand.target_act, hand.last_input_state = ROOM, 9, {}
+        hand.room, hand.reader, hand.say = Room(1), Mock(), Mock()
+        hand.rows = [dict(api="target", args=[1, 0, 0, 12], card_id=12345)]
+        hand.room.s.cards = [dict(uid=77, id=12345, flags=FACE, commands=1 << 12)]
+        hand.room.s.order = [dict(pos=1, uid=77)]
+        snap = DuelSnapshot(in_duel=True, my_team=1, current_act_type=9, connected=True)
+        snap.boards[0].mzone[0] = CardSnapshot(uid=77, cid=12345, controller=0, pos_id=0)
+        hand.field_targets(snap, {77: snap.boards[0].mzone[0]})
+        hand.reader.read_snapshot.return_value = snap
+        self.assertIsNone(hand.prompt())
+        self.assertIsNone(hand.prompt())
+        hand.say.assert_called_once()
+        action, state = hand.say.call_args.args
+        self.assertEqual(action, "input state")
+        self.assertTrue(state["field"][0]["ready"])
+        self.assertFalse(state["field"][0]["native"])
+        self.assertTrue(state["field"][0]["offered"])
+        self.assertNotIn("12345", json.dumps(state))
+        self.assertNotIn("77", json.dumps(state))
+        hand.reader.read_snapshot.return_value = DuelSnapshot(error="private user path", read_failure="ValueError")
+        self.assertIsNone(hand.prompt())
+        self.assertEqual(hand.say.call_count, 2)
+        data = hand.say.call_args.args[1]
+        self.assertEqual(data["read_failure"], "ValueError")
+        self.assertNotIn("private", json.dumps(data))
+        hand.reader.read_snapshot.return_value = snap
+        self.assertIsNone(hand.prompt())
+        self.assertEqual(hand.say.call_count, 3)
+        self.assertEqual(hand.say.call_args.args[1], state)
+
     def test_face_up_field_target_uses_the_current_name_of_the_same_public_instance(self):
         for me in (0, 1):
             for player in (0, 1):

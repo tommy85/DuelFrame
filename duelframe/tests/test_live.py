@@ -19,7 +19,7 @@ from duelframe.live.direct import Direct
 from duelframe.live.solo import SoloShadow, exchange
 from duelframe.live.player import Frames, Player, fits, sends
 from duelframe.live.steps import Steps
-from duelframe.live.packets import COMMAND, RESULT, PHASE, INPUT, EFFECT, chain
+from duelframe.live.packets import CLOCK, COMMAND, RESULT, PHASE, INPUT, EFFECT, chain
 from duelframe.live.table import Table
 from duelframe.live.roomstate import Room, STEP
 from duelframe.live.session import Service, compare_recipe, load_deck, opening_artwork, selected_recipe
@@ -612,6 +612,18 @@ class Transport(unittest.TestCase):
             self.assertEqual(result["log"][-1][1], expected)
             self.assertEqual(rows[0][1], local)
             table.seat.terminal.assert_called_once_with(expected, 1)
+
+    def test_room_envelope_counts_are_distinct_from_the_commands(self):
+        table = Table("room")
+        table.room = Room(0)
+        clock = struct.pack(">B4i", CLOCK, 0, 2, 0, 0)
+        self.assertFalse(list(table.packet(clock)))
+        self.assertFalse(list(table.packet(clock + clock)))
+        self.assertEqual(table.transport, dict(packets=2, commands=3, clock_only=2, type_7=3))
+        table.take = Mock(side_effect=TimeoutError("input"))
+        with self.assertRaises(TimeoutError):
+            list(table.packet(struct.pack(">B4i", INPUT, 4, 6, 0, 0) + clock))
+        self.assertEqual(table.transport, dict(packets=3, commands=5, clock_only=2, type_0=1, type_7=4))
 
     def test_summon_chance_is_a_complete_command_without_a_selection_word(self):
         def command(kind):

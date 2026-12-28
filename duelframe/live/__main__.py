@@ -112,6 +112,7 @@ def room(args, deck, service, again=False, report=say):
             recorded = True
             result.update(shadow=follower.finish(player.t.terminal()), decisions=remote.questions, sdk=remote.sdk_answers,
                           sdk_slowest=round(remote.slowest, 3),
+                          transport=dict(player.t.transport),
                           stream=dict(net.counts), longest_poll_ms=round(net.slowest * 1000, 2))
             if player.changed or player.unforeseen:
                 raise RuntimeError(f"client and SDK diverged: {result}")
@@ -126,9 +127,9 @@ def room(args, deck, service, again=False, report=say):
             stopped = args.stop.exists()
             cause = stop_cause(args.stop) if stopped else failure_code(error)
             say("interrupted", dict(seq=player.frames.seq, question=follower.open and follower.open["seq"],
-                                    pending=remote.pending, cause=cause, stopped=stopped))
+                                    pending=remote.pending, cause=cause, stopped=stopped, transport=dict(player.t.transport)))
             journal(end=False, failed=repr(error), frames=player.frames.seq, client=dict(hand.counts),
-                    stream=dict(net.counts), pending_seq=follower.open and follower.open["seq"])
+                    stream=dict(net.counts), transport=dict(player.t.transport), pending_seq=follower.open and follower.open["seq"])
             if player.begun and player.t.over is None:
                 with suppress(Exception):
                     seat = player.t.seat
