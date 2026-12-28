@@ -357,6 +357,11 @@ class Whose:
             if used and b >> 8 in revealed:
                 continue
             xs = [u for u in (self.deep(piles[p, z], self.cursor, n) if z == DECK else piles[p, z]) if u not in series and u not in used]
+            if z == EXTRA and view == "CardMove":
+                # Reserve a publicly identified return before a same-name
+                # provisional slot. The latter can still cover a later
+                # disclosure when the entire hidden pile leaves together.
+                xs.sort(key=self.free)
             uid = next((u for u in xs if self.card(u) == card), 0)
             if not uid and z == EXTRA and view in ("CardMove", "CardLockon") and self.first(card) != card:
                 # A displayed list may use the common name for every

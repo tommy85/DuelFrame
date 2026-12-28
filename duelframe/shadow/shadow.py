@@ -11,7 +11,7 @@ import itertools
 import pickle
 
 from . import engine as d
-from . import eligibility, pending
+from . import eligibility, extra, pending
 from .base import (
     BATTLE_DESTINATION,
     BATTLE_EXIT_FLAG,
@@ -1420,6 +1420,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         while True:
             if at != self.cursor:
                 at = self.cursor
+                if at < len(self.want) and self.want[at][:3] == ["CardMove", 0, 2*EXTRA+self.him]:
+                    extra.align(self, at)
                 uid, uids = self.next_used(able)
                 release = self.announced_release(at) if not public.chain else 0
                 if option:
