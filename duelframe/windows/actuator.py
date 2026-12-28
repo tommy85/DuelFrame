@@ -1183,8 +1183,8 @@ class MasterDuelActuator:
         return ""
 
     @staticmethod
-    def _declaration_index(panel, card_id):
-        """Use the actual filtered UI index, never a partial text match."""
+    def _declaration_index(panel, card_id, names=()):
+        """A typed name must be unique. An enumerated name can have several copies."""
         grouped = panel.try_get("m_GroupedDataList")
         if not isinstance(grouped, OwnedRef):
             return None
@@ -1195,19 +1195,20 @@ class MasterDuelActuator:
         if len(entries) != count:
             return None
         # The reader's short preview is not evidence of uniqueness.
-        index, seen = None, set()
+        rows = {}
         for item in entries:
             if not isinstance(item, OwnedRef):
                 return None
             cid, pos = item.try_get("cardid"), item.try_get("dataindex")
-            if type(cid) is not int or cid <= 0 or type(pos) is not int or pos < 0 or pos in seen:
+            if type(cid) is not int or cid <= 0 or type(pos) is not int or pos < 0 or pos in rows:
                 return None
-            seen.add(pos)
-            if cid == card_id:
-                if index is not None:
-                    return None
-                index = pos
-        return index
+            rows[pos] = cid
+        matches = [pos for pos, cid in rows.items() if cid == card_id]
+        if not names:
+            return matches[0] if len(matches) == 1 else None
+        # An enumerated declaration sends the card number only. Even
+        # when just one copy matches, the entire list must still agree.
+        return min(matches) if matches and tuple(sorted(rows.values())) == names else None
 
     def _declaration_panel(self, source, *, typing=False):
         """Bind the window and engine request across changes to the search results."""
@@ -1245,7 +1246,7 @@ class MasterDuelActuator:
 
     def _check_declaration(self, source, card_id, index, selected):
         panel = self._declaration_panel(source)
-        if (self._declaration_index(panel, card_id) != index
+        if (self._declaration_index(panel, card_id, source[5]) != index
                 or self._declared_selection(panel) != selected):
             raise RuntimeError(tr("act.prompt_changed"))
         return panel
@@ -1258,18 +1259,19 @@ class MasterDuelActuator:
         selected = self._declared_selection(panel)
         group = panel.try_get("m_GroupedDataList")
         count = group and group.try_get("_size")
-        if selected or count == len(prompt.options):
-            index = self._declaration_index(panel, card_id)
+        if source[5] or selected or count == len(prompt.options):
+            index = self._declaration_index(panel, card_id, source[5])
             if index is not None:
                 return index
-        if selected != []:
+        if source[5] or selected != []:
             raise RuntimeError(tr("act.prompt_changed"))
         text = self._game_name(card_id)
         if not text:
             raise RuntimeError(tr("act.declare_no_match", effective_text=str(card_id)))
         inp = panel.try_any("m_InputFiled", "m_InputField")
         button = self._find_csl_input_button(panel, inp) if isinstance(inp, OwnedRef) else None
-        if button is None:
+        if (button is None or not self.reader._component_is_active(inp, False)
+                or not self.reader._btn_visible_on_screen(button)):
             raise RuntimeError(tr("act.declare_no_input"))
 
         def check_input(typing=False):

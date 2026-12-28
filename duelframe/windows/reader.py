@@ -155,7 +155,23 @@ class MasterDuelReader:
         ui = panel.try_get("m_ListType", 0)
         if not panel.a or not data.a or type(api) is not int or api <= 0:
             return None
-        return panel.a, data.a, api, ui, getattr(field, "a", None)
+        # A list object can be reused for the next request. Bind a
+        # supplied list by all its names and multiplicities. Do not
+        # retain deck order or confuse a text search with enumeration.
+        names = ()
+        count = data.try_get("itemMax", 0)
+        if 140 <= api <= 149:
+            if type(count) is not int or count < 0:
+                return None
+            if count:
+                items = data.try_get("itemIds")
+                if not isinstance(items, OwnedRef) or items.array_len() < count:
+                    return None
+                values = items.as_array(count)
+                if len(values) != count or any(type(cid) is not int or cid <= 0 for cid in values):
+                    return None
+                names = tuple(sorted(values))
+        return panel.a, data.a, api, ui, getattr(field, "a", None), names
 
     def declaration_status(self, worker, panel, data):
         """A name panel can remain on screen during CardUpdate with

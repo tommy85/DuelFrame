@@ -38,6 +38,13 @@ def group(entries):
     return data
 
 
+def array(entries):
+    data = ref()
+    data.as_array = lambda limit: entries[:limit]
+    data.array_len = lambda: len(entries)
+    return data
+
+
 def names_menu(kind=143, low=1, high=0, multi=False, items=()):
     seat = Seat.__new__(Seat)
     seat.e = SimpleNamespace(list=lambda: dict(min=low, max=high, multi=multi, items=items))
@@ -204,9 +211,96 @@ class Window(unittest.TestCase):
         self.assertTrue(self.choose()[0])
         self.assertEqual(self.steps, ["ListItem[2:17]", "ListDecide"])
 
+    def deck_names(self):
+        names = [11, 17, 17, 18, 18, 19, 20, 21, 22, 23, 24, 25, 26, 26]
+        data = self.work.try_get("currentListData")
+        data.fields.update(listType=145, itemIds=array(names), itemMax=len(names))
+        shown = [ref(cardid=cid, dataindex=i) for i, cid in enumerate(reversed(names))]
+        # Place the two copies at UI indices 2 and 12, independently of deck order.
+        shown[2], shown[11] = ref(cardid=17, dataindex=2), ref(cardid=25, dataindex=11)
+        self.panel.fields.update(m_GroupedDataList=group(shown), m_Open=False, m_IsWaitInput=False)
+        self.prompt.raw_data.update(declaration_source=MasterDuelReader.declaration_source(self.panel, data))
+        self.prompt.options = [SimpleNamespace(cid=x.try_get("cardid")) for x in shown]
+        self.actor.reader._is_csl_visible.return_value = False
+        self.actor._game_name = Mock(side_effect=AssertionError("unexpected search"))
+        return names
+
+    def test_copies_of_a_single_enumerated_name_are_one_answer(self):
+        self.deck_names()
+        self.after.side_effect = self.tick
+        self.assertTrue(self.choose()[0])
+        self.assertEqual(self.steps, ["ListItem[2:17]", "ListDecide"])
+
+    def test_deck_order_can_change_without_changing_the_name(self):
+        names = self.deck_names()
+        self.before.side_effect = lambda *_: names.reverse()
+        self.after.side_effect = self.tick
+        self.assertTrue(self.choose()[0])
+        self.assertEqual(self.steps, ["ListItem[2:17]", "ListDecide"])
+
+    def test_a_changed_or_truncated_name_list_cannot_be_confirmed(self):
+        names = self.deck_names()
+        self.after.side_effect = self.tick
+        def change(label):
+            if label == "ListDecide":
+                names[0] = 12
+        self.before.side_effect = change
+        with self.assertRaises(RuntimeError):
+            self.choose()
+        self.assertEqual(self.steps, ["ListItem[2:17]"])
+        names.pop()
+        with self.assertRaises(RuntimeError):
+            self.choose()
+        self.assertEqual(self.steps, ["ListItem[2:17]"])
+
+    def test_duplicate_disappearing_cannot_turn_into_a_unique_search_hit(self):
+        self.deck_names()
+        self.after.side_effect = self.tick
+        def change(label):
+            if label == "ListDecide":
+                self.panel.try_get("m_GroupedDataList").as_list(14)[12].fields.update(cardid=99)
+        self.before.side_effect = change
+        with self.assertRaises(RuntimeError):
+            self.choose()
+        self.assertEqual(self.steps, ["ListItem[2:17]"])
+
+    def test_simultaneous_changes_to_non_target_rows_cannot_reuse_the_same_window(self):
+        names = self.deck_names()
+        self.after.side_effect = self.tick
+        def change(label):
+            if label == "ListDecide":
+                names[0] = 99
+                self.panel.try_get("m_GroupedDataList").as_list(14)[13].fields.update(cardid=99)
+        self.before.side_effect = change
+        with self.assertRaises(RuntimeError):
+            self.choose()
+        self.assertEqual(self.steps, ["ListItem[2:17]"])
+
+    def test_hidden_input_never_receives_a_search(self):
+        self.panel.fields["m_GroupedDataList"] = group([])
+        self.actor.reader._btn_visible_on_screen.return_value = False
+        self.actor._game_name = Mock(return_value="name")
+        with self.assertRaises(RuntimeError):
+            self.choose()
+        self.assertEqual(self.steps, [])
+
+    def test_search_results_must_remain_unique(self):
+        self.panel.fields["m_GroupedDataList"] = group([])
+        self.actor._game_name = Mock(return_value="name")
+        def filter_rows(*args, **kw):
+            self.panel.fields.update(m_GroupedDataList=group([ref(cardid=17, dataindex=i) for i in (2, 3)]))
+        with patch("duelframe.windows.screen.replace_text", side_effect=filter_rows), self.assertRaises(RuntimeError):
+            self.choose()
+        self.assertEqual(self.steps, ["DeclareInput", "declare_search[17]"])
+
+    def single_name(self, kind=143):
+        data = self.work.try_get("currentListData")
+        data.fields.update(listType=kind, itemMax=1, itemIds=array([17]))
+        self.prompt.raw_data.update(declaration_source=MasterDuelReader.declaration_source(self.panel, data))
+
     def test_enumerated_panel_has_a_visible_control_while_standard_list_flags_are_clear(self):
         self.panel.fields.update(m_IsWaitInput=False, m_Open=False)
-        self.work.try_get("currentListData").fields.update(itemMax=1)
+        self.single_name()
         self.worker.fields.update(currentViewType=11)
         self.actor.reader._is_csl_visible.return_value = False
         self.after.side_effect = self.tick
@@ -215,7 +309,7 @@ class Window(unittest.TestCase):
 
     def test_a_stale_list_without_visible_controls_is_not_an_input(self):
         self.panel.fields.update(m_IsWaitInput=False, m_Open=False)
-        self.work.try_get("currentListData").fields.update(itemMax=1)
+        self.single_name()
         self.worker.fields.update(currentViewType=11)
         self.actor.reader._is_csl_visible.return_value = False
         self.actor.reader._btn_visible_on_screen.return_value = False
@@ -226,7 +320,7 @@ class Window(unittest.TestCase):
     def test_reader_and_actuator_use_the_same_live_enumerated_panel(self):
         self.panel.fields.update(m_IsWaitInput=False, m_Open=False, m_ListType=27)
         self.panel.fields.pop("m_InputFiled")
-        self.work.try_get("currentListData").fields.update(listType=148, itemMax=1)
+        self.single_name(148)
         self.worker.fields.update(currentViewType=11)
         reader = self.actor.reader = MasterDuelReader.__new__(MasterDuelReader)
         reader.db = Mock()
@@ -279,7 +373,7 @@ class Window(unittest.TestCase):
                 self.panel.fields.update(old)
 
     def test_ended_input_even_with_the_same_view_blocks_both_presses(self):
-        self.work.try_get("currentListData").fields.update(itemMax=1)
+        self.single_name()
         for selected in (False, True):
             self.worker.fields["inputting"] = True
             if selected:
