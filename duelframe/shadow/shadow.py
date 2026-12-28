@@ -1314,7 +1314,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         else:
             if (self.waiting and self.waiting[:2] == ("RunDialog", 13) and self.waiting[4] == self.him
                     and (paid := self.paid_count()) and calls == [("DuelDlgSetResult", paid)]
-                    and pending.payment(e.work, self.waiting, self.him, paid, includes_source=self.inclusive_payment(paid))):
+                    and pending.payment(e.work, self.waiting, self.him, paid, includes_source=self.inclusive_payment(paid),
+                                        confirmed_source=self.confirmed_source(paid))):
                 self.stats["numeric choice bound by public cost"] += 1
             e.respond(self.waiting, calls)
         self.waiting = None

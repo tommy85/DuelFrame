@@ -53,10 +53,11 @@ class Rules:
         indices = [i for i, x in enumerate(items) if x[2] == EXTRA and x[1] == uid and x[0] == row[4]]
         return indices[0] if uid and len(indices) == 1 else None
 
-    def inclusive_payment(self, paid):
+    def inclusive_payment(self, paid, prompt=None):
         """Require the source, exact cost and resulting public activation."""
-        if (not self.cursor or not self.waiting or self.waiting[:3] != ("RunDialog", 13, 97)
-                or self.waiting[3] & 0xffff != 331 or self.waiting[4] != self.him or not 0 < paid < 16):
+        prompt = self.waiting if prompt is None else prompt
+        if (not self.cursor or not prompt or prompt[:3] != ("RunDialog", 13, 97)
+                or prompt[3] & 0xffff != 331 or prompt[4] != self.him or not 0 < paid < 16):
             return False
         end = self.cursor + paid
         if end >= len(self.want):
@@ -80,6 +81,55 @@ class Rules:
                    and place(b) == (self.him, GRAVE, len(grave) - 1 - i)
                    and place(c) == (self.him, OUT, start + i) and b & c & 1 << 14
                    for i, (v, a, b, c, name) in enumerate(group))
+
+    def confirmed_source(self, paid):
+        """The source was just acknowledged, with no intervening action."""
+        if len(self.stack) < 2 or self.next >= len(self.asked) or self.cursor + paid >= self.asked[self.next]["end"]:
+            return False
+        before, current = self.stack[-2:]
+        prompt = before.waiting
+        uid = (self.public.activating or {}).get("uid")
+        return bool(uid and current.waiting == self.waiting and current.next == before.next
+                    and before.cursor == current.cursor == self.cursor and before.n
+                    and prompt and prompt[:3] == ("RunDialog", 2, 1) and prompt[3] & 0xffff == uid
+                    and before.ways[before.n-1] == [("DuelDlgSetResult", 1)])
+
+    def payment_members(self, cards, count, about):
+        """An inclusive grave cost pays the active card automatically.
+        Its list is for the remaining public exits, in their actual order."""
+        if not self.stack or not count:
+            return None
+        previous = self.stack[-1]
+        if (previous.cursor != self.cursor or not previous.n or not previous.waiting
+                or previous.waiting[:3] != ("RunDialog", 13, 97)
+                or previous.ways[previous.n-1] != [("DuelDlgSetResult", count + 1)]
+                or self.next >= len(self.asked) or self.cursor + count + 1 >= self.asked[self.next]["end"]
+                or not self.inclusive_payment(count + 1, previous.waiting)):
+            return None
+        source = self.public.activating["uid"]
+        if not about or about[0] != source or any(uid == source for _, uid, _ in cards):
+            return None
+        grave = self.pile(self.him, GRAVE)[:-1]
+        names = [self.card(u) for u in grave]
+        picks = []
+        for n in range(1, count + 1):
+            name = self.want[self.cursor+n][4]
+            if len(about) <= n or about[n] not in grave or self.card(about[n]) != name:
+                return None
+            uid = about[n]
+            if names.count(name) > 1:
+                # A promoted exit can denote any copy. The first
+                # payment already took the source off the top.
+                gone = self.departed_copy(self.him, GRAVE, name, names, after_source=True)
+                if gone is None:
+                    return None
+                uid = grave[gone]
+            entry = name, uid, GRAVE
+            matches = [i for i, card in enumerate(cards) if tuple(card) == entry]
+            if len(matches) != 1 or matches[0] in picks:
+                return None
+            picks.append(matches[0])
+        return picks
 
     def paid_count(self):
         def paid(row):
@@ -982,7 +1032,7 @@ class Rules:
                 required.add(link)
         return required
 
-    def departed_copy(self, p, z, card, names):
+    def departed_copy(self, p, z, card, names, *, after_source=False):
         """A material list promotes its selections before showing their
         moves. Match the public survivors in order. An instance that
         cannot be in any such alignment is the one that left.
@@ -991,7 +1041,7 @@ class Rules:
             return None
         question = self.asked[self.next]
         removed, added = [], []
-        events = self.want[self.cursor:question["end"]]
+        events = self.want[self.cursor + int(after_source):question["end"]]
         if (z == GRAVE and len(events) > 2 and events[0][0] == "CardLockon" and events[0][3] == 1
                 and events[1][0] == "CardMove" and events[1][1] >> 16 & 255 == 8
                 and place(events[1][3])[:2] == (p, GRAVE)):
@@ -3277,6 +3327,9 @@ class Rules:
                 self.stats["listed target bound by public pile order"] += 1
                 return [d.submit(e, view, b, dict(api="list", args=[slots[target]]))]
         if b == 9 and multi and low == high and not taken:
+            if (indices := self.payment_members(cards, low, about)) is not None:
+                self.stats["grave costs bound after the automatic source"] += 1
+                return [d.submit(e, view, b, dict(api="multi", args=indices))]
             if (indices := self.mixed_reveal(cards, rows, low)) is not None:
                 self.stats["mixed reveals bound by origin"] += 1
                 return [d.submit(e, view, b, dict(api="multi", args=indices))]

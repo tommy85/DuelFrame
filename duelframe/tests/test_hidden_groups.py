@@ -120,3 +120,66 @@ class HiddenGroup(unittest.TestCase):
         self.assertTrue(pending.payment(work, prompt, 1, 1, includes_source=True))
         self.assertEqual(pending.word(work, pending.COST_MASK), 10)
         self.assertFalse(pending.payment(work, prompt, 1, 1, includes_source=True))
+
+    def test_verified_source_can_follow_non_cost_animations(self):
+        s = self.s
+        s.next, s.asked = 0, [dict(end=3)]
+        s.public.activating = dict(uid=17)
+        s.waiting = ("RunDialog", 13, 97, 0x0313014B, 1)
+        before = SimpleNamespace(cursor=1, next=0, waiting=("RunDialog", 2, 1, 65553, 0),
+                                 n=1, ways=[[("DuelDlgSetResult", 1)]])
+        s.stack = [before, SimpleNamespace(cursor=1, next=0, waiting=s.waiting)]
+        self.assertTrue(s.confirmed_source(1))
+        for operation, stage in ((7, 3), (13, 2)):
+            work = bytearray(base.LOW)
+            for at, value in ((pending.OPERATION, operation), (pending.STAGE, stage), (pending.DIALOG_KIND, 13),
+                              (pending.DIALOG_PLAYER, 1), (pending.COST_MASK, 8)):
+                struct.pack_into("<I", work, at, value)
+            original = bytes(work)
+            self.assertFalse(pending.payment(work, s.waiting, 1, 1, confirmed_source=True))
+            self.assertEqual(original, bytes(work))
+            self.assertTrue(pending.payment(work, s.waiting, 1, 1, includes_source=True, confirmed_source=True))
+            self.assertEqual(pending.word(work, pending.COST_MASK), 10)
+            self.assertEqual(sum(a != b for a, b in zip(original, work)), 1)
+        s.public.activating = dict(uid=19)
+        self.assertFalse(s.confirmed_source(1))
+        s.public.activating = dict(uid=17)
+        self.assertFalse(s.confirmed_source(2))
+        before.next += 1
+        self.assertFalse(s.confirmed_source(1))
+        before.next = 0
+        before.ways[0] = [("DuelDlgSetResult", 0)]
+        self.assertFalse(s.confirmed_source(1))
+
+    def test_active_source_is_not_another_listed_copy_of_it(self):
+        s = self.s
+        s.next, s.asked = 0, [dict(end=4)]
+        s.waiting = ("RunList", 1, 9, 0, 1)
+        s.public.activating = dict(uid=3, card=7, player=1, zone=base.GRAVE)
+        self.piles[base.GRAVE] = [5, 7, 3]
+        self.piles[base.OUT] = []
+        s.card = {5: 8, 3: 7, 7: 7}.__getitem__
+        s.stack = [SimpleNamespace(cursor=1, n=1, waiting=("RunDialog", 13, 97, 0x0311014B, 1),
+                                   ways=[[("DuelDlgSetResult", 2)]])]
+        at = lambda z, i: 1 | z << 1 | i << 6 | 1 << 14
+        s.want = [["CardHappen", at(16, 2), 7, 12 << 16, 7],
+                  ["CardMove", 1 << 24, at(16, 2), at(17, 0), 7],
+                  ["CardMove", 1 << 24, at(16, 1), at(17, 1), 8],
+                  ["ChainSet", 257, base.GRAVE, 1, 7]]
+        cards = [(7, 7, base.GRAVE), (8, 5, base.GRAVE)]
+        self.assertEqual(s.payment_members(cards, 1, [3, 5]), [1])
+        self.assertIsNone(s.payment_members(cards, 1, [7, 5]))
+        self.assertIsNone(s.payment_members(cards, 1, [3, 7]))
+        self.assertIsNone(s.payment_members([*cards, cards[1]], 1, [3, 5]))
+        self.assertIsNone(s.payment_members([(7, 3, base.GRAVE), *cards], 1, [3, 5]))
+        s.asked[0]["end"] -= 1
+        self.assertIsNone(s.payment_members(cards, 1, [3, 5]))
+        self.piles[base.GRAVE] = [5, 7, 9, 3]
+        s.card = {5: 8, 7: 9, 9: 8, 3: 7}.__getitem__
+        cards = [(8, 5, base.GRAVE), (8, 9, base.GRAVE)]
+        s.want[0][1] = s.want[1][2] = at(16, 3)
+        s.want[2][2] = at(16, 2)
+        for remaining, expected in [([9, 8], [0]), ([8, 9], [1]), ([9, 9], None)]:
+            board = [dict(player=1, locate=base.GRAVE, card_id=c, index=i) for i, c in enumerate(remaining)]
+            s.asked = [dict(end=4, said=[dict(frame=dict(board=dict(cards=board)))])]
+            self.assertEqual(s.payment_members(cards, 1, [3, 9]), expected)

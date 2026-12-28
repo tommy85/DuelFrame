@@ -21,7 +21,7 @@ def word(work, at):
     return struct.unpack_from("<I", work, at)[0]
 
 
-def payment(work, prompt, player, paid, *, includes_source=False):
+def payment(work, prompt, player, paid, *, includes_source=False, confirmed_source=False):
     """Restore a missing count in the private numeric cost selector.
 
     A hidden Extra Deck cannot enumerate the payable sizes. In that case
@@ -38,7 +38,11 @@ def payment(work, prompt, player, paid, *, includes_source=False):
         # Only add the disclosed cost to an internally consistent mask.
         spec = prompt[3]
         low, step, high = spec >> 16 & 15, spec >> 20 & 15, spec >> 24 & 255
-        if (not includes_source or word(work, OPERATION) != 0x15 or word(work, STAGE) != 2 or spec & 0xffff != 331
+        # The animation queue can still refer to the preceding action
+        # while a numeric dialog is open. Its source may also be proven
+        # by the immediately preceding activation confirmation.
+        queued = word(work, OPERATION) == 0x15 and word(work, STAGE) == 2
+        if (not includes_source or not (queued or confirmed_source) or spec & 0xffff != 331
                 or mask & (1 << paid) or step != 1 or not 1 <= low <= high < 16
                 or mask.bit_length() != high + 1 or mask & -mask != 1 << low):
             return False
