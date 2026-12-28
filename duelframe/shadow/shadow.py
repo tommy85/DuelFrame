@@ -1241,6 +1241,27 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             state.value = choice
             self.stats["hand positions from the log"] += 1
 
+    def disclose_draw(self):
+        """An effect shown on the freshly drawn card can register during
+        the draw itself. The public name has to be in place before that
+        callback, even when the move into the hand has no name."""
+        i, p = self.cursor, self.him
+        if (self.next >= len(self.asked) or i + 2 > self.asked[self.next]["end"]
+                or i + 2 > len(self.want)):
+            return
+        move, effect = self.want[i:i+2]
+        dest = move[3]
+        if (move[:3] != ["CardMove", 9 << 16, 2 * DECK + p] or move[4]
+                or place(dest)[:2] != (p, HAND) or not effect[4]
+                or effect != ["CardHappen", dest, effect[4], 0, effect[4]]
+                or place(dest)[2] != self.e("DuelGetCardNum", p, HAND)):
+            return
+        uid = self.uid(p, DECK, 0)
+        if (uid and self.loose(uid) and uid not in self.public.shown[DECK][p]
+                and (i, uid) not in self.excluded and self.card(uid) != effect[4]):
+            self.name(uid, effect[4])
+            self.stats["public effect identified the draw"] += 1
+
     def drawn_hand(self, callback, asked):
         """The draw can be followed by a visible shuffle absent from
         the local engine. Reconcile it only at the observed question
@@ -1328,6 +1349,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                     and pending.payment(e.work, self.waiting, self.him, paid, includes_source=self.inclusive_payment(paid),
                                         confirmed_source=self.confirmed_source(paid))):
                 self.stats["numeric choice bound by public cost"] += 1
+            if (self.waiting and self.waiting[:2] == ("WaitInput", 1) and self.waiting[-1] == self.him
+                    and calls == [("DuelComDoCommand", self.him, DECK, 0, 13)]):
+                self.disclose_draw()
             e.respond(self.waiting, calls)
         self.waiting = None
         self.due = None

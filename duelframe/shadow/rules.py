@@ -531,6 +531,29 @@ class Rules:
         asked = question["said"][0]["facts"].get("asking") or {}
         return [1, 68] in asked.get("mix", ())
 
+    def discarded_source(self, rows, frm, cid, n):
+        """A monster summoned from the grave can have been discarded
+        as part of its own summoning procedure. Its command was in hand."""
+        if (not n or not cid or frm[:2] != (self.him, GRAVE)
+                or self.next >= len(self.asked) or self.cursor+n >= self.asked[self.next]["end"]):
+            return None
+        first = self.e("DuelGetCardNum", self.him, GRAVE)
+        at = frm[2] - first
+        if (not 0 <= at < n or rows[at][4] != cid
+                or any(view != "CardMove" or reason != 10 << 16 or not name
+                       or place(src)[:2] != (self.him, HAND) or place(dest) != (self.him, GRAVE, first+k)
+                       for k, (view, reason, src, dest, name) in enumerate(rows[:n]))):
+            return None
+        origin = self.was(place(rows[at][2]), at)
+        if self.card(self.uid(*origin)) != cid or not self.e("DuelComGetCommandMask", *origin) & (1 << 2):
+            return None
+        # An older copy can move to the top of the grave immediately
+        # before being summoned. Do not displace its legal command.
+        if any(self.card(self.uid(self.him, GRAVE, i)) == cid
+               and self.e("DuelComGetCommandMask", self.him, GRAVE, i+1) & (1 << 2) for i in range(first)):
+            return None
+        return origin
+
     def deed(self, free):
         """What he does next by the log, if that is an act of his own: (the place of its card, the commands it may be, the card, the rows before it),
         or None. free: in a phase of his where he does what he likes, not in answer to something."""
@@ -580,6 +603,8 @@ class Rules:
                 if frm[1] == HAND and why == 5:
                     return was(frm, n), (6,) if to[1] < 7 else (7,), cid, n
                 if why == 3 and to[1] < 7:
+                    if source := self.discarded_source(rows, frm, cid, n):
+                        return source, (2,), cid, n
                     return was(frm, n) if frm[1] in (HAND, EXTRA) else frm, (2,), cid, n
             paid = paid or why in (0, 1, 8) and (frm[1] < 7 or frm[1] == 12)
             if why not in (0, 1, 8, 10) and not (paid and why == 6):
@@ -1995,6 +2020,38 @@ class Rules:
             return unknown[:len(group)]
         return None
 
+    def blind_placement(self, count):
+        """The owner can be asked where to put the selected card before
+        its move is logged. Only use a name already shown in this group."""
+        if self.next >= len(self.asked) or self.cursor < count:
+            return None
+        q = self.asked[self.next]
+        if q["end"] != self.cursor or q["ask"][:2] != ["WaitInput", 7] or not q["said"]:
+            return None
+        shown = self.want[self.cursor-count:self.cursor]
+        if any(r[:4] != ["CardLockon", self.me, DECK | i << 8, 2] or not r[4] for i, r in enumerate(shown)):
+            return None
+        placing = q["said"][0]["facts"].get("placing") or {}
+        if placing.get("at") is None and placing.get("card") in {r[4] for r in shown}:
+            return placing["card"]
+
+    def blind_exit(self, rows):
+        """A face-down summon initially has no name. Its immediate
+        public reveal in the same zone identifies the selected card."""
+        move = rows[0]
+        dest = move[3]
+        if move[4]:
+            return move[4]
+        p, z, index = place(dest)
+        if (len(rows) < 4 or self.next >= len(self.asked) or self.cursor+4 > self.asked[self.next]["end"]
+                or move[1] != 3 << 16 or z >= 7 or index or dest >> 14 & 1
+                or rows[1][:2] != ["RunSpSummon", dest] or rows[1][4]):
+            return None
+        name = rows[2][4]
+        if (name and rows[2] == ["CardFlipTurn", dest | 1 << 14, 1, 4, name]
+                and rows[3] == ["CardLockon", p, z, 2, name]):
+            return name
+
     def before_blind_choice(self, cards, taken):
         """Successive single selections are exposed last first before
         the other player's blind draw. Only the public ordering is known."""
@@ -3232,14 +3289,22 @@ class Rules:
             # log identifies what left the already revealed group. Match
             # it in this simulation only, without submitting candidate
             # indices or exposing the permutation to the SDK.
-            if multi or not xs or not rows or rows[0][0] != "CardMove":
+            if multi or not xs:
                 return []
-            player, zone, _ = place(rows[0][2])
+            if (self.cursor >= len(xs) and self.next < len(self.asked)
+                    and self.asked[self.next]["end"] == self.cursor):
+                player, zone = self.me, DECK
+                moved = self.blind_placement(len(xs))
+            elif rows and rows[0][0] == "CardMove":
+                player, zone, _ = place(rows[0][2])
+                moved = self.blind_exit(rows)
+            else:
+                return []
             if zone not in self.public.shown or not all(x[2] == zone for x in xs):
                 return []
             shown = self.public.shown[zone][player]
             disclosed = {uid: self.card(uid) for uid in shown}
-            pick = queued.blind_index(e.work, len(xs), disclosed, rows[0][4])
+            pick = queued.blind_index(e.work, len(xs), disclosed, moved)
             if pick is None:
                 return []
             self.stats["blind choices bound to public exits"] += 1
