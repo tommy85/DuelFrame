@@ -68,21 +68,106 @@ def submitted(q, player, index):
                        player,z,mid,(text >> 16)+1,tuple(covered))
 
 
+class GraveChoice(NamedTuple):
+    seq: int
+    at: int
+    turn: int
+    phase: int
+    player: int
+    zone: int
+    source: int
+    effect: int
+    item: int
+    slot: int
+    target: int
+    count: int
+
+    def rows(self):
+        return [["CardLockon", self.player, (self.count-1) << 8 | d.GRAVE, 0, 0],
+                ["ChainSet", self.player*257, self.zone, 1, self.source]]
+
+    def activating(self, uid):
+        return dict(player=self.player, zone=self.zone, card=self.source, effect=self.effect, uid=uid)
+
+
+def selected_grave(q, player, index):
+    """A single visible, non-top grave card selected during our activation."""
+    facts = q.get("facts") or {}
+    frame = q["frame"]
+    rows = frame["choices"]
+    board = frame["board"]
+    source = facts.get("activating") or {}
+    zone, cid, effect = (source.get(k) for k in ("zone", "card", "effect"))
+    if (type(index) is not int or not 0 <= index < len(rows) or board.get("my_player") != player
+            or board.get("turn_player") != player or board.get("phase") not in (2, 4)
+            or frame.get("window") != "RunList" or frame.get("subtype") != 6
+            or frame.get("selection") != dict(min=1, max=1, count=len(rows), multi=False, picked=[])
+            or facts.get("ask") != ["RunList", player, 6, 0]
+            or facts.get("chain") != [] or facts.get("locked") != [] or facts.get("resolving")
+            or source.get("player") != player or type(zone) is not int or not 0 <= zone < 7
+            or source.get("now") not in ([player, zone, 0], (player, zone, 0))
+            or not all(type(x) is int and 0 < x < 65536 for x in (cid, effect))
+            or facts.get("log") != [["CardHappen", 16384 | zone << 1 | player, cid, effect << 16, cid]]
+            or type(facts.get("log_at")) is not int):
+        return None
+    choice = rows[index]
+    slot = choice.get("candidate_slot")
+    mid = choice.get("card_id")
+    count = board["counts"][player][d.GRAVE]
+    if (not isinstance(slot, (tuple,list)) or len(slot) != 3 or tuple(slot[:2]) != (player, d.GRAVE)
+            or choice.get("api") != "list" or choice.get("args") != [index]
+            or type(slot[2]) is not int or not 0 <= slot[2] < count-1 or type(mid) is not int or mid <= 0):
+        return None
+    visible = {(c["player"], c["locate"], c["index"]):c["card_id"] for c in board["cards"] if c["face_up"]}
+    if visible.get(tuple(slot)) == mid and visible.get((player, zone, 0)) == cid:
+        return GraveChoice(q["seq"], facts["log_at"]+1, board["turn"], board["phase"], player, zone,
+                           cid, effect, index, slot[2], mid, count)
+
+
+def confirmed_grave(s, q, target):
+    """Require the exact two public events from this one recorded reply.
+    The two engines can use different UIDs. Compare the visible arrival."""
+    p, z = target.player, target.zone
+    if (s.e.waiting != ("RunList",p,6,0,p) or s.public.locked
+            or not (source := s.uid(p,z,0)) or s.public.activating != target.activating(source)
+            or s.card(source) != target.source or not s.e("DuelGetCardFace",p,z,0) & 255):
+        return None
+    pile = s.pile(p,d.GRAVE)
+    items = s.items()
+    if (len(pile) != target.count or not (uid := pile[target.slot]) or target.item >= len(items)
+            or tuple(items[target.item][:3]) != (target.target,uid,d.GRAVE)
+            or not (stay := s.seat.stays.get(uid)) or stay[1:] != (p,d.GRAVE,target.target)):
+        return None
+    events = []
+    prompt = d.after(s.e, s.answer(q), events)
+    lock, link = target.rows()
+    if (prompt and prompt[:3] == ("RunDialog",4,1) and s.e.waiting == (*prompt,1-p)
+            and events == [("GraveTop",p,d.GRAVE,uid), tuple(lock[:4]),
+                           ("ChainSet",link[1],z,source << 16 | 1),prompt]
+            and s.pile(p,d.GRAVE) == pile[:target.slot]+pile[target.slot+1:]+[uid]):
+        return dict(rows=target.rows(),entry=stay[0])
+
+
 def projected(follower, seq):
-    """Read only the callback prefix of our last submitted trigger.
-    A payment, target or any additional input invalidates this proof."""
+    """Reproduce only the public callback prefix of our committed input.
+    A payment or any extra operation invalidates the corresponding proof."""
     q, s = follower.last,follower.shadow
-    if (follower.pending or not q or q["seq"] != seq or s.adrift
-            or not (trigger := submitted(q,s.me,q.get("row"))) or trigger.at != len(s.want)):
+    if follower.pending or not q or q["seq"] != seq or s.adrift:
+        return None
+    trigger = submitted(q,s.me,q.get("row")) or selected_grave(q,s.me,q.get("row"))
+    if not trigger or trigger.at != len(s.want):
         return None
     cached = {key:vars(s)[key] for key in ("said","lists") if key in vars(s)}
     try:
         with d.aside(s.e), s.isolated():
             s.follow(q)
-            if (s.cursor != trigger.at or s.apart(q) or s.public.chain or s.public.resolving
-                    or s.e.waiting != ("RunList",s.me,39,0,s.me)):
+            if s.cursor != trigger.at or s.apart(q) or s.public.chain or s.public.resolving:
                 return None
             s.force.rest()
+            if isinstance(trigger, GraveChoice):
+                return confirmed_grave(s, q, trigger)
+            if s.e.waiting != ("RunList",s.me,39,0,s.me):
+                return None
             uid = s.uid(s.me,trigger.zone,0)
             if not uid or s.card(uid) != trigger.card or not s.e("DuelGetCardFace",s.me,trigger.zone,0) & 255:
                 return None

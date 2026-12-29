@@ -13,7 +13,7 @@ from struct import unpack_from
 from ..cards import Cards
 from ..shadow import engine as d
 from ..shadow.client import OutOfSync
-from ..shadow.trigger import submitted
+from ..shadow.trigger import selected_grave, submitted
 from .packets import CLOCK, DIALOG, EFFECT, FIELD, FLIPS, FUSION, INPUT, PLACES, RUNLIST, chain
 from .roomstate import Room, State
 from .session import opening_artwork
@@ -33,6 +33,8 @@ class Table:
         self.display = display
         self.transport = Counter()
         self.first_link = None
+        self.selected_target = None
+        self.target_events = []
         self.name, self.room, self.me, self.names, self.flip, self.clock, self.over = name, None, None, None, None, (0, 0), None
 
     def check_opening(self, state, at, cards):
@@ -165,7 +167,101 @@ class Table:
         self.transport["restored_first_links"] += 1
         return True
 
+    def remember_target(self, q, row, verify):
+        """Save just the identities visible to the owner at selection time."""
+        self.selected_target = None
+        chosen = selected_grave(q, self.me, row)
+        if (not chosen or self.seat.told != chosen.at or self.seat.log or self.public.locked
+                or self.public.chain or self.public.resolving):
+            return
+        p, z = self.me, chosen.zone
+        source = self.room.at(p,z,0)
+        if (not source or self.public.activating != chosen.activating(source)
+                or self.room("DuelGetCardNum",p,d.GRAVE) != chosen.count):
+            return
+        before = tuple(self.room.at(p,d.GRAVE,i) for i in range(chosen.count))
+        target = before[chosen.slot]
+        stay = self.seat.stays.get(target)
+        items = self.room.list()["items"]
+        if (len(items) <= chosen.item or tuple(items[chosen.item][:3]) != (chosen.target,target,d.GRAVE)
+                or not all(before) or len(set(before)) != chosen.count or self.room.card(target) != chosen.target
+                or not stay or stay[1:] != (p,d.GRAVE,chosen.target) or not 0 < stay[0] <= chosen.at):
+            return
+        self.selected_target = chosen,source,before,stay,verify
+
+    def flush_target(self):
+        pending, self.target_events = self.target_events, []
+        if self.display:
+            for row in pending:
+                self.display(row,self.me)
+
+    def restore_target(self, view, a, b, c):
+        """The first visible link already resolves, before its Set arrived.
+
+        A following placement must name the selected UID. The shadow must
+        independently reproduce the highlight, arrival and exact link.
+        Only the current snapshot is repaired, never the raw delta cache.
+        """
+        pending, self.selected_target = self.selected_target, None
+        if not pending:
+            return
+        q, source, before, stay, verify = pending
+        seat, room, public = self.seat, self.room, self.public
+        p,z,i = q.player,q.zone,q.slot
+        target = before[i]
+        placing = b if view == "WaitInput" and a == 7 else c & 65535 if view == "RunDialog" and a == 10 else None
+        if (placing != target or self.me != p or seat.told != q.at or public.resolving != 1
+                or public.chain or public.locked or public.activating != q.activating(source)
+                or not public.happened or public.happened[-1] != dict(public.activating,turn=q.turn)
+                or room("DuelGetTurnNum") != q.turn or room("DuelWhichTurnNow") != p
+                or room("DuelGetCurrentPhase") != q.phase or room.at(p,z,0) != source
+                or not room("DuelGetCardFace",p,z,0) & 255 or room.card(source) != q.source
+                or room.card(target) != q.target or seat.stays.get(target) != stay
+                or room("DuelGetCardNum",p,d.GRAVE) != q.count
+                or seat.log != [["ChainRun",p*257,z,1,q.source],["ChainStep",p*257,z,0,q.source]]
+                or seat.pile_refs or seat.back_refs or seat.throws or seat.inspections
+                or seat.battle_steps or seat.level_changes or seat.coin_marks
+                or any("log_at" in event for event in seat.events)):
+            return
+        current = tuple(room.at(p,d.GRAVE,k) for k in range(q.count))
+        raised = before[:i]+before[i+1:]+(target,)
+        # The partial packet only overwrote the very last slot. Do not
+        # explain any other duplication with the same public highlight.
+        if current not in (raised, before[:-1]+(target,)):
+            return
+        by, values = room.tables()
+        keys = {p | d.GRAVE << 8 | k << 16 for k in range(q.count)}
+        if (any(u in before and pos not in keys for pos,u in by.items())
+                or any(u not in values or not room.card(u) or (other := seat.stays.get(u)) is None
+                       or other[1:] != (p,d.GRAVE,room.card(u)) for u in before)):
+            return
+        markers = [k for k,x in enumerate(seat.events) if x["name"] == "ChainRun"]
+        if len(markers) != 1 or verify(q.seq) != dict(rows=q.rows(), entry=stay[0]):
+            return
+        # The transport can leave an old slot pointing at the very same
+        # instance now at the top. All other public cards retain order.
+        corrected = dict(by)
+        for k, uid in enumerate(raised):
+            corrected[p | d.GRAVE << 8 | k << 16] = uid
+        room.table = corrected, values
+        lock = dict(slot=(p,d.GRAVE,q.count-1),uid=target)
+        public.chain = [dict(public.activating,number=1,state=1,targets=[lock])]
+        public.activating = None
+        seat.log[:0] = q.rows()
+        seat.pile_refs.append([q.at,stay[0]])
+        seat.events[markers[0]:markers[0]] = [dict(name="CardLockon"),dict(name="ChainSet")]
+        self.transport["restored grave targets"] += 1
+        if self.display:
+            for row in q.rows():
+                self.display(row,p)
+
     def happen(self, view, a, b, c, who):
+        if self.selected_target and view in d.LOGGED:
+            chosen, source = self.selected_target[:2]
+            if (view != "ChainRun" or self.seat.log or who != self.me
+                    or (a,b,c) != (self.me*257,chosen.zone,source << 16 | 1)):
+                self.selected_target = None
+                self.flush_target()
         self.public.event(view, a, b, c)
         offset = len(self.seat.log)
         self.seat.event(view, a, b, c, who)
@@ -176,7 +272,9 @@ class Table:
             elif view in d.LOGGED and (view not in ("CardFlipTurn","CardHappen","CardLockon")
                                        or not self.seat.log or self.seat.log[0][0] != "CardFlipTurn"):
                 self.first_link = None
-        if self.display:
+        if self.selected_target and len(self.seat.log) > offset:
+            self.target_events.extend(self.seat.log[offset:])
+        elif self.display:
             log = self.seat.log
             for row in (log[:2] + log[offset+2:] if restored else log[offset:]):
                 self.display(row, self.me)
@@ -206,7 +304,7 @@ class Table:
                 self.flip = uid & 0xFFFF
         elif t in (EFFECT, FUSION):
             view, (a, b, c) = VIEWS[v[0]], v[1:]
-            if (view == "CpuThinking" and not b and not (self.first_link and self.seat.log)
+            if (view == "CpuThinking" and not b and not ((self.first_link or self.selected_target) and self.seat.log)
                     and (said := self.seat.request(False))):
                 yield "tell", said
             self.happen(view, a, b, c, me)
@@ -239,6 +337,10 @@ class Table:
     def ask(self, view, a, b, c, who):
         if who == self.me and not (view == "RunDialog" and a in d.NOTICES):
             self.first_link = None
+            try:
+                self.restore_target(view,a,b,c)
+            finally:
+                self.flush_target()
         self.happen(view, a, b, c, who)
         if who == self.me:
             yield "ask", (view, a, b, c)

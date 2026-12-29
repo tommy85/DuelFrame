@@ -492,6 +492,11 @@ class Player:
                 and (status == "matched" or status == "advanced" and getattr(self.hand,"delivered_row",None) is plan[0])):
             _, observed, how = self.owed[0]
             self.t.remember_trigger(observed,how.get("row"),self.follower.trigger)
+        if (hasattr(self.follower,"trigger") and ask[:3] == ("RunList",self.t.me,6)
+                and len(self.owed) == 1 and self.owed[0][0] == "answer" and len(plan) == 1
+                and plan[0].get("api") == "list" and status in ("matched","advanced")):
+            _, observed, how = self.owed[0]
+            self.t.remember_target(observed,how.get("row"),self.follower.trigger)
         self.owed = []
 
     def real(self, said, ask, got):
