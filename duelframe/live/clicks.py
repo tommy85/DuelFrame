@@ -13,8 +13,8 @@ from ..shadow import engine as d
 from ..windows.notices import ACKNOWLEDGEMENTS
 from .events import QUEUES, ROOM, SOLO, RoomEnded, local_mode
 from .focus import Focus, Suspended, active, now as active_time
-from .press import (address, bind_display, compact_display, confirm_selection, consume_display, display_source,
-                    list_buttons, list_control, press, press_display)
+from .press import (address, bind_display, compact_choices, compact_display, confirm_selection, consume_display,
+                    display_source, list_buttons, list_control, pending_choices, press, press_display)
 from .simulation import Simulation, mouse_operation
 
 BITS = {
@@ -222,7 +222,7 @@ class CheckedInput:
                 verify()
                 self.ready()
                 if self.advanced():
-                    raise Suspended("battle response already received")
+                    raise Suspended("the response or the active prompt changed")
             kwargs["check"] = before_press
         return self.controller.left_click(*args, **kwargs)
 
@@ -251,6 +251,8 @@ class CheckedInput:
 
 class Clicks:
     simulation = None
+    pending_choices = None
+    list_refreshed = False
     idle_box = None
     issued_notice = None
     blind_source = None
@@ -265,7 +267,30 @@ class Clicks:
         self.mode = mode
         self.engine = False
         class Reader(MasterDuelReader):
+            def room_picker(self, worker, hud, panel, data):
+                return compact_choices(hand,self,worker,hud,panel,data,same_printing)
+
+            def _is_csl_visible(self, panel):
+                if not hand.pending_choices or not address(panel):
+                    return super()._is_csl_visible(panel)
+                dc = self._ctx.get_class("YgomGame.Duel.DuelClient").try_get("instance")
+                worker = dc and dc.try_get("effectWorker")
+                if hand.list_refreshed or (worker and worker.try_get("currentViewType") == d.VIEWS.index("CardUpdate")):
+                    instance = self._ctx.get_class("YgomGame.Duel.Engine").try_get("s_instance")
+                    work, _ = self._get_engine_work(instance)
+                    return self.room_picker(worker, dc and dc.try_get("duelHUD"), panel,
+                                            work and work.try_get("currentListData"))
+                return super()._is_csl_visible(panel)
+
             def _build_prompt(self, *args, **kwargs):
+                if hand.pending_choices and (hand.list_refreshed or
+                        kwargs["w"].try_get("currentViewType") == d.VIEWS.index("CardUpdate")):
+                    hud, work = kwargs["hud"], kwargs["work"]
+                    if (kwargs["my_team"] != hand.room.me or not self.room_picker(
+                            kwargs["w"], hud, hud and hud.try_get("cardSelectionList"),
+                            work and work.try_get("currentListData"))):
+                        return None
+                    hand.list_refreshed = True
                 if hand.target_act is not None:
                     hand.field_targets(kwargs["snap"], kwargs["all_cards"])
                 return super()._build_prompt(*args, **kwargs)
@@ -351,8 +376,7 @@ class Clicks:
             self.a.card_offset = self.simulation.offset
             self.say("simulation enabled")
         self.focus = Focus(self.a.win, self.reader._pid, self.net.check, say)
-        self.a.win = CheckedInput(self.a.win, self.net.check, self.focus,
-                                  lambda: self.target_act in (3,8,9) and self.responding and self.advanced())
+        self.a.win = CheckedInput(self.a.win, self.net.check, self.focus, self.changed_before_press)
         (
             self.tended,
             self.moved,
@@ -660,17 +684,48 @@ class Clicks:
             self.latest_notice = ("okDialog","infoDialog")[kind]
         self.counts["notices"] += 1  # its answer goes with the next message of the server's: Live.next()
 
+    def next_input(self):
+        """Keep a refresh queued for the table while the current list
+        is still accepting input. A second prompt is always a boundary.
+        """
+        from .packets import CLOCK, EFFECT, chain
+        self.net.pump()
+        for i,event in enumerate(self.net.items):
+            if not self.pending_choices or event[0] != "packet":
+                return i
+            data = event[1]
+            commands,end = chain(data,0,len(data))
+            if (end != len(data) or not commands or not any(t == EFFECT for _,t,_,_ in commands)
+                    or any(t != CLOCK and (t != EFFECT or row != (d.VIEWS.index("CardUpdate"),0,0,0))
+                           for _,t,row,_ in commands)):
+                return i
+            self.list_refreshed = True
+        return None
+
+    def changed_before_press(self):
+        """A refresh first observed during hover requires another read
+        of the same publication before any mouse-down."""
+        if not self.responding:
+            return False
+        if not self.pending_choices:
+            return self.target_act in (3,8,9) and self.advanced()
+        before = self.list_refreshed
+        return self.advanced() or before != self.list_refreshed
+
     def answer(self):
         """The client's message since the server's last one: (command, value); () if the server has gone on already, None so far."""
-        self.net.pump()
-        if not self.net.items:
+        i = self.next_input()
+        if i is None:
             return None
-        return self.net.items.popleft()[1:] if self.net.items[0][0] == "answer" else ()
+        item = self.net.items[i]
+        if item[0] != "answer":
+            return ()
+        del self.net.items[i]
+        return item[1:]
 
     def advanced(self):
         """Check for a receipt or the next event without consuming it."""
-        self.net.pump()
-        return bool(self.net.items)
+        return self.next_input() is not None
 
     def blind_reply(self, count, bounds=(1,1), *, tend=None):
         """A blind list may have been answered by the client itself.
@@ -851,6 +906,8 @@ class Clicks:
                 if uid and self.room.card(uid) == plan[0].get("card_id") and targets and all(targets.values()):
                     planned = self.room.DuelGetTurnNum(), player, zone, uid, targets
         self.last_input_state = {}
+        self.list_refreshed = False
+        self.pending_choices = pending_choices(self, ask, plan, want)
         try:
             with mouse_operation(self):
                 got = self._drive(ask, rows, plan, want)
@@ -859,6 +916,8 @@ class Clicks:
                 return got
         finally:
             self.last_input_state = None
+            self.pending_choices = None
+            self.list_refreshed = False
             self.target_act = None
             self.battle_targets = None
             self.battle_values = {}

@@ -70,6 +70,86 @@ def list_buttons(reader, panel, hud):
     return state, candidates
 
 
+def pending_choices(hand, ask, plan, want):
+    """Pin the nonempty, named choices of the current seat only."""
+    from .packets import LIST
+    from .roomstate import MULTI
+    if (getattr(hand,"mode",None) != ROOM or not plan or not want or want[0] != LIST
+            or ask[0] != "RunList" or ask[2] not in MULTI or ask[2] == 14
+            or not hand.room or ask[1] != hand.room.me or plan[-1].get("api") != "multi"
+            or not isinstance(want[1],dict) or want[1].get("multi") is not True):
+        return None
+    names = getattr(hand.room,"names",None) or {}
+    low, high, n = (names.get(k) for k in ("selMin","selMax","itemMax"))
+    chosen = plan[-1].get("args")
+    if (not all(type(x) is int for x in (low,high,n,names.get("listType"))) or names.get("listType") != ask[2]
+            or not chosen or want[1].get("res") != chosen or not 1 <= low <= len(chosen) <= high <= n
+            or any(type(k) is not int or not 0 <= k < n for k in chosen) or len(set(chosen)) != len(chosen)):
+        return None
+    ids, cards = (tuple(names.get(k) or ()) for k in ("itemUids","itemIds"))
+    if (len(ids) != n or len(cards) != n or len(set(ids)) != n
+            or not all(type(u) is int and u > 0 for u in ids + cards)):
+        return None
+    return hand.room, names, (ask[2], low, high, n), ids, cards, tuple(chosen)
+
+
+def compact_choices(hand, reader, worker, hud, panel, data, same_printing):
+    """An unticked room picker can keep waiting after a CardUpdate.
+    A disabled Decide button is evidence of the panel only. It cannot
+    be used to submit the choice until the selected rows are confirmed.
+    """
+    pending = getattr(hand, "pending_choices", None)
+    if (not pending or hand.mode != ROOM or not hand.checking_list or not worker or not hud
+            or not address(panel) or not address(data) or address(hud.try_get("cardSelectionList")) != address(panel)
+            or (worker.try_get("currentViewType") != VIEWS.index("CardUpdate")
+                and not (hand.list_refreshed and ASKING.get(worker.try_get("currentViewType")) == "RunList"))
+            or panel.try_get("m_ListType") not in range(6,14)
+            or worker.try_get("inputting") is not True or worker.try_get("currentActType") != 0
+            or worker.try_get("duelOver") or panel.try_get("m_Closing") or panel.try_get("m_Opening")
+            or panel.try_get("m_Cancable") is not False or panel.try_get("m_UseDecideButton") is not True):
+        return False
+    room, names, header, ids, cards, chosen = pending
+    keys = ("listType","selMin","selMax","itemMax")
+    n = header[3]
+    actual = tuple(data.try_get(k) for k in keys)
+    if (hand.room is not room or room.names is not names or tuple(names.get(k) for k in keys) != header
+            or actual != header or any(type(x) is not int for x in actual)):
+        return False
+    for key,expected in (("itemUids",ids),("itemIds",cards)):
+        array = data.try_get(key)
+        if (not array or tuple(names.get(key) or ()) != expected or tuple(array.as_array(n)) != expected):
+            return False
+    group, selected = panel.try_get("m_GroupedDataList"),panel.try_get("m_SelectedList")
+    size = selected.try_get("_size") if selected else None
+    if (type(size) is not int or not 0 <= size <= len(chosen)
+            or not group or group.try_get("_size") != n):
+        return False
+    mapping = {}
+    for row in group.as_list(n):
+        if not row or row.try_get("dataSource") != 2:
+            return False
+        ui, engine = row.try_get("dataindex"), row.try_get("listIndexForEngine")
+        rendered = row.try_get("cardid",0)
+        if (type(ui) is not int or type(engine) is not int or not 0 <= ui < n or not 0 <= engine < n
+                or ui in mapping or type(rendered) is not int or rendered <= 0
+                or not same_printing(cards[engine],rendered)
+                or row.try_any("uniqueid","uniqueId","uid",default=0) not in (0,ids[engine])):
+            return False
+        mapping[ui] = engine
+    if len(mapping) != n or len(set(mapping.values())) != n:
+        return False
+    ticks = selected.as_list(size) if size else []
+    if (len(ticks) != size or any(type(i) is not int for i in ticks)
+            or tuple(mapping.get(i) for i in ticks) != chosen[:size]):
+        return False
+    active = []
+    for owner,key in ((panel,"m_DecideButton"),(panel,"m_DecisionButton"),(panel,"m_CloseButton"),(hud,"decisionButton")):
+        button = owner.try_get(key)
+        if button and reader._component_is_active(button) and reader._btn_visible_on_screen(button):
+            active.append(key)
+    return len(active) == 1 and active[0] in ("m_DecideButton","m_DecisionButton")
+
+
 def bind_display(hand, ask, rows, plan, want):
     """Bind one read-only publication, shared by both output adapters."""
     hand.pending_display = None
@@ -146,7 +226,9 @@ def list_control(actor, worker, panel, button, hud=None):
                 or tuple(selected.as_list(size)) != choosing[2]):
             return False,False
         return visible,bool(visible and (panel.try_get("m_IsWaitInput") or panel.try_get("m_Open")
-                                       or ASKING.get(worker.try_get("currentViewType",0)) == "RunList"))
+                                       or ASKING.get(worker.try_get("currentViewType",0)) == "RunList"
+                                       or (getattr(reader,"room_picker",None) and
+                                           reader.room_picker(worker,hud,panel,data) is True)))
     if isinstance(display, tuple):
         if not display[1] or display_source(panel, data) != display[1]:
             return False, False
@@ -330,7 +412,21 @@ def confirm_selection(actor, button, hand, click):
     captured = False
     def submit():
         nonlocal captured
-        receipt = press(actor,button,actor.win.before_button,hand.advanced,hand.say,panel)
+        # The first poll in deliver() is the last queue check before
+        # mouse-down. A newly seen refresh must rebind the checked ticks.
+        pressed = False
+        def down():
+            nonlocal pressed
+            pressed = True
+
+        def advanced():
+            before = getattr(hand, "list_refreshed", False)
+            if hand.advanced():
+                return True
+            return bool(not pressed and not before and getattr(hand,"pending_choices",None)
+                        and getattr(hand,"list_refreshed",False))
+
+        receipt = press(actor,button,actor.win.before_button,advanced,hand.say,panel,on_down=down)
         hand.unbound_click = receipt == "unbound_click"
         captured = receipt in ("progressed","panel_changed","clicked")
         hand.say("list confirmation",dict(control=found[0],count=n,captured=bool(captured),
