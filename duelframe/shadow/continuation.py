@@ -98,7 +98,9 @@ def hand_return(s, start, end, source, uid):
     if (reset != ["DeckShuffle", s.him, 0, 0, 0]
             or any(row[:2] != ["CardMove", 0] or not row[4] or not row[3] >> 14 & 1
                    or place(row[3])[:2] != (s.him, GRAVE) for row in (first, second))
-            or sorted((place(first[2])[:2], place(second[2])[:2])) != [(s.him, HAND), (s.him, DECK)]
+            or not any(row[2] == s.him | DECK << 1 for row in (first, second))
+            or any(row[2] != s.him | DECK << 1 and (row[2] >> 14 or place(row[2])[:2] != (s.him, HAND))
+                   for row in (first, second))
             or place(second[3])[2] != place(first[3])[2]+1):
         return False
     # Only use the two face-up arrivals in the public graveyard. Never

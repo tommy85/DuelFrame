@@ -163,6 +163,22 @@ class Continuation(unittest.TestCase):
         s.e.counts[0,GRAVE] = 3
         self.assertFalse(continuation.confirmed(s,68,self.mix))
 
+    def test_two_public_payments_from_deck_require_both_arrivals(self):
+        for p in (0,1):
+            s = self.scene(122,p)
+            s.want[2][2] = p | DECK << 1
+            self.assertEqual(s.ways(), [[("DuelDlgSetResult", 1)]])
+            s.uids[2] = s.uids[3]
+            self.assertFalse(continuation.confirmed(s,68,self.mix))
+            for source in ((1-p) | DECK << 1, p | DECK << 1 | 1 << 6,
+                           p | HAND << 1 | 1 << 14, p | GRAVE << 1):
+                s = self.scene(122,p)
+                s.want[2][2] = source
+                self.assertFalse(continuation.confirmed(s,68,self.mix))
+            s = self.scene(122,p)
+            s.want[3][2] = p | HAND << 1
+            self.assertFalse(continuation.confirmed(s,68,self.mix))
+
     def test_known_hand_must_match_the_ordered_survivors(self):
         s = self.scene(122)
         board = s.asked[1]["said"][0]["frame"]["board"]
