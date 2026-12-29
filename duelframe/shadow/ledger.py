@@ -680,7 +680,7 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, dep
     aimed, piles = {}, {z: [(card, faces.get((*z, i))) for i, card in enumerate(xs)] for z, xs in end.items()}
     if final_slots is not None:
         original = {z: tuple(xs) for z, xs in piles.items()}
-    removed = []
+    removed, restored = [], set()
     identified, serials, displaced = {}, {}, {}
 
     def identify(cell, serial):
@@ -731,6 +731,7 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, dep
                 if departures is not None and getattr(rows[n], "entry", None):
                     identify(cell, rows[n].entry)
                     removed.append((cell, rows[n].entry))
+                    restored.add(id(cell))
         elif view == "CardFlipTurn" and departures is not None and place(x)[1] == OUT:
             p, zone, index = place(x)
             xs = piles[p,zone]
@@ -758,7 +759,7 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, dep
             spot = (x & 1, y & 255, y >> 8) if view == "CardLockon" else place(x)
             if spot[1] in (GRAVE, OUT) and spot[2] < len(piles[spot[:2]]):  # it was put on the end when it was chosen: it lay further in before
                 xs = piles[spot[:2]]
-                cell = xs[spot[2]]
+                original_slot = cell = xs[spot[2]]
                 if n in same:
                     aimed[n] = cell
                     continue
@@ -775,14 +776,12 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, dep
                     cell = identified[entry]
                     if at(xs,cell) < 0 or cid and cid != cell[0] or spot[1] == OUT and not cell[1]:
                         raise ValueError("inconsistent public target departure")
-                elif view == "CardHappen" and entry:
-                    if not cid or cell[0] != cid or spot[1] == OUT and not cell[1]:
-                        raise ValueError("inconsistent public activation")
-                    identify(cell, entry)
-                elif (entry and (prior := getattr(rows[n], "prior_card", 0))
-                      and any(c is cell and serial != entry for c, serial in removed)):
+                elif (entry and (prior := cid if view == "CardHappen" else getattr(rows[n], "prior_card", 0))
+                      and (view != "CardHappen" or id(original_slot) in restored)
+                      and any(c is original_slot and serial != entry for c, serial in removed)):
                     # Only one of a group may have left. Restoring it
-                    # at the promoted slot can cover a different target.
+                    # at the promoted slot can cover a different target
+                    # or the source of a previous activation.
                     # Use the survivor's own public printing and reject
                     # any slot already tied to a different public stay.
                     options = [c for c in xs if c[0] == prior and id(c) not in serials
@@ -790,6 +789,10 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, dep
                     if len(options) != 1 or cid and cid != prior:
                         raise ValueError("ambiguous surviving public target")
                     cell, = options
+                    identify(cell, entry)
+                elif view == "CardHappen" and entry:
+                    if not cid or cell[0] != cid or spot[1] == OUT and not cell[1]:
+                        raise ValueError("inconsistent public activation")
                     identify(cell, entry)
                 elif (known := [c for c in mine if at(xs,c) >= 0 and (not entry or id(c) not in serials)]):
                     if not any(c is cell for c in known):
