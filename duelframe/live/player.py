@@ -381,7 +381,17 @@ class Player:
         """
         expected, k, seq = self.planned[0]
         for key in ("frame", "facts", "armed", "gy_command", "ed_command", "attack_targets"):
-            if expected[key] != json.loads(json.dumps(said[key])):
+            left, right = expected[key],json.loads(json.dumps(said[key]))
+            if key == "facts" and "players" in left and "players" in right:
+                # A predicted step belongs to a different engine. Keep
+                # exact row order for the choices and all card references.
+                for records in (left["players"],right["players"]):
+                    if (not isinstance(records,list) or any(not isinstance(r,list) or len(r)!=4
+                            or any(type(x) is not int or not 0 <= x <= 65535 for x in r) for r in records)):
+                        raise OutOfSync(f"invalid player effects at SDK step {seq}")
+                left = dict(left,players=d.effect_keys(left["players"]))
+                right = dict(right,players=d.effect_keys(right["players"]))
+            if left != right:
                 raise OutOfSync(f"hand summon {key} changed at SDK step {seq}")
         self.planned.popleft()
         self.submitting.append(seq)

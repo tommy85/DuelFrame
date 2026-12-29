@@ -198,6 +198,12 @@ def battle_step(e):
         return step, subphase
 
 
+def effect_keys(rows):
+    """Public player, source and kind, preserving repeated attachments.
+    The fourth word is local to one instance of the engine."""
+    return sorted(r[:3] for r in rows)
+
+
 def player_effects(e):
     """The public effects on the two players, in one snapshot."""
     count = max(0, min(256, e("DuelGetAttachedEffectList", None)))

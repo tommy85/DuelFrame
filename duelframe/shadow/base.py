@@ -375,7 +375,7 @@ def plain(said, room=True):
         for r in x["field"]:
             r.pop("effects", None)
         x["texts"] = [t[:1] for t in x.get("texts", ())]
-    x["players"] = sorted(p[:3] for p in x["players"])
+    x["players"] = d.effect_keys(x["players"])
     x.pop("said", None)
     x.pop("notice", None)
     x["zones"] = x.get("zones", 0) & 0x7FFFFFFF if ask[:2] == ["RunDialog", 10] or ask[0] == "WaitInput" else 0

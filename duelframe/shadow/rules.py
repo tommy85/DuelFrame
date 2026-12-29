@@ -721,10 +721,83 @@ class Rules:
             return False
         return self.returning_stay(question,source,card) is not None
 
+    def return_label(self,facts,slot,uid,card):
+        """Any renamed copy must have the same public movement number
+        in the placement snapshot and both arrival histories."""
+        labels = [r for r in facts.get("pile_names",()) if tuple(r[:3]) == tuple(slot)]
+        if not labels:
+            return True
+        row = labels[0]
+        if (len(labels) != 1 or len(row) not in (5,6) or any(type(v) is not int for v in row)
+                or row[3] != card or row[4] <= 0):
+            return False
+        if len(row) == 5:
+            return True
+        stamp = row[5]
+        stay = self.seat.stays.get(uid)
+        return bool(stamp > 0 and row[3] != row[4] and stay and stay[1:] == (slot[0],OUT,card)
+                    and getattr(self.arrivals,"movement",{}).get(stay[0]) == stamp
+                    and getattr(self.seat,"pile_entry",{}).get(uid) == stamp)
+
+    def first_return_placement(self,event,question):
+        """The opponent's delayed effect asks us to place our own
+        face-up banished monster before any other return has happened."""
+        p,me = self.him,self.me
+        packet = question["said"][0]
+        f,frame = packet["facts"],packet.get("frame",{})
+        board = frame.get("board",{})
+        card,ask = event[4],question.get("ask")
+        if (question["end"] != self.cursor+2 or not card or event != ["CardHappen",2*d.NOWHERE+p,card,0,card]
+                or not ask or ask[:2] != ["WaitInput",7] or len(ask) != 4 or ask != f.get("ask")
+                or type(ask[2]) is not int or not 0 < ask[2] <= 65535 or ask[3] != -1
+                or (frame.get("window"),frame.get("subtype")) != ("WaitInput",7)
+                or (board.get("my_player"),board.get("turn_player"),board.get("phase")) != (me,p,5)
+                or self.e("DuelGetCurrentPhase") != 2 or self.e("DuelWhichTurnNow") != p
+                or board.get("turn") != self.e("DuelGetTurnNum")
+                or f.get("chain") != [] or f.get("locked") != [] or f.get("activating") is not None
+                or f.get("resolving") is not None or not f.get("happened")
+                or f["happened"][-1] != dict(turn=board["turn"],player=p,zone=d.NOWHERE,card=card,effect=0)):
+            return False
+        placing = f.get("placing") or {}
+        where,mid = placing.get("at"),placing.get("card")
+        counts = board.get("counts")
+        if (not counts or len(counts) != 2 or any(len(x) <= OUT for x in counts)
+                or placing.get("seen") is not True or not mid or not isinstance(where,list) or len(where) != 3
+                or any(type(x) is not int for x in where) or where[:2] != [me,OUT]
+                or not 0 <= where[2] < counts[me][OUT] or not self.up(me,where[2])
+                or not (uid := self.uid(*where)) or uid & 1 != me
+                or not eligibility.visible_source(self,board,where,uid,mid)):
+            return False
+        # Use the existing public stay. A handle in the live prompt
+        # and the local engine's handle need not have the same value.
+        stay = self.seat.stays.get(uid)
+        if not stay or stay[1:] != (me,OUT,mid) or not self.return_label(f,where,uid,mid):
+            return False
+        enter = self.arrivals.entered.get(stay[0],0)-1
+        if not 0 <= enter < self.cursor or self.uids[enter] != uid:
+            return False
+        kind,why,src,dst,name = self.want[enter]
+        if (kind != "CardMove" or why or place(src)[0] != me or place(src)[1] >= 7 or place(src)[2]
+                or not src >> 14 & 1 or place(dst)[:2] != (me,OUT) or not dst >> 14 & 1 or name != mid):
+            return False
+        offered = frame.get("choices") or []
+        zones = set()
+        for row in offered:
+            args = row.get("args")
+            if (row.get("api") != "target" or not isinstance(args,list) or len(args) != 4
+                    or any(type(x) is not int for x in args) or args[0] != me or not 0 <= args[1] < 7
+                    or args[1] in zones or args[2:] != [0,12] or counts[me][args[1]]
+                    or self.e("DuelGetCardNum",me,args[1])):
+                return False
+            zones.add(args[1])
+        return bool(zones)
+
     def end_return_placement(self, rows, question):
         """End can return the turn player's banished monster before we
         are asked where to put ours. Check both public instances and
         the empty destination before using this phase boundary."""
+        if len(rows) == 1:
+            return self.first_return_placement(rows[0],question)
         if len(rows) != 2:
             return False
         event, move = rows
@@ -792,22 +865,9 @@ class Rules:
             # Only the addressed face-up card is relevant. Other cards
             # banished face-down are not required to have public names.
             uid = self.uid(*original)
-            labels = [r for r in facts.get("pile_names",()) if tuple(r[:3]) == tuple(remaining)]
-            if len(labels) > 1 or original == source or uid == self.uid(*source):
+            if (original == source or uid == self.uid(*source)
+                    or not self.return_label(facts,remaining,uid,placing["card"])):
                 return False
-            if labels:
-                row = labels[0]
-                if (len(row) not in (5,6) or any(type(v) is not int for v in row)
-                        or row[3] != placing["card"] or row[4] <= 0):
-                    return False
-                if len(row) == 6:
-                    stamp = row[5]
-                    stay = self.seat.stays.get(uid)
-                    if (type(stamp) is not int or stamp <= 0 or row[3] == row[4] or not stay
-                            or stay[1:] != (p,OUT,row[3])
-                            or getattr(self.arrivals,"movement",{}).get(stay[0]) != stamp
-                            or getattr(self.seat,"pile_entry",{}).get(uid) != stamp):
-                        return False
         cards, counts = board.get("cards", ()), board.get("counts")
         if counts is not None:
             if (not isinstance(counts, (list, tuple)) or len(counts) != 2
