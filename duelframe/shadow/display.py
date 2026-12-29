@@ -66,10 +66,17 @@ def selected(stack, cursor, groups):
     return result
 
 
+def at_end(terminal):
+    """A deck disclosure may occur after the last decision of this seat."""
+    return any(row[0] == "CardLockon" and row[2] & 255 == DECK and row[3] == 2
+               for row in terminal["log"])
+
+
 def events(result):
     """Export only public offsets, player, link and count."""
     from .client import FAILURES
-    if not isinstance(result,dict) or any(key in result for key in FAILURES):
+    if (not isinstance(result,dict) or any(key in result for key in FAILURES)
+            or result.get("through_end") is False):
         return []
     return [dict(name="SelectedDisplay",log_at=at,player=p,link=link,count=n)
             for at,p,link,n in result.get("selected_displays",())]

@@ -14,6 +14,7 @@ import time
 
 from ..shadow import engine as d, needs
 from ..shadow.client import OutOfSync
+from ..shadow import display
 from .packets import CANCEL, COMMAND, LIST, PHASE, RESULT
 from .simulation import simulation
 
@@ -136,6 +137,8 @@ class Player:
         seat = self.t.seat
         seat.events += [dict(name="Outcome", result=result, finish=finish), dict(name="Detached")]
         closing = self.t.terminal()
+        if display.at_end(closing):
+            seat.events.extend(display.events(self.follower.finish(closing)))
         said = seat.request(False)
         # The final interval may include client-only acknowledgements.
         # Send exactly the same public rows the shadow consumes, without
@@ -151,8 +154,7 @@ class Player:
         """The follower is told a request: the first at once, what is asked after it once the client has sent the answer."""
         if first:
             self.follower.question(said)
-            from ..shadow.display import events
-            if displays := events(getattr(self.follower,"got",None)):
+            if displays := display.events(getattr(self.follower,"got",None)):
                 self.frames.events.extend(displays)
         else:
             self.owed.append(("question", said))

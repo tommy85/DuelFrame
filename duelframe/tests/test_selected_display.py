@@ -7,12 +7,15 @@ from collections import Counter
 
 from duelframe import Cards
 from duelframe.live.decks import encode
+from duelframe.live.player import Player, Frames
+from duelframe.live.session import Follower
 from duelframe.live.solo import SoloShadow, exchange
 from duelframe.room import wire
 from duelframe.room.field import Card, Field
 from duelframe.room.seat import Standing
 from duelframe.room.tell import Teller
-from duelframe.shadow import display
+from duelframe.shadow import Follower as ShadowFollower, display
+from duelframe.shadow.client import OutOfSync
 from duelframe.shadow.engine import HAND, DECK
 
 
@@ -176,3 +179,64 @@ class SelectedDisplay(unittest.TestCase):
             self.assertEqual(b["events"],last["events"])
             self.assertEqual(process.question.call_args.args[0]["events"],[])
             self.assertEqual(process.answer.call_count,1)
+
+    def test_shadow_finish_proves_only_the_new_disclosure_after_the_last_question(self):
+        f = ShadowFollower.__new__(ShadowFollower)
+        f.pending,f.other = False,None
+        past = self.run_rows+self.rows+[["ChainEnd",257,7,1,20232]]+self.run_rows
+        newest = Obj(**{**vars(self.point),"cursor":len(past)})
+        s = f.shadow = Obj(adrift=False,landing=None,me=0,want=list(past),
+                           stack=[self.point,newest],stats={},next=1,asked=[dict(said=[{}])])
+        def tell(q):
+            s.want.extend(q["facts"]["log"])
+            s.asked.append(dict(said=[q]))
+        def follow(q,goal):
+            self.assertEqual(goal,1)
+            s.cursor = len(s.want)
+        s.tell,s.follow = tell,follow
+        terminal = dict(log_at=len(past),log=self.rows+[["DuelEnd",1,1,0,0]],throws=[],
+                        board=dict(my_player=0),result=1,finish=1)
+        report = f.finish(terminal)
+        self.assertEqual(report["selected_displays"],[[len(past),1,1,3]])
+        self.assertEqual(report["questions"],1)
+        self.assertTrue(report["through_end"])
+
+    def test_terminal_group_uses_the_finished_seat_and_reuses_only_that_result(self):
+        terminal = dict(log_at=0,log=self.run_rows+self.rows+[["DuelEnd",1,1,0,0]])
+        process, journal = Mock(),Mock()
+        process.finish.return_value = dict(questions=0,rows=6,through_end=True,selected_displays=[self.marker])
+        follower = Follower(process,{},journal,Mock())
+        seat = Obj(events=[])
+        seat.request = lambda _: dict(events=list(seat.events),facts=None)
+        table = Obj(terminal=lambda:terminal,seat=seat)
+        sent = []
+        p = Player(table,follower,Frames(sent.append),Mock())
+        p.end("Win",1)
+        self.assertIn(self.event,sent[0]["events"])
+        self.assertEqual(sent[0]["closing"],terminal)
+        follower.finish(terminal)["selected_displays"].clear()
+        self.assertEqual(follower.finish(terminal)["selected_displays"],[self.marker])
+        with self.assertRaisesRegex(OutOfSync,"changed"):
+            follower.finish(dict(terminal,log_at=1))
+        journal.assert_called_once_with(terminal=terminal)
+        process.finish.assert_called_once_with(terminal)
+
+    def test_solo_last_interval_is_verified_before_forwarding_win(self):
+        board = dict(my_player=0)
+        outcome = dict(name="Outcome",result="Win",finish=1)
+        terminal = dict(log_at=0,log=self.run_rows+self.rows+[["DuelEnd",1,1,0,0]],throws=[])
+        last = dict(duel="d",seq=1,armed=False,frame=dict(board=board,choices=[]),facts=None,
+                    terminal=terminal,events=[outcome,dict(name="Detached")])
+        shadow,link,hand = Mock(),Mock(),Mock(counts=Counter())
+        shadow.observe.side_effect = lambda said,local:said
+        shadow.finish.return_value = dict(through_end=True,selected_displays=[self.marker])
+        hand.room.me = 0
+        link.read.side_effect = [last]
+        with patch("duelframe.live.solo.Remote") as endpoint:
+            remote = endpoint.return_value
+            remote.return_value = None
+            result = exchange(link,hand,Mock(),Mock(),"engine",Mock(),shadow)
+        shadow.finish.assert_called_once_with(terminal,board,outcome)
+        self.assertEqual(result["shadow"],shadow.finish.return_value)
+        self.assertIn(self.event,remote.call_args.args[0]["events"])
+        self.assertFalse(display.events(dict(through_end=False,selected_displays=[self.marker])))

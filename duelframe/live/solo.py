@@ -17,7 +17,7 @@ from .link import Link
 from .session import Follower, Journal, Remote
 from .steps import Steps
 from ..shadow import engine
-from ..shadow.display import events as display_events
+from ..shadow import display
 from ..shadow.client import OutOfSync, Process
 
 
@@ -121,7 +121,7 @@ class SoloShadow:
             raise OutOfSync("the previous Solo decision has no receipt")
         visible = dict(said, frame=dict(frame, gate=None, choices=public_choices(frame)))
         self.seat.question(visible)
-        displays = display_events(self.seat.got)
+        displays = display.events(self.seat.got)
         wanted = self.seat.got.get("needs", ())
         ahead = self.seat.reply(visible, wanted) if wanted else {}
         if not said["armed"]:
@@ -253,7 +253,14 @@ def exchange(link, hand, service, journal, output, say, shadow=None, on_result=N
             else:
                 frame = said["frame"]
                 said = dict(said, frame=dict(frame, choices=public_choices(frame)))
+            final_report = None
             if terminal is not None and not terminal.get("lost") and terminal.get("log"):
+                if shadow is not None and display.at_end(terminal):
+                    outcome = next((e for e in events if e["name"] == "Outcome"),None)
+                    if pending or said["armed"] or not outcome:
+                        raise OutOfSync("cannot verify an incomplete terminal display")
+                    final_report = shadow.finish(terminal,said["frame"]["board"],outcome)
+                    said = dict(said,events=[*said["events"],*display.events(final_report)])
                 said = dict(said, closing=engine.closing_interval(
                     terminal["log_at"],terminal["log"],terminal.get("pile_refs",()),back_refs=terminal.get("back_refs",())))
             for row in (said.get("facts") or said.get("closing") or {}).get("log", ()):
@@ -293,7 +300,8 @@ def exchange(link, hand, service, journal, output, say, shadow=None, on_result=N
                 result = dict(outcome=result, frames=seq - 1, decisions=remote.questions, sdk=remote.sdk_answers,
                               client=dict(hand.counts))
                 if shadow is not None:
-                    result["shadow"] = shadow.finish(terminal, said["frame"]["board"], result["outcome"])
+                    result["shadow"] = (final_report if final_report is not None else
+                                        shadow.finish(terminal,said["frame"]["board"],result["outcome"]))
                 return result
     except BaseException as error:
         if last and not any(e["name"] == "Detached" for e in last["events"]):

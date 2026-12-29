@@ -11,7 +11,7 @@ answers each question with a line. It needs Windows or Wine and the standard lib
 
 from pathlib import Path
 
-from . import engine as d
+from . import engine as d, display
 from .base import AHEAD, alike, goes_on
 from .shadow import Shadow
 
@@ -145,5 +145,10 @@ class Follower:
             s.catch(len(s.asked) - 1)
         if s.next != len(s.asked) or s.cursor != len(s.want):
             raise ValueError(f"pending questions or rows: {s.next}/{len(s.asked)}, {s.cursor}/{len(s.want)}")
-        return dict(questions=sum(len(x["said"]) for x in s.asked), rows=s.cursor, stats=dict(s.stats),
-                    through_end=terminal is not None)
+        report = dict(questions=sum(len(x["said"]) for x in s.asked), rows=s.cursor, stats=dict(s.stats),
+                      through_end=terminal is not None)
+        if terminal is not None:
+            groups = display.candidates(s.want,terminal["log_at"])
+            if proof := display.selected(s.stack,s.cursor,groups):
+                report["selected_displays"] = proof
+        return report

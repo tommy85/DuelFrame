@@ -26,6 +26,7 @@ from duelframe.cards import Cards  # noqa: E402
 from duelframe.traits import WHOLE as RITUAL_LEVEL  # noqa: E402
 from duelframe.shadow import AHEAD, alike, needs  # noqa: E402
 from duelframe.shadow.client import Process  # noqa: E402
+from duelframe.shadow.display import events as display_events  # noqa: E402
 from duelframe.shadow.engine import (ASKING, AUTO, COUNTED, DECK, EXTRA, FACTS, HAND, NOTICES, PILES, RESULTS, SCALES, TARGET, VIEWS,  # noqa: E402
                                      Engine, Public, Seat, acknowledge, auto_copy, blind_count, blind_observation, closing_interval, service_frame, submit, unoffered)
 
@@ -208,8 +209,7 @@ class Room:
             self.deck = None
         begun, wants = time.perf_counter(), needs(said, self.scales)
         got = self.follower.question(said)
-        from duelframe.shadow.display import events
-        if displays := events(got):
+        if displays := display_events(got):
             said = dict(said, events=[*said["events"], *displays])
         self.slow = max(self.slow, time.perf_counter() - begun)
         for reason in ("differs", "behind", "landed", "stood", "mismatch"):
@@ -306,12 +306,18 @@ def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, follower
             said = blind_observation(said)
         return query(seat, said)
 
-    def tell(seat):
+    reports = {}
+
+    def tell(seat, final=False):
         if said := seat.request(False):
             if rooms and rooms[seat.me].opening is None:
                 # An effect can be activated and paid for before this seat
                 # gets its first prompt. Count the cards on the opening board.
                 rooms[seat.me].opening = said["frame"]["board"]["counts"][1 - seat.me]
+            if rooms and final:
+                report = reports[seat.me] = rooms[seat.me].report(over)
+                if displays := display_events(report.get("tail")):
+                    said = dict(said, events=[*said["events"],*displays])
             send(seat, rooms[seat.me].forward(said) if rooms else said)
 
     while not over:
@@ -422,10 +428,10 @@ def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, follower
             result = e("DuelGetDuelResult")
             seat.events.append(dict(name="Outcome", result=RESULTS.get(result if not seat.me else {1: 2, 2: 1}.get(result, result), "None"), finish=e("DuelGetDuelFinish")))
         seat.events.append(dict(name="Detached"))
-        tell(seat)
+        tell(seat, final=True)
     write(end=over, result=e("DuelGetDuelResult"), finish=e("DuelGetDuelFinish"), turn=e("DuelGetTurnNum"), prompts=n,
           lp=[e("DuelGetLP", 0), e("DuelGetLP", 1)], seconds=round(time.monotonic() - start, 2),
-          **(dict(rooms=[x.report(over) for x in rooms]) if rooms else {}),
+          **(dict(rooms=[reports[i] for i in range(2)]) if rooms else {}),
           **(dict(exchanges=[h.hexdigest() for h in exchanges]) if exchanges else {}))
 
 

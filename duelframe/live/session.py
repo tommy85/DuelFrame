@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+from copy import deepcopy
 import gzip
 from http.client import HTTPConnection, HTTPSConnection
 import json
@@ -301,6 +302,7 @@ class Follower:
         self.duel = duel
         self.me = self.open = self.got = None
         self.looks, self.slowest = collections.Counter(), 0.0
+        self.final_report = None
 
     def start(self, me, first, counts):
         self.me = me
@@ -362,9 +364,18 @@ class Follower:
             raise OutOfSync("no observed opening for this duel")
         if terminal is None:
             raise OutOfSync("no terminal observation for this duel")
+        # A terminal disclosure must reach the SDK before WIN. The
+        # post-game audit consumes the same report, never a second finish.
+        if self.final_report is not None:
+            previous, report = self.final_report
+            if previous != terminal:
+                raise OutOfSync("terminal observation changed after verification")
+            return deepcopy(report)
         self.journal(terminal=terminal)
         tail = self.process.finish(terminal)
-        return dict(tail, looks=dict(self.looks), slowest=round(self.slowest, 3))
+        report = dict(tail, looks=dict(self.looks), slowest=round(self.slowest, 3))
+        self.final_report = deepcopy((terminal,report))
+        return report
 
 
 class Service:
