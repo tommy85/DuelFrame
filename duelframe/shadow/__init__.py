@@ -120,7 +120,7 @@ class Follower:
         if s.landing:
             s.depart()
         if terminal is not None:
-            if terminal.keys() - {"damage_steps", "battle_steps", "pile_refs", "back_refs", "inspections", "level_changes", "coin_marks", "grave_marks"} != {"log_at", "log", "throws", "board", "result", "finish"}:
+            if terminal.keys() - {"damage_steps", "battle_steps", "pile_refs", "back_refs", "inspections", "level_changes", "race_changes", "coin_marks", "grave_marks"} != {"log_at", "log", "throws", "board", "result", "finish"}:
                 raise ValueError("expected only the terminal public observation")
             visible_board(terminal["board"], s.me)
             if terminal["log_at"] != len(s.want):
@@ -135,6 +135,7 @@ class Follower:
                                 pile_refs=terminal.get("pile_refs", ()), inspections=terminal.get("inspections", ()),
                                 back_refs=terminal.get("back_refs", ()),
                                 coin_marks=terminal.get("coin_marks", ()),
+                                race_changes=terminal.get("race_changes", ()),
                                 grave_marks=terminal.get("grave_marks", ()),
                                 level_changes=terminal.get("level_changes", ())))
             s.tell(q)

@@ -13,7 +13,7 @@ import ctypes as C
 import hashlib
 from contextlib import contextmanager
 
-from ..cards import NAME_SEARCHES, declarations
+from ..cards import NAME_SEARCHES, RACES, declarations
 from . import coin
 
 VIEWS = """Null DuelStart DuelEnd WaitFrame WaitInput PhaseChange TurnChange FieldChange CursorSet BgmUpdate BattleInit
@@ -183,7 +183,7 @@ def service_frame(said):
     """Timing evidence for the follower stays in its private journal.
     Keep the source request intact for answer acknowledgement and replay."""
     facts = said.get("facts")
-    local = ("level_changes", "coin_marks", "grave_marks")
+    local = ("level_changes", "race_changes", "coin_marks", "grave_marks")
     if facts and any(k in facts for k in local):
         return dict(said,facts={k:v for k,v in facts.items() if k not in local})
     return said
@@ -518,7 +518,8 @@ class Seat:
         self.grave_marks, self.last_top = [], None
         self.deck_group = None
         self.inspections = []
-        self.level_snapshot, self.resolved_level, self.level_changes = None, None, []
+        self.field_snapshot, self.resolved_field = None, None
+        self.level_changes, self.race_changes, self.face_types = [], [], {}
         self.coin_source,self.awaiting_coin,self.coin_marks = None,None,[]
         # The converter counts movements only. The shadow also assigns a
         # fresh number when a banished card becomes visible without moving.
@@ -596,13 +597,14 @@ class Seat:
         if view == "ChainEnd":
             coin.ended(self,uid)
         if view not in ("HandShuffle","DeckShuffle"):
-            self.resolved_level = None
-        if (view == "ChainEnd" and uid and self.level_snapshot == self.told+len(self.log)-1
+            self.resolved_field = None
+        if (view == "ChainEnd" and uid and self.field_snapshot == self.told+len(self.log)-1
                 and (prior := self.visible.get(uid))):
             _,owner,z,number,mid = self.log[-1]
             if (owner == (1-me)*257 and 0 <= z < 7 and number > 0 and mid
-                    and self.level_of(prior,1-me,z,mid)):
-                self.resolved_level = (self.told+len(self.log)-1,uid,1-me,z,number,mid,prior["level"])
+                    and self.same_face(prior,1-me,z,mid)):
+                self.resolved_field = (self.field_snapshot,uid,1-me,z,number,mid,
+                                       self.level_of(prior),self.face_types.get(uid))
         if view == "CardMove" and uid in self.pile_entry and self.log[-1][4]:
             self.pile_prints[uid] = (*at(c)[:2], self.log[-1][4])
         if view == "CardMove" or view == "CardFlipTurn" and at(a)[1] == BANISHED and c != 4:
@@ -792,7 +794,7 @@ class Seat:
     def board(self):
         e, me = self.e, self.me
         counts = [[e("DuelGetCardNum", p, z) for z in range(18)] for p in (0, 1)]
-        cards, self.visible, self.under = [], {}, {}
+        cards, self.visible, self.under, self.face_types = [], {}, {}, {}
         for p in (0, 1):
             for z, n in enumerate(counts[p]):
                 if z == DECK or (p != me and z in (HAND, EXTRA)):
@@ -807,6 +809,10 @@ class Seat:
                             self.visible[uid] = card
                         if z <= 6 and face and card["card_id"]:
                             v = e.basic(p, z, i)
+                            # MD BasicVal.Type is the monster's current race.
+                            # Do not put local instance identifiers in the frame.
+                            if uid and p != me and v[6] in RACES:
+                                self.face_types[uid] = v[6]
                             card.update(
                                 atk=v[2],
                                 **{"def": v[3]},
@@ -1270,27 +1276,35 @@ class Seat:
         return words if own and len(words) > own else []
 
     @staticmethod
-    def level_of(card, p, z, mid):
-        if (card and card.get("face_up") is True and card.get("card_id") == mid
-                and (card.get("player"),card.get("locate"),card.get("index")) == (p,z,0)
-                and not card.get("rank") and type(card.get("level")) is int and 0 < card["level"] <= 255):
+    def same_face(card, p, z, mid):
+        return (card and card.get("face_up") is True and card.get("card_id") == mid
+                and (card.get("player"),card.get("locate"),card.get("index")) == (p,z,0))
+
+    @staticmethod
+    def level_of(card):
+        if not card.get("rank") and type(card.get("level")) is int and 0 < card["level"] <= 255:
             return card["level"]
 
-    def read_level(self):
+    def read_field_changes(self):
         """A source can disappear before this seat has another action.
         The public observations on either side must describe the same
         face-up monster. Never export a local instance identifier."""
-        self.level_snapshot = self.told+len(self.log)
-        saved,self.resolved_level = self.resolved_level,None
+        self.field_snapshot = self.told+len(self.log)
+        saved,self.resolved_field = self.resolved_field,None
         if saved:
-            at,uid,p,z,number,mid,before = saved
-            after = self.level_of(self.visible.get(uid),p,z,mid)
-            if (after and before != after and self.told <= at < self.level_snapshot
+            at,uid,p,z,number,mid,level,race = saved
+            card = self.visible.get(uid)
+            if (self.same_face(card,p,z,mid) and self.told <= at < self.field_snapshot
                     and all(row[0] in ("HandShuffle","DeckShuffle") for row in self.log[at-self.told+1:])):
-                self.level_changes.append([at,p,z,number,mid,before,after])
+                after = self.level_of(card)
+                if level and after and level != after:
+                    self.level_changes.append([at,p,z,number,mid,level,after])
+                current = self.face_types.get(uid)
+                if race in RACES and current in RACES and race != current:
+                    self.race_changes.append([at,p,z,number,mid,race,current])
 
     def terminal(self, result, finish, *, log=(), at=None, throws=(), battle_steps=(), pile_refs=(), back_refs=(), inspections=(),
-                 level_changes=(), coin_marks=(), grave_marks=()):
+                 level_changes=(), race_changes=(), coin_marks=(), grave_marks=()):
         """The last public events, including those with no subsequent question.
         Result and LP are in player order, not relative to the viewing seat."""
         end = dict(board=self.board(), result=result, finish=finish,
@@ -1306,6 +1320,8 @@ class Seat:
             end["inspections"] = [*inspections, *self.inspections]
         if level_changes or self.level_changes:
             end["level_changes"] = [*level_changes, *self.level_changes]
+        if race_changes or self.race_changes:
+            end["race_changes"] = [*race_changes, *self.race_changes]
         coin.observe(self)
         if coin_marks or self.coin_marks:
             end["coin_marks"] = [*coin_marks,*self.coin_marks]
@@ -1317,7 +1333,7 @@ class Seat:
         if armed:
             self.last_top = None
         board = self.board()
-        self.read_level()
+        self.read_field_changes()
         coin.observe(self)
         kind, rows, selection = self.menu(board) if armed else (0, [], None)
         frame = dict(board=board, window=self.prompt[0] if armed else "", subtype=kind, choices=rows, selection=selection, gate=None)
@@ -1352,6 +1368,8 @@ class Seat:
                 out["facts"]["inspections"], self.inspections = self.inspections, []
             if self.level_changes:
                 out["facts"]["level_changes"], self.level_changes = self.level_changes, []
+            if self.race_changes:
+                out["facts"]["race_changes"], self.race_changes = self.race_changes, []
             if self.coin_marks:
                 out["facts"]["coin_marks"],self.coin_marks = self.coin_marks,[]
             if self.grave_marks:

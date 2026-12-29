@@ -584,7 +584,10 @@ class Rules:
         return 0
 
     def resolved_level(self, offered=None):
-        """Verify one action from the observed level change at this link.
+        return self.resolved_change(offered, race=False)
+
+    def resolved_change(self, offered=None, *, race):
+        """Verify one action from the observed change at this link.
 
         A level transfer identifies the monster changed, even if it
         leaves before the next question. Never enumerate possible targets.
@@ -592,22 +595,32 @@ class Rules:
         if self.next >= len(self.asked):
             return False
         q = self.asked[self.next]
-        sample = q.get("level_changes",{}).get(self.cursor)
+        level = q.get("level_changes",{}).get(self.cursor)
+        kind = q.get("race_changes",{}).get(self.cursor)
+        sample = kind if race else level
         if not sample or self.cursor >= q["end"]:
             return False
-        p,z,number,mid,before,after = sample
+        p,z,number,mid,_,after = sample
         if (p != self.him
+                or level and kind and level[:4] != kind[:4]
                 or piles.resolving_link(self.public,p) != [p*257,z,number,mid]
                 or self.want[self.cursor] != ["ChainEnd",p*257,z,number,mid]
                 or not (uid := self.uid(p,z,0)) or self.card(uid) != mid
                 or not self.e("DuelGetCardFace",p,z,0) & 255):
             return False
+        # A single resolution can change both properties. Both must
+        # match the same instance at the same two observation boundaries.
+        def matches(i):
+            value = self.e.basic(p,z,0)
+            return ((not level or len(value) > 9 and value[9] == level[i])
+                    and (not kind or len(value) > 6 and value[6] == kind[i]))
+
         active = self.public.chain[number-1]
         if (any(active.get(k) != v for k,v in dict(player=p,zone=z,number=number,
-                card=mid,uid=uid,state=1).items()) or self.e.basic(p,z,0)[9] != before):
+                card=mid,uid=uid,state=1).items()) or not matches(-2)):
             return False
         if offered is None:
-            if self.waiting != ("RunDialog",3,463,0,p):
+            if self.waiting != ("RunDialog",3,724 if race else 463,0,p):
                 return False
             calls = [("DuelDlgSetResult",1)]
         else:
@@ -615,7 +628,7 @@ class Rules:
             # different levels must be the observed before/after pair.
             source = (p,z,0)
             targets = active.get("targets", ())
-            if (self.waiting != ("WaitInput",9,mid,0,p) or self.public.said != dict(text=392,mix=[])
+            if (race or self.waiting != ("WaitInput",9,mid,0,p) or self.public.said != dict(text=392,mix=[])
                     or self.public.locked or len(targets) != 1 or len(offered) != 2 or source not in offered):
                 return False
             other, = offered.keys() - {source}
@@ -638,7 +651,7 @@ class Rules:
                 if event[0] not in ("HandShuffle","DeckShuffle") or self.want[at] != [*event,0]:
                     return False
             if (self.uid(p,z,0) != uid or not self.e("DuelGetCardFace",p,z,0) & 255
-                    or self.e.basic(p,z,0)[9] != after):
+                    or not matches(-1)):
                 return False
             if (offered is not None and (self.uid(*other) != target
                     or not self.e("DuelGetCardFace",*other) & 255 or self.e.basic(*other)[9] != after)):
@@ -4250,9 +4263,10 @@ class Rules:
                 if b == 1 and not c and self.opposing_tribute(e.dialog()["mix"]):
                     self.stats["opposing tribute confirmed by public summon"] += 1
                     return [say(1)]
-                if b == 463 and (level := self.resolved_level()):
-                    self.stats["public level change at resolution"] += 1
-                    return [level]
+                if b in (463,724) and (change := self.resolved_change(race=b == 724)):
+                    stat = "level" if b == 463 else "race"
+                    self.stats[f"public {stat} change at resolution"] += 1
+                    return [change]
                 words = [v for k, v in e.dialog()["mix"] if k == 1][:1] if b == 1 else [b]
                 if b == 96 and self.end_step_announced():
                     return [say(0)]

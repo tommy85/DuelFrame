@@ -9,6 +9,7 @@ import time
 import traceback
 from contextlib import contextmanager
 
+from ..cards import RACES
 from . import engine as d, extra, eligibility, coin
 from .base import ERRORS, EXTRA, HAND, OUT, PENDING_PHASE, Drawn, Fail, Lost, Off, Point, differ
 from .land import ASKED
@@ -109,6 +110,7 @@ class Course:
         what the log tells later makes the way easier to find."""
         rows, book = q["facts"]["log"], self.book
         levels = self.observed_levels(rows,q["facts"].get("level_changes",()))
+        races = self.observed_changes(rows,q["facts"].get("race_changes",()),race=True)
         marks = (coin.read(rows,len(self.want),q["facts"]["coin_marks"],self.him)
                  if "coin_marks" in q["facts"] else {})
         # Earlier journals recorded only Damage Step activations.
@@ -135,6 +137,8 @@ class Course:
         self.asked.append(dict(ask=q["facts"]["ask"], end=len(self.want) + len(rows), said=[q]))
         if levels:
             self.asked[-1]["level_changes"] = levels
+        if races:
+            self.asked[-1]["race_changes"] = races
         if marks:
             self.asked[-1]["coin_marks"] = marks
         order, aimed, same = orders(q, len(self.want), self.me, book.piles())
@@ -145,21 +149,25 @@ class Course:
         self.asked[-1]["lies"] = [(p, z, i, s) for (p, z), xs in book.at.items() for i, s in enumerate(xs) if s]
 
     def observed_levels(self, rows, observations):
-        levels = {}
+        return self.observed_changes(rows, observations, race=False)
+
+    def observed_changes(self, rows, observations, *, race):
+        changes = {}
         last = len(self.want)-1
         for sample in observations:
             if (not isinstance(sample,(list,tuple)) or len(sample) != 7
                     or any(type(x) is not int for x in sample)):
-                raise ValueError("invalid public level sample")
+                raise ValueError("invalid public monster sample")
             at,p,z,number,mid,before,after = sample
             if (not last < at < len(self.want)+len(rows) or p != self.him or not 0 <= z < 7
                     or not 0 < number < 65536 or not 0 < mid < 65536 or before == after
                     or not 0 < before <= 255 or not 0 < after <= 255
+                    or race and (before not in RACES or after not in RACES)
                     or rows[at-len(self.want)] != ["ChainEnd",p*257,z,number,mid]):
-                raise ValueError("inconsistent public level change")
-            levels[at] = tuple(sample[1:])
+                raise ValueError("inconsistent public monster change")
+            changes[at] = tuple(sample[1:])
             last = at
-        return levels
+        return changes
 
     def picks(self, said):
         """Which of the cards that lie banished face-down I picked: they look the same to me, but stand in the list as they lie."""

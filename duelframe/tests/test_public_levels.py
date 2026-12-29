@@ -144,6 +144,72 @@ class LevelChanges(unittest.TestCase):
                     self.assertFalse(s.resolved_level(offered))
             self.assertEqual(run.call_count,3)
 
+    def test_race_is_local_and_follows_only_the_same_public_monster(self):
+        for change, accepted in (({}, True), (dict(face_up=False), False), (dict(locate=2), False),
+                                 (dict(card_id=711), False), (dict(player=0), False)):
+            self.setUp()
+            s = self.seat
+            s.face_types = {43:25}
+            self.end()
+            s.visible = {43:dict(self.initial,**change)}
+            s.face_types = {43:18}
+            s.request(False)
+            frame = s.request(True)
+            if accepted:
+                self.assertEqual(frame["facts"]["race_changes"], [[12,1,3,1,710,25,18]])
+                self.assertNotIn("race_changes", Frames(lambda x:x).post(frame)["facts"])
+                self.assertEqual(frame["facts"]["race_changes"], [[12,1,3,1,710,25,18]])
+            self.assertEqual("race_changes" in frame["facts"], accepted)
+            self.assertNotIn("race_changes", s.request(True)["facts"])
+
+    def test_race_change_survives_terminal_and_is_checked_against_the_resolution(self):
+        s = self.seat
+        s.face_types = {43:25}
+        self.end()
+        s.face_types = {43:18}
+        s.request(False)
+        terminal = s.terminal(1,1)
+        self.assertEqual(terminal["race_changes"],[[12,1,3,1,710,25,18]])
+        sh = Shadow.__new__(Shadow)
+        sh.him,sh.me,sh.want,sh.next,sh.cursor = 1,0,[None]*12,0,12
+        values = sh.observed_changes(terminal["log"],terminal["race_changes"],race=True)
+        for change in ([12,1,3,1,710,0,18], [12,1,3,1,710,25,26], [12,1,3,1,710,18,18], [12,1,3,2,710,25,18]):
+            with self.assertRaises(ValueError):
+                sh.observed_changes(terminal["log"],[change],race=True)
+        sh.want.extend(terminal["log"])
+        sh.asked = [dict(end=13,race_changes=values)]
+        sh.public = SimpleNamespace(resolving=1,chain=[dict(uid=15,player=1,zone=3,number=1,state=1,card=710)])
+        sh.stats,sh.room = Counter(),True
+        sh.uid,sh.card,sh.whose = Mock(return_value=15),Mock(return_value=710),Mock(return_value=0)
+        sh.waiting, sh.e = ("RunDialog",3,724,0,1), Mock(return_value=1)
+        def apply(engine,calls,seen):
+            self.assertEqual(calls,[("DuelDlgSetResult",1)])
+            seen.extend([("ChainEnd",257,3,15<<16 | 1),("RunDialog",4,1,0)])
+            return seen[-1]
+        with patch.object(d,"aside",return_value=nullcontext()), patch.object(d,"after",side_effect=apply):
+            sh.e.basic.side_effect = [[0]*6+[25],[0]*6+[18]]
+            self.assertEqual(sh.ways(),[[("DuelDlgSetResult",1)]])
+            sh.e.basic.side_effect = [[0]*6+[25],[0]*6+[19]]
+            self.assertFalse(sh.resolved_change(race=True))
+            sh.asked[0]["level_changes"] = {12:(1,3,1,710,4,8)}
+            before = [0]*6+[25,0,0,4]
+            after = [0]*6+[18,0,0,8]
+            sh.e.basic.side_effect = [before,after]
+            self.assertTrue(sh.resolved_change(race=True))
+            sh.e.basic.side_effect = [before,after[:-1]+[4]]
+            self.assertFalse(sh.resolved_change(race=True))
+            sh.e.basic.side_effect = [before[:-1]+[1]]
+            self.assertFalse(sh.resolved_change(race=True))
+            sh.e.basic.side_effect = [[0]*6+[25]]
+            self.assertFalse(sh.resolved_change(race=True))
+            sh.e.basic.side_effect = [before]
+            sh.waiting = ("RunDialog",3,463,0,1)
+            self.assertFalse(sh.resolved_change(race=True))
+            sh.e.basic.side_effect = [before,[0]*6+[25,0,0,8]]
+            self.assertFalse(sh.resolved_level())
+            sh.e.basic.side_effect = [before,after]
+            self.assertTrue(sh.resolved_level())
+
     def test_matching_level_requires_the_exact_live_instance_and_resolution(self):
         self.end()
         s = Shadow.__new__(Shadow)

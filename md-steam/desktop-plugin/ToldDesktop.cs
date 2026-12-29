@@ -10,12 +10,12 @@ internal sealed partial class Told
     readonly List<long[]> pileRefs = new(), backRefs = new();
     readonly List<long[]> graveMarks = new();
     (int owner, int uid)? graveTop;
-    readonly List<long[]> coinMarks = new(), levelChanges = new();
+    readonly List<long[]> coinMarks = new(), levelChanges = new(), raceChanges = new();
     readonly record struct Marker(long at, int player, int zone, int number, int uid, int card, int fieldUid, int fieldCard);
-    readonly record struct Level(long at, int player, int zone, int number, int uid, int card, int before);
+    readonly record struct FieldState(long at, int player, int zone, int number, int uid, int card, int level, int race);
     Marker? startingCoin, pendingCoin;
-    Level? pendingLevel;
-    long? levelSnapshot;
+    FieldState? pendingField;
+    long? fieldSnapshot;
     readonly List<object[]> inspections = new();
     int sentInspections;
     internal (int zone, int link, int[] cards, long at)? Display { get; private set; }
@@ -151,21 +151,25 @@ internal sealed partial class Told
             inspections.Add(new object[] { seen.at, owner, seen.link, seen.cards.ToArray() });
     }
 
-    static int VisibleLevel(Dictionary<int, Game.Card> cards, int uid, int p, int z, int mid) =>
+    static Game.Card? VisibleMonster(Dictionary<int, Game.Card> cards, int uid, int p, int z, int mid) =>
         cards.TryGetValue(uid, out var x) && x.face_up && x.card_id == mid && x.index == 0
-        && x.player == p && x.locate == z && x.rank is null or 0 && x.level is > 0 and <= 255
-            ? x.level.Value : 0;
+        && x.player == p && x.locate == z ? x : null;
 
-    void ReadPendingLevel(Dictionary<int, Game.Card> now)
+    static int Level(Game.Card x) => x.rank is null or 0 && x.level is > 0 and <= 255 ? x.level.Value : 0;
+
+    void ReadPendingField(Dictionary<int, Game.Card> now)
     {
-        levelSnapshot = logAt + log.Count;
-        var previous = pendingLevel;
-        pendingLevel = null;
-        if (previous is not { } old || old.at < logAt || old.at >= levelSnapshot.Value
+        fieldSnapshot = logAt + log.Count;
+        var previous = pendingField;
+        pendingField = null;
+        if (previous is not { } old || old.at < logAt || old.at >= fieldSnapshot.Value
+            || VisibleMonster(now, old.uid, old.player, old.zone, old.card) is not { } current
             || log.Skip((int)(old.at - logAt + 1)).Any(row => row[0] is not ("HandShuffle" or "DeckShuffle"))) return;
-        int level = VisibleLevel(now, old.uid, old.player, old.zone, old.card);
-        if (level != 0 && level != old.before)
-            levelChanges.Add(new long[] { old.at, old.player, old.zone, old.number, old.card, old.before, level });
+        int level = Level(current);
+        if (old.level != 0 && level != 0 && level != old.level)
+            levelChanges.Add(new long[] { old.at, old.player, old.zone, old.number, old.card, old.level, level });
+        if (old.race is >= 1 and <= 25 && current.localRace is >= 1 and <= 25 && old.race != current.localRace)
+            raceChanges.Add(new long[] { old.at, old.player, old.zone, old.number, old.card, old.race, current.localRace });
     }
 
     bool SameFace(int p, int z, int uid, int card)
@@ -210,7 +214,7 @@ internal sealed partial class Told
 
     void ObserveStatus(string view, int a, int b, int c, int uid, int mid)
     {
-        if (view is not ("DeckShuffle" or "HandShuffle")) pendingLevel = null;
+        if (view is not ("DeckShuffle" or "HandShuffle")) pendingField = null;
         int p = 1 - Me;
         long at = logAt + log.Count - 1;
         if (view == "CardHappen")
@@ -230,11 +234,8 @@ internal sealed partial class Told
             startingCoin = null;
             int number = c & 0xffff;
             if (uid <= 0 || mid <= 0 || a != p * 257 || b is < 0 or >= 7 || number == 0) return;
-            if (levelSnapshot == at)
-            {
-                int level = VisibleLevel(visible, uid, p, b, mid);
-                if (level > 0) pendingLevel = new Level(at, p, b, number, uid, mid, level);
-            }
+            if (fieldSnapshot == at && VisibleMonster(visible, uid, p, b, mid) is { } card)
+                pendingField = new FieldState(at, p, b, number, uid, mid, Level(card), card.localRace);
             // A real toss or dice roll is reported between log entries.
             // Either gap in this triple disqualifies a replacement.
             if (before is { } m && m.at == at && m.zone == b && m.number == number && m.uid == uid && m.card == mid
@@ -262,6 +263,8 @@ internal sealed partial class Told
             facts["coin_marks"] = coinMarks.Where(row => row[0] - 2 >= start).ToArray();
         if (levelChanges.Count != 0 && levelChanges[^1][0] >= start)
             facts["level_changes"] = levelChanges.Where(row => row[0] >= start).ToArray();
+        if (raceChanges.Count != 0 && raceChanges[^1][0] >= start)
+            facts["race_changes"] = raceChanges.Where(row => row[0] >= start).ToArray();
     }
 
     void AcknowledgePublicRows(long end)
@@ -270,8 +273,9 @@ internal sealed partial class Told
         backRefs.RemoveAll(row => row[0] < end);
         graveMarks.RemoveAll(row => row[0] < end);
         levelChanges.RemoveAll(row => row[0] < end);
+        raceChanges.RemoveAll(row => row[0] < end);
         coinMarks.RemoveAll(row => row[0] - 2 < end);
-        if (pendingLevel?.at < end) pendingLevel = null;
+        if (pendingField?.at < end) pendingField = null;
         if (pendingCoin?.at - 2 < end) pendingCoin = null;
         if (startingCoin?.at - 2 < end) startingCoin = null;
         // A display occurs between log rows. Two consecutive displays

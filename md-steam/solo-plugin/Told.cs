@@ -344,7 +344,7 @@ internal sealed partial class Told
     {
 #if DUELFRAME_DESKTOP
         ReadPendingCoin();
-        ReadPendingLevel(visible);
+        ReadPendingField(visible);
 #endif
         this.visible = visible;
         this.under = under;

@@ -149,7 +149,7 @@ class SoloShadow:
             raise OutOfSync("the Solo result differs from the final event")
         end = dict(board=board, result=result, finish=finish, log=terminal["log"],
                    log_at=terminal["log_at"], throws=terminal["throws"])
-        for key in ("damage_steps", "battle_steps", "pile_refs", "back_refs", "inspections", "coin_marks", "level_changes", "grave_marks"):
+        for key in ("damage_steps", "battle_steps", "pile_refs", "back_refs", "inspections", "coin_marks", "level_changes", "race_changes", "grave_marks"):
             if terminal.get(key):
                 end[key] = terminal[key]
         return self.seat.finish(end)

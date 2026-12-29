@@ -220,7 +220,7 @@ class Table:
                 or room("DuelGetCardNum",p,d.GRAVE) != q.count
                 or seat.log != [["ChainRun",p*257,z,1,q.source],["ChainStep",p*257,z,0,q.source]]
                 or seat.pile_refs or seat.back_refs or seat.throws or seat.inspections
-                or seat.battle_steps or seat.level_changes or seat.coin_marks
+                or seat.battle_steps or seat.level_changes or seat.race_changes or seat.coin_marks
                 or any("log_at" in event for event in seat.events)):
             return
         current = tuple(room.at(p,d.GRAVE,k) for k in range(q.count))

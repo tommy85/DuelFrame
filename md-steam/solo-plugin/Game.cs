@@ -144,7 +144,8 @@ internal sealed partial class Game
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? level = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? rank = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? overlay = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? turned = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? turned = null,
+        [property: JsonIgnore] int localRace = 0);
     public sealed record Board(int my_player, int turn, int turn_player, int phase,
         int[] lp, int[][] counts, List<Card> cards);
     // md_effect: for a Select item that names an effect text of the dialog's
@@ -207,7 +208,6 @@ internal sealed partial class Game
                     int uid = Number("GetCardUniqueID", p, z, i);
                     keys.Add(uid);
                     var card = new Card(p, z, i, face, Math.Max(0, id));
-                    if (uid > 0 && id > 0) visible.Add(uid, card);
                     if (z <= 6 && face && id > 0)
                     {
                         var basic = Basic(p, z, i);
@@ -218,10 +218,16 @@ internal sealed partial class Game
                             def = Stat("Def"),
                             level = Stat("Level"),
                             rank = Stat("Rank"),
+#if DUELFRAME_DESKTOP
+                            localRace = Stat("Type"),
+#endif
                             overlay = Bound(Number("GetThisCardOverlayNum", p, z), 256),
                             turned = (bool)Call("GetCardTurn", p, z, i)
                         };
                     }
+                    // The enriched record is a new object. Retain this
+                    // exact snapshot for public resolution boundaries.
+                    if (uid > 0 && id > 0) visible.Add(uid, card);
                     cards.Add(card);
                 }
                 for (int i = 1; z <= 6 && i < n; i++)

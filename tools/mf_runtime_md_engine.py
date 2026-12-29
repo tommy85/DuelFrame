@@ -125,6 +125,7 @@ class Room:
         self.back_refs = []
         self.inspections = []
         self.level_changes = []
+        self.race_changes = []
         self.coin_marks = []
         self.grave_marks = []
         self.sent, self.events = 0, []
@@ -188,6 +189,9 @@ class Room:
         if self.level_changes or "level_changes" in facts:
             facts["level_changes"] = self.level_changes + facts.get("level_changes", [])
             self.level_changes = facts["level_changes"] if row is not None else []
+        if self.race_changes or "race_changes" in facts:
+            facts["race_changes"] = self.race_changes + facts.get("race_changes", [])
+            self.race_changes = facts["race_changes"] if row is not None else []
         if self.coin_marks or "coin_marks" in facts:
             facts["coin_marks"] = self.coin_marks + facts.get("coin_marks", [])
             self.coin_marks = facts["coin_marks"] if row is not None else []
@@ -244,7 +248,7 @@ class Room:
                                                    log=self.log, at=self.at, throws=self.throws, battle_steps=self.battle_steps,
                                                    pile_refs=self.pile_refs, back_refs=self.back_refs, inspections=self.inspections,
                                                    level_changes=self.level_changes, coin_marks=self.coin_marks,
-                                                   grave_marks=self.grave_marks)
+                                                   grave_marks=self.grave_marks, race_changes=self.race_changes)
             result["tail"] = self.follower.finish(result["terminal"])
         except Exception as err:
             result["tail_error"] = str(err)

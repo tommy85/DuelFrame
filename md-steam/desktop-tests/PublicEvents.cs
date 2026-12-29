@@ -373,6 +373,58 @@ internal static class PublicEvents
         }
     }
 
+    static void ObservedChanges()
+    {
+        bool room = Traced.Room;
+        int seat = Traced.Me;
+        Traced.Room = true;
+        Traced.Me = 1;
+        Traced.Calls.Clear();
+        var game = new Game(typeof(Traced)) { DesktopMode = "room" };
+        var t = new Told(game, 1);
+        for (int p = 0; p < 2; ++p)
+        {
+            Set(8000, "DuelGetLP", p);
+            for (int z = 0; z < 18; ++z) Set(0, "DuelGetCardNum", p, z);
+        }
+        Set(3, "DuelGetTurnNum");
+        Set(0, "DuelWhichTurnNow");
+        Set(2, "DuelGetCurrentPhase");
+        At(3, 0, 902, true);
+        Set(71, "DuelGetCardIDByUniqueID2", 902);
+        Set(0, "DuelGetThisCardOverlayNum", 0, 3);
+        Set(0, "DuelGetCardTurn", 0, 3, 0);
+        void Snapshot(int race, int level)
+        {
+            var basic = new int[14];
+            basic[0] = 71;
+            basic[6] = race;
+            basic[9] = level;
+            Traced.Calls[JsonSerializer.Serialize(new object[] { "basic", 0, 3, 0 })] =
+                JsonSerializer.SerializeToElement(basic);
+            var sample = game.Capture(new Bench(), null, t);
+            Require(!JsonSerializer.Serialize(sample.Frame).Contains("localRace"));
+        }
+        Snapshot(25, 4);
+        t.Event("ChainEnd", 0, 3, 902 << 16 | 1, null);
+        Snapshot(18, 8);
+        Snapshot(18, 8);
+        Require(Tail(t).GetProperty("level_changes").GetRawText() == "[[0,0,3,1,71,4,8]]");
+        Require(Tail(t).GetProperty("race_changes").GetRawText() == "[[0,0,3,1,71,25,18]]");
+        t.Heard(1);
+        Require(!Tail(t).TryGetProperty("race_changes", out _));
+        t.Event("ChainEnd", 0, 3, 902 << 16 | 1, null);
+        At(3, 0, 904, true);
+        Set(71, "DuelGetCardIDByUniqueID2", 904);
+        Snapshot(1, 4);
+        Require(!Tail(t).TryGetProperty("race_changes", out _));
+        Require(!Tail(t).TryGetProperty("level_changes", out _));
+        Require(Traced.Missed.Count == 0);
+        Traced.Room = room;
+        Traced.Me = seat;
+        Traced.Calls.Clear();
+    }
+
     sealed class DisplayedHand
     {
         public DisplayedHand duelHUD => this;
@@ -524,6 +576,7 @@ internal static class PublicEvents
         Inspections();
         CoinStatus();
         LevelChanges();
+        ObservedChanges();
         OpenHand();
         DrawEvents.Run(Require);
         BinaryConfirmation();
