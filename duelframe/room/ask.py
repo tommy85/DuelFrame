@@ -15,7 +15,7 @@ from collections import Counter
 from typing import NamedTuple
 
 from ..cards import declarations, previous_monster_names
-from ..md.request import CANCEL, DIRECT, DUE, HAND, LINK, POSITIONS, SPECIAL, XYZ
+from ..md.request import CANCEL, DIRECT, DUE, HAND, LINK, POSITIONS, SCALES, SPECIAL, XYZ
 from ..md.view import ACTIVATE, ATTACK, EXTRA_DECK, LIMITS, NUMBERED, PURPOSE, SPOKEN, UNUSED, words
 from ..strings import FIRST, SYSTEM
 from ..traits import GROUP_HINT, TYPED
@@ -308,7 +308,26 @@ class Question:
     def commands(self, op):
         """The rows of an action as YGOPro's list has them: row, text, steps. An effect of a card is one of its own there."""
         rows = [k for k, x in enumerate(self.ops) if x == op]
-        return [(k, *x) for k in rows for x in self.lines(k)] if op == ACTIVATE else [(k, 0, ()) for k in rows]
+        if op != ACTIVATE:
+            return [(k, 0, ()) for k in rows]
+        result = [(k, *x) for k in rows for x in self.lines(k)]
+        # chain::chain_operation_sort orders one handler's effects by
+        # description. The MD row and any later steps travel with it.
+        groups = {}
+        for i,(k,_,steps) in enumerate(result):
+            if any(step.kind == "material_effect" for step in steps):
+                # A host can list actions from distinct material handlers.
+                continue
+            code,slot = self.now.semantic[k][2:4]
+            if (code and slot is not None and len(slot) == 3 and all(type(v) is int for v in slot)
+                    and slot[0] in (0, 1) and 0 <= slot[1] <= 17 and slot[2] >= 0):
+                groups.setdefault((tuple(slot),self.base(code)),[]).append(i)
+        for indices in groups.values():
+            if len(indices) > 1:
+                ordered = sorted((result[i] for i in indices), key=lambda item:item[1])
+                for i,item in zip(indices,ordered):
+                    result[i] = item
+        return result
 
     def listed(self, rows, form="", more=lambda k, text: ()):
         out = [bytes([len(rows)])]
@@ -386,9 +405,47 @@ class Question:
         x, code = self.aux[self.ops.index(ACTIVATE)], self.convert.about
         at = (self.now.data.get("asking") or self.facts.get("asking") or {}).get("at")
         text = SYSTEM[x[2] - FIRST] if x[6] & 2 else 0 if self.facts["chain"] or self.now.data["prompt"] == "WaitInput" else TRIGGER
+        if text == 95:
+            text = self.resolving_description(code,at) or text
         self.times()
         self.say(wire.SELECT_EFFECTYN, wire.pack("<BI4BI", self.me, self.base(code), *(self.lies(code) if at is None else self.at(at, code)), text))
         return self.either
+
+    def resolving_description(self, code, at):
+        """A continuous handler can ask before the active link applies.
+        Guard the script text by the actual public source and timing."""
+        t, facts = self.tell, self.facts
+        code = self.base(code)
+        line = scripts().get("solving",{}).get(str(code))
+        if not line:
+            return None
+        asking = facts.get("asking") or {}
+        link = facts.get("resolving")
+        prompt = facts.get("ask") or []
+        named = asking.get("card",0)
+        if (type(link) is not int or not link or link != t.resolving or not t.running_link
+                or t.applied_link is not None or link in t.disabled or link in t.negated
+                or self.convert.links.get(link,{}).get("works")
+                or t.running_link != t.chain_cards.get(link,())[:3]
+                or len(prompt) != 4 or prompt[:3] != ["RunDialog",3,1] or asking.get("text") != prompt[2]
+                or type(prompt[3]) is not int or not 0 < prompt[3] < 65536
+                or asking.get("mix") != [[1,226],[5,named]]
+                or asking.get("effect") != 0 or t.code(named) != code
+                or not isinstance(at,(list,tuple)) or len(at) != 3 or any(type(i) is not int for i in at)
+                or list(at) != asking.get("at") or at[0] != t.me or at[2]):
+            return None
+        chain = [x for x in facts["chain"] if x["number"] == link or x["state"] == 1]
+        if (len(chain) != 1 or chain[0]["number"] != link or chain[0]["state"] != 1
+                or (chain[0]["player"],chain[0]["zone"],t.code(chain[0]["card"])) != t.running_link):
+            return None
+        zone,index = line
+        places = {"FZONE":(12,), "PZONE":SCALES, "MZONE":range(7), "SZONE":range(7,12)}
+        if at[1] not in places[zone] or tuple(at[:2]) == t.running_link[:2]:
+            return None
+        obj = t.field.on(*at[:2])
+        if obj and obj.position & wire.OPEN and self.base(obj.code) == code:
+            return code*16 + index
+        return None
 
     def either(self, response):
         return self.ops.index(ACTIVATE) if among(2, response) else self.leave, ()

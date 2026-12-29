@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock
 
 from duelframe import Cards
-from duelframe.md.view import Converter, tables
+from duelframe.md.view import ACTIVATE, Converter, tables
 from duelframe.room import wire
 from duelframe.room.ask import Question, follow
 from duelframe.room.field import Field, Card
@@ -51,6 +51,12 @@ class MaterialEffects(unittest.TestCase):
         q.facts = dict(texts=[[0]], opens={"0": self.words}, field=[field])
         lines = q.lines(0)
         self.assertEqual([v for v, _ in lines], [host * 16, giver * 16 + 1])
+        q.ops = [ACTIVATE]
+        for words in (self.words, self.words[::-1]):
+            with self.subTest(words=words):
+                q.facts["opens"]["0"] = words
+                self.assertEqual(q.commands(ACTIVATE), [(0, *row) for row in q.lines(0)])
+        q.facts["opens"]["0"] = self.words
         rows = [dict(api="list", card_id=w & 0xffff, text_id=w, args=[i],
                      candidate_slot=[1, 2, 0] if i else None) for i, w in enumerate(self.words[::-1])]
         self.assertEqual(q.convert.said(rows[1], {}), (cards.idx(host), 2))

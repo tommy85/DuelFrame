@@ -1,4 +1,4 @@
-{"schema": "mirrorforce.room.asks/2",
+{"schema": "mirrorforce.room.asks/3",
  "source": {"cards": "4849b61d907e57f31bb00a4b95e11e3bfc0c5eb4c9fc4e1a64be3e79a6dcd4eb", "scripts": "08d48c68492f94530dabca6f1ff1e971fa1d5ef15db1eb8e183b8de151fc05a8"},
  "asks": {
   "291414": [[4662625, 2, 0]],
@@ -1639,4 +1639,14 @@
   "98986900": [1, 1],
   "99011763": [0, 4169],
   "99342953": [0, 4110]
+ },
+ "solving": {
+  "1186447": ["PZONE", 4],
+  "6798031": ["FZONE", 3],
+  "7293697": ["FZONE", 3],
+  "34536828": ["SZONE", 0],
+  "55125728": ["MZONE", 2],
+  "56779694": ["SZONE", 2],
+  "73090586": ["MZONE", 1],
+  "84693918": ["PZONE", 3]
  }}
