@@ -1012,6 +1012,76 @@ def grave_branches(s, at, end):
     return dict(zip(slots,required)) if len(slots) >= len(required) else {}
 
 
+def tribute_level(s, at, end):
+    """A field monster Tributes itself and another face-up monster.
+    Preserve the current Level sum only if each visible payer's current
+    Type agrees with the source's printed Type. A shared temporary Type
+    change alone cannot establish a private recruitment class."""
+    p = s.him
+    if (end < 4 or at >= end-1 or s.want[at][0] not in ("CardHappen","CardMove")
+            or s.want[end-1][0] != "ChainSet" or not s.asked[s.next].get("said")
+            or s.public.chain or s.public.locked or s.public.resolving):
+        return None
+    start = at-int(s.want[at][0] == "CardMove")
+    if start < 0 or start+4 > end or s.next and s.asked[s.next-1]["end"] > start:
+        return None
+    action = s.want[start]
+    z, mid, effect = place(action[1])[1],action[4],action[3]>>16
+    if (z >= 7 or not mid or not effect or action != ["CardHappen",1<<14|z<<1|p,mid,effect<<16,mid]
+            or s.want[end-1] != ["ChainSet",257*p,z,1,mid]
+            or s.want[start+1][:2] != ["CardMove",1<<24 | 8<<16]):
+        return None
+    uid = s.uid(p,z,0)
+    active = dict(player=p,zone=z,uid=uid,card=mid,effect=effect)
+    if (not uid or uid & 1 != p or s.card(uid) != mid or at > start and s.uids[start] != uid
+            or s.public.activating != (active if at > start else None)):
+        return None
+    pile = s.pile(p,GRAVE)
+    paid, zones, total = [], set(), 0
+    race = PRINTED.get(mid,(0,0,0))[2]
+    for view,flags,src,dst,name in s.want[start+1:end-1]:
+        owner,zone,i = place(src)
+        if (view != "CardMove" or flags != (1<<24 | 8<<16) or owner != p or zone >= 7 or i
+                or not src >> 14 & 1 or zone in zones or not name or s.e("DuelGetCardNum",p,zone) != 1
+                or dst != 1<<14 | (len(pile)+len(paid))<<6 | GRAVE<<1 | p
+                or not (u := s.uid(p,zone,0)) or u & 1 != p or u in paid or u in pile
+                or (zone == z) != (u == uid)
+                or s.card(u) != name or not s.e("DuelGetCardFace",p,zone,0) & 255):
+            return None
+        basic = s.e.basic(p,zone,0)
+        if (not race or len(basic) < 10 or RACES.get(basic[6]) != race or not 1 <= basic[9] <= 12
+                or not PRINTED.get(name,(0,))[0] & 1):
+            return None
+        paid.append(u)
+        zones.add(zone)
+        total += basic[9]
+    if uid not in paid or total > 12:
+        return None
+    deck = s.pile(p,DECK)
+    if (not deck or any(not u or u & 1 != p for u in deck)
+            or len(set(deck)) != len(deck) or set(deck).intersection(pile+paid)):
+        return None
+    q = s.asked[s.next]
+    packet = q["said"][0]
+    frame, facts = packet["frame"],packet["facts"]
+    board = frame["board"]
+    if (q.get("ask") != ["RunDialog",4,1,3] or facts.get("ask") != q["ask"]
+            or frame.get("window") != "RunDialog" or frame.get("subtype") != 4
+            or facts.get("locked") != [] or facts.get("activating") is not None
+            or facts.get("resolving") is not None or not facts.get("happened")
+            or facts["happened"][-1] != dict(turn=board["turn"],player=p,zone=z,card=mid,effect=effect)
+            or facts.get("chain") != [dict(player=p,zone=z,card=mid,effect=effect,number=1,state=0,
+                                           now=[p,GRAVE,len(pile)+paid.index(uid)],targets=[])]
+            or board["turn_player"] != p or board["phase"] not in (2,4) or s.e("DuelWhichTurnNow") != p
+            or board["turn"] != s.e("DuelGetTurnNum") or board["phase"] != s.e("DuelGetCurrentPhase")
+            or any(board["counts"][p][j] for j in zones)
+            or any(c["player"] == p and c["locate"] in zones for c in board["cards"])
+            or len(deck) != board["counts"][p][DECK]
+            or not piles.visible_order(s,packet,p,GRAVE,pile+paid)):
+        return None
+    return race,total
+
+
 def constraints(s):
     """Return local witness classes only for the current public event."""
     if s.next >= len(s.asked):
@@ -1059,6 +1129,10 @@ def constraints(s):
                     return {slots[0]: min(options)}
     if branches := grave_branches(s,at,end):
         return branches
+    if tribute := tribute_level(s,at,end):
+        sample = next((m for m,values in NORMAL_TRAITS.items() if values[1:3] == tribute),None)
+        if sample and sample != MONSTER and (slots := anonymous(DECK, MONSTER)):
+            return {slots[0]:sample}
     if (product := prior_fusion(s, at, end)) and (slots := anonymous(EXTRA, LARGE)):
         return {slots[0]: product}
     if (product := xyz_target(s, at, end)) and (slots := anonymous(EXTRA, LARGE)):
