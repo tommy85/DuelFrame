@@ -6,11 +6,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
 
-from duelframe.live.events import RoomEnded
+from duelframe.live.events import ROOM, RoomEnded
 from duelframe.live.focus import Suspended
 from duelframe.live.clicks import CheckedInput, Clicks
 from duelframe.live.simulation import Simulation
-from duelframe.live.press import State, confirm_selection, deliver, display_source, list_control, state
+from duelframe.live.press import (State, bind_display, confirm_selection, consume_display, deliver, display_source,
+                                   list_control, press_display, state)
 
 
 READY = State(True, False, False, None, False)
@@ -176,6 +177,186 @@ class ListControl(unittest.TestCase):
                     else:
                         self.assertEqual(hand.do(*args),(11,{"res":0,"multi":False}))
                     hand.execute.assert_called_once()
+
+    def compact(self):
+        self.worker.fields.update(currentViewType=39, currentActType=0, inputting=True, duelOver=False)
+        self.panel.fields.update(m_UseDecideButton=False, m_Closing=False, m_Opening=False)
+        ids = Mock()
+        ids.as_array.return_value = [15, 5, 8]
+        self.data.fields.update(listType=5, itemMax=3, itemUids=ids, selMin=0, selMax=0)
+        self.actor.confirm_display = self.actor.confirm_selection = None
+        self.reader._pid = 54
+        self.reader.list_source = (11, 12)
+        ui = SimpleNamespace(pid=54, connected=True, error="", in_duel=True, duel_over=False,
+                             dialog_stack=[], top_view="DuelClient")
+        self.actor.read_ui.return_value = ui
+        self.actor.win.input_available.return_value = True
+        hand = object.__new__(Clicks)
+        hand.mode, hand.ours, hand.advanced, hand.say = ROOM, Mock(), Mock(return_value=False), Mock()
+        hand.a, hand.reader, hand.counts = self.actor, self.reader, Counter()
+        hand.responding, hand.rows, hand.simulation = False, [], None
+        hand.room = SimpleNamespace(me=1, names=dict(listType=5, itemMax=3, selMin=0, selMax=0, itemUids=[5, 8, 15]))
+        bind_display(hand, ("RunList",1,5,0), [], [], None)
+        return hand
+
+    def test_read_only_card_update_is_bound_once_per_request(self):
+        hand = self.compact()
+        def click(hwnd, button, label, steps, *, check, strict_hover):
+            self.assertTrue(strict_hover)
+            self.assertIs(button, self.button)
+            self.assertEqual(label, "ListDisplay")
+            check()
+            self.assertEqual(self.read(), READY)
+            with patch.dict(self.worker.fields, {"currentActType": 2}):
+                self.assertTrue(self.read().conflict)
+                self.assertFalse(self.read().closed)
+            return True, ""
+        self.actor._click_button.side_effect = click
+        self.assertTrue(hand.close_display(99))
+        self.assertEqual(self.reader.list_source, (11,12))
+        self.assertFalse(hand.close_display(99))
+        hand.room.names = dict(hand.room.names)
+        bind_display(hand, ("RunList",1,5,0), [], [], None)
+        self.assertTrue(hand.close_display(99))
+        self.assertEqual(self.actor._click_button.call_count, 2)
+        self.assertEqual(hand.counts["displays"], 2)
+
+    def test_display_consumed_at_mouse_down_even_on_focus_loss_or_slow_close(self):
+        for states in ([READY, Suspended()], [READY, DOWN, replace(UP, releasing=False)], [READY, DOWN, CLOSED]):
+            hand = self.compact()
+            def click(*args, **kwargs):
+                press_display(hand, self.actor, self.panel, self.button, kwargs["check"])
+                return True, ""
+            self.actor._click_button.side_effect = click
+            with patch("duelframe.live.press.left_button") as send, patch("duelframe.live.press.state", side_effect=states):
+                if states[-1] == CLOSED:
+                    self.assertTrue(hand.close_display(99))
+                else:
+                    with self.assertRaises(Suspended):
+                        hand.close_display(99)
+                    self.assertEqual(hand.counts["displays"], 0)
+                self.assertFalse(hand.close_display(99))
+                self.assertEqual(send.call_args_list, [call(True), call(False)])
+
+    def test_prompt_arriving_during_press_check_prevents_mouse_down(self):
+        for change in ("receipt", "hidden", "another"):
+            hand = self.compact()
+            def read(*args):
+                if change == "receipt":
+                    hand.advanced.return_value = True
+                elif change == "hidden":
+                    self.reader._component_is_active.return_value = False
+                else:
+                    hand.room.names = dict(hand.room.names)
+                return READY
+            def click(*args, **kwargs):
+                press_display(hand, self.actor, self.panel, self.button, kwargs["check"])
+                return True, ""
+            self.reader._component_is_active.return_value = True
+            self.actor._click_button.side_effect = click
+            with patch("duelframe.live.press.left_button") as send, patch("duelframe.live.press.state", side_effect=read):
+                with self.assertRaises(Suspended):
+                    hand.close_display(99)
+                send.assert_not_called()
+                self.assertEqual(hand.counts["displays"], 0)
+
+    def test_compact_handoff_is_not_a_confirmed_close_or_a_second_opportunity(self):
+        for changed in ("mode", "act", "closing", "ordinary"):
+            hand = self.compact()
+            options = [SimpleNamespace(action_type="select",uid=i) for i in (5,8,15)]
+            prompt = SimpleNamespace(kind="SELECT_LIST",raw_data=dict(display_source=display_source(self.panel,self.data)),
+                                     options=options)
+            self.reader.list_source = (3,8)
+            self.assertTrue(hand.confirm_list(prompt,5))
+            def button(down):
+                self.selector.fields["pressedItem"] = self.button if down else None
+                self.button.fields["pointerDown"] = down
+                if not down:
+                    if changed == "mode":
+                        self.panel.fields["m_Open"] = True
+                    elif changed == "act":
+                        self.worker.fields["currentActType"] = 2
+                    else:
+                        self.panel.fields["m_Closing"] = True
+            def click(*args, **kw):
+                press_display(hand, self.actor, self.panel, self.button, kw["check"])
+                return True, ""
+            self.actor._click_button.side_effect = click
+            if changed == "ordinary":
+                consume_display(hand)
+            else:
+                with patch("duelframe.live.press.left_button",side_effect=button) as send:
+                    if changed == "closing":
+                        self.assertTrue(hand.close_display(99))
+                    else:
+                        with self.assertRaises(Suspended):
+                            hand.close_display(99)
+                        self.assertEqual(hand.counts["displays"], 0)
+                    self.assertEqual(send.call_args_list,[call(True),call(False)])
+            self.panel.fields.update(m_Open=False, m_Closing=False)
+            self.assertFalse(hand.confirm_list(prompt,5))
+            bind_display(hand, ("RunList",1,5,0), [], [], None)
+            self.assertIsNone(hand.pending_display)
+            hand.room.names = dict(hand.room.names)
+            bind_display(hand, ("RunList",1,5,0), [], [], None)
+            self.assertTrue(hand.confirm_list(prompt,5))
+
+    def test_changed_display_during_hover_must_not_press(self):
+        hand = self.compact()
+        def click(*args, **kw):
+            kw["check"]()
+            hand.room.names = dict(hand.room.names)
+            kw["check"]()
+            self.fail("hover proof survived a new publication")
+        self.actor._click_button.side_effect = click
+        with self.assertRaises(Suspended):
+            hand.close_display(99)
+        self.assertEqual(self.reader.list_source, (11,12))
+        self.assertFalse(self.actor.compact_display)
+        self.assertIsNone(self.actor.confirm_display)
+        self.assertFalse(hand.close_display(99))
+        self.actor._click_button.assert_called_once()
+
+    def test_compact_display_must_match_both_sources_and_one_button(self):
+        hand = self.compact()
+        for target, update in (
+                (hand.room.names, {"itemUids":[5,8,16]}), (hand.room.names, {"itemMax":2}),
+                (hand.room.names, {"selMax":1}), (self.data.fields, {"selMax":1}),
+                (self.worker.fields, {"currentViewType":56}), (self.worker.fields, {"currentActType":9}),
+                (self.worker.fields, {"inputting":False}), (self.panel.fields, {"m_Cancable":False}),
+                (self.panel.fields, {"m_UseDecideButton":True}), (self.panel.fields, {"m_Open":True}),
+                (self.panel.fields, {"m_Opening":True}), (self.panel.fields, {"m_IsWaitInput":True}),
+                (self.panel.fields, {"m_DecideButton":Mock(a=2)}), (self.hud.fields, {"decisionButton":Mock(a=6)}),
+                (self.panel.fields, {"m_SelectedList":Mock(try_get=Mock(return_value=1))}),
+                (vars(self.actor.read_ui.return_value), {"pid":2}), (vars(self.actor.read_ui.return_value), {"dialog_stack":[1]}),
+                (vars(hand), {"responding":True}), (vars(hand), {"rows":[1]})):
+            with self.subTest(update=update), patch.dict(target, update):
+                self.assertFalse(hand.close_display(99))
+        hand.advanced.return_value = True
+        self.assertFalse(hand.close_display(99))
+        self.actor._click_button.assert_not_called()
+
+    def test_unrelated_adapter_does_not_bind_or_consume_room_displays(self):
+        hand = self.compact()
+        hand.mode = None
+        bind_display(hand, ("RunList",1,5,0), [], [], None)
+        self.assertIsNone(hand.pending_display)
+        consume_display(hand)
+        self.assertFalse(hasattr(hand, "pressed_display"))
+
+    def test_any_action_or_selectable_list_retires_the_confirmation(self):
+        hand = self.compact()
+        for ask, rows, plan, want in (
+                (("RunList",1,5,0), [1], [], None), (("RunList",1,5,0), [], [1], None),
+                (("RunList",1,5,0), [], [], (11,{})), (("RunList",0,5,0), [], [], None),
+                (("WaitInput",4,5,0), [], [], None), (("RunList",1,39,0), [], [], None)):
+            bind_display(hand, ("RunList",1,5,0), [], [], None)
+            bind_display(hand, ask, rows, plan, want)
+            self.assertIsNone(hand.pending_display)
+        for update in (dict(itemUids=[5,8,8]), dict(selMax=1), dict(listType=1), dict(itemUids=[5,8,0])):
+            with patch.dict(hand.room.names, update):
+                bind_display(hand, ("RunList",1,5,0), [], [], None)
+                self.assertIsNone(hand.pending_display)
 
     def test_inspection_cannot_turn_into_a_selection_during_hover(self):
         self.reader._is_csl_visible.return_value = True

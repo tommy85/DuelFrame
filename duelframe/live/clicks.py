@@ -13,7 +13,8 @@ from ..shadow import engine as d
 from ..windows.notices import ACKNOWLEDGEMENTS
 from .events import QUEUES, ROOM, SOLO, RoomEnded, local_mode
 from .focus import Focus, Suspended, active, now as active_time
-from .press import address, confirm_selection, display_source, list_buttons, list_control, press
+from .press import (address, bind_display, compact_display, confirm_selection, consume_display, display_source,
+                    list_buttons, list_control, press, press_display)
 from .simulation import Simulation, mouse_operation
 
 BITS = {
@@ -330,7 +331,14 @@ class Clicks:
                 def advanced():
                     return hand.responding and hand.advanced()
 
-                self.win.delivery = lambda: press(self, btn, self.win.before_button, advanced, hand.say, panel)
+                if label == "ListDisplay" and getattr(self, "compact_display", False) is True:
+                    self.win.delivery = lambda: press_display(hand, self, panel, btn, kwargs.get("check"))
+                else:
+                    def submitted():
+                        if label == "ListDisplay":
+                            consume_display(hand)
+                    self.win.delivery = lambda: press(self, btn, self.win.before_button, advanced, hand.say, panel,
+                                                      on_down=submitted)
                 try:
                     return super()._click_button(hwnd, btn, label, *args, **kwargs)
                 finally:
@@ -407,6 +415,8 @@ class Clicks:
                 prompt = self.prompt()
                 if self.agree(prompt):
                     self.idle_box = None
+                    return
+                if prompt is None and self.close_display(hwnd):
                     return
                 if self.acknowledge_idle(hwnd, prompt):
                     return
@@ -500,6 +510,67 @@ class Clicks:
             return True
         self.notice_closed()
         return False
+
+    def close_display(self, hwnd):
+        """Close a verified zero-pick display left behind by CardUpdate."""
+        pending = getattr(self, "pending_display", None)
+        if (not pending or self.mode != ROOM or self.responding or self.rows or not hwnd
+                or not self.a.win.input_available() or self.advanced()):
+            return False
+        room, names, expected = pending
+
+        def current():
+            self.ours()
+            ui = self.a.read_ui()
+            if (not ui.connected or ui.pid != self.reader._pid or ui.error or not ui.in_duel
+                    or ui.duel_over or ui.dialog_stack or ui.top_view != "DuelClient" or self.responding or self.rows
+                    or self.pending_display is not pending or self.room is not room or room.names is not names
+                    or names.get("selMin") != 0 or names.get("selMax") != 0
+                    or (names.get("listType"), names.get("itemMax"), tuple(sorted(names.get("itemUids") or ()))) != expected
+                    or self.advanced()):
+                return None
+            _, worker, hud, _ = self.a._get_live_roots()
+            panel = hud.try_get("cardSelectionList")
+            if not panel or not compact_display(worker,panel,"m_CloseButton"):
+                return None
+            engine = self.a._ctx().get_class("YgomGame.Duel.Engine").try_get("s_instance")
+            work, _ = self.reader._get_engine_work(engine)
+            source = display_source(panel,work and work.try_get("currentListData"))
+            if not source or source[2:] != expected:
+                return None
+            _, controls = list_buttons(self.reader,panel,hud)
+            if len(controls) == 1 and controls[0][0] == "m_CloseButton":
+                return source, controls[0][1]
+
+        active_display = current()
+        if not active_display:
+            return False
+        source,button = active_display
+        key = source,address(button)
+        if not key[1]:
+            return False
+
+        def verify():
+            fresh = current()
+            if not fresh or (fresh[0],address(fresh[1])) != key:
+                raise Suspended()
+
+        with mouse_operation(self):
+            original = getattr(self.reader, "list_source", None)
+            self.reader.list_source = source[:2]
+            self.a.confirm_display = "m_CloseButton",source
+            self.a.compact_display = True
+            try:
+                ok,_ = self.a._click_button(hwnd,button,"ListDisplay",[],check=verify,strict_hover=True)
+            finally:
+                self.a.confirm_display = None
+                self.a.compact_display = False
+                self.reader.list_source = original
+        if ok:
+            consume_display(self)
+            self.counts["displays"] += 1
+            self.say("display closed", *expected[:2])
+        return ok
 
     def acknowledge_idle(self, hwnd, prompt):
         """Confirm only an active OK overlay. No engine decision or response is created."""
@@ -756,6 +827,7 @@ class Clicks:
 
     def do(self, ask, rows, plan, want):
         """Clicks until the client has sent its answer to the question. What it has sent: (command, value), None if nothing has gone out."""
+        bind_display(self, ask, rows, plan, want)
         self.delivered_row = None
         self.delivered_zone = None
         self.placement_uid = None
@@ -1177,12 +1249,15 @@ class Clicks:
         finally:
             if display:
                 self.a.confirm_display = None
+        if display and result.ok:
+            consume_display(self)
         return result
 
     def confirm_list(self, prompt, kind):
         """The server and current native list must both ask for zero
         cards. Never close an optional selection on its title alone."""
         if (self.mode not in QUEUES.values() or prompt.kind != "SELECT_LIST" or not d.display_list(kind)
+                or (self.mode == ROOM and getattr(self, "pressed_display", None) is self.room.names)
                 or self.rows or prompt.raw_data.get("is_card_declare")):
             return False
         source = prompt.raw_data.get("display_source")

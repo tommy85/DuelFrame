@@ -7,6 +7,7 @@ import time
 from .events import QUEUES
 from .focus import active, now
 from .link import Link
+from .press import bind_display
 from .simulation import simulation
 from ..shadow.client import OutOfSync
 from ..shadow.engine import HAND, INS_CARD, TARGET
@@ -117,6 +118,7 @@ class Direct:
 
     def do(self, ask, rows, plan, want):
         self.delivered_row = None
+        bind_display(self.hand, ask, rows, plan, want)
         view, a, b, c = ask
         answers = [row for row in plan if row["api"] != "pick"]
         action = (answers[-1] if view == "RunDialog" else answers[0]) if answers else None

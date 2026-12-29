@@ -6,7 +6,8 @@ import ctypes
 from dataclasses import dataclass
 import time
 
-from ..shadow.engine import ASKING
+from ..shadow.engine import ASKING, VIEWS, display_list
+from .events import ROOM
 from .focus import Suspended
 
 
@@ -69,6 +70,47 @@ def list_buttons(reader, panel, hud):
     return state, candidates
 
 
+def bind_display(hand, ask, rows, plan, want):
+    """Bind one read-only publication, shared by both output adapters."""
+    hand.pending_display = None
+    if (getattr(hand, "mode", None) != ROOM or rows or plan or want is not None or ask[0] != "RunList"
+            or not display_list(ask[2]) or ask[1] != getattr(hand.room, "me", None)):
+        return
+    names = getattr(hand.room, "names", None) or {}
+    if getattr(hand, "pressed_display", None) is names:
+        return
+    ids = names.get("itemUids") or []
+    if (not ids or names.get("listType") != ask[2]
+            or any(type(names.get(k)) is not int for k in ("listType","selMin","selMax","itemMax"))
+            or names["selMin"] or names["selMax"] or names["itemMax"] != len(ids)
+            or any(type(u) is not int or u <= 0 for u in ids) or len(set(ids)) != len(ids)):
+        return
+    hand.pending_display = hand.room, names, (ask[2], len(ids), tuple(sorted(ids)))
+
+
+def consume_display(hand):
+    """The ordinary and compact layouts are one publication."""
+    if hand.mode == ROOM:
+        hand.pressed_display = getattr(hand.room, "names", None)
+        hand.pending_display = None
+
+
+def compact_display(worker, panel, name):
+    """A read-only list can outlive RunList after a field refresh.
+
+    Only use after checking the full display source and the single
+    active on-screen control again, including during mouse capture.
+    """
+    selected = panel.try_get("m_SelectedList")
+    return (name == "m_CloseButton" and worker.try_get("currentViewType") == VIEWS.index("CardUpdate")
+            and worker.try_get("currentActType") == 0
+            and worker.try_get("inputting") is True and not worker.try_get("duelOver")
+            and panel.try_get("m_Cancable") is True and panel.try_get("m_UseDecideButton") is False
+            and panel.try_get("m_IsWaitInput") is False and panel.try_get("m_Open") is False
+            and (not selected or selected.try_get("_size") == 0)
+            and not panel.try_get("m_Closing") and not panel.try_get("m_Opening"))
+
+
 def list_control(actor, worker, panel, button, hud=None):
     """Return (present, waiting) for the same Close control as the prompt.
 
@@ -113,6 +155,9 @@ def list_control(actor, worker, panel, button, hud=None):
         _, controls = list_buttons(reader, panel, hud)
         if len(controls) != 1 or controls[0][0] != name or address(controls[0][1]) != address(button):
             return visible, False
+        if getattr(actor, "compact_display", False) is True:
+            waiting = compact_display(worker, panel, name)
+            return waiting, waiting
         return visible, bool(visible and (panel.try_get("m_IsWaitInput") or panel.try_get("m_Open")))
     if visible and panel.try_get("m_IsWaitInput", False):
         return True, True
@@ -144,18 +189,31 @@ def state(actor, button, panel=None):
         _, worker, hud, _ = actor._get_live_roots()
         listed = hud.try_get("cardSelectionList")
         deciding = isinstance(getattr(actor,"confirm_selection",None),tuple)
-        if deciding and not address(listed):
+        compact = getattr(actor, "compact_display", False) is True
+        if compact and address(listed) != address(panel):
+            conflict = True
+        elif deciding and not address(listed):
             conflict = True
         else:
             closed = address(listed) != address(panel)
         if not closed and not conflict:
             present, waiting = list_control(actor, worker, listed, button, hud)
-            closed = bool(listed.try_get("m_Closing",False)) if deciding else not present
-            conflict = deciding and not present and not closed
+            if compact:
+                # Losing our proof (e.g. a transition back to RunList)
+                # is different from seeing the same panel explicitly close.
+                same = address(listed.try_get("m_CloseButton")) == target
+                closed = same and (listed.try_get("m_Closing") is True
+                                   or not actor.reader._component_is_active(button)
+                                   and not actor.reader._btn_visible_on_screen(button)
+                                   and not actor.reader._is_csl_visible(listed))
+                conflict = not closed and (not present or not waiting)
+            else:
+                closed = bool(listed.try_get("m_Closing",False)) if deciding else not present
+                conflict = deciding and not present and not closed
             busy |= bool(listed.try_get("m_Opening") or not waiting
                          or listed.try_get("m_InputBlockCounter", 0) or worker.try_get("inputBlockActivated")
                          or worker.try_get("screenEffectBlockForScreenInput"))
-        if deciding and getattr(ctx,"invalid_address",False) is True:
+        if (deciding or compact) and getattr(ctx,"invalid_address",False) is True:
             closed,conflict = False,True
     return State(pointed,captured,busy,previous,closed,bool(manager.try_get("currentOnReleaseMouseType")),conflict)
 
@@ -220,6 +278,37 @@ def press(actor, button, guard, advanced, report, panel=None, *, on_down=None):
     return deliver(lambda: state(actor, button, panel), left_button, guard, advanced, report,
                    on_down=on_down,
                    panel=panel is not None,deciding=isinstance(getattr(actor,"confirm_selection",None),tuple))
+
+
+def press_display(hand, actor, panel, button, check):
+    """Recheck an idle display at the mouse boundary and issue one press.
+
+    Losing focus or losing the panel after mouse-down cannot authorize
+    another click. Only an observed panel change confirms this delivery.
+    """
+    pending = getattr(hand, "pending_display", None)
+    if pending is None or not callable(check):
+        raise Suspended()
+    pressed = False
+
+    def guard():
+        if not pressed:
+            if hand.pending_display is not pending or hand.advanced():
+                raise Suspended()
+            check()
+        actor.win.before_button()
+        if not pressed and (hand.pending_display is not pending or hand.advanced()):
+            raise Suspended()
+
+    def consume():
+        nonlocal pressed
+        pressed = True
+        consume_display(hand)
+
+    status = press(actor, button, guard, hand.advanced, hand.say, panel, on_down=consume)
+    if not pressed or status != "panel_changed":
+        raise Suspended()
+    return status
 
 
 def confirm_selection(actor, button, hand, click):
