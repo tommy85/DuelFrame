@@ -4111,6 +4111,11 @@ class Rules:
                 # instead can change the following response window.
                 return [say(1)]
             if a == 3:
+                if (b == 1 and rows and rows[0][0] == "LifeDamage" and self.waiting[-1] == him
+                        and (uid := eligibility.field_response(self,self.cursor,paid=True))
+                        and c & 0xffff == uid and c >> 24
+                        and e.dialog()["mix"] == [[1,270],[5,self.card(uid)],[5,self.card(uid)]]):
+                    return [say(1)]
                 if b == 93 and rows and rows[0][0] == "CardLockon" and piles.reactivated_lock(self):
                     return [say(1)]
                 if b == 1 and (draw := self.shown_draw_slot()) and draw[1] == draw[2]:
@@ -4182,6 +4187,9 @@ class Rules:
             if a == 3:
                 return [say(0), say(1)] if rows and rows[0][0] == "ChainEnd" else [say(1), say(0)]  # what he agrees to is mostly seen
             if a == 4 and b == 1:  # the engine says with the question whether he can use anything: 1 a card, 2 what the time itself offers
+                if (c & 1 and self.waiting[-1] == him and rows and rows[0][0] == "CardFlipTurn"
+                        and eligibility.field_response(self,self.cursor,paid=True)):
+                    return [say(1)]
                 if rows and rows[0][0] == "ChainRun" and self.public.chain:
                     # The existing link resolves next. No new response
                     # was added at this window.

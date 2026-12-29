@@ -1095,7 +1095,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 u = self.uid(*act[0])
             first = first or max(0, u)
             out += [u] * (u > 0 and u != able)
-        source = self.first_link_source(now) or self.paid_response_source(now)
+        source = (self.first_link_source(now) or self.paid_response_source(now)
+                  or eligibility.field_response(self,now,paid=False))
         if source and source != able and source not in out:
             out.append(source)
         if not first and (source := self.disclosed_activation(now)) and source != able and source not in out:
@@ -1589,7 +1590,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         public = self.public
         self.force.wild.value = 0
         if (not public.resolving and self.next < len(self.asked)
-              and eligibility.paid_grave(self, at, self.asked[self.next]["end"])):
+              and (eligibility.paid_grave(self, at, self.asked[self.next]["end"])
+                   or eligibility.field_response(self,at,paid=True))):
             self.force.unknown = frozenset(eligibility.available(self,DECK,MONSTER))
             self.force.wild.value = bool(self.force.unknown)
         elif (members := self.anonymous_materials(at)) is not None:

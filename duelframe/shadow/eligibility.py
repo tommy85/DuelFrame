@@ -304,11 +304,109 @@ def payment(s, at, end):
     return z, cost, effect[4] if effect[2] == effect[4] else None
 
 
-def paid_link(paid, debit, link, player, zone, card):
-    """Both halves of the same LP payment, followed by link one."""
+def paid_link(paid, debit, link, player, zone, card, number=1):
+    """Both halves of the same LP payment, followed by this link."""
     return (paid[0] == "LifeDamage" and paid[1] == player and paid[2] < 0 and paid[3:] == [513, 0]
             and debit == ["LifeDamage", player, paid[2], 512, 0]
-            and link[0] == "ChainSet" and link[1] & 1 == player and link[2:] == [zone, 1, card])
+            and link[0] == "ChainSet" and link[1] & 1 == player and link[2:] == [zone, number, card])
+
+
+def visible_source(s, board, slot, uid, mid, *, exposed=True):
+    """Validate a public link source before using its reported location."""
+    if (not isinstance(slot,(list,tuple)) or len(slot) != 3 or any(type(x) is not int for x in slot)
+            or not uid or not mid):
+        return False
+    player, zone, index = slot
+    if (player not in (0,1) or not (0 <= zone < HAND or zone in (GRAVE,OUT))
+            or index < 0 or zone < HAND and index):
+        return False
+    size = board["counts"][player][zone]
+    if (type(size) is not int or not index < size or size != s.e("DuelGetCardNum",player,zone)
+            or s.uid(player,zone,index) != uid or s.card(uid) != mid
+            or exposed and zone != GRAVE and not s.e("DuelGetCardFace",player,zone,index) & 255):
+        return False
+    cells = [c for c in board["cards"]
+             if (c["player"],c["locate"],c["index"]) == (player,zone,index)]
+    return len(cells) == 1 and cells[0]["card_id"] == mid and cells[0]["face_up"] is True
+
+
+def field_response(s, at, *, paid):
+    """An opponent responds immediately to our last link, either
+    with an exposed monster or by paying LP as a trap is flipped.
+    Require all existing links and the new response in the next frame."""
+    if (not 0 <= at < len(s.want) or s.next >= len(s.asked) or not s.public.chain
+            or s.public.resolving or s.public.locked):
+        return 0
+    q = s.asked[s.next]
+    end = q["end"]
+    start = end - (5 if paid else 2)
+    if (start < 1 or end > len(s.want) or not q.get("said")
+            or not start <= at <= start+(2 if paid else 0)
+            or s.next and s.asked[s.next-1]["end"] >= start):
+        return 0
+    p = s.him
+    action, link = s.want[start+int(paid)],s.want[end-1]
+    owner,z,i = place(action[1])
+    mid, effect = action[4],action[3] >> 16
+    number = len(s.public.chain)+1
+    if (owner != p or i or not mid or action != ["CardHappen",1<<14 | z<<1 | p,mid,effect<<16,mid]
+            or link != ["ChainSet",257*p,z,number,mid]):
+        return 0
+    if paid:
+        flip, _, fee, debit, _ = s.want[start:end]
+        if (not 7 <= z <= 11 or effect or CARD_TYPES.get(mid) != 4
+                or flip != ["CardFlipTurn",action[1],1,0,mid]
+                or not paid_link(fee,debit,link,p,z,mid,number)):
+            return 0
+    elif z >= 7 or not effect or CARD_TYPES.get(mid) != 1:
+        return 0
+    uid = s.uid(p,z,0)
+    up = bool(s.e("DuelGetCardFace",p,z,0) & 255)
+    active = dict(player=p,zone=z,uid=uid,card=mid,effect=effect)
+    if (not uid or uid & 1 != p or s.card(uid) != mid
+            or (not paid or at == start+2) and not up or paid and at == start and up
+            or s.public.activating != (active if at == start+2 else None)
+            or at == start+2 and s.uids[at-1] != uid):
+        return 0
+    packet = q["said"][0]
+    facts, frame = packet["facts"],packet["frame"]
+    board = frame["board"]
+    prev = s.public.chain[-1]
+    if (prev["player"] != s.me or s.uids[start-1] != prev["uid"]
+            or s.want[start-1] != ["ChainSet",257*s.me,prev["zone"],number-1,prev["card"]]
+            or q.get("ask") != ["RunDialog",4,1,3] or facts.get("ask") != q["ask"]
+            or frame.get("window") != "RunDialog" or frame.get("subtype") != 4
+            or facts.get("locked") != [] or facts.get("resolving") is not None
+            or facts.get("activating") is not None or not facts.get("happened")
+            or facts["happened"][-1] != dict(player=p,zone=z,turn=board["turn"],card=mid,effect=effect)
+            or board["my_player"] != s.me or board["turn"] != s.e("DuelGetTurnNum")
+            or board["phase"] != s.e("DuelGetCurrentPhase") or board["turn_player"] != s.e("DuelWhichTurnNow")
+            or not visible_source(s,board,(p,z,0),uid,mid,exposed=not paid or at == start+2)):
+        return 0
+    timing = s.battle_steps.get(start+int(paid))
+    if board["phase"] == 3:
+        if timing is None or timing != d.battle_step(s.e):
+            return 0
+    elif timing is not None:
+        return 0
+    lp = [s.e("DuelGetLP",side) for side in (0,1)]
+    if paid:
+        lp[p] += fee[2]
+    if lp[p] < 0 or board["lp"] != lp:
+        return 0
+    lower = facts.get("chain",())
+    if len(lower) != number or lower[-1] != dict(player=p,zone=z,number=number,card=mid,
+                                                 effect=effect,state=0,now=[p,z,0],targets=[]):
+        return 0
+    seen = {uid}
+    for k,(local,shown) in enumerate(zip(s.public.chain,lower),1):
+        if (not isinstance(shown,dict) or local["number"] != k or local["state"] != 0
+                or local["targets"] or shown.get("targets") != [] or local["uid"] in seen
+                or any(local[key] != shown.get(key) for key in ("player","zone","number","card","effect","state"))
+                or not visible_source(s,board,shown.get("now"),local["uid"],local["card"])):
+            return 0
+        seen.add(local["uid"])
+    return uid
 
 
 def first_source(s, player, zone, card):
