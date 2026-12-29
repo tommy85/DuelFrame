@@ -12,7 +12,7 @@ from . import engine as d, piles
 from .base import (
     CARD_TYPES, DECK, DISTINCT_MONSTER, EXTRA, FUSION_LEVELS, GRAVE, HAND, LARGE, LOW, MONSTER,
     EXTRA_MONSTERS, FUSION_GROUPS, OUT, PRINTED, SERIES, SYNCHROS, TRAP, TUNERS,
-    MONSTER_TRAITS, NORMAL_TRAITS, XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS,
+    MONSTER_TRAITS, NORMAL_TRAITS, REFERENCED_FUSIONS, XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS,
 )
 from .ledger import place
 
@@ -1542,6 +1542,48 @@ def copied_xyz(s,at,end):
     return {}
 
 
+def final_replacement(s, at, end):
+    """Lethal damage can end the duel after an accepted replacement
+    but before its payment is displayed. Only the public source and
+    the completed battle can establish that an eligible class existed.
+    """
+    if (end-at != 5 or end != len(s.want) or s.next+1 != len(s.asked)
+            or s.want[at][0] != "CardHappen" or s.public.chain or s.public.resolving):
+        return {}
+    trigger, battle, damage, applied, finish = s.want[at:end]
+    _, pos, name, flags, printed = trigger
+    p, zone, index = place(pos)
+    question = s.asked[s.next]
+    if (p != s.him or zone >= HAND or index or pos != p | zone << 1
+            or not printed or printed != name or flags or not (products := REFERENCED_FUSIONS.get(name))
+            or battle[0] != "BattleRun" or battle[p+1] <= 0 or battle[4]
+            or damage != ["LifeDamage",p,-battle[p+1],257,0]
+            or applied != ["LifeDamage",p,-battle[p+1],256,0]
+            or finish != ["DuelEnd",2-p,1,0,0] or question["ask"] != finish[:4]):
+        return {}
+    e = s.e
+    board = question["said"][0]["frame"]["board"]
+    step = d.battle_step(e)
+    extra = s.pile(p,EXTRA)
+    if (not step or step[0] != 3 or s.battle_steps.get(at,step) != step
+            or board["phase"] != 3 or board["turn_player"] != e("DuelWhichTurnNow")
+            or board["my_player"] != 1-p or e("DuelGetTurnNum") != board["turn"]
+            or not len(extra) == board["counts"][p][EXTRA] == e("DuelGetCardNum",p,EXTRA)
+            or type(board["counts"][p][EXTRA]) is not int
+            or not 0 < e("DuelGetLP",p) <= battle[p+1] or board["lp"][p] != 0
+            or e("DuelGetLP",1-p) != board["lp"][1-p] or board["lp"][1-p] <= 0):
+        return {}
+    uid = s.uid(p,zone,0)
+    shown = s.seat.visible.get(uid)
+    if (not shown or uid in extra or not visible_source(s,board,(p,zone,0),uid,name)
+            or (shown["player"],shown["locate"],shown["index"],shown["card_id"]) != (p,zone,0,name)
+            or not shown["face_up"] or any(s.first(s.card(u)) in products for u in extra)):
+        return {}
+    slots = [u for u in available(s,EXTRA,LARGE)
+             if u & 1 == p and u not in s.seat.stays and u not in s.seat.visible]
+    return {slots[0]:products[0]} if slots else {}
+
+
 def constraints(s):
     """Return local witness classes only for the current public event."""
     if s.next >= len(s.asked):
@@ -1556,6 +1598,8 @@ def constraints(s):
     def anonymous(zone, default):
         return available(s, zone, default)
 
+    if role := final_replacement(s,at,end):
+        return role
     if role := copied_xyz(s,at,end):
         return role
 

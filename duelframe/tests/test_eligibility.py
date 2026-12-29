@@ -43,6 +43,55 @@ class Conditions(unittest.TestCase):
         self.s.want = list(rows)
         self.s.asked = [dict(end=len(rows))]
 
+    def test_only_a_unique_material_reference_gives_a_fusion_class(self):
+        from duelframe.shadow.base import referenced_fusions
+        data = SimpleNamespace(md={2:10,3:20,4:30,5:40}, art={40:10},
+                               references={10:{27},20:{27,28},30:{33}})
+        self.assertEqual(referenced_fusions(data,{27:{14,12},28:{16}}),{2:(12,14),5:(12,14)})
+
+    def test_battle_replacement_when_damage_ends_the_duel_before_a_payment(self):
+        s = self.s
+        self.trace(["CardHappen",slot(1,9),451,0,451], ["BattleRun",0,1200,2,0],
+                   ["LifeDamage",1,-1200,257,0], ["LifeDamage",1,-1200,256,0], ["DuelEnd",1,1,0,0])
+        source = dict(player=1,locate=9,index=0,card_id=451,face_up=True)
+        sizes = [[0]*18 for _ in (0,1)]
+        sizes[1][EXTRA], sizes[1][9] = 2,1
+        board = dict(turn=3,turn_player=0,phase=3,my_player=0,lp=[7100,0],cards=[dict(source)],counts=sizes)
+        s.asked[0].update(ask=["DuelEnd",1,1,0],said=[dict(frame=dict(board=board))])
+        s.seat = SimpleNamespace(visible={17:source},stays={})
+        s.battle_steps = {0:(3,3)}
+        s.first = lambda name:name
+        values = {("DuelGetCurrentPhase",):3,("DuelGetCurrentStep",):3,("DuelGetCurrentDmgStep",):3,
+                  ("DuelGetTurnNum",):3,("DuelGetLP",0):7100,("DuelGetLP",1):300,
+                  ("DuelGetCardNum",1,9):1,("DuelGetCardNum",1,EXTRA):2,("DuelGetCardFace",1,9,0):1}
+        s.e.side_effect = lambda *args:values.get(args,0)
+        with patch.object(checks,"REFERENCED_FUSIONS",{451:(41,43)}):
+            self.assertEqual(checks.constraints(s),{11:41})
+            for index in (0,1,2,3,4):
+                s.want[index][2] += 1
+                self.assertFalse(checks.final_replacement(s,0,5))
+                s.want[index][2] -= 1
+            for obj,changed in ((source,dict(face_up=False)),(source,dict(locate=8)),(board,dict(turn=2)),
+                                (board,dict(phase=4)),(board,dict(turn_player=1)),(board,dict(cards=[])),
+                                (board,dict(counts=[[0]*18 for _ in (0,1)])),
+                                (board["cards"][0],dict(card_id=452)),(board["cards"][0],dict(face_up=False)),
+                                (s.battle_steps,{0:(3,1)}),(values,{("DuelGetCardNum",1,EXTRA):1}),
+                                (board,dict(lp=[7100,300])),(values,{("DuelGetLP",1):1500}),
+                                (values,{("DuelGetCardFace",1,EXTRA,1):1}),
+                                (values,{("DuelGetCurrentStep",):2}),
+                                (s.seat.stays,{11:(3,1,EXTRA,1)}),(s.excluded,{(0,11):True}),
+                                (s.seat.visible,{11:dict(source,locate=EXTRA)})):
+                with patch.dict(obj,changed):
+                    self.assertFalse(checks.final_replacement(s,0,5))
+            with patch.object(s, "pile", return_value=[17,11]):
+                self.assertFalse(checks.final_replacement(s,0,5))
+            self.assertFalse(checks.final_replacement(s,0,4))
+            s.public.chain.append(dict(number=1))
+            self.assertFalse(checks.final_replacement(s,0,5))
+            s.public.chain.clear()
+            s.loose = lambda uid:False
+            self.assertFalse(checks.final_replacement(s,0,5))
+
     def test_paid_activation_requires_the_same_flipped_card_and_both_debits(self):
         s = self.s
         spot = slot(1, 9, face=True)

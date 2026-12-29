@@ -111,6 +111,21 @@ for fusion, material in _catalogue.materials:
         _uses.setdefault(material, set()).add(_by_code[fusion])
 FUSIONS = {mid: tuple(sorted(_uses[base])) for mid, code in _catalogue.md.items()
            if (base := _catalogue.art.get(code, code)) in _uses}
+
+
+def referenced_fusions(cards, uses):
+    """Only a single named material provides an unambiguous class."""
+    out = {}
+    for mid, code in cards.md.items():
+        refs = cards.references.get(cards.art.get(code,code), ())
+        if len(refs) == 1:
+            material, = refs
+            if material in uses:
+                out[mid] = tuple(sorted(uses[material]))
+    return out
+
+
+REFERENCED_FUSIONS = referenced_fusions(_catalogue, _uses)
 _names = {(code, z): name for code, name, *zones in _catalogue.material_names for z in zones}
 MATERIAL_ZONES = {(mid, z): tuple(sorted(_uses[name])) for mid, code in _catalogue.md.items() for z in range(17)
                   if (name := _names.get((_catalogue.art.get(code, code), z))) in _uses}
