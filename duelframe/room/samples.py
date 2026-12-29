@@ -46,8 +46,8 @@ def public_packets(messages, *, history=None, legacy=False):
                 for msg,body in ladder_sdk.public_messages((r[0],r[1:]) for r in messages)]
     out = []
     for raw in model_packets(messages):
-        if legacy and raw[0] == wire.CONFIRM_CARDS:
-            # Projection 2 preserved the original group order and slots.
+        if legacy and raw[0] in (wire.CONFIRM_CARDS, wire.SELECT_CARD):
+            # Projection 2 kept the group slots and the rollback flag.
             out.append(raw.hex())
             continue
         pair = ladder_sdk.public_message(raw[0], raw[1:])
@@ -100,8 +100,13 @@ def export(path):
                     raise ValueError("question for a different seat")
                 awaiting = len(packets) - 1
         if "response" in row:
-            if awaiting is None or not bytes.fromhex(row["response"]):
+            answer = bytes.fromhex(row["response"])
+            if awaiting is None or not answer:
                 raise ValueError("unmatched response")
+            if answer.startswith(b"\xff"*4):
+                question = bytes.fromhex(packets[awaiting])
+                if question[0] == wire.SELECT_CARD and len(question) >= 3 and question[2] == 0:
+                    raise ValueError("cancel is not a legal label for this card selection")
             labels.append(dict(message=awaiting, response=row["response"]))
             awaiting = None
     if (history is not None and history.finish() or awaiting is not None or not packets or int(packets[0][:2], 16) != wire.START

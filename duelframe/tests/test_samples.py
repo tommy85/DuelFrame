@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from duelframe.room import wire
 from duelframe.room.record import Record
-from duelframe.room.samples import export, seat_history
+from duelframe.room.samples import export, public_packets, seat_history
 from duelframe.room.server import Duel, trace_batch
 
 
@@ -88,6 +88,33 @@ class Training(unittest.TestCase):
         self.assertEqual(game["messages"],expected)
         self.assertEqual(labels,[dict(message=4,response=answer.hex())])
         self.assertEqual([m for batch in activity["batches"] for m in batch["messages"]],expected)
+
+    def test_legacy_target_flag_and_projected_training_response(self):
+        ask = bytes.fromhex("0f010201010200000000000402040000000000040604")
+        committed = ask[:2]+b"\0"+ask[3:]
+        self.assertEqual(public_packets([ask],legacy=True),[ask.hex()])
+        for flag,reply in ((0,"0101"), (1,"ffffffff"), (2,"0100"), (2,"ffffffff"),
+                           (0,"ffffffff00000000")):
+            target = ask[:2]+bytes([flag])+ask[3:]
+            folder = tempfile.TemporaryDirectory()
+            self.addCleanup(folder.cleanup)
+            record = Record(folder.name,1,"test")
+            record(deck=dict(main=[1]*40,extra=[]))
+            record(request=dict(seq=1,armed=True,events=[]))
+            start = wire.say(wire.START,"2B2i4H",1,5,8000,8000,40,0,40,0)
+            record(news=[start.hex(),target.hex()])
+            record(response=reply)
+            record(request=dict(seq=2,armed=False,events=[dict(name="Outcome",result="Win",finish=4)]))
+            record(news=[wire.say(wire.WIN,"BB",1,0).hex()])
+            record(over="Win")
+            expected, = public_packets([target])
+            if expected == committed.hex() and reply.startswith("ffffffff"):
+                with self.assertRaisesRegex(ValueError,"legal label"):
+                    export(record.path)
+            else:
+                game,labels = export(record.path)
+                self.assertEqual(game["messages"][1],expected)
+                self.assertEqual(labels,[dict(message=1,response=reply)])
 
     def test_result_is_relative_to_the_seat_and_labels_are_separate(self):
         for first, winner, result in ((0, 0, "Win"), (1, 1, "Win"), (1, 0, "Lose"), (0, 2, "Draw")):
