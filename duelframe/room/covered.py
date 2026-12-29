@@ -4,6 +4,7 @@ from typing import NamedTuple
 from collections import Counter
 
 from . import wire
+from .selection import ordered
 from ..md.view import BANISHED as OUT, DECK, HAND, place
 
 
@@ -20,6 +21,7 @@ class Pick(NamedTuple):
     prefix: tuple
     turned: bool
     timing: tuple
+    addresses: tuple
 
 
 def timing(board, player):
@@ -56,6 +58,30 @@ def appearance(board, player):
     return tuple(x["card_id"] for x in cards)
 
 
+def addresses(tell, player, visible):
+    """Bind displayed slots to the individual SDK cards before sorting.
+    A previous highlight can move a card to the end of the MD list."""
+    if not visible:
+        return ()
+    pile = tell.field.pile(player, OUT)
+    order = tell.observed_order(player, OUT)
+    if (len(pile) != len(visible) or len(order) != len(pile)
+            or len(set(pile)) != len(pile) or set(order) != set(pile)):
+        return None
+    slots = getattr(tell, "slots", None)
+    result = []
+    for i, (item, mid) in enumerate(zip(order, visible)):
+        expected = (tell.player(player), wire.REMOVED, pile.index(item), item.position)
+        if slots is not None and slots.get((player, OUT, i)) != expected:
+            return None
+        if mid and (item.position != wire.OPEN or not item.code or item.code != tell.code(mid)):
+            return None
+        if not mid and item.position != wire.CLOSED:
+            return None
+        result.append((expected[2], item.back, item.arrival))
+    return tuple(result)
+
+
 def acknowledge(tell, previous, said, answer, events, replies):
     """Only a full, position-preserving menu can prove an anonymous
     address. Require both acknowledgements and the actual SDK reply."""
@@ -90,6 +116,9 @@ def acknowledge(tell, previous, said, answer, events, replies):
     prefix = () if count == len(order) else appearance(frame["board"],tell.me)
     if not order or prefix is None or not all(prefix) or len(order)+len(prefix) > 255:
         return None, None
+    own, other_slots = addresses(tell, tell.me, prefix), addresses(tell, player, order)
+    if own is None or other_slots is None:
+        return None, None
     action = frame["choices"][row]
     count = len(prefix)+len(order)
     bounds = dict(min=1,max=1,count=count,multi=True,picked=[])
@@ -103,6 +132,7 @@ def acknowledge(tell, previous, said, answer, events, replies):
                 or frame.get("selection") != dict(bounds,picked=selected)
                 or action.get("api") != "multi" or action.get("args") != selected
                 or previous.before != order or previous.owner != player or previous.prefix != prefix
+                or previous.addresses != (own, other_slots)
                 or when != previous.timing
                 or host != (previous.printing,previous.materials)
                 or (previous.link,previous.actor) != (tell.resolving,tell.running_link)
@@ -125,16 +155,20 @@ def acknowledge(tell, previous, said, answer, events, replies):
     messages, response = replies[0]
     if not all(tell.code(mid) for mid in prefix):
         return None,None
-    raw = bytes([wire.SELECT_CARD,tell.player(tell.me),0,1,1,count])
-    raw += b"".join(wire.pack("<I4B",tell.code(mid),tell.player(tell.me),wire.REMOVED,i,wire.OPEN)
-                    for i,mid in enumerate(prefix))
-    raw += b"".join(
-        wire.pack("<I4B",0,tell.player(player),wire.REMOVED,i,wire.OPEN if card else wire.CLOSED)
-        for i,card in enumerate(order))
-    if not messages or messages[-1] != raw or response != bytes([1,row]):
+    me, other = tell.player(tell.me), tell.player(player)
+    turn = frame["board"].get("turn_player")
+    if prefix and (type(turn) is not int or turn not in (0, 1)):
+        return None, None
+    cards = [(tell.code(mid), me, wire.REMOVED, slot[0], wire.OPEN) for slot,mid in zip(own,prefix)]
+    cards.extend((0, other, wire.REMOVED, slot[0], wire.OPEN if card else wire.CLOSED)
+                 for slot,card in zip(other_slots,order))
+    indices, cards = ordered(range(count), cards, tell.player(turn) if prefix else other, me, {})
+    raw = bytes([wire.SELECT_CARD,me,0,1,1,count])
+    raw += b"".join(wire.pack("<I4B", *item) for item in cards)
+    if not messages or messages[-1] != raw or response != bytes([1,indices.index(row)]):
         return None, None
     return Pick(q,facts["log_at"]+len(facts["log"]),player,row-len(prefix),order,
-                tell.resolving,tell.running_link,*host,prefix,False,when), None
+                tell.resolving,tell.running_link,*host,prefix,False,when,(own,other_slots)), None
 
 
 def after_link(pick, rows, board):
@@ -176,13 +210,10 @@ def attached(tell, pick, k, source, dest, code, host):
             or Counter(map(tell.code,pick.materials)) != Counter(x.code for x in host.under)):
         raise ValueError("blind attachment disagrees with the public materials")
     pile = tell.field.pile(p,OUT)
-    if (len(pile) != top+1 or len(set(pile)) != len(pile) or pile != tell.observed_order(p,OUT)
-            or not all((obj.position == wire.CLOSED if not mid else
-                        obj.position & wire.OPEN and obj.code == tell.code(mid) and obj.code)
-                       for obj,mid in zip(pile,pick.before))
+    if (len(pile) != top+1 or pick.addresses != (addresses(tell,tell.me,pick.prefix), addresses(tell,p,pick.before))
             or appearance(tell.board,p) != pick.before[:pick.index] + pick.before[pick.index+1:]):
         raise ValueError("blind attachment disagrees with visible pile")
-    chosen = pile[pick.index]
+    chosen = pile[pick.addresses[1][pick.index][0]]
     if (chosen.code not in (0,code) or chosen.position != wire.CLOSED or chosen.pile_name
             or chosen.arrival or chosen.under or chosen.counters or chosen.kinds or chosen.status or chosen.now != (0,0)):
         raise ValueError("blind attachment conflicts with a previous disclosure")

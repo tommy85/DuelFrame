@@ -37,8 +37,9 @@ class CoveredSelection(unittest.TestCase):
         self.second = dict(seq=57,armed=True,facts=facts,frame=dict(board=self.board,subtype=7,
                          choices=[dict(api="multi",args=[0])],selection=dict(bounds,picked=[0])))
         raw = bytes([wire.SELECT_CARD,1,0,1,1,3])+b"".join(
-            wire.pack("<I4B",0,0,wire.REMOVED,i,pos) for i,pos in enumerate((wire.CLOSED,wire.CLOSED,wire.OPEN)))
-        self.reply = [([raw],bytes([1,0]))]
+            wire.pack("<I4B",0,0,wire.REMOVED,i,pos)
+            for i,pos in ((2,wire.OPEN),(1,wire.CLOSED),(0,wire.CLOSED)))
+        self.reply = [([raw],bytes([1,2]))]
         self.picked = [dict(name="Picked",choice=0,request=56)]
         self.events = [dict(name="Submitted",choice=0,request=57),dict(name="CardMove"),dict(name="ChainEnd")]
         self.move = ["CardMove",0,34+128,16384+64+11,8]
@@ -93,6 +94,30 @@ class CoveredSelection(unittest.TestCase):
         self.assertEqual(self.a.code,0)
         self.assertEqual(self.t.out[0][5:9],bytes([0,wire.REMOVED,1,wire.CLOSED]))
 
+    def test_previously_promoted_back_uses_its_own_sdk_index(self):
+        # Original SDK order A, B, open. MD moved A to the end.
+        # The user chose B, row zero in MD and row one in the SDK.
+        t = self.t
+        self.a.back, self.b.back = 1, 2
+        t.field.promoted[0,wire.REMOVED] = [self.b,self.open,self.a]
+        t.slots = {(0,17,i): (0,wire.REMOVED,index,face)
+                   for i,(index,face) in enumerate(((1,wire.CLOSED),(2,wire.OPEN),(0,wire.CLOSED)))}
+        self.board.update(snapshot([0,9,0]))
+        self.rows[1] = dict(api="pick",args=[1],candidate_slot=[0,17,1],card_id=9)
+        self.rows[2] = dict(api="pick",args=[2],candidate_pile=[0,17],card_id=0)
+        self.assertIsNone(self.confirmed())
+        self.reply[0] = (self.reply[0][0],bytes([1,1]))
+        self.assertEqual(self.confirmed().index,0)
+        t.slots[0,17,0] = (0,wire.REMOVED,0,wire.CLOSED)
+        self.assertIsNone(self.confirmed())
+        t.slots[0,17,0] = (0,wire.REMOVED,1,wire.CLOSED)
+        t.board.update(snapshot([9,0],under=1))
+        self.post()
+        self.assertEqual(self.host.under,[self.b])
+        self.assertEqual(t.field.pile(0,17),[self.a,self.open])
+        self.assertEqual(t.out[0][5:9],bytes([0,wire.REMOVED,1,wire.CLOSED]))
+        self.assertEqual(self.a.code,0)
+
     def test_two_piles_share_the_menu_but_not_the_slot_numbers(self):
         t = self.t
         for board in (self.board,t.board):
@@ -109,7 +134,7 @@ class CoveredSelection(unittest.TestCase):
         self.events.extend([dict(name="TurnChange"),dict(name="PhaseChange")])
         raw = self.reply[0][0][0]
         packet = raw[:5]+bytes([4])+wire.pack("<I4B",90,1,wire.REMOVED,0,wire.OPEN)+raw[6:]
-        self.reply = [([packet],bytes([1,1]))]
+        self.reply = [([packet],bytes([1,3]))]
         self.board.update(turn=5,turn_player=1,phase=5)
         self.board["counts"][0][15] = 12
         t.board.update(turn=6,turn_player=0,phase=0)

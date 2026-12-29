@@ -21,6 +21,7 @@ from ..strings import FIRST, SYSTEM
 from ..traits import GROUP_HINT, TYPED
 from . import wire
 from .field import PILES, spot
+from .selection import deck_sequences, ordered as selection_order
 from .scripts import scripts
 
 LAY, TURN, SUMMON, SET = 1, 2, 4, 5  # a menu row's action, with SPECIAL and those of view.py: Set a spell, change a position ...
@@ -473,6 +474,10 @@ class Question:
             rows = [i for i, _ in ordered]
             cards = [card for _, card in ordered]
             return self.another(rows, cards, bounds, None, size=size, purpose=hint)
+        # Confirmation follows display order. The selectable rows then
+        # follow the core's card_operation_sort. Their original MD indices
+        # travel with them for the response and all later picks.
+        rows, cards = self.ordered(rows, cards)
         stage, hand = int(self.frame["context"][0]), self.frame["aux"][LIMITS:LIMITS + 4]
         ends = self.finish if self.finish is not None else self.leave
         low = high = 1
@@ -517,6 +522,10 @@ class Question:
                     skip = int(self.tell.reported_extra(1 - self.tell.me, extra))
             self.say(wire.CONFIRM_CARDS, bytes([self.me, skip, len(cards)]) + b"".join(wire.pack("<I3B", *x[:4]) for x in cards))
 
+    def ordered(self, rows, cards):
+        turn = self.tell.player(self.tell.board["turn_player"])
+        return selection_order(rows, cards, turn, self.me, self.tell.cards.stats)
+
     def shown(self, cards):
         """Cards to choose from as YGOPro's server names them to a player: of the other one's it says the place alone (single_duel.cpp)."""
         return b"".join(wire.pack("<I4B", x[0] if x[1] == self.me else 0, *x[1:]) for x in cards)
@@ -551,6 +560,8 @@ class Question:
             low, high = now.before + bounds["min"], now.before + bounds["max"]
         else:
             low, high = len(before) + (self.finish is None), len(before) + (bounds["max"] if bounds and bounds["multi"] else len(rows))
+        if shown:
+            shown = deck_sequences(shown, self.me, sum(x[1:3] == (self.me, wire.DECK) for x in cards))
         body = [bytes([self.me, self.finish is not None, self.leave is not None and not before, low, high, len(rows)])]
         hint = 0 if before else self.hint() if purpose is None else purpose
         self.say(wire.SELECT_UNSELECT_CARD, b"".join((*body, self.shown(cards), bytes([len(shown)]), self.shown(shown))), hint)
@@ -580,7 +591,8 @@ class Question:
             free = [i for i in range(len(cards)) if i not in picked and allowed([*picked, i])]
             if not free:
                 return chosen()
-            body = [bytes([self.me, bool(picked), not picked, 1, high, len(free)])] + [wire.pack("<I4B", *cards[i]) for i in free]
+            free, offered = self.ordered(free, [cards[i] for i in free])
+            body = [bytes([self.me, bool(picked), not picked, 1, high, len(free)]), self.shown(offered)]
             body += [bytes([len(picked)])] + [wire.pack("<I4B", *cards[i]) for i in picked]
             self.messages = []
             self.say(wire.SELECT_UNSELECT_CARD, b"".join(body), 0 if self.asked else self.hint())
