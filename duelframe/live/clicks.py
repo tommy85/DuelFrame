@@ -45,8 +45,17 @@ def idle_notice(ui, pid):
             or ui.error or ui.dialog_stack or ui.top_view != "DuelClient"):
         return None
     backdrop, buttons = [], []
+    detail = {}
     for b in ui.buttons:
         if b.group == "DuelHUD":
+            continue
+        # The card inspector may stay open beside the modal. Its card
+        # and optional type icon are never acknowledgement targets.
+        if b.group == "ButtonGroup" and b.go_path in ("Window/CardArea", "TypeGroup/IconType"):
+            if (b.go_path in detail or not b.btn_ptr or address(b.btn_ref) != b.btn_ptr
+                    or b.btn_ptr in detail.values()):
+                return None
+            detail[b.go_path] = b.btn_ptr
             continue
         if b.group == "DuelDialogBase" and b.go_path == "DuelDialogBase(Clone)/FullScreen":
             backdrop.append(b.btn_ptr)
@@ -54,6 +63,9 @@ def idle_notice(ui, pid):
             buttons.append(b)
         elif b.group != "DuelOkDialog" or b.go_path != "FieldViewButton/Button":
             return None
+    if detail and ("Window/CardArea" not in detail
+                   or any(b.group != "ButtonGroup" and b.btn_ptr in detail.values() for b in ui.buttons)):
+        return None
     if (len(backdrop) == len(buttons) == 1 and backdrop[0] and buttons[0].btn_ptr
             and buttons[0].btn_ptr != backdrop[0] and address(buttons[0].btn_ref) == buttons[0].btn_ptr):
         return (backdrop[0], buttons[0].btn_ptr), buttons[0].btn_ref

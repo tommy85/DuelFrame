@@ -246,9 +246,54 @@ class IdleNotice(unittest.TestCase):
         h.a._click_button.assert_called_once()
         self.assertEqual(h.counts["boxes clicked away"], 1)
 
-    def test_idle_ok_with_a_window_surface_rechecks_on_hover(self):
+    def test_card_inspector_beside_ok_is_never_the_target(self):
         h = self.hand
         panel = ui()
+        panel.buttons[:0] = [
+            Obj(group="ButtonGroup", go_path=path, btn_ptr=i, btn_ref=OwnedRef(None,i,0))
+            for i,path in enumerate(("TypeGroup/IconType","Window/CardArea"), 5)]
+        self.assertEqual(idle_notice(panel,17)[0], (3,4))
+        h.a.read_ui.side_effect = lambda: panel
+        for _ in range(3):
+            self.assertTrue(h.acknowledge_idle(8,self.ok))
+        h.a._click_button.assert_called_once()
+        self.assertEqual(h.a._click_button.call_args.args[1].a,4)
+        del panel.buttons[0]
+        self.assertEqual(idle_notice(panel,17)[0], (3,4))
+
+    def test_card_inspector_cannot_hide_a_choice_or_share_an_ok_button(self):
+        for issue in ("icon only","other","duplicate","stale","same","ok","confirm"):
+            with self.subTest(issue=issue):
+                panel = ui()
+                def item(path, number):
+                    return Obj(group="ButtonGroup",go_path=path,btn_ptr=number,btn_ref=OwnedRef(None,number,0))
+                panel.buttons.append(item("TypeGroup/IconType",5))
+                if issue != "icon only":
+                    number = {"ok":4, "same":5}.get(issue,6)
+                    panel.buttons.append(item("Window/CardArea",number))
+                if issue == "other":
+                    panel.buttons.append(item("Window/Decide",7))
+                elif issue == "duplicate":
+                    panel.buttons.append(item("Window/CardArea",7))
+                elif issue == "stale":
+                    panel.buttons[-1].btn_ptr = 7
+                elif issue == "confirm":
+                    panel.buttons[-1].group = "DuelConfirmDialog"
+                self.assertIsNone(idle_notice(panel,17))
+
+    def test_idle_ok_with_a_window_surface_rechecks_on_hover(self):
+        for inspector in (False, True):
+            with self.subTest(inspector=inspector):
+                self.setUp()
+                self.check_surface_hover(inspector)
+
+    def check_surface_hover(self, inspector):
+        h = self.hand
+        panel = ui()
+        if inspector:
+            panel.buttons[:0] = [
+                Obj(group="ButtonGroup",go_path=path,btn_ptr=i,btn_ref=OwnedRef(None,i,0))
+                for i,path in enumerate(("TypeGroup/IconType","Window/CardArea"), 5)]
         ok = panel.buttons[-1].btn_ref
         ok.class_name = lambda: "YgomSystem.UI.SelectionButton"
         surface = OwnedRef(None, 7, 0)
