@@ -939,6 +939,10 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             if not self.seat.pile_refs or self.seat.pile_refs[-1] != [self.cursor, proof[0]]:
                 raise Lost(f"different public pile arrival at {self.cursor}")
         if (row == want and (history := getattr(self, "arrivals", None))
+                and (mark := getattr(history,"raised",{}).get(self.cursor))):
+            if not self.seat.grave_marks or self.seat.grave_marks[-1] != [self.cursor, mark[0]]:
+                raise Lost(f"different public grave promotion at {self.cursor}")
+        if (row == want and (history := getattr(self, "arrivals", None))
                 and (back := getattr(history, "back_by_row", {}).get(self.cursor))):
             if not self.seat.back_refs or self.seat.back_refs[-1] != [self.cursor, back[0]]:
                 raise Lost(f"different banished back at {self.cursor}")

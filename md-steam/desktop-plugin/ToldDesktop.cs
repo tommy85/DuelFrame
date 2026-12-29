@@ -8,6 +8,8 @@ internal sealed partial class Told
     readonly Dictionary<int, Stay> stays = new();
     readonly Dictionary<int, (long number, int owner)> backs = new();
     readonly List<long[]> pileRefs = new(), backRefs = new();
+    readonly List<long[]> graveMarks = new();
+    (int owner, int uid)? graveTop;
     readonly List<long[]> coinMarks = new(), levelChanges = new();
     readonly record struct Marker(long at, int player, int zone, int number, int uid, int card, int fieldUid, int fieldCard);
     readonly record struct Level(long at, int player, int zone, int number, int uid, int card, int before);
@@ -88,6 +90,22 @@ internal sealed partial class Told
             backs[uid] = (at + 1, to.p);
         else if (uid > 0 && to.z == Extra && to.up != 0 && mid > 0)
             stays[uid] = new Stay(at + 1, to.p, to.z, mid);
+    }
+
+    void ObserveGraveMark(string view, int a, int b, int c)
+    {
+        // A highlight alone tells us only the resulting slot. Pair it
+        // with the preceding promotion of a still-public instance.
+        var previous = graveTop;
+        graveTop = view == "GraveTop" && b == Grave && a is 0 or 1 ? (a, c) : null;
+        if (view != "CardLockon" || c != 1 || (b & 255) != Grave
+            || previous is not { } top || top.owner != a || top.uid <= 0 || (top.uid & 1) != a
+            || !stays.TryGetValue(top.uid, out var stay) || stay.printed <= 0
+            || (stay.owner, stay.zone) != (a, Grave)) return;
+        int i = b >> 8;
+        if (i >= 0 && i == game.Number("GetCardNum", a, Grave) - 1 && Uid(a, Grave, i) == top.uid
+            && game.CardOf(top.uid) == stay.printed)
+            graveMarks.Add(new long[] { logAt + log.Count - 1, stay.number });
     }
 
     void ObserveDisplay(int owner, int kind)
@@ -200,6 +218,8 @@ internal sealed partial class Told
             facts["pile_refs"] = pileRefs.Where(row => row[0] >= start).ToArray();
         if (backRefs.Count != 0 && backRefs[^1][0] >= start)
             facts["back_refs"] = backRefs.Where(row => row[0] >= start).ToArray();
+        if (graveMarks.Count != 0 && graveMarks[^1][0] >= start)
+            facts["grave_marks"] = graveMarks.Where(row => row[0] >= start).ToArray();
         if (inspections.Count > acceptedDisplays)
             facts["inspections"] = inspections.Skip(acceptedDisplays).ToArray();
         // A coin mark needs ChainStep, CardHappen and ChainEnd in the same
@@ -214,6 +234,7 @@ internal sealed partial class Told
     {
         pileRefs.RemoveAll(row => row[0] < end);
         backRefs.RemoveAll(row => row[0] < end);
+        graveMarks.RemoveAll(row => row[0] < end);
         levelChanges.RemoveAll(row => row[0] < end);
         coinMarks.RemoveAll(row => row[0] - 2 < end);
         if (pendingLevel?.at < end) pendingLevel = null;

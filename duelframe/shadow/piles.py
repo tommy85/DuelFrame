@@ -43,6 +43,8 @@ class Arrivals:
         self.entered = {}  # exposed serial -> one-based row of the public arrival
         self.faceup_extra = {}
         self.by_row = {}
+        self.raised = {}  # observed grave promotions, not targeting events
+        self.grave_size = [0, 0]
         self.backs, self.back_by_row = {}, {}
 
     def copy(self):
@@ -54,6 +56,8 @@ class Arrivals:
         result.entered = self.entered.copy()
         result.faceup_extra = self.faceup_extra.copy()
         result.by_row = self.by_row.copy()
+        result.raised = self.raised.copy()
+        result.grave_size = self.grave_size.copy()
         result.backs, result.back_by_row = self.backs.copy(), self.back_by_row.copy()
         return result
 
@@ -65,21 +69,41 @@ class Arrivals:
         if at in self.back_by_row:
             row, player = self.back_by_row[at]
             return row, player, OUT
-        if at in self.by_row:
-            number, player, zone, _ = self.by_row[at]
+        proof = self.raised.get(at) or self.by_row.get(at)
+        if proof:
+            number, player, zone, _ = proof
             if zone in (GRAVE, OUT):
                 return self.entered[number], player, zone
 
-    def read(self, start, rows, pairs, back_pairs=()):
+    def read(self, start, rows, pairs, back_pairs=(), *, grave_marks=()):
         """Validate absolute offsets against this interval and its history.
         Older recordings contain no references. Count their arrivals too."""
         refs = references(start,len(rows),pairs)
         backs = references(start,len(rows),back_pairs)
+        reveals = references(start,len(rows),grave_marks)
+        if reveals.keys() & (refs.keys() | backs.keys()):
+            raise ValueError("conflicting grave promotion")
         if refs.keys() & backs.keys():
             raise ValueError("both an open and a concealed origin")
         incoming, concealed = {}, {}
         for n, row in enumerate(rows, start):
             view, a, b, c, name = row
+            if n in reveals:
+                stamp = reveals[n]
+                known = self.visible.get(stamp)
+                if (view != "CardLockon" or any(type(v) is not int for v in row[1:])
+                        or a not in (0,1) or b & 255 != GRAVE or c != 1 or name
+                        or not known or known[:2] != (a,GRAVE)
+                        or b < 0 or b >> 8 != self.grave_size[a]-1):
+                    raise ValueError("invalid grave promotion")
+                self.raised[n] = stamp, *known
+            if view == "CardMove":
+                # Size follows moves, even if the print is temporarily
+                # unavailable or a legacy exit lacks an arrival number.
+                if place(b)[1] == GRAVE:
+                    self.grave_size[b & 1] -= 1
+                if place(c)[1] == GRAVE:
+                    self.grave_size[c & 1] += 1
             # An address survives a promotion, not an exit or reveal.
             # A temporary display is not a change of position.
             if view == "CardFlipTurn" and c == 4 and place(a)[1] == OUT:
@@ -160,6 +184,8 @@ class Arrivals:
 def current(shadow, n):
     """Resolve a public number against the shadow's own visible stays."""
     history = getattr(shadow, "arrivals", None)
+    # A highlight identifies the promoted stay for the ledger only.
+    # It does not imply a selectable target, activation or departure.
     proof = history and history.by_row.get(n)
     if not proof or not proof[-1]:
         return None

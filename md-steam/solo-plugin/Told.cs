@@ -123,6 +123,7 @@ internal sealed partial class Told
 #endif
         if (Logged.ContainsKey(view) && !(view == "CardLockon" && c == 2)) Note(view, a, b, c);
 #if DUELFRAME_DESKTOP
+        ObserveGraveMark(view, a, b, c);
         if (view == "RunList" && b is 1 or 5) ObserveDisplay(a, b);
 #endif
         // 0.1.18: a list of copies of one card (ListType AutoSelect, 139) is answered by the client itself

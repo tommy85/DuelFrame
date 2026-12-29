@@ -137,8 +137,9 @@ def service_frame(said):
     """Timing evidence for the follower stays in its private journal.
     Keep the source request intact for answer acknowledgement and replay."""
     facts = said.get("facts")
-    if facts and ("level_changes" in facts or "coin_marks" in facts):
-        return dict(said,facts={k:v for k,v in facts.items() if k not in ("level_changes","coin_marks")})
+    local = ("level_changes", "coin_marks", "grave_marks")
+    if facts and any(k in facts for k in local):
+        return dict(said,facts={k:v for k,v in facts.items() if k not in local})
     return said
 
 
@@ -468,6 +469,7 @@ class Seat:
         self.pile_serial, self.pile_entry = 0, {}
         self.pile_prints = {}
         self.pile_refs = []
+        self.grave_marks, self.last_top = [], None
         self.inspections = []
         self.level_snapshot, self.resolved_level, self.level_changes = None, None, []
         self.coin_source,self.awaiting_coin,self.coin_marks = None,None,[]
@@ -582,6 +584,11 @@ class Seat:
                 self.stays[uid] = (event+1, dest & 1, EXTRA, self.log[-1][4])
 
     def event(self, view, a, b, c, asked):
+        # GraveTop names the already-public instance promoted before a
+        # highlight. The highlight alone only contains the resulting slot.
+        previous, self.last_top = self.last_top, None
+        if view == "GraveTop" and b == GRAVE and a in (0,1):
+            self.last_top = (a,c)
         if self.awaiting_coin:
             coin.observe(self)
         self.log += [list(x) for x in self.public.told]
@@ -600,6 +607,16 @@ class Seat:
         # Observe a stay only while it remains public. A lock advertises
         # the current slot, never the old position before promotion. Keep
         # the ordinal of its visible arrival, never the client object ID.
+        if (view == "CardLockon" and c == 1 and a in (0,1) and b & 255 == GRAVE
+                and previous and previous[0] == a):
+            uid = previous[1]
+            i = b >> 8
+            stay = self.stays.get(uid)
+            if (uid > 0 and uid & 1 == a and stay and stay[1:3] == (a,GRAVE) and stay[3]
+                    and i >= 0 and i == self.e("DuelGetCardNum", a, GRAVE)-1
+                    and self.e("DuelGetCardUniqueID", a, GRAVE, i) == uid
+                    and self.e.card(uid) == stay[3]):
+                self.grave_marks.append([self.told+len(self.log)-1,stay[0]])
         if view == "CardLockon" and not c:
             slot = a & 1, b & 255, b >> 8
             targets = getattr(self.public, "locked", ())
@@ -1194,7 +1211,7 @@ class Seat:
                 self.level_changes.append([at,p,z,number,mid,before,after])
 
     def terminal(self, result, finish, *, log=(), at=None, throws=(), battle_steps=(), pile_refs=(), back_refs=(), inspections=(),
-                 level_changes=(), coin_marks=()):
+                 level_changes=(), coin_marks=(), grave_marks=()):
         """The last public events, including those with no subsequent question.
         Result and LP are in player order, not relative to the viewing seat."""
         end = dict(board=self.board(), result=result, finish=finish,
@@ -1213,9 +1230,13 @@ class Seat:
         coin.observe(self)
         if coin_marks or self.coin_marks:
             end["coin_marks"] = [*coin_marks,*self.coin_marks]
+        if grave_marks or self.grave_marks:
+            end["grave_marks"] = [*grave_marks,*self.grave_marks]
         return end
 
     def request(self, armed):
+        if armed:
+            self.last_top = None
         board = self.board()
         self.read_level()
         coin.observe(self)
@@ -1254,6 +1275,8 @@ class Seat:
                 out["facts"]["level_changes"], self.level_changes = self.level_changes, []
             if self.coin_marks:
                 out["facts"]["coin_marks"],self.coin_marks = self.coin_marks,[]
+            if self.grave_marks:
+                out["facts"]["grave_marks"], self.grave_marks = self.grave_marks,[]
             self.coin_source = self.awaiting_coin = None
             out["facts"].update(self.ahead(frame, out["facts"]))
             self.told, self.log = self.told + len(self.log), []

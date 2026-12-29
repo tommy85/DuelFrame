@@ -16,14 +16,14 @@ internal sealed partial class Game
         "TurnChange","PhaseChange","FieldChange","LifeDamage","LifeSet","LifeReset",
         "DeckShuffle","HandShuffle","HandShow","HandOpen","OverlayRun","LinkRun","TributeRun",
 #if DUELFRAME_DESKTOP
-        "RunCoin","RunDice","MonstShuffle",
+        "RunCoin","RunDice","MonstShuffle","GraveTop",
 #endif
         "CutinSuccess","CardLockon","ManaSet","ChainStep"
     };
     // 0.1.14: the views heard for the log alone (Told). They come while a prompt is open and leave it as it is.
     internal static readonly HashSet<string> LogOnly = new() { "CutinSuccess", "CardLockon", "ManaSet", "ChainStep" };
 #if DUELFRAME_DESKTOP
-    static Game() => LogOnly.UnionWith(new[] { "RunCoin", "RunDice", "MonstShuffle" });
+    static Game() => LogOnly.UnionWith(new[] { "RunCoin", "RunDice", "MonstShuffle", "GraveTop" });
 #endif
 
     readonly Type engine;

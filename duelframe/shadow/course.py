@@ -121,7 +121,8 @@ class Course:
                     or rows[at - len(self.want)][0] != "CardHappen" or at in timing):
                 raise ValueError("invalid Battle Phase activation")
             timing[at] = step, sub
-        self.arrivals.read(len(self.want), rows, q["facts"].get("pile_refs", ()), q["facts"].get("back_refs", ()))
+        self.arrivals.read(len(self.want), rows, q["facts"].get("pile_refs", ()), q["facts"].get("back_refs", ()),
+                           grave_marks=q["facts"].get("grave_marks", ()))
         if q["facts"].get("inspections"):
             extra.register(self, q["facts"]["inspections"], len(self.want), len(self.want)+len(rows))
         self.battle_steps.update(timing)

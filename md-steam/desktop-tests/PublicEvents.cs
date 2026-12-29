@@ -72,6 +72,31 @@ internal static class PublicEvents
         Require(Traced.Missed.Count == 0 && t.Lost == 0);
     }
 
+    static void GravePromotion()
+    {
+        var t = new Told(new Game(typeof(Traced)), 1);
+        Set(99, "DuelGetCardIDByUniqueID2", 902);
+        Set(99, "DuelGetCardIDByUniqueID2", 904);
+        t.Event("CardMove", 902, Slot(3), Slot(16), null);
+        t.Event("CardMove", 904, Slot(4), Slot(16, 1), null);
+        At(16, 1, 902, true);
+        t.Event("GraveTop", 0, 16, 902, null);
+        t.Event("CardLockon", 0, 272, 1, null);
+        t.Event("CardLockon", 0, 272, 1, null);
+        t.Event("GraveTop", 0, 16, 904, null);
+        t.Event("CardLockon", 0, 272, 1, null); // table still names the other copy
+        Set(100, "DuelGetCardIDByUniqueID2", 902);
+        t.Event("GraveTop", 0, 16, 902, null);
+        t.Event("CardLockon", 0, 272, 1, null); // recycled handle with a different print
+        var tail = Tail(t);
+        Require(tail.GetProperty("grave_marks").GetRawText() == "[[2,1]]");
+        Require(!tail.TryGetProperty("pile_refs", out _) && tail.GetProperty("log").GetArrayLength() == 6);
+        Require(!tail.GetRawText().Contains("902") && !tail.GetRawText().Contains("904"));
+        t.Heard(3);
+        Require(!Tail(t).TryGetProperty("grave_marks", out _));
+        Require(Traced.Missed.Count == 0 && t.Lost == 0);
+    }
+
     static void Receipt()
     {
         var t = new Told(new Game(typeof(Traced)), 1);
@@ -468,6 +493,7 @@ internal static class PublicEvents
         Traced.Missed.Clear();
         Traced.Calls.Clear();
         Piles();
+        GravePromotion();
         Receipt();
         LongInterval();
         MissingPosition();
