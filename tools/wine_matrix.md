@@ -1,0 +1,57 @@
+# 用本地牌表做离线回归
+
+在 DuelFrame 源码根目录运行。准备配对只需要本地 YDK 和已安装依赖的 Python。生成对局和重放影子需要自备受支持的游戏规则文件、Windows x64 Python 3.12，Linux 上还需 Wine。用 SDK 决策时另需本地策略文件、对应的 `cards.cdb` 和策略本身的依赖。服务只监听本机回环地址。程序不会读取游戏账号、操作客户端或上传记录。
+
+## 一次生成 100 × 100 个配对
+
+```sh
+python -m duelframe.regression prepare out/wine100 --ydk decks
+python -m duelframe.regression list out/wine100 --smoke
+```
+
+把 100 份 YDK 放在一个目录中。也可以用 `--size 2` 等选项准备更小的测试集。程序按文件名排序，保存原始 YDK、MD 牌表、校验值和 `matrix.json`。复现时使用这份目录，避免改名导致序号变化。主卡组和额外卡组保留次序，忽略备选区。配对固定由第一席先攻，覆盖同一副牌的镜像对局，忽略 YDK 的先后攻偏好。工具检查卡号和牌表长度，比赛禁限规则需另行校验。
+
+默认从种子 6000000 开始。第 i 个种子让序号 i mod 100 的卡组先攻，对手序号是先攻序号加 50，再加 37 乘以 i 除以 100 的整数商，最后对 100 取模。i 从 0 开始。每 100 局覆盖全部先攻方和后攻方。全部 10000 局中每个有序配对恰好出现一次。
+
+## 在本机生成记录
+
+先用示例策略验证环境。将路径换成自己的本地目录。Linux 示例假定 Wine 的 Z 盘映射到宿主机根目录。
+
+```sh
+python -m duelframe.regression generate out/wine100 \
+  --game /path/to/game --wine /path/to/wine --python /path/to/python.exe \
+  --agent examples/first_action.py --cards /path/to/cards.cdb \
+  --seed 6000052 --out out/sample
+```
+
+Windows 上直接使用 Windows Python，省略 `--wine` 和 `--python`。游戏目录下应有 `masterduel_Data/Plugins/x86_64/duel.dll` 和对应的规则资源。策略可替换为本机支持的 SDK 策略。每局独立启动两席，记录目录内的 `games` 保存规则引擎输入、回答与终局，`sdk` 保存两席分别收到的消息和回答。每席影子只接受本方牌表和当前已收到的事件。
+
+只验证引擎时可用 `--random` 替代 `--agent` 和 `--cards`。该模式使用种子加 1753 初始化内置选项生成器，不产出 SDK 日志。策略不同、模型版本不同、牌表或游戏版本变化都可能改变对局走向。固定原局回放和按种子重打是两种独立测试。
+
+## 回放与定位
+
+```sh
+python -m duelframe.regression replay out/sample --check files --out out/files.jsonl
+python -m duelframe.regression replay out/sample --check sdk --out out/sdk.jsonl
+python -m duelframe.regression replay out/sample --check both \
+  --game /path/to/game --wine /path/to/wine --python /path/to/python.exe \
+  --out out/replay.jsonl
+```
+
+- `files` 核对文件摘要、种子、配对、两席终局和已有 SDK 日志的归属。
+- `shadow` 是默认检查，逐席复验每次询问、提前菜单和最后一段公开事件。旧版原局曾经跟丢也可以回放，报告保留本次结果。
+- `sdk` 用当前转换器复算并与录制时的消息和操作逐条比对，不启动模型。协议或转换器变更可能导致旧记录不同，需要核对差异后用新版本另建基准。
+- `both` 同时验证影子和 SDK。没有 SDK 日志时使用 `shadow`。
+
+所有选择器都可用于 `list`、`generate` 和 `replay`。不指定时运行全部，`--jobs 4` 可并行跑 4 局。每次都使用新输出路径。生成命令写入新目录，回放命令写入 JSONL 文件。每局一行，失败返回非零退出码。
+
+| 选择器 | 范围 |
+| --- | --- |
+| `--smoke` | 第一组，每副牌各先后攻一次 |
+| `--seed 6000052` | 单局，可重复指定 |
+| `--pair d052 d002` | 指定先攻方和后攻方 |
+| `--deck d052` | 该卡组参与的所有配对 |
+| `--history` | 当前目录标记过的历史失败种子 |
+| `--failed out/replay.jsonl` | 上一次报告中失败的种子 |
+
+保存 `matrix.json` 和整个记录目录可在不同代码版本间回放。生成目录自带忽略规则，建议使用仓库外的私有目录或源码树的 `out/`。不应把策略、权重、录制文件或游戏资源提交到源码库。
