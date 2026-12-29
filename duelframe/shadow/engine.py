@@ -122,6 +122,30 @@ def blind_count(frame):
     return n
 
 
+def blind_observation(said):
+    """Keep an explicitly revealed group distinct from a deck-top reveal.
+    The marker refers only to public log rows, never to the selected
+    ordinal or any native handle. A blind menu alone reveals nothing.
+    """
+    frame = said["frame"]
+    count = blind_count(frame)
+    if not count:
+        return said
+    result = dict(said,armed=False,frame=dict(frame,choices=[],selection=None))
+    facts = said.get("facts") or {}
+    me = frame.get("board",{}).get("my_player")
+    at,rows,link = facts.get("log_at"),facts.get("log",()),facts.get("resolving")
+    if (me not in (0,1) or facts.get("ask") != ["RunList",me,138,0]
+            or type(link) is not int or not 1 <= link <= 255
+            or type(at) is not int or at < 0 or not 2 <= count <= min(len(rows),255)
+            or [(x["player"],x["number"]) for x in facts.get("chain",()) if x["state"] == 1] != [(1-me,link)]
+            or any(row[:4] != ["CardLockon",1-me,DECK | i<<8,2] or not row[4]
+                   for i,row in enumerate(rows[-count:]))):
+        return result
+    marker = dict(name="BlindDisplay",player=1-me,link=link,count=count,log_at=at+len(rows)-count)
+    return dict(result,events=[*said["events"],marker])
+
+
 def declaration_menu(kind):
     """Validate the same predicate for either seat before binding a name."""
     menu = declarations()[0].get(kind)
@@ -492,6 +516,7 @@ class Seat:
         self.pile_prints = {}
         self.pile_refs = []
         self.grave_marks, self.last_top = [], None
+        self.deck_group = None
         self.inspections = []
         self.level_snapshot, self.resolved_level, self.level_changes = None, None, []
         self.coin_source,self.awaiting_coin,self.coin_marks = None,None,[]
@@ -613,7 +638,10 @@ class Seat:
             self.last_top = (a,c)
         if self.awaiting_coin:
             coin.observe(self)
-        self.log += [list(x) for x in self.public.told]
+        for row in self.public.told:
+            if row[0] == "CardLockon" and row[3] == 2:
+                self.observe_deck_reveal(row)
+            self.log.append(list(row))
         # A public stay ends here. The log strips game IDs, but the
         # sequential number of a visible arrival is already public.
         departure = origin = None
@@ -669,6 +697,8 @@ class Seat:
             self.log.append([view, a, b, 0, 0])
         if view == "RunList" and a == asked and b in (FUSION_DISPLAY, 5):
             self.displayed_list(a, b)
+        if view == "RunList" and a == asked == 1-self.me and b == 138 and not c:
+            self.offered_group()
         if view in ASKING.values() and asked != self.me:
             return
         if view == "RunDialog" and a == 0 and b == 1:
@@ -681,6 +711,33 @@ class Seat:
             if departure and origin == (b & 1, b >> 1 & 31, self.log[-1][4]):
                 message.update(log_at=self.told+len(self.log)-1, entry=departure)
             self.events.append(message)
+
+    def observe_deck_reveal(self,row):
+        """Confirmation callbacks can drain the log between consecutive
+        displays. Retain only their contiguous public interval."""
+        _,owner,slot,_,mid = row
+        previous,self.deck_group = self.deck_group,None
+        link = self.public.resolving
+        if not link or owner != self.me or slot & 255 != DECK or not mid:
+            return
+        at, index = self.told+len(self.log),slot >> 8
+        if index == 0:
+            self.deck_group = at,link,1
+        elif previous == (at-index,link,index) and index < 255:
+            self.deck_group = at-index,link,index+1
+
+    def offered_group(self):
+        """The owner also sees the public display. Never inspect the
+        opponent's list. Only the preceding reveals identify the group."""
+        link = self.public.resolving
+        if not link or [x["player"] for x in self.public.chain if x["number"] == link
+                        and x["state"] == 1] != [self.me]:
+            return
+        if self.deck_group:
+            start, seen, n = self.deck_group
+            if link == seen and n >= 2 and start+n == self.told+len(self.log):
+                self.events.append(dict(name="BlindDisplay",player=self.me,link=link,count=n,log_at=start))
+            self.deck_group = None
 
     def displayed_list(self, owner, kind):
         """Capture the explicit list at display time. Use only names

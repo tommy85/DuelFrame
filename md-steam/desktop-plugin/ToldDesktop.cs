@@ -108,6 +108,40 @@ internal sealed partial class Told
             graveMarks.Add(new long[] { logAt + log.Count - 1, stay.number });
     }
 
+    (long at, int count, int link)? deckGroup;
+
+    void ObserveDeckReveal()
+    {
+        long at = logAt + log.Count - told.Count;
+        foreach (var row in told)
+        {
+            if (row[0] is "CardLockon" && (int)row[3] == 2)
+            {
+                var previous = deckGroup;
+                deckGroup = null;
+                int slot = (int)row[2], index = slot >> 8;
+                if (resolving is int link && (int)row[1] == Me && (slot & 255) == Deck && (int)row[4] > 0
+                    && (index == 0 || index is > 0 and < 255 && previous == (at-index,index,link)))
+                    deckGroup = (at-index,index+1,link);
+            }
+            at++;
+        }
+    }
+
+    internal (long at, int count, int link)? OfferedGroup()
+    {
+        // This seat offered the public group. Do not query the other
+        // participant's menu, or record any private selection index.
+        if (resolving is not int number || number < 1 || number > chain.Count
+            || chain[number-1].number != number || chain[number-1].state != 1
+            || chain[number-1].player != Me) return null;
+        var seen = deckGroup;
+        deckGroup = null;
+        if (seen is not { } group || group.link != number || group.count < 2
+            || group.at + group.count != logAt + log.Count) return null;
+        return group;
+    }
+
     void ObserveDisplay(int owner, int kind)
     {
         Display = DisplayedList(owner, kind);

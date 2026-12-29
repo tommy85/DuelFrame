@@ -16,7 +16,7 @@ from copy import deepcopy
 from ..layout import MESSAGES
 from ..md import seat as md
 from ..md.request import LIST
-from ..md.view import BANISHED, GRAVE
+from ..md.view import BANISHED, DECK, GRAVE
 from . import covered, wire
 from .ask import Question, follow, typed_group
 from .tell import Teller
@@ -87,6 +87,8 @@ class PublicMove(list):
     back_arrival = 0
     extra_arrival = 0
     extra_entry = 0
+    blind_display = None
+    display_at = None
 
     def __init__(self, row):
         super().__init__(row)
@@ -105,6 +107,7 @@ class Standing(md.Standing):
         self.public_log = []
         self.pending_notices, self.received_notices = {}, {}
         self.pending_events, self.received_displays = [], {}
+        self.blind_groups, self.received_groups = {}, {}
         self.departures, self.received_departures = {}, {}
         self.covered_pick = None
 
@@ -202,6 +205,44 @@ class Standing(md.Standing):
         self.received_displays[key] = names
         self.pending_events.extend((at, ["ListDisplay", p, zone, link << 8 | i, mid]) for i, mid in enumerate(names))
 
+    def blind_display(self, event):
+        start, owner, link, n = (event.get(k) for k in ("log_at","player","link","count"))
+        if (not all(type(i) is int for i in (start,owner,link,n))
+                or start < 0 or owner not in (0,1) or not 1 <= link <= 255 or not 2 <= n <= 255):
+            raise ValueError("invalid blind display")
+        marker = start,owner,link,n
+        if start in self.received_groups:
+            if self.received_groups[start] != marker:
+                raise ValueError("conflicting blind display")
+            return
+        if any(start < old+size and old < start+n for old,_,_,size in self.received_groups.values()):
+            raise ValueError("overlapping blind display")
+        heard = self.heard or 0
+        if start < heard:
+            # A display-only acknowledgement may have split the group
+            # before the menu identified it as a random selection. Bind
+            # only buffered rows, never a message already sent to the SDK.
+            end = min(start+n,heard)
+            buffered = [r for r in self.convert.log if getattr(r,"display_at",None) is not None
+                        and start <= r.display_at < end]
+            if ([r.display_at for r in buffered] != list(range(start,end))
+                    or any(not self.is_display_member(row,marker) for row in buffered)):
+                raise ValueError("late or inconsistent blind display")
+            for row in buffered:
+                row.blind_display = marker
+        self.received_groups[start] = marker
+        if start+n > heard:
+            self.blind_groups[start] = marker
+
+    @staticmethod
+    def is_display_member(row, marker):
+        start,owner,_,count = marker
+        if not isinstance(row,PublicMove) or row.display_at is None or row.blind_display:
+            return False
+        i = row.display_at-start
+        return (0 <= i < count and row[:4] == ["CardLockon",owner,DECK | i<<8,2]
+                and type(row[4]) is int and row[4] > 0)
+
     def missed(self, event):
         at, entry, card = event.get("log_at"), event.get("entry"), event.get("card_id")
         if (type(at) is not int or at < 0 or type(entry) is not int or entry <= 0
@@ -217,6 +258,27 @@ class Standing(md.Standing):
         self.pending_events.append((at, ["MissedEffect", 0, entry, 0, card]))
 
     def conversion_rows(self, first, rows):
+        # Preserve the absolute slot only on a copy for the converter.
+        # The public event log and sender's input stay immutable.
+        original = rows
+        for i,raw in enumerate(original):
+            if raw[0] == "CardLockon" and raw[3] == 2 and raw[2] & 255 == DECK:
+                if rows is original:
+                    rows = list(original)
+                item = PublicMove(raw)
+                item.display_at = first+i
+                rows[i] = item
+        if self.blind_groups:
+            for marker in self.blind_groups.values():
+                start,owner,_,n = marker
+                if not first < start+n <= first+len(rows):
+                    raise ValueError("incomplete blind display")
+                for pos in range(max(0,start-first),start+n-first):
+                    row = rows[pos]
+                    if not self.is_display_member(row,marker):
+                        raise ValueError("blind display does not match the public reveal")
+                    row.blind_display = marker
+            self.blind_groups.clear()
         if self.covered_pick is not None and rows:
             pick, self.covered_pick = self.covered_pick, None
             if first == pick.at and rows[0][0] == "CardMove":
@@ -383,6 +445,8 @@ class Seat(md.Seat):
                 self.standing.missed(event)
             elif event["name"] == "CardsShown":
                 self.standing.displayed(event)
+            elif event["name"] == "BlindDisplay":
+                self.standing.blind_display(event)
             elif event["name"] == "CardMove" and "entry" in event:
                 self.standing.moved(event)
         if given:

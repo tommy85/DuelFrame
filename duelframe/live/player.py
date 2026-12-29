@@ -176,7 +176,7 @@ class Player:
     def quiet(self, said, first, **answer):
         """A request that only the follower is told of, with what is answered."""
         self.hears(said, first)
-        self.frames.keep(said)
+        self.frames.keep(d.blind_observation(said))
         self.owed.append(("answer", said, answer))
 
     def question(self, view, a, b, c):

@@ -1053,7 +1053,29 @@ class Teller:
 
     def CardLockon(self, k, a, b, c, card):
         """c: 0 a card that is aimed at, or chosen by an effect, 2 one both players are shown."""
-        rows = self.run(k, lambda row: row[3] == c and (c != 2 or row[1] == a))
+        display = getattr(self.rows[k],"blind_display",None)
+        rows = self.run(k, lambda row: row[3] == c and (c != 2 or row[1] == a)
+                        and getattr(row,"blind_display",None) == display)
+        if display:
+            _,owner,link,n = display
+            if (a != owner or c != 2 or len(rows) != n
+                    or self.resolving != link or not self.running_link or self.running_link[0] != owner
+                    or link in self.disabled or link in self.negated
+                    or len(self.field.pile(owner,DECK)) < n):
+                raise ValueError("blind display does not belong to this resolving link")
+            if owner == self.me:
+                # YGOPro sends a main-deck confirmation to the viewer
+                # alone. The owner has already selected the group.
+                return
+            # ConfirmCards presents an unordered group to one viewer.
+            # Distinct display ordinals preserve multiplicity but must
+            # never label actual slots in the simulated main deck.
+            codes = [self.code(r[4]) for r in rows]
+            if not all(codes):
+                raise ValueError("unknown displayed card")
+            body = [v for i,code in enumerate(codes) for v in (code,self.player(owner),wire.DECK,i)]
+            self.say(wire.CONFIRM_CARDS,"3B"+"I3B"*n,self.player(self.me),0,n,*body)
+            return
         if (c == 2 and len(rows) == 1 and b & 255 == EXTRA_DECK and card and k+1 < len(self.rows)
                 and self.inspection(a & 1)):
             v, _, old, new, moved = self.rows[k+1]

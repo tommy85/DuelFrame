@@ -27,7 +27,7 @@ from duelframe.traits import WHOLE as RITUAL_LEVEL  # noqa: E402
 from duelframe.shadow import AHEAD, alike, needs  # noqa: E402
 from duelframe.shadow.client import Process  # noqa: E402
 from duelframe.shadow.engine import (ASKING, AUTO, COUNTED, DECK, EXTRA, FACTS, HAND, NOTICES, PILES, RESULTS, SCALES, TARGET, VIEWS,  # noqa: E402
-                                     Engine, Public, Seat, acknowledge, auto_copy, blind_count, closing_interval, service_frame, submit, unoffered)
+                                     Engine, Public, Seat, acknowledge, auto_copy, blind_count, blind_observation, closing_interval, service_frame, submit, unoffered)
 
 
 def fused(facts):
@@ -296,7 +296,7 @@ def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, follower
         if not said["armed"] and blind_count(said["frame"]):
             # The private driver journal has the ordinal for replay.
             # Only the observation, including reveals, goes to the service.
-            said = dict(said,frame=dict(said["frame"],choices=[],selection=None))
+            said = blind_observation(said)
         return query(seat, said)
 
     def tell(seat):

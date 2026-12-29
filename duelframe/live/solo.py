@@ -260,7 +260,7 @@ def exchange(link, hand, service, journal, output, say, shadow=None, on_result=N
             if count:
                 # Keep the public observations in order, but the SDK
                 # receives no question and no synthetic submission.
-                snapshot = dict(visible,armed=False,frame=dict(visible["frame"],choices=[],selection=None))
+                snapshot = engine.blind_observation(visible)
                 if remote(engine.service_frame(snapshot)) is not None:
                     raise OutOfSync("unexpected decision for a blind observation")
                 index = randbelow(count)

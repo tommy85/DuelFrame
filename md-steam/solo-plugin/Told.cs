@@ -113,6 +113,7 @@ internal sealed partial class Told
         Hear(view, a, b, c);
         log.AddRange(told);
 #if DUELFRAME_DESKTOP
+        ObserveDeckReveal();
         if (view is "RunCoin" or "RunDice") rolls.Add(new object[] { logAt + log.Count, view, c });
         if (view == "CardHappen" && game.Number("GetCurrentPhase") == 3)
         {

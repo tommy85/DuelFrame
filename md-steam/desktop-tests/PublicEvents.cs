@@ -209,6 +209,28 @@ internal static class PublicEvents
         Require(Traced.Missed.Count == 0);
     }
 
+    static void BlindGroup()
+    {
+        Traced.Calls.Clear();
+        var t = new Told(new Game(typeof(Traced)), 1);
+        Set(77, "DuelGetCardIDByUniqueID2", 901);
+        t.Event("ChainSet", 257, 1, 901 << 16 | 1, null);
+        t.Event("ChainRun", 257, 1, 901 << 16 | 1, null);
+        Set(40, "DuelGetCardNum", 1, 15);
+        for (int i = 0; i < 3; i++)
+        {
+            Set(i == 0 ? 66 : 88, "DuelGetCardIDByUniqueID2", 101 + i * 2);
+            t.Event("CardLockon", 1, 15, 2, null);
+            t.Event("RunDialog", 2, 0, 101 + i * 2, null);
+            t.Heard(3+i);
+        }
+        Require(t.OfferedGroup() is (2,3,1));
+        Require(t.OfferedGroup() == null);
+        t.Event("DeckShuffle", 1, 0, 0, null);
+        Require(t.OfferedGroup() == null);
+        Require(Traced.Missed.Count == 0);
+    }
+
     static void Inspections()
     {
         Traced.Calls.Clear();
@@ -498,6 +520,7 @@ internal static class PublicEvents
         LongInterval();
         MissingPosition();
         foreach (string result in new[] { "matching", "seq", "duel", "failure", "missing" }) PendingClose(result);
+        BlindGroup();
         Inspections();
         CoinStatus();
         LevelChanges();
