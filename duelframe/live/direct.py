@@ -9,7 +9,30 @@ from .focus import active, now
 from .link import Link
 from .simulation import simulation
 from ..shadow.client import OutOfSync
-from ..shadow.engine import HAND, TARGET
+from ..shadow.engine import HAND, INS_CARD, TARGET
+
+
+def confirmation(hand, ask, row):
+    """The local, rendered question binds a binary answer across both
+    adapters. None means the active dialog has not been identified yet.
+    Never add this text to the service's request or its recording.
+    """
+    if ask[:3] != ("RunDialog", 3, 1) or row.get("api") != "dialog" or not row.get("card_id"):
+        return {}
+    if row.get("args") not in ([0], [1]) or row.get("value") is not None or row.get("text_id") != 1:
+        raise OutOfSync("unexpected confirmation row")
+    mix = hand.room.dialog(1)["mix"]
+    if [v for t,v in mix if t == INS_CARD] != [row["card_id"]]:
+        raise OutOfSync("the displayed card no longer matches the question")
+    prompt = hand.prompt()
+    if (not prompt or prompt.kind != "DIALOG" or prompt.dialog_type not in ("Confirm","YesNo")
+            or prompt.raw_data.get("dialog_source") != "confirmDialog"
+            or [(o.index,o.action_type) for o in prompt.options] != [(0,"dialog"),(1,"dialog")]):
+        return None
+    text = prompt.raw_data.get("ui_msg")
+    if isinstance(text,str) and 0 < len(text.strip()) <= 2048:
+        return {"question": text}
+    return None
 
 
 def command(room, seq, ask, row):
@@ -142,7 +165,16 @@ class Direct:
                 if self.simulation and self.simulation.wait(self.hand):
                     continue
                 self.hand.ours()
-                self.link.send("command", command(self.room, self.seq, ask, action))
+                extra = confirmation(self.hand, ask, action)
+                if extra is None:
+                    self.net.pump(0.01)
+                    continue
+                order = command(self.room, self.seq, ask, action)
+                if extra and self.hand.advanced():
+                    # Re-reading the visible question can overlap the
+                    # receipt. Consume it before publishing any command.
+                    continue
+                self.link.send("command", dict(order, **extra))
                 self.say("engine issued", self.seq)
                 issued = True
             self.net.pump(0.01)

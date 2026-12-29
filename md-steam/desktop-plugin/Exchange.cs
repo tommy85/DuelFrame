@@ -14,7 +14,8 @@ internal sealed record Lease(int pid, string session, string mode, string output
 // connections, method names or arbitrary paths.
 internal sealed class Exchange
 {
-    internal sealed record Command(int seq, string view, int a, int b, int c, Game.Choice row, int hand_uid = 0);
+    internal sealed record Command(int seq, string view, int a, int b, int c, Game.Choice row,
+                                   int hand_uid = 0, string? question = null);
     static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "DuelFrame", "links");
     static readonly string Control = Path.Combine(Root, Environment.ProcessId + ".json");
@@ -103,13 +104,30 @@ internal sealed class Exchange
 
     // Match a row against the current Unity prompt. Only the local menu
     // supplies arguments to the engine. A different prompt cannot reuse it.
-    internal static Game.Choice? Match(Command command, Game.Prompt prompt, Game.Frame frame)
+    internal static Game.Choice? Match(Command command, Game.Prompt prompt, Game.Frame frame, string? question = null)
     {
         var row = command.row;
         if (row == null || row.args == null || command.view != prompt.Name || command.a != prompt.A
             || command.b != prompt.B || command.c != prompt.C || command.view != frame.window
             || frame.subtype != (command.view == "RunList" ? command.b : command.a))
             return null;
+        if (command.question != null)
+        {
+            // A Yes/No result is 0 or 1. The card name in this text is
+            // display metadata, sometimes absent from the live menu. It
+            // is never sufficient by itself to establish dialog identity.
+            if (command is not { view: "RunDialog", a: 3, b: 1, hand_uid: 0 }
+                    || String.IsNullOrWhiteSpace(question) || command.question != question
+                    || row is not { api: "dialog", card_id: > 0, text_id: 1, value: null }
+                    || row.args.Length != 1 || row.args[0] is not (0 or 1)
+                    || frame.selection != null || frame.choices.Count != 2
+                    || !frame.board.cards.Any(x => x.card_id == row.card_id)
+                    || !frame.choices.All(x => x is { api: "dialog", text_id: 1, value: null }
+                        && x.args.Length == 1 && (x.card_id == 0 || x.card_id == row.card_id))
+                    || !frame.choices.Select(x => x.args[0]).OrderBy(x => x).SequenceEqual(new[] { 0, 1 }))
+                return null;
+            return frame.choices.Single(x => x.args[0] == row.args[0]);
+        }
         if (row.api == "multi" && frame.selection is { multi: true } sel)
         {
             var allowed = frame.choices.Where(x => x.api == "pick" && x.args.Length == 1).Select(x => x.args[0]).ToHashSet();

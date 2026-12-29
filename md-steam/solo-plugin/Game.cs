@@ -245,6 +245,33 @@ internal sealed partial class Game
     internal bool HasOpenHand => openHandPlayer >= 0;
     internal void ResetHand() => openHandPlayer = -1;
 
+    internal sealed record Confirmation(object Panel, object Left, object Right, string Message,
+                                         string No, string Yes);
+
+    internal static Confirmation? ReadConfirmation(object worker)
+    {
+        if (Get(worker, "currentViewType")?.ToString() != "RunDialog" ||
+            Get(worker, "confirmDialog") is not object panel || Get(panel, "isShowing") is not true ||
+            Get(Get(panel, "textMessage"), "text")?.ToString() is not string message ||
+            Get(panel, "textLeftButton") is not object left || Get(panel, "textRightButton") is not object right ||
+            SameControl(left, right) || Get(left, "text")?.ToString() is not string no ||
+            Get(right, "text")?.ToString() is not string yes || string.IsNullOrWhiteSpace(no) ||
+            string.IsNullOrWhiteSpace(yes) || no == yes)
+            return null;
+        string plain = System.Text.RegularExpressions.Regex.Replace(message, "<[^>]+>", "");
+        return new(panel, left, right, string.Join(" ", plain.Split((char[]?)null,
+            StringSplitOptions.RemoveEmptyEntries)), no, yes);
+    }
+
+    internal static bool StillAsking(object worker, Confirmation original, Prompt before, Prompt? live)
+    {
+        if (!ReferenceEquals(before, live) || ReadConfirmation(worker) is not { } now)
+            return false;
+        return SameControl(original.Panel, now.Panel) && SameControl(original.Left, now.Left)
+            && SameControl(original.Right, now.Right) && original.No == now.No && original.Yes == now.Yes
+            && original.Message == now.Message;
+    }
+
     internal void ObserveHand(string view, int a, int b, int c, int me)
     {
         if (view == "HandOpen")

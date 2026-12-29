@@ -421,6 +421,40 @@ internal static class PublicEvents
         Traced.Me = seat;
     }
 
+    static void BinaryConfirmation()
+    {
+        var worker = new { currentViewType = "RunDialog", confirmDialog = new {
+            isShowing = true, textMessage = new { text="Continue <i>with</i>  the effect?" },
+            textLeftButton = new { text="No" }, textRightButton = new { text="Yes" } } };
+        var proof = Game.ReadConfirmation(worker)!;
+        string? message = proof.Message;
+        Require(message == "Continue with the effect?");
+        Require(Game.ReadConfirmation(new { currentViewType = "RunDialog", confirmDialog = new { isShowing=false } }) == null);
+        var board = new Game.Board(0,1,0,2,new[] {8000,8000},new[] {new int[18],new int[18]},
+            new() {new Game.Card(0,16,5,true,71)});
+        var rows = new List<Game.Choice> {new("dialog",new[] {1},0,1),new("dialog",new[] {0},0,1)};
+        var frame = new Game.Frame(board,"RunDialog",3,rows);
+        var prompt = new Game.Prompt("RunDialog",3,1,52);
+        Require(Game.StillAsking(worker,proof,prompt,prompt));
+        Require(!Game.StillAsking(worker,proof,prompt,prompt with { C=53 }));
+        Require(!Game.StillAsking(worker,proof,prompt,prompt with { }));
+        Require(!Game.StillAsking(worker,proof with { Panel=new object() },prompt,prompt));
+        Require(!Game.StillAsking(worker,proof with { Left=new object() },prompt,prompt));
+        Require(!Game.StillAsking(new { currentViewType="WaitInput",worker.confirmDialog },proof,prompt,prompt));
+        foreach (var answer in rows)
+        {
+            var order = new Exchange.Command(12,"RunDialog",3,1,52,answer with { card_id=71 },question:message);
+            Require(Exchange.Match(order,prompt,frame,message) == answer);
+            Require(Exchange.Match(order,prompt,frame,null) == null);
+            Require(Exchange.Match(order,prompt,frame,"A different question") == null);
+            Require(Exchange.Match(order,prompt with { C=54 },frame,message) == null);
+            Require(Exchange.Match(order with { question=null },prompt,frame) == null);
+            Require(Exchange.Match(order,prompt,frame with { choices=new() {rows[0],rows[0]} },message) == null);
+            Require(Exchange.Match(order,prompt,frame with { choices=new() {rows[0] with {card_id=77},rows[1]} },message) == null);
+            Require(Exchange.Match(order,prompt,frame with { board=board with {cards=new()} },message) == null);
+        }
+    }
+
     internal static void Run()
     {
         int pid = Environment.ProcessId;
@@ -443,6 +477,7 @@ internal static class PublicEvents
         LevelChanges();
         OpenHand();
         DrawEvents.Run(Require);
+        BinaryConfirmation();
         Console.WriteLine($"Passed {checks} public event checks");
     }
 }

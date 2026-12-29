@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using MelonLoader;
 using MirrorForce.MD;
 
-[assembly: MelonInfo(typeof(DesktopPlugin), "DuelFrame Desktop", "1.1.2", "DuelFrame")]
+[assembly: MelonInfo(typeof(DesktopPlugin), "DuelFrame Desktop", "1.1.3", "DuelFrame")]
 [assembly: MelonGame("Konami Digital Entertainment Co., Ltd.", "masterduel")]
 
 namespace MirrorForce.MD;
@@ -121,15 +121,21 @@ public sealed class DesktopPlugin : MelonMod
     void Room(object worker)
     {
         if (link!.Pending() is not { } command || command.seq <= consumed) return;
-        var sample = prompt == null ? null : game!.CaptureOrder(worker, prompt, command);
-        if (prompt == null || sample == null || !sample.Ready ||
-                Exchange.Match(command, prompt, sample.Frame) is not Game.Choice answer)
+        var observed = prompt;
+        var sample = observed == null ? null : game!.CaptureOrder(worker, observed, command);
+        var panel = command.question == null ? null : Game.ReadConfirmation(worker);
+        string? question = panel?.Message;
+        if (observed == null || sample == null || !sample.Ready ||
+                Exchange.Match(command, observed, sample.Frame, question) is not Game.Choice answer)
         {
             // No card names, hidden slots or game object handles in diagnostics.
             var state = new { command.seq, prompt = prompt?.Name, kind = prompt?.A,
                 view = sample?.Frame.window, type = sample?.Frame.subtype,
                 count = sample?.Frame.choices.Count, ready = sample?.Ready ?? false,
-                disclosed = game!.HasOpenHand };
+                disclosed = game!.HasOpenHand, sameB = prompt?.B == command.b, sameC = prompt?.C == command.c,
+                sameText = command.question == question, hasText = !string.IsNullOrWhiteSpace(question),
+                sameAction = sample?.Frame.choices.Any(x => x.api == command.row.api && x.args.SequenceEqual(command.row.args)),
+                sameLabel = sample?.Frame.choices.Any(x => x.card_id == command.row.card_id) };
             if (reported != command.seq)
             {
                 link.Post("waiting-" + command.seq, state);
@@ -141,7 +147,17 @@ public sealed class DesktopPlugin : MelonMod
             return;
         }
         if (Exchange.Current() != link.Config || !game.DesktopOnline || !game.Allowed || !InForeground()) return;
-        if (command.hand_uid != 0 && !game.CurrentHandOrder(command, prompt)) return;
+        if (!ReferenceEquals(observed, prompt)) return;
+        if (command.hand_uid != 0 && !game.CurrentHandOrder(command, observed)) return;
+        if (command.question != null)
+        {
+            if (panel == null || game.CaptureOrder(worker, observed, command) is not { Ready:true } current ||
+                    Exchange.Match(command, observed, current.Frame, question) is not Game.Choice fresh ||
+                    !Game.StillAsking(worker, panel, observed, prompt) ||
+                    !InForeground() || Exchange.Current() != link.Config || !ReferenceEquals(observed, prompt))
+                return;
+            answer = fresh;
+        }
         consumed = command.seq;
         prompt = null;
         game.Submit(answer, worker, sample.Frame.window, sample.Frame.subtype);
