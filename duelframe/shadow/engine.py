@@ -14,6 +14,7 @@ import hashlib
 from contextlib import contextmanager
 
 from ..cards import NAME_SEARCHES, declarations
+from . import coin
 
 VIEWS = """Null DuelStart DuelEnd WaitFrame WaitInput PhaseChange TurnChange FieldChange CursorSet BgmUpdate BattleInit
 BattleSelect BattleAttack BattleRun BattleEnd LifeSet LifeDamage LifeReset HandShuffle HandShow HandOpen DeckShuffle DeckReset
@@ -136,8 +137,8 @@ def service_frame(said):
     """Timing evidence for the follower stays in its private journal.
     Keep the source request intact for answer acknowledgement and replay."""
     facts = said.get("facts")
-    if facts and "level_changes" in facts:
-        return dict(said,facts={k:v for k,v in facts.items() if k != "level_changes"})
+    if facts and ("level_changes" in facts or "coin_marks" in facts):
+        return dict(said,facts={k:v for k,v in facts.items() if k not in ("level_changes","coin_marks")})
     return said
 
 
@@ -460,6 +461,7 @@ class Seat:
         self.pile_refs = []
         self.inspections = []
         self.level_snapshot, self.resolved_level, self.level_changes = None, None, []
+        self.coin_source,self.awaiting_coin,self.coin_marks = None,None,[]
         # The converter counts movements only. The shadow also assigns a
         # fresh number when a banished card becomes visible without moving.
         self.stay_count, self.stays = 0, {}
@@ -531,6 +533,10 @@ class Seat:
                 and self.sees(uid)
             )
         self.log.append([view, *args, self.e.card(uid) if known and uid else 0])
+        if view == "CardHappen":
+            coin.begin(self,uid)
+        if view == "ChainEnd":
+            coin.ended(self,uid)
         if view not in ("HandShuffle","DeckShuffle"):
             self.resolved_level = None
         if (view == "ChainEnd" and uid and self.level_snapshot == self.told+len(self.log)-1
@@ -567,6 +573,8 @@ class Seat:
                 self.stays[uid] = (event+1, dest & 1, EXTRA, self.log[-1][4])
 
     def event(self, view, a, b, c, asked):
+        if self.awaiting_coin:
+            coin.observe(self)
         self.log += [list(x) for x in self.public.told]
         # A public stay ends here. The log strips game IDs, but the
         # sequential number of a visible arrival is already public.
@@ -1177,7 +1185,7 @@ class Seat:
                 self.level_changes.append([at,p,z,number,mid,before,after])
 
     def terminal(self, result, finish, *, log=(), at=None, throws=(), battle_steps=(), pile_refs=(), back_refs=(), inspections=(),
-                 level_changes=()):
+                 level_changes=(), coin_marks=()):
         """The last public events, including those with no subsequent question.
         Result and LP are in player order, not relative to the viewing seat."""
         end = dict(board=self.board(), result=result, finish=finish,
@@ -1193,11 +1201,15 @@ class Seat:
             end["inspections"] = [*inspections, *self.inspections]
         if level_changes or self.level_changes:
             end["level_changes"] = [*level_changes, *self.level_changes]
+        coin.observe(self)
+        if coin_marks or self.coin_marks:
+            end["coin_marks"] = [*coin_marks,*self.coin_marks]
         return end
 
     def request(self, armed):
         board = self.board()
         self.read_level()
+        coin.observe(self)
         kind, rows, selection = self.menu(board) if armed else (0, [], None)
         frame = dict(board=board, window=self.prompt[0] if armed else "", subtype=kind, choices=rows, selection=selection, gate=None)
         if not armed and frame == self.last and not self.events:
@@ -1231,6 +1243,9 @@ class Seat:
                 out["facts"]["inspections"], self.inspections = self.inspections, []
             if self.level_changes:
                 out["facts"]["level_changes"], self.level_changes = self.level_changes, []
+            if self.coin_marks:
+                out["facts"]["coin_marks"],self.coin_marks = self.coin_marks,[]
+            self.coin_source = self.awaiting_coin = None
             out["facts"].update(self.ahead(frame, out["facts"]))
             self.told, self.log = self.told + len(self.log), []
         return out

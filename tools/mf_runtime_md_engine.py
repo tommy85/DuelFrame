@@ -118,6 +118,7 @@ class Room:
         self.back_refs = []
         self.inspections = []
         self.level_changes = []
+        self.coin_marks = []
         self.sent, self.events = 0, []
         self.count = dict.fromkeys(("alone", "looks", "wrong", "unknown", "differs", "behind", "landed", "stood", "mismatch"), 0)
 
@@ -179,6 +180,9 @@ class Room:
         if self.level_changes or "level_changes" in facts:
             facts["level_changes"] = self.level_changes + facts.get("level_changes", [])
             self.level_changes = facts["level_changes"] if row is not None else []
+        if self.coin_marks or "coin_marks" in facts:
+            facts["coin_marks"] = self.coin_marks + facts.get("coin_marks", [])
+            self.coin_marks = facts["coin_marks"] if row is not None else []
         return dict(said, facts=dict(facts, texts=[x[:1] for x in facts["texts"]], log=log, log_at=at)), row
 
     def look(self, said):
@@ -228,7 +232,7 @@ class Room:
             result["terminal"] = self.seat.terminal(e("DuelGetDuelResult"), e("DuelGetDuelFinish"),
                                                    log=self.log, at=self.at, throws=self.throws, battle_steps=self.battle_steps,
                                                    pile_refs=self.pile_refs, back_refs=self.back_refs, inspections=self.inspections,
-                                                   level_changes=self.level_changes)
+                                                   level_changes=self.level_changes, coin_marks=self.coin_marks)
             result["tail"] = self.follower.finish(result["terminal"])
         except Exception as err:
             result["tail_error"] = str(err)

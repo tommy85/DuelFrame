@@ -5,7 +5,7 @@ import itertools
 
 from . import engine as d
 from . import pending as queued
-from . import piles, eligibility, payments
+from . import piles, eligibility, payments, coin
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, FIRST, GRAVE, HAND, OUT, RITUAL_MONSTERS, SYNCHROS, SYSTEM, TUNERS
 from .ledger import place, returned_top
 
@@ -3812,6 +3812,9 @@ class Rules:
             return [[]]
         do = lambda *x: [("DuelComDoCommand", *x)]
         say = lambda v: [("DuelDlgSetResult", v)]
+        if view == "RunDialog" and a == 11 and b == 56 and (mark := coin.choice(self)) is not None:
+            self.stats["coin choice bound to public field status"] += 1
+            return [say(mark)]
         if view == "WaitInput" and a == 1:
             return [do(him, DECK, 0, 13)]
         if view == "WaitInput" and a <= 6:

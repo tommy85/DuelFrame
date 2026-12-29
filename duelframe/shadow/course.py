@@ -9,7 +9,7 @@ import time
 import traceback
 from contextlib import contextmanager
 
-from . import engine as d, extra, eligibility
+from . import engine as d, extra, eligibility, coin
 from .base import ERRORS, EXTRA, HAND, OUT, PENDING_PHASE, Drawn, Fail, Lost, Off, Point, differ
 from .land import ASKED
 from .ledger import orders, place
@@ -109,6 +109,8 @@ class Course:
         what the log tells later makes the way easier to find."""
         rows, book = q["facts"]["log"], self.book
         levels = self.observed_levels(rows,q["facts"].get("level_changes",()))
+        marks = (coin.read(rows,len(self.want),q["facts"]["coin_marks"],self.him)
+                 if "coin_marks" in q["facts"] else {})
         # Earlier journals recorded only Damage Step activations.
         older = ((at, 3, sub) for at, sub in q["facts"].get("damage_steps", ()))
         timing = {}
@@ -132,6 +134,8 @@ class Course:
         self.asked.append(dict(ask=q["facts"]["ask"], end=len(self.want) + len(rows), said=[q]))
         if levels:
             self.asked[-1]["level_changes"] = levels
+        if marks:
+            self.asked[-1]["coin_marks"] = marks
         order, aimed, same = orders(q, len(self.want), self.me, book.piles())
         self.want += rows
         self.uids += [0] * len(rows)

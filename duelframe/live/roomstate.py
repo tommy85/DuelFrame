@@ -297,6 +297,12 @@ class Room:
     def DuelGetThisCardDirectFlag(self, p, z):
         return self.s.place[p, z].get("direct", 0)
 
+    def DuelGetThisCardEffectFlags(self, p, z):
+        return self.s.place[p,z].get("effect",0)
+
+    def DuelGetThisCardParameter(self, p, z):
+        return self.s.place[p,z].get("param",0)
+
     def DuelGetThisCardCounter(self, p, z, k):
         return self.s.place[p, z].get(("counter", k), 0)
 
