@@ -727,6 +727,7 @@ class Clicks:
         """Require the next public BattleAttack declaration, even when
         the client advanced without a separately captured mouse receipt."""
         prior, self.attacking, self.verified_targets = self.attacking, None, None
+        self.verified_values = {}
         if not prior or not said.get("armed"):
             return
         turn, player, zone, uid, targets = prior
@@ -734,9 +735,24 @@ class Clicks:
         if (facts.get("ask",[])[:2] != ["WaitInput",8]
                 or facts.get("log") != [["BattleAttack",player | zone<<8,1-player,-1,0]]
                 or board["turn"] != turn or board["turn_player"] != player or board["phase"] != 3
-                or board["my_player"] != player or self.room.at(player,zone,0) != uid):
+                or board["my_player"] != player or self.room.at(player,zone,0) != uid
+                or len(set(targets.values())) != len(targets)):
             return
         self.verified_targets = prior
+        # A missing command row has no display stats of its own. Keep
+        # only the values explicitly shown for this request's monster.
+        for slot, target in targets.items():
+            if not target or self.room.at(1-player,slot,0) != target:
+                continue
+            visible = [r for r in board.get("cards",())
+                       if (r.get("player"),r.get("locate"),r.get("index")) == (1-player,slot,0)]
+            if len(visible) != 1:
+                continue
+            r = visible[0]
+            if (r.get("face_up") is True and r.get("card_id") == self.room.card(target)
+                    and type(r.get("turned")) is bool
+                    and type(r.get("atk")) is int and type(r.get("def")) is int):
+                self.verified_values[target] = r["turned"],r["atk"],r["def"]
 
     def do(self, ask, rows, plan, want):
         """Clicks until the client has sent its answer to the question. What it has sent: (command, value), None if nothing has gone out."""
@@ -750,6 +766,7 @@ class Clicks:
                                      and plan[0]["candidate_slot"][1] < 7 and len(rows) == 2)
         self.target_act = ask[1] if ask[0] == "WaitInput" and ask[1] in (3, 8, 9) else None
         self.battle_targets, self.verified_targets = getattr(self,"verified_targets",None), None
+        self.battle_values, self.verified_values = getattr(self,"verified_values",{}), {}
         self.attacking = planned = None
         if (self.target_act == 3 and self.mode == ROOM and self.room is not None and plan and len(plan) == 1
                 and plan[0].get("api") == "command" and len(plan[0].get("args", ())) == 4):
@@ -772,6 +789,7 @@ class Clicks:
             self.last_input_state = None
             self.target_act = None
             self.battle_targets = None
+            self.battle_values = {}
             self.checking_trigger = False
             self.checking_list = False
 
@@ -857,6 +875,10 @@ class Clicks:
             return None
         card = CardSnapshot(uid=uid, cid=printed, owner=1, controller=1, pos_id=zone,
                             is_public=True, rendered_target=True)
+        if uid in getattr(self,"battle_values",{}):
+            card.is_turn,card.atk,card.defense = self.battle_values[uid]
+            card.is_attack = not card.is_turn
+            card.rendered_stats = True
         board[zone] = cards[uid] = card
         return card
 

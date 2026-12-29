@@ -34,8 +34,18 @@ class CardSnapshot:
     command_mask: int = 0
     command_text_id: int = 0
     rendered_target: bool = False
+    rendered_stats: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
+        if self.rendered_target:
+            # A field root establishes the occupant and controller, not
+            # the original owner, levels, materials or printed values.
+            item = dict(uid=self.uid,cid=self.cid,controller=self.controller,
+                        pos_id=self.pos_id,index=self.index,face_up=self.face_up,
+                        is_public=self.is_public,commands=self.commands)
+            if self.rendered_stats:
+                item.update(is_attack=self.is_attack,atk=self.atk,defense=self.defense)
+            return item
         return {
             "uid": self.uid,
             "cid": self.cid,

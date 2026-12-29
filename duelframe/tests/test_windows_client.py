@@ -448,6 +448,9 @@ class WindowsClient(unittest.TestCase):
             want = 4,attack["args"]
             packet = dict(armed=True,frame=dict(board=dict(turn=4,turn_player=me,my_player=me,phase=3)),
                           facts=dict(ask=["WaitInput",8,49,2],log=[["BattleAttack",me|4<<8,other,-1,0]]))
+            field = dict(player=other,locate=2,index=0,face_up=True,card_id=55,turned=True,atk=2400)
+            field["def"] = 200
+            packet["frame"]["board"]["cards"] = [field,dict(field,locate=6,index=1)]
             for got in ((), want, (4,[me,2,0,0]), (5,[0])):
                 hand._drive = Mock(return_value=got)
                 hand.do(("WaitInput",3,0,2),[attack],[attack],want)
@@ -460,6 +463,21 @@ class WindowsClient(unittest.TestCase):
                         hand.attacking = prior
                     hand.confirm_battle(packet)
                     self.assertEqual(hand.verified_targets,(4,me,4,30,{2:17,6:19}))
+                    self.assertEqual(hand.verified_values,{17:(True,2400,200)})
+                    confirmed = hand.verified_values
+                    hand.attacking = (*prior[:4],{2:23,6:19})  # the same name on a different instance
+                    hand.confirm_battle(packet)
+                    self.assertFalse(hand.verified_values)
+                    hand.attacking = (*prior[:4],{2:17,6:17})
+                    hand.confirm_battle(packet)
+                    self.assertFalse(hand.verified_values)
+                    self.assertIsNone(hand.verified_targets)
+                    for invalid in ([],[field,field],[dict(field,face_up=False)],[dict(field,card_id=22)],
+                                    [dict(field,index=1)],[dict(field,turned=None)]):
+                        hand.attacking = prior
+                        with patch.dict(packet["frame"]["board"],cards=invalid):
+                            hand.confirm_battle(packet)
+                        self.assertFalse(hand.verified_values)
                 else:
                     self.assertIsNone(hand.attacking)
             hand.target_act = 8
@@ -498,6 +516,17 @@ class WindowsClient(unittest.TestCase):
             hand.field_targets(snap,cards)
             self.assertNotIn("field_roots", snap.to_dict())
             self.assertEqual(cards[17].commands,["Decide"])
+            self.assertFalse(cards[17].rendered_stats)
+            self.assertFalse({"is_attack","atk","defense","owner","org_atk","org_def"} & cards[17].to_dict().keys())
+            del cards[17],snap.boards[1].mzone[2]
+            hand.battle_values = confirmed
+            hand.field_targets(snap,cards)
+            self.assertTrue(cards[17].rendered_stats)
+            self.assertEqual((cards[17].is_attack,cards[17].is_turn,cards[17].atk,cards[17].defense),
+                             (False,True,2400,200))
+            with patch.dict(vars(cards[17]),atk=0,defense=0):
+                out = cards[17].to_dict()
+                self.assertEqual((out["is_attack"],out["atk"],out["defense"]),(False,0,0))
             self.assertEqual(cards[23].commands,[])
             self.assertIs(cards[17],snap.boards[1].mzone[2])
             opt = PromptOption(0,"target","test",cid=55,uid=17,pos_id=2,slot_index=0,meta=dict(is_mine=False,rendered=True))

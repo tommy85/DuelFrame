@@ -1612,7 +1612,8 @@ class MasterDuelReader:
                     cname = self.db.name_by_cid(c.cid) if c.cid > 0 else (tr("prompt.facedown_card") if not c.face_up else tr("prompt.unknown_card"))
                     pos_s = ""
                     if POS_MZONE_START <= c.pos_id <= POS_EMZ_RIGHT:
-                        pos_s = f"({tr('board.position_attack') if c.is_attack else tr('board.position_defense')} {c.atk}/{c.defense})" if c.face_up else tr("prompt.facedown_def")
+                        if not c.rendered_target or c.rendered_stats:
+                            pos_s = f"({tr('board.position_attack') if c.is_attack else tr('board.position_defense')} {c.atk}/{c.defense})" if c.face_up else tr("prompt.facedown_def")
                     elif POS_SZONE_START <= c.pos_id <= POS_FIELD:
                         pos_s = tr("prompt.faceup") if c.face_up else tr("prompt.set")
                     opts.append(
