@@ -650,12 +650,22 @@ def promoted_pile(s, packet, lock, after, row):
     if zone not in (GRAVE, OUT):
         return None
     members = s.pile(p, zone)
-    if zone == OUT and any(not s.up(p, i) for i in range(len(members))):
-        return None
-    pile = [s.card(uid) for uid in members]
-    size = len(pile)
+    size = len(members)
     if (not size or not all(members) or len(set(members)) != size
             or lock != ["CardLockon", p, (size - 1) << 8 | zone, 0, 0]):
+        return None
+    # A face-down bystander is an opaque position. Only a public
+    # arrival can identify the selected card in a mixed banished pile.
+    pile = []
+    for i,uid in enumerate(members):
+        if zone == OUT and not s.up(p,i):
+            pile.append(None)
+        elif mid := s.card(uid):
+            pile.append(mid)
+        else:
+            return None
+    history = getattr(s,"arrivals",None)
+    if None in pile and (not history or row not in history.by_row):
         return None
     appended = []
     for view, a, b, c, name in after:
@@ -670,19 +680,23 @@ def promoted_pile(s, packet, lock, after, row):
             appended.append(name)
     board = packet["frame"]["board"]
     grave = [x for x in board["cards"] if (x["player"], x["locate"]) == (p, zone)]
-    if not all(x["face_up"] and x["card_id"] and type(x["index"]) is int for x in grave):
+    if not all(type(x["index"]) is int and (
+            x["face_up"] is True and x["card_id"]
+            or zone == OUT and x["face_up"] is False and x["card_id"] == 0) for x in grave):
         return None
-    visible = sorted((x["index"], x["card_id"]) for x in grave)
+    visible = sorted(((x["index"], x["card_id"] if x["face_up"] else None) for x in grave),
+                     key=lambda pair: pair[0])
     counts = board.get("counts")
     if counts is not None and (not isinstance(counts, (list, tuple)) or len(counts) != 2
                                or not isinstance(counts[p], (list, tuple)) or len(counts[p]) <= zone
                                or type(counts[p][zone]) is not int or counts[p][zone] != len(visible)):
         return None
-    if (len(visible) != size + len(appended) or not all(pile)
+    if (len(visible) != size + len(appended)
             or [k for k, _ in visible] != list(range(len(visible)))):
         return None
     target = visible[size-1][1]
-    history = getattr(s,"arrivals",None)
+    if not target:
+        return None
     if history and row in history.by_row:
         if history.by_row[row][1:] != (p,zone,target):
             return None
@@ -701,16 +715,22 @@ def promoted_pile(s, packet, lock, after, row):
             if tuple(item[:2]) != (p,zone):
                 continue
             k, printed = item[2:4]
-            if (type(k) is not int or k in slots or not 0 <= k < len(visible)
-                    or visible[k][1] != printed):
+            if (any(type(n) is not int for n in item) or k in slots or not 0 <= k < len(visible)
+                    or not printed or visible[k][1] != printed or item[4] <= 0):
                 return None
             slots.add(k)
             if len(item) == 5:
                 continue
             serial = item[5]
-            if (type(serial) is not int or serial <= 0 or serial in numbers
-                    or k < size and s.seat.pile_entry.get(order[k]) != serial
-                    or k >= size and serial in s.seat.pile_entry.values()):
+            if item[4] == printed or serial <= 0 or serial in numbers:
+                return None
+            if k < size:
+                stay = s.seat.stays.get(order[k])
+                if (not stay or stay[1:] != (p,zone,printed)
+                        or getattr(history,"movement",{}).get(stay[0]) != serial
+                        or s.seat.pile_entry.get(order[k]) != serial):
+                    return None
+            elif serial in s.seat.pile_entry.values():
                 return None
             numbers.add(serial)
     else:

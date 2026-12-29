@@ -194,9 +194,9 @@ def current(shadow, n):
         return None
     entry, p, z, name = proof
     possible = [u for i, u in enumerate(shadow.pile(p, z)) if shadow.seat.stays.get(u) == proof
-                and shadow.card(u) == name
                 and (z == GRAVE or z == OUT and shadow.up(p, i)
-                     or z == EXTRA and shadow.e("DuelGetCardFace",p,EXTRA,i) & 255)]
+                     or z == EXTRA and shadow.e("DuelGetCardFace",p,EXTRA,i) & 255)
+                and shadow.card(u) == name]
     if len(possible) == 1:
         return possible[0]
 

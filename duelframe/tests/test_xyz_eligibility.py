@@ -71,7 +71,7 @@ class TargetGate(unittest.TestCase):
         self.assertFalse(checks.constraints(s))
         labels = {5:(6,1,GRAVE,55),9:(7,1,GRAVE,55)}
         s.seat = SimpleNamespace(stays=labels,pile_entry={5:3,9:4})
-        s.arrivals = SimpleNamespace(by_row={1:labels[5]})
+        s.arrivals = SimpleNamespace(by_row={1:labels[5]},movement={6:3,7:4})
         self.assertEqual(checks.constraints(s),{7:888})
         self.packet["facts"]["pile_names"] = [[1,GRAVE,1,55,56,4]]
         self.assertFalse(checks.constraints(s))
@@ -103,6 +103,50 @@ class TargetGate(unittest.TestCase):
         self.chain["targets"] = [[1, GRAVE, 1]]
         self.assertFalse(checks.constraints(s))
 
+    def test_mixed_banishment_keeps_the_other_slot_opaque(self):
+        s = self.s
+        s.pile = lambda p,z: {OUT:[5,9], EXTRA:[7]}[z]
+        self.chain["targets"] = [[1,OUT,1]]
+        s.want[1][2] = 1 << 8 | OUT
+        self.visible[0].update(locate=OUT,card_id=0,face_up=False)
+        self.visible[1].update(locate=OUT)
+        s.up = lambda p,i: i == 0
+        # No reading a bystander's identity to find the target.
+        s.card = {3:41,5:55,7:LARGE}.__getitem__
+        proof = (6,1,OUT,55)
+        s.seat = SimpleNamespace(stays={5:proof},pile_entry={5:3})
+        self.assertFalse(checks.constraints(s))
+        s.arrivals = SimpleNamespace(by_row={1:proof},movement={6:3})
+        names = self.packet["facts"]["pile_names"] = [[1,OUT,1,55,55]]
+        self.assertEqual(checks.constraints(s), {7:888})
+        with patch.dict(s.seat.stays,{9:proof}):
+            self.assertEqual(checks.constraints(s), {7:888})
+        names[0].append(3)
+        self.assertFalse(checks.constraints(s))
+        names[0][4] = 56
+        self.assertEqual(checks.constraints(s), {7:888})
+        with patch.dict(s.arrivals.movement,{6:4}):
+            self.assertFalse(checks.constraints(s))
+        with patch.dict(s.seat.pile_entry,{5:4}):
+            self.assertFalse(checks.constraints(s))
+        # Same order, with the public target already on top.
+        s.pile = lambda p,z: {OUT:[9,5], EXTRA:[7]}[z]
+        s.up = lambda p,i: i == 1
+        self.assertEqual(checks.constraints(s), {7:888})
+        with patch.dict(s.seat.stays,{5:(7,1,OUT,55)}):
+            self.assertFalse(checks.constraints(s))
+        with patch.dict(self.visible[0],card_id=55):
+            self.assertFalse(checks.constraints(s))
+        with patch.dict(self.visible[1],face_up=False,card_id=0):
+            self.assertFalse(checks.constraints(s))
+        with patch.dict(self.visible[1],index=0):
+            self.assertFalse(checks.constraints(s))
+        names.append([1,OUT,0,0,0])
+        self.assertFalse(checks.constraints(s))
+        names.pop()
+        s.up = lambda p,i: False
+        self.assertFalse(checks.constraints(s))
+
     def test_public_record_must_identify_the_same_effect_target_and_link(self):
         s = self.s
         for item,key,value in ((self.chain,"number",2), (self.chain,"state",1), (self.chain,"effect",15),
@@ -125,7 +169,7 @@ class TargetGate(unittest.TestCase):
         self.assertEqual(checks.constraints(s), {7: 888})
         labels = {5:(6,1,GRAVE,55),9:(7,1,GRAVE,56)}
         s.seat = SimpleNamespace(stays=labels,pile_entry={5:3,9:4})
-        s.arrivals = SimpleNamespace(by_row={1:labels[5]})
+        s.arrivals = SimpleNamespace(by_row={1:labels[5]},movement={6:3,7:4})
         pairs = self.packet["facts"]["pile_names"] = [[1,GRAVE,1,55,56,3]]
         for bad in ([1,GRAVE,2,57,58,3],[1,GRAVE,2,57,58,4],[1,GRAVE,1,55,55]):
             pairs.append(bad)

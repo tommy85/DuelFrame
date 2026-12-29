@@ -18,7 +18,7 @@ class FusionResponse(unittest.TestCase):
         s.uid = lambda p,z,i: {(0,9,0):2,(1,1,0):3,(1,4,0):5}.get((p,z,i),0)
         s.pile = lambda p,z: {GRAVE:[7,9],EXTRA:[11]}[z]
         s.seat = SimpleNamespace(stays={7:(3,1,GRAVE,71),9:(4,1,GRAVE,72)},pile_entry={7:3,9:4})
-        s.arrivals = SimpleNamespace(by_row={10:s.seat.stays[7]})
+        s.arrivals = SimpleNamespace(by_row={10:s.seat.stays[7]},movement={3:3,4:4})
         self.lower = dict(player=0,zone=9,number=1,card=41,effect=11,state=0)
         self.active = dict(player=1,zone=1,card=51,effect=13)
         self.previous = dict(self.lower,uid=2,targets=[dict(slot=(1,4,0),uid=5)])
@@ -128,5 +128,7 @@ class FusionResponse(unittest.TestCase):
     def test_changed_name_must_still_have_the_printed_copys_serial(self):
         self.facts["pile_names"][0] = [1,GRAVE,0,72,83,4]
         self.assertEqual(checks.constraints(self.s),{11:51})
+        with patch.dict(self.s.arrivals.movement,{4:5}):
+            self.assertFalse(checks.constraints(self.s))
         self.facts["pile_names"][0][-1] = 3
         self.assertFalse(checks.constraints(self.s))
