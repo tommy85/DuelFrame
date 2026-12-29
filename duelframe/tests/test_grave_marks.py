@@ -3,9 +3,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from duelframe.shadow.engine import BANISHED, DECK, GRAVE, Seat, service_frame
+from duelframe.shadow.engine import BANISHED, DECK, GRAVE, HAND, Seat, service_frame
 from duelframe.shadow.ledger import Ledger
-from duelframe.shadow.piles import Arrivals, current, revealed_graves
+from duelframe.shadow.piles import Arrivals, current, reveal_indices, revealed_graves
 
 
 class Game:
@@ -96,6 +96,51 @@ class SequentialReveals(unittest.TestCase):
         self.choose([11,35,53],2)
         self.step("RunDialog 3 93",[("DuelDlgSetResult",0)])
         self.assertIsNone(revealed_graves(s,self.cards[:2]))
+
+    def combined(self):
+        s = self.s
+        s.waiting = ("RunList",1,9,0,1)
+        s.want.insert(5,["CardLockon",1,1 << 8 | HAND,2,91])
+        s.asked[0]["end"] += 1
+        s.arrivals.raised = {i+1:x for i,x in s.arrivals.raised.items()}
+        s.pile = lambda p,z: [11,35,53] if z == GRAVE else [7,9]
+        return [[90,9,HAND],self.cards[1],self.cards[2]]
+
+    def test_hand_slot_and_two_grave_stays_are_distinct_in_one_reveal(self):
+        cards = self.combined()
+        self.assertEqual(reveal_indices(self.s,cards,3),[0,2,1])
+        self.assertEqual(reveal_indices(self.s,cards[::-1],3),[2,0,1])
+        self.assertEqual(reveal_indices(self.s,[self.cards[0],*cards],3),[1,3,2])
+        self.assertIsNone(reveal_indices(self.s,cards,2))
+        self.assertIsNone(reveal_indices(self.s,[cards[0],cards[1],cards[1]],3))
+        self.assertIsNone(reveal_indices(self.s,[[90,7,HAND],*cards[1:]],3))
+        self.assertIsNone(reveal_indices(self.s,[[90,9,GRAVE],*cards[1:]],3))
+
+    def test_combined_reveal_requires_the_complete_public_slot_evidence(self):
+        cards = self.combined()
+        s = self.s
+        with patch.dict(s.arrivals.raised,{7:None}):
+            self.assertIsNone(reveal_indices(s,cards,3))
+        with patch.object(s,"waiting",self.listing):
+            self.assertIsNone(reveal_indices(s,cards,3))
+        for hand in ([9,9],[35,9],[0,9],[-1,9],[True,9]):
+            with patch.object(s,"pile",lambda p,z:[11,35,53] if z==GRAVE else hand):
+                self.assertIsNone(reveal_indices(s,cards,3))
+        for k,v in ((1,0),(2,3 << 8 | HAND),(2,DECK),(3,1),(4,0),(4,90)):
+            row = s.want[5][:]
+            s.want[5][k] = v
+            self.assertIsNone(reveal_indices(s,cards,3))
+            s.want[5] = row
+
+    def test_a_later_selector_cannot_reuse_an_earlier_group(self):
+        cards = self.combined()
+        self.choose([11,35,53],2)
+        self.assertIsNone(reveal_indices(self.s,cards,3))
+        self.step("RunDialog 3 93",[("DuelDlgSetResult",1)])
+        self.assertIsNone(reveal_indices(self.s,cards,3))
+        for step in self.s.stack:
+            step.cursor = 3
+        self.assertEqual(reveal_indices(self.s,cards,3),[0,2,1])
 
     def test_only_the_current_link_and_an_uninterrupted_group_are_evidence(self):
         s = self.s

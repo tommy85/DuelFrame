@@ -4723,6 +4723,9 @@ class Rules:
                 self.stats["grave costs bound after the automatic source"] += 1
                 return [d.submit(e, view, b, dict(api="multi", args=indices))]
         if b == 9 and multi and low == high and not taken:
+            if (indices := piles.reveal_indices(self,cards,low)) is not None:
+                self.stats["reveal group bound by hand slots and public arrivals"] += 1
+                return [d.submit(e,view,b,dict(api="multi",args=indices))]
             if (indices := self.mixed_reveal(cards, rows, low)) is not None:
                 self.stats["mixed reveals bound by origin"] += 1
                 return [d.submit(e, view, b, dict(api="multi", args=indices))]

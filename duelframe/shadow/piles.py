@@ -398,20 +398,14 @@ def back_index(shadow, cards, n):
             return matches[0]
 
 
-def revealed_graves(s, cards=None):
-    """Follow sequential reveals of graveyard cards, including equal prints.
-
-    The repeated highlights publish each stay in selection order, even when
-    each card is promoted to the very same top position. Between picks the
-    engine asks whether to reveal another and removes the previous choice
-    from the next list. No selection or targeting event is inferred from a
-    graveyard promotion alone.
+def _revealed_stays(s, *, together=False):
+    """Read a complete reveal group at the start of the current resolution.
+    A hand lock names its visible slot. A grave lock identifies the stay
+    moved to the top, independently of its old position and printing.
     """
     p = s.him
-    asking = cards is None
-    listing, dialog = ("RunList",p,6,0,p), ("RunDialog",3,93,0,p)
-    if (getattr(s,"waiting",None) != (dialog if asking else listing)
-            or not (history := getattr(s,"arrivals",None)) or s.cursor not in getattr(history,"raised",{})
+    if (not (history := getattr(s,"arrivals",None)) or not getattr(history,"raised",{})
+            or not together and s.cursor not in history.raised
             or not s.public.resolving or (s.public.said or {}).get("text") != 754
             or s.next >= len(s.asked)):
         return None
@@ -427,13 +421,24 @@ def revealed_graves(s, cards=None):
             or s.want[at-2:at] != [["ChainRun",257*p,zone,link,name],["ChainStep",257*p,zone,0,name]]):
         return None
     pile = s.pile(p,GRAVE)
-    if not pile or not all(pile) or len(set(pile)) != len(pile):
+    hand = s.pile(p,HAND) if together else ()
+    if (not pile or any(type(u) is not int or u <= 0 for u in (*pile,*hand))
+            or len(set(pile) | set(hand)) != len(pile)+len(hand)):
         return None
-    order = []
+    order, graves = [], 0
     while at < stop:
         row = s.want[at]
         if row[0] != "CardLockon" or row[1] != p:
             break
+        if together and row[2] & 255 == HAND:
+            i = row[2] >> 8
+            if (row[3] != 2 or not row[4] or not 0 <= i < len(hand) or at in history.raised
+                    or (uid := hand[i]) in order
+                    or s.card(uid) != row[4]):
+                return None
+            order.append(uid)
+            at += 1
+            continue
         stamp = history.raised.get(at)
         if (row != ["CardLockon",p,(len(pile)-1)<<8 | GRAVE,1,0]
                 or not stamp or stamp[1:3] != (p,GRAVE) or not stamp[3]):
@@ -442,8 +447,9 @@ def revealed_graves(s, cards=None):
         if len(matches) != 1 or matches[0] in order or matches[0] & 1 != p:
             return None
         order.append(matches[0])
+        graves += 1
         at += 1
-    if len(order) < 2 or at == stop:
+    if not graves or len(order) < 2 or at == stop:
         return None
     # A separate run of indications on the opposite field can follow.
     # Observe this link through its end to exclude interleaved reveals.
@@ -452,6 +458,37 @@ def revealed_graves(s, cards=None):
     if (end == stop or s.want[end] != ["ChainEnd",257*p,zone,link,name]
             or any(r[0] == "CardLockon" and r[1] & 1 == p for r in s.want[at:end])):
         return None
+    return pile, order
+
+
+def reveal_indices(s, cards, count):
+    """One compulsory group, ordered by the actual public indications."""
+    if (getattr(s,"waiting",None) != ("RunList",s.him,9,0,s.him)
+            or count < 2 or count > len(cards)
+            or s.stack and s.stack[-1].cursor >= s.cursor
+            or not (proof := _revealed_stays(s,together=True))):
+        return None
+    pile, order = proof
+    if len(order) != count or len({u for _,u,_ in cards}) != len(cards):
+        return None
+    offered = {u:i for i,(name,u,z) in enumerate(cards) if u in order
+               and z == (GRAVE if u in pile else HAND) and name and s.first(name) == s.first(s.card(u))}
+    if len(offered) == count:
+        return [offered[u] for u in order]
+
+
+def revealed_graves(s, cards=None):
+    """Between sequential picks the engine asks whether to show another
+    and removes the previous choice from the next list. A promotion
+    alone is never sufficient to infer a target or selection.
+    """
+    p = s.him
+    asking = cards is None
+    listing, dialog = ("RunList",p,6,0,p), ("RunDialog",3,93,0,p)
+    if (getattr(s,"waiting",None) != (dialog if asking else listing)
+            or not (proof := _revealed_stays(s))):
+        return None
+    pile, order = proof
     # Check the complete prefix at the same log cursor. "Another?"
     # separates the lists so the ordinary consecutive-list count resets.
     previous = []
