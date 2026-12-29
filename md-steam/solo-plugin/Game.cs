@@ -275,6 +275,57 @@ internal sealed partial class Game
             && Number("GetCardUniqueID", p, 13, i) == order.hand_uid && Offers(row.args, 12);
     }
 
+    // MD can send the Draw command before displaying the animation.
+    // Advance only the local operation's two visible, interactive stages.
+    // Never send a second ComDoCommand or write the animation's flags.
+    readonly Dictionary<(int turn, int player, int uid), int> drawStages = new();
+    internal void ResetDraw() => drawStages.Clear();
+
+    static bool SameControl(object left, object? right) => ReferenceEquals(left, right) ||
+        Get(left, "Pointer") is IntPtr id && id != IntPtr.Zero && Get(right, "Pointer") is IntPtr other && id == other;
+
+    object? DrawButton(object selector)
+    {
+        var items = Get(selector, "items");
+        if (Get(items, "Count") is not 1 || Values(items) is not { Count: 1 } buttons ||
+            buttons[0] is not object raw ||
+            engine.Assembly.GetType("Il2CppYgomSystem.UI.SelectionButtonFullScreen") is not Type type ||
+            As(raw, type) is not object button || Get(button, "interactable") is not true ||
+            Get(Get(button, "gameObject"), "activeInHierarchy") is not true)
+            return null;
+        return button;
+    }
+
+    internal int AdvanceDraw(object worker, Func<bool> active)
+    {
+        var op = Get(worker, "drawOperation");
+        if (op == null || Get(op, "finished") is not false || Get(op, "isScreenOperated") is not false ||
+            Get(op, "step") is not object step || Int(step) != 4 ||
+            Get(op, "phase") is not object stage || Int(stage) is not (1 or 6))
+            return 0;
+        int phase = Int(stage), me = Seat();
+        if (Get(op, "player") is not int player || player != me || Number("WhichTurnNow") != me ||
+            Get(op, "uniqueID") is not int uid || uid <= 0 || !Flag("IsHuman", me))
+            return 0;
+        int turn = Number("GetTurnNum");
+        var key = (turn, me, uid);
+        if (drawStages.GetValueOrDefault(key) >= phase)
+            return 0;
+        if (Get(op, "screenSelector") is not object selector || DrawButton(selector) is not object button)
+            return 0;
+        var click = button.GetType().GetMethod("Click", Type.EmptyTypes) ?? throw new MissingMethodException("Draw button Click");
+        if (!active() || !Allowed || Seat() != me || !SameControl(op, Get(worker, "drawOperation")) ||
+            Get(op, "finished") is not false || Get(op, "isScreenOperated") is not false ||
+            Get(op, "step") is not object current || Int(current) != 4 || Get(op, "phase") is not object next ||
+            Int(next) != phase || Get(op, "uniqueID") is not int shown || shown != uid ||
+            Get(op, "player") is not int owner || owner != me || Number("GetTurnNum") != turn || Number("WhichTurnNow") != me ||
+            !SameControl(selector, Get(op, "screenSelector")) || !SameControl(button, DrawButton(selector)))
+            return 0;
+        drawStages[key] = phase;
+        click.Invoke(button, null);
+        return phase;
+    }
+
     public Board FinalBoard()
     {
         if (!Allowed) throw new InvalidOperationException("inactive capture mode");

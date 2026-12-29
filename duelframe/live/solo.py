@@ -8,6 +8,7 @@ import time
 
 from .activity import failure_code, stop_cause
 from .clicks import Clicks, PendingClick
+from .direct import draw_progress
 from .simulation import mouse_operation, simulation
 from .events import SOLO, RoomEnded
 from .focus import Suspended, active, now
@@ -175,7 +176,7 @@ def terminal_result(events, terminal, me):
 
 def exchange(link, hand, service, journal, output, say, shadow=None, on_result=None):
     remote = Remote(service, hand, journal)
-    seq = mouse = 1
+    seq = mouse = draw = 1
     duel, last = None, None
     pending = None
     try:
@@ -190,6 +191,8 @@ def exchange(link, hand, service, journal, output, say, shadow=None, on_result=N
                     raise OutOfSync("not a Solo seat")
                 hand.room = SimpleNamespace(me=ready["me"])
                 say("attached", "solo", output)
+            if hand.engine is True:
+                draw = draw_progress(link, hand, draw)
             hand.tend()
             if output == "mouse" and (action := link.read(f"mouse-{mouse}")) is not None:
                 with mouse_operation(hand):
@@ -279,6 +282,7 @@ def solo(args, deck, service, say):
         service.steps = say = stack.enter_context(Steps(args.record, say))
         controls = Controls(args.stop, args.seconds)
         hand = Clicks(controls, say, mode=SOLO, simulate=getattr(args, "simulate_output", False))
+        hand.engine = args.output == "engine"
         stack.callback(hand.reader.close)
         link = stack.enter_context(Link(hand.reader._pid, "solo", args.output, args.link))
         link.connect(controls.check)

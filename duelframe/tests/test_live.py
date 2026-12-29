@@ -858,7 +858,7 @@ class Transport(unittest.TestCase):
                 self.assertIsNone(link.read("command"))
                 hand.tend.assert_not_called()
 
-    def test_room_engine_draws_and_moves_pointer(self):
+    def test_room_engine_leaves_draw_to_plugin_and_moves_pointer(self):
         hand = Clicks.__new__(Clicks)
         hand.toggled, hand.engine = True, True
         hand.reader = SimpleNamespace(_pid=23)
@@ -875,7 +875,8 @@ class Transport(unittest.TestCase):
         with patch("duelframe.live.clicks.time.sleep"), patch("duelframe.live.clicks.time.monotonic", return_value=35):
             hand.tend()
             hand.tend()
-        self.assertEqual(hand.counts, {"drawn": 1, "moved": 1})
+        hand.a._exec_draw.assert_not_called()
+        self.assertEqual(hand.counts, {"moved": 1})
         self.assertEqual(hand.a.win.move_to.call_count, 3)
         hand.a.execute.assert_not_called()
 

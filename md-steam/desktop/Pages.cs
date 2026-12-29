@@ -145,8 +145,8 @@ namespace DuelFrame
                 ? T("请在单人关卡选好自组卡组，确认已加载桌面插件，再开始监听。", "Select your own deck in Solo and load the desktop plugin before listening.")
                 : T("请在游戏房间里选好卡组。开始监听后，双方手动开始第一局。", "Select a deck in the private room. Start listening, then begin the first duel manually."))
                 + Environment.NewLine + (prefs.Direct
-                    ? (prefs.Solo ? T("桌面插件提交操作，鼠标完成抽牌。", "The plugin sends decisions. The mouse handles draws.")
-                                  : T("桌面插件提交操作，鼠标负责抽牌及防空闲移动。", "The plugin sends decisions. The mouse handles draws and idle movement."))
+                    ? (prefs.Solo ? T("桌面插件处理决策与抽牌动画。", "The plugin handles decisions and draw animations.")
+                                  : T("插件处理决策与抽牌动画。空闲移动与连打仍需鼠标。", "The plugin handles decisions and draws. Idle movement and rematches use the mouse."))
                     : T("请保持游戏在前台。接管前先按 F8 停止鼠标操作。", "Keep the game in the foreground. Press F8 before taking over the mouse."));
         }
 

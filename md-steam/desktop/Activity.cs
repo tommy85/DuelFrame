@@ -254,6 +254,8 @@ namespace DuelFrame
                     Write(T("游戏已自动回答开局时点。", "Game answered the opening window automatically."), true);
                 else if (body.StartsWith("draw "))
                     Write(body.StartsWith("draw true ") ? T("已执行抽卡操作。", "Draw input issued.") : T("正在等待抽卡操作。", "Draw pending."), true);
+                else if (body.StartsWith("engine draw "))
+                    Write(T("插件已推进抽牌动画，阶段 ", "Plugin advanced draw animation, stage ") + body.Substring("engine draw ".Length), true);
                 else if (body.StartsWith("pointer moved "))
                     Write(T("已移动鼠标，保持对局活跃。", "Moved the pointer to keep the duel active."), true);
                 else if (body == "simulation enabled")

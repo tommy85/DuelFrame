@@ -423,6 +423,13 @@ internal static class PublicEvents
 
     internal static void Run()
     {
+        int pid = Environment.ProcessId;
+        string session = Guid.NewGuid().ToString("N");
+        var legacy = JsonSerializer.Serialize(new { pid, session, mode = "room", output = "engine" });
+        Require(!JsonSerializer.Deserialize<Lease>(legacy)!.Valid(pid));
+        var current = new Lease(pid, session, "room", "engine", channel: 2);
+        Require(JsonSerializer.Deserialize<Lease>(JsonSerializer.Serialize(current))!.Valid(pid));
+        Require(!Exchange.Connected(current));
         Traced.Strict = true;
         Traced.Missed.Clear();
         Traced.Calls.Clear();
@@ -435,6 +442,7 @@ internal static class PublicEvents
         CoinStatus();
         LevelChanges();
         OpenHand();
+        DrawEvents.Run(Require);
         Console.WriteLine($"Passed {checks} public event checks");
     }
 }

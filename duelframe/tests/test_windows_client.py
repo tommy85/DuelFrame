@@ -428,7 +428,7 @@ class WindowsClient(unittest.TestCase):
             with self.assertRaises(OutOfSync):
                 direct.automatic()
             hand.tend.assert_not_called()
-            link.return_value.read.return_value = dict(mode="room", me=0)
+            link.return_value.read.side_effect = lambda key: dict(mode="room", me=0) if key == "ready" else None
             ready = iter((None, "answer"))
             self.assertEqual(direct.hold(lambda: next(ready), 10), "answer")
             hand.tend.assert_called_once_with()

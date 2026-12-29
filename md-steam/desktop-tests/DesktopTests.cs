@@ -32,7 +32,7 @@ internal static class DesktopTests
             return;
         }
         int pid = Environment.ProcessId;
-        var config = new Lease(pid, Guid.NewGuid().ToString("N"), "room", "engine");
+        var config = new Lease(pid, Guid.NewGuid().ToString("N"), "room", "engine", channel: 2);
         Check(config.Valid(pid));
         Check(!(config with { mode = "rank" }).Valid(pid));
         Check((config with { mode = "check", output = "none" }).Valid(pid));

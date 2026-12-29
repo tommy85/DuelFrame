@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using MelonLoader;
 using MirrorForce.MD;
 
-[assembly: MelonInfo(typeof(DesktopPlugin), "DuelFrame Desktop", "1.1.1", "DuelFrame")]
+[assembly: MelonInfo(typeof(DesktopPlugin), "DuelFrame Desktop", "1.1.2", "DuelFrame")]
 [assembly: MelonGame("Konami Digital Entertainment Co., Ltd.", "masterduel")]
 
 namespace MirrorForce.MD;
@@ -18,7 +18,7 @@ public sealed class DesktopPlugin : MelonMod
     object? hud, host;
     MethodInfo? find, remove;
     Game.Prompt? prompt;
-    int consumed, reported;
+    int consumed, reported, drawEvents;
     string? lastGate;
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
@@ -71,9 +71,10 @@ public sealed class DesktopPlugin : MelonMod
         if (link != null) ended = link.Config.session;
         if (game != null) game.Pointer = null;
         prompt = null;
-        consumed = reported = 0;
+        consumed = reported = drawEvents = 0;
         lastGate = null;
         game?.ResetHand();
+        game?.ResetDraw();
         pausedAt = pausedDuration = 0;
         hud = host = solo = null;
         link = null;
@@ -161,11 +162,11 @@ public sealed class DesktopPlugin : MelonMod
             if (lease.session != listening)
             {
                 if (lease.control == null)
-                    new Exchange(lease).Post("listening", new { lease.pid, lease.session, lease.mode, lease.output });
+                    new Exchange(lease).Post("listening", new { lease.pid, lease.session, lease.mode, lease.output, lease.channel });
                 else new Exchange(lease).Post("listening", lease);
                 listening = lease.session;
             }
-            if (lease.mode == "check") return;
+            if (lease.mode == "check" || !Exchange.Connected(lease)) return;
             game!.DesktopMode = lease.mode;
             if (hud == null)
             {
@@ -202,6 +203,12 @@ public sealed class DesktopPlugin : MelonMod
                 pausedAt = 0;
             }
             object worker = game.Read(host!, "effectWorker");
+            if (lease.output == "engine" && game.AdvanceDraw(worker,
+                    () => Exchange.Current() == lease && InForeground() && Active(hud)) is int stage && stage > 0)
+            {
+                link!.Post("draw-" + ++drawEvents, new { phase = stage });
+                return;
+            }
             if (solo != null)
             {
                 solo.Tick(game, worker, true, now - pausedDuration);

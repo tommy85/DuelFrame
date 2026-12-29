@@ -381,7 +381,7 @@ class Clicks:
                 self.toggled = r.ok
                 if r.ok:
                     self.say("each chance to respond is shown", r.message, r.steps)
-            if self.a._draw_wait_phase() in (1, 6):
+            if not self.engine and self.a._draw_wait_phase() in (1, 6):
                 steps = []
                 ok, message = self.a._exec_draw(hwnd, steps)
                 self.counts["drawn" if ok else "draw pending"] += 1

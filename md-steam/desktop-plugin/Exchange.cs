@@ -2,9 +2,9 @@ using System.Text.Json;
 
 namespace MirrorForce.MD;
 
-internal sealed record Lease(int pid, string session, string mode, string output, string? control = null)
+internal sealed record Lease(int pid, string session, string mode, string output, string? control = null, int channel = 0)
 {
-    internal bool Valid(int process) => process == pid && Guid.TryParseExact(session, "N", out _)
+    internal bool Valid(int process) => channel == 2 && process == pid && Guid.TryParseExact(session, "N", out _)
         && (control == null || Guid.TryParseExact(control, "N", out _))
         && (mode == "check" && output == "none" || mode == "solo" && output is "mouse" or "engine"
             || mode is "room" or "ranked" or "rating" && output == "engine");
@@ -21,6 +21,8 @@ internal sealed class Exchange
     readonly string folder;
     internal readonly Lease Config;
     int pointer;
+    int commands;
+    Command? pending;
 
     internal Exchange(Lease lease)
     {
@@ -29,6 +31,12 @@ internal sealed class Exchange
         folder = Path.Combine(Root, lease.session);
     }
 
+    internal static bool Connected(Lease lease) =>
+        lease.Valid(Environment.ProcessId) && File.Exists(Path.Combine(Root, lease.session, "connected.ready"));
+
+    static FileStream OpenMessage(string path) => new FileStream(path, FileMode.Open,
+        FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
     internal static Lease? Current()
     {
         try
@@ -36,7 +44,8 @@ internal sealed class Exchange
             var file = new FileInfo(Control);
             if (!file.Exists || file.Length > 512 || (DateTime.UtcNow - file.LastWriteTimeUtc).Duration().TotalSeconds > 7)
                 return null;
-            var x = JsonSerializer.Deserialize<Lease>(File.ReadAllText(file.FullName));
+            using var stream = OpenMessage(file.FullName);
+            var x = JsonSerializer.Deserialize<Lease>(stream);
             return x?.Valid(Environment.ProcessId) == true
                 && Directory.Exists(Path.Combine(Root, x.session))
                 && !File.Exists(Path.Combine(Root, "..", "stops", x.control ?? x.session)) ? x : null;
@@ -48,28 +57,41 @@ internal sealed class Exchange
     {
         if (Current() != Config) throw new InvalidOperationException("desktop session closed");
         string file = Path.Combine(folder, name);
-        File.WriteAllText(file + ".tmp", JsonSerializer.Serialize(value));
-        File.Move(file + ".tmp", file + ".json", true);
+        // Publish a single-use completion signal only after the payload
+        // handle closes. The reader never opens the signal's contents.
+        using (var payload = new FileStream(file + ".json", FileMode.CreateNew, FileAccess.Write, FileShare.Delete))
+            JsonSerializer.Serialize(payload, value);
+        if (Current() != Config) return;
+        using (var signal = new FileStream(file + ".ready", FileMode.CreateNew, FileAccess.Write,
+            FileShare.ReadWrite | FileShare.Delete)) { }
     }
 
     internal Command? Pending()
     {
-        var file = new FileInfo(Path.Combine(folder, "command.json"));
-        return !file.Exists || file.Length > 65536 ? null :
-            JsonSerializer.Deserialize<Command>(File.ReadAllText(file.FullName));
+        // Automatic UI replies can leave gaps in the decision sequence.
+        // Count only published commands. Never reopen an acknowledged file.
+        string next = Path.Combine(folder, "command-" + (commands + 1));
+        if (!File.Exists(next + ".ready")) return pending;
+        var file = new FileInfo(next + ".json");
+        if (file.Length > 65536) throw new InvalidDataException("Oversize command");
+        using var stream = OpenMessage(file.FullName);
+        var command = JsonSerializer.Deserialize<Command>(stream);
+        if (command == null || command.seq <= (pending?.seq ?? 0)) throw new InvalidDataException("Invalid command order");
+        commands++;
+        return pending = command;
     }
 
     internal async Task<Bridge.Reply?> Frame(Bridge.Request request)
     {
         Post("frame-" + request.seq, request);
-        string file = Path.Combine(folder, "reply-" + request.seq + ".json");
+        string name = Path.Combine(folder, "reply-" + request.seq);
+        string file = name + ".json";
         while (Current() == Config)
         {
-            if (File.Exists(file))
+            if (File.Exists(name + ".ready"))
             {
-                var reply = JsonSerializer.Deserialize<Bridge.Reply>(await File.ReadAllTextAsync(file).ConfigureAwait(false));
-                File.Delete(file);
-                return reply;
+                using var stream = OpenMessage(file);
+                return JsonSerializer.Deserialize<Bridge.Reply>(stream);
             }
             await Task.Delay(15).ConfigureAwait(false);
         }

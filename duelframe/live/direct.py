@@ -1,4 +1,4 @@
-"""The managed client sends decisions. The foreground mouse handles draws and idle movement."""
+"""The plugin handles decisions and draw animation. Idle movement uses the mouse."""
 
 from __future__ import annotations
 
@@ -44,14 +44,15 @@ class Direct:
         self.hand.moved = time.monotonic()
         self.counts, self.seq = hand.counts, 0
         self.bound = False
+        self.draw_event = 1
         self.link = Link(hand.reader._pid, mode, "engine", folder)
 
     def __enter__(self):
         self.link.__enter__()
         try:
             self.link.connect(self.net.check)
-        except BaseException:
-            self.link.__exit__()
+        except BaseException as error:
+            self.link.__exit__(type(error), error, error.__traceback__)
             raise
         return self
 
@@ -76,6 +77,7 @@ class Direct:
                 self.bound = True
                 self.say("attached", self.mode, "engine")
         if self.bound:
+            self.draw_event = draw_progress(self.link, self.hand, self.draw_event)
             self.hand.tend()
 
     def hold(self, ready, seconds):
@@ -144,3 +146,15 @@ class Direct:
                 self.say("engine issued", self.seq)
                 issued = True
             self.net.pump(0.01)
+
+
+def draw_progress(link, hand, number):
+    report = link.read(f"draw-{number}")
+    if report is None:
+        return number
+    phase = report.get("phase")
+    if type(phase) is not int or phase not in (1, 6):
+        raise OutOfSync("invalid draw animation stage")
+    hand.say("engine draw", phase)
+    hand.counts["draw animations"] += 1
+    return number+1

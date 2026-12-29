@@ -11,9 +11,12 @@ from uuid import UUID, uuid4
 
 
 def publish(path, message):
-    temp = path.with_suffix(".part")
-    temp.write_text(json.dumps(message, separators=(",", ":"), allow_nan=False), encoding="utf8")
-    os.replace(temp, path)
+    # A Windows rename can become visible while the writer still owns a
+    # delete handle. Signal separately, only after the payload was closed.
+    data = json.dumps(message, separators=(",", ":"), allow_nan=False).encode()
+    with path.open("xb") as f:
+        f.write(data)
+    path.with_suffix(".ready").touch(exist_ok=False)
 
 
 class Link:
@@ -31,7 +34,8 @@ class Link:
         self.stop = root.parent / "stops" / control
         self.folder = root / self.id
         self.active = root / f"{pid}.json"
-        self.config = dict(pid=pid, session=self.id, mode=mode, output=output)
+        self.config = dict(pid=pid, session=self.id, mode=mode, output=output, channel=2)
+        self.commands = 0
         if token:
             self.config["control"] = control
         self.done = threading.Event()
@@ -53,17 +57,24 @@ class Link:
             raise
 
     def read(self, name):
+        if name == "command":
+            name = f"command-{self.commands}"
         path = self.folder / (name + ".json")
-        if not path.exists():
+        signal = path.with_suffix(".ready")
+        if not signal.exists():
             return None
         if path.stat().st_size > 4 * 1024 * 1024:
             raise ValueError("plugin message is too large")
         value = json.loads(path.read_text(encoding="utf-8-sig"))
+        signal.unlink()
         path.unlink()
         return value
 
     def send(self, name, value):
         self.check()
+        if name == "command":
+            self.commands += 1
+            name = f"command-{self.commands}"
         publish(self.folder / (name + ".json"), value)
 
     def pulse(self):
@@ -92,16 +103,29 @@ class Link:
             if (reply := self.read("listening")) is not None:
                 if reply != self.config:
                     raise RuntimeError("the plugin acknowledged another client")
+                self.check()
+                stop()
+                (self.folder / "connected.ready").touch(exist_ok=False)
                 return
             time.sleep(0.05)
         raise ConnectionError("DuelFrame.Desktop.dll did not acknowledge this game window")
 
-    def __exit__(self, *args):
+    def __exit__(self, kind=None, value=None, trace=None):
         self.done.set()
         self.heartbeat.join(2)
-        if self.active.exists() and json.loads(self.active.read_text("utf8")) == self.config:
-            self.active.unlink()
-        for p in self.folder.iterdir():
-            if p.suffix in (".json", ".part", ".tmp"):
-                p.unlink(missing_ok=True)
-        self.folder.rmdir()
+        try:
+            if self.active.exists() and json.loads(self.active.read_text("utf8")) == self.config:
+                self.active.unlink()
+            # Retire the one-use namespace before enumerating it. A late
+            # publication can no longer insert a file behind the cleanup.
+            retired = self.folder.with_suffix(".closed")
+            self.folder.rename(retired)
+            for p in retired.iterdir():
+                if p.suffix in (".json", ".part", ".tmp", ".ready"):
+                    p.unlink(missing_ok=True)
+            retired.rmdir()
+        except (OSError, ValueError) as error:
+            if value is None:
+                raise
+            if hasattr(value, "add_note"):
+                value.add_note(f"desktop session cleanup failed: {error}")
