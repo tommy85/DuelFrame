@@ -1264,6 +1264,54 @@ def bind_shuffled_material(s):
     return True
 
 
+def drawn_material(s, proof, uid, index):
+    """An anonymous draw can still have a reservation for a later
+    disclosure. Admission as the exact publicly paid material neither
+    assigns a name nor frees that reservation for a different card."""
+    at, p = s.cursor, s.him
+    if (not at or s.next >= len(s.asked) or uid not in s.held or not s.free(uid) or s.card(uid) != MONSTER
+            or s.stay.get(uid,-1) >= at or s.uid(p,HAND,index) != uid
+            or not (way := s.way(uid)) or s.owner(way) != uid):
+        return False
+    group, slots = proof
+    mark = at + group.index(uid)
+    book = s.book
+    stay = book.about[mark]
+    if (not stay or slots[uid] != index or book.of[stay] != way
+            or book.mixed[stay] is not None or book.name[stay]
+            or book.about[mark+len(group)] != stay):
+        return False
+    start = s.asked[s.next-1]["end"] if s.next else 0
+    if not 0 <= start < at:
+        return False
+    hand = list(s.pile(p,HAND))
+    if (not 0 <= index < len(hand) or hand[index] != uid or len(hand) != len(set(hand))
+            or any(not u or u & 1 != p for u in hand)):
+        return False
+    for i in range(at-1, start-1, -1):
+        row = s.want[i]
+        if row[0] == "HandShuffle" and row[1] & 1 == p:
+            return False
+        moved = s.uids[i]
+        if moved == uid:
+            return (hand and hand[-1] == uid
+                    and row == ["CardMove",9<<16,p | DECK<<1,p | HAND<<1 | (len(hand)-1)<<6,0]
+                    and s.book.about[i] == stay)
+        if row[0] == "CardMove":
+            # Reconstruct all slots in reverse, including movements on
+            # the far side of the candidate and the two adjacent draws.
+            player, zone, old = place(row[2])
+            owner, target, new = place(row[3])
+            if (owner,target) == (p,HAND):
+                if new >= len(hand) or hand.pop(new) != moved:
+                    return False
+            if (player,zone) == (p,HAND):
+                if not moved or moved & 1 != p or old > len(hand) or moved in hand or len(hand) >= 256:
+                    return False
+                hand.insert(old,moved)
+    return False
+
+
 def material_classes(shadow, at):
     """Do not collapse different hidden payments into a single filler
     name. The normal representatives are temporary in the private check."""

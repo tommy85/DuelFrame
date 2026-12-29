@@ -137,6 +137,66 @@ class MaterialStays(unittest.TestCase):
             self.assertFalse(s.force.unknown)
             self.assertFalse(s.force.wild.value)
 
+    def test_fresh_draw_can_pay_its_own_confirmed_slot_while_reserved(self):
+        s = self.s
+        draw = ["CardMove",9<<16,slot(DECK,up=False),slot(HAND,1,False),0]
+        drop = ["CardMove",10<<16,slot(HAND,0,False),slot(GRAVE,3),102]
+        s.want[:0] = [draw,drop]
+        s.cursor = 2
+        s.asked = [dict(end=len(s.want))]
+        s.arrivals.by_row = {k+2:v for k,v in s.arrivals.by_row.items()}
+        s.held = {50}
+        s.shown = {}
+        s.uids = [50,56] + [0]*(len(s.want)-2)
+        s.card = lambda u:piles.MONSTER if u==50 else s.seat.stays[u][3]
+        s.uid = lambda p,z,i:self.zones[z][i]
+        s.way = lambda u:7 if u==50 else 0
+        s.owner = lambda w:50
+        s.book = SimpleNamespace(about={0:4,3:4,6:4},of={4:7},mixed={4:None},name={4:0},
+                                 must=lambda w:None,never={},ways={7:[4]})
+        self.assertEqual(s.anonymous_materials(2),(50,))
+        self.assertEqual(s.held,{50})
+        self.assertEqual(s.book.name,{4:0})
+        self.assertEqual(self.zones[HAND],[50])
+        for i,k in ((0,1),(0,2),(0,3),(0,4),(1,2)):
+            s.want[i][k] ^= 1
+            self.assertEqual(s.anonymous_materials(2),(), (i,k))
+            s.want[i][k] ^= 1
+        for key,value in (("mixed",0),("name",101),("of",8)):
+            with patch.dict(getattr(s.book,key),{4:value}):
+                self.assertEqual(s.anonymous_materials(2),())
+        for row in (0,6):
+            with patch.dict(s.book.about,{row:9}):
+                self.assertEqual(s.anonymous_materials(2),())
+        with patch.object(s,"owner",return_value=54):
+            self.assertEqual(s.anonymous_materials(2),())
+        with patch.object(s,"free",return_value=False):
+            self.assertEqual(s.anonymous_materials(2),())
+        with patch.dict(s.stay,{50:2}):
+            self.assertEqual(s.anonymous_materials(2),())
+        with patch.dict(s.excluded,{(2,50):1}):
+            self.assertEqual(s.anonymous_materials(2),())
+        s.asked.insert(0,dict(end=1))
+        s.next = 1
+        self.assertEqual(s.anonymous_materials(2),())
+        s.asked[0]["end"] = 0
+        s.uids[1] = 50
+        self.assertEqual(s.anonymous_materials(2),())
+        s.uids[1] = 56
+        draw[3] = slot(HAND,0,False)
+        drop[2] = slot(HAND,4,False)
+        self.assertEqual(s.anonymous_materials(2),())
+        drop[2] = slot(HAND,0,False)
+        draw[3] = slot(HAND,1,False)
+        for invalid in (57,0,50):
+            s.uids[1] = invalid
+            self.assertEqual(s.anonymous_materials(2),())
+        s.uids[1] = 56
+        self.assertEqual(s.anonymous_materials(2),(50,))
+        draw[3] = slot(HAND,0,False)
+        s.want[1] = ["HandShuffle",0,0,0,0]
+        self.assertEqual(s.anonymous_materials(2),())
+
     def test_require_every_exit_and_the_actual_summon_in_this_interval(self):
         s = self.s
         for i,j in ((0,1),(0,2),(1,3),(2,4),(3,4),(4,2),(4,4),(5,3),(6,1),(7,4),(8,1),(9,1)):

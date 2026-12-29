@@ -1364,8 +1364,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 return ()
             submitted = proof[0][:cut]
         for uid, index in proof[1].items():
-            if (uid in submitted or not self.loose(uid) or (at,uid) in self.excluded
-                    or self.e("DuelGetHandCardOpen",self.him,index) & 255):
+            if (uid in submitted or (at,uid) in self.excluded
+                    or self.e("DuelGetHandCardOpen",self.him,index) & 255
+                    or not (self.loose(uid) or piles.drawn_material(self,proof,uid,index))):
                 continue
             way = self.way(uid)
             if way and (self.book.must(way) or any(self.book.never.get(s) for s in self.book.ways[way])):
