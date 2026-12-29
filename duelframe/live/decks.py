@@ -347,19 +347,31 @@ def collection_version(vc):
     return rows.a, rows.get("_version"), rows.get("_size")
 
 
+COLLECTION_READY = 2.0
+COLLECTION_POLL = 0.08
+
+
 def scroll_observation(gesture, refresh, check_stop):
-    """A failed guard aborts the gesture before its next wheel event.
-    Never repeat the requested distance. The caller measures the new
-    grid and requires progress before authorizing any further movement."""
+    """Stop the gesture at the first torn read. A repaint can outlast
+    two consecutive reads. Wait for a new, validated editor snapshot
+    without sending input. The caller measures the remaining distance
+    from the new grid and never repeats the original gesture."""
     from ..windows.il2cpp import SnapshotAddressError
     try:
         gesture()
     except SnapshotAddressError:
-        check_stop()
-        try:
-            refresh()
-        except SnapshotAddressError as error:
-            raise EditorChanged("the collection view could not be verified") from error
+        ready_by = time.monotonic() + COLLECTION_READY
+        while True:
+            check_stop()
+            try:
+                refresh()
+                break
+            except SnapshotAddressError as error:
+                remaining = ready_by - time.monotonic()
+                if remaining > 0:
+                    time.sleep(min(remaining, COLLECTION_POLL))
+                if remaining <= 0 or time.monotonic() >= ready_by:
+                    raise EditorChanged("the collection view could not be verified") from error
         check_stop()
 
 
@@ -622,7 +634,7 @@ def deck_manager(reader, actuator, stopped, report):
                 before = collection_version(vc)
             result = super()._act_search(*args, **kwargs)
             if self.batch is not None and result.ok:
-                self.search_until = time.monotonic() + 2
+                self.search_until = time.monotonic() + COLLECTION_READY
                 self.scrolling = True
                 self.pending_search = before, result.details["search_text"]
             return result
@@ -636,7 +648,7 @@ def deck_manager(reader, actuator, stopped, report):
             remaining = None
             # A failed UI read must never authorize a wheel or a click.
             # End an unresponsive observation at the editor's search deadline.
-            ready_by = max(self.search_until, time.monotonic() + 2)
+            ready_by = max(self.search_until, time.monotonic() + COLLECTION_READY)
             while True:
                 if self.pending_search:
                     previous, keyword = self.pending_search
@@ -647,7 +659,7 @@ def deck_manager(reader, actuator, stopped, report):
                         check_stop()
                         if time.monotonic() >= ready_by:
                             raise EditorChanged("the new search results are not available")
-                        time.sleep(0.08)
+                        time.sleep(COLLECTION_POLL)
                         self.check_selected()
                         ctx = self.reader._ctx
                         vc = self._find_deck_editor_vc(ctx)
@@ -707,7 +719,7 @@ def deck_manager(reader, actuator, stopped, report):
                 if delta is None:
                     if time.monotonic() >= ready_by:
                         raise EditorChanged("the selected printing was not bound to an actionable collection cell")
-                    time.sleep(0.08)
+                    time.sleep(COLLECTION_POLL)
                 else:
                     remaining = abs(delta)
                     check_stop()
@@ -742,7 +754,7 @@ def deck_manager(reader, actuator, stopped, report):
                             lambda: confirm_grid(fresh=True), check_stop)
                     finally:
                         self.scroll_guard = None
-                    ready_by = time.monotonic() + 2
+                    ready_by = time.monotonic() + COLLECTION_READY
                 ctx, error = self._connect_ctx()
                 if ctx is None:
                     raise ConnectionError(error)

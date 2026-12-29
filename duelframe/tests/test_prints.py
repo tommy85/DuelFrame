@@ -168,10 +168,47 @@ class Prints(unittest.TestCase):
         self.assertIsNone(collection_motion(2445,3293,6,list(range(36)),False,405))
         self.assertLess(collection_motion(2445,3293,6,list(range(1524,1560)),False,405),405)
 
+    def test_a_repaint_can_span_multiple_reads_but_only_one_gesture(self):
+        gesture = Mock(side_effect=SnapshotAddressError("recycled"))
+        refresh = Mock(side_effect=[SnapshotAddressError("same frame"),
+                                    SnapshotAddressError("painting"), None])
+        check = Mock()
+        with patch("duelframe.live.decks.time.sleep") as wait:
+            scroll_observation(gesture,refresh,check)
+        gesture.assert_called_once_with()
+        self.assertEqual((refresh.call_count, wait.call_count, check.call_count), (3,2,4))
+
+    def test_repaint_cannot_hide_a_changed_draft_or_stop(self):
+        for error in (InterruptedError(), EditorChanged("draft")):
+            gesture = Mock(side_effect=SnapshotAddressError("recycled"))
+            refresh = Mock(side_effect=[SnapshotAddressError("painting"),error])
+            check = Mock(side_effect=[None,error] if isinstance(error,InterruptedError) else None)
+            with patch("duelframe.live.decks.time.sleep"), self.assertRaises(type(error)):
+                scroll_observation(gesture,refresh,check)
+            gesture.assert_called_once_with()
+            self.assertEqual(refresh.call_count, 1 if isinstance(error,InterruptedError) else 2)
+
+    def test_an_unreadable_grid_fails_without_replaying_input(self):
+        gesture = Mock(side_effect=SnapshotAddressError("stale"))
+        refresh = Mock(side_effect=SnapshotAddressError("unavailable"))
+        with patch("duelframe.live.decks.time.monotonic", side_effect=[10,12]), \
+                self.assertRaisesRegex(EditorChanged,"could not be verified"):
+            scroll_observation(gesture,refresh,Mock())
+        gesture.assert_called_once_with()
+        refresh.assert_called_once_with()
+
+    def test_a_late_wakeup_cannot_start_another_read(self):
+        gesture = Mock(side_effect=SnapshotAddressError("stale"))
+        refresh = Mock(side_effect=[SnapshotAddressError("painting"), None])
+        with patch("duelframe.live.decks.time.monotonic", side_effect=[10,11.99,12]), \
+                patch("duelframe.live.decks.time.sleep"), self.assertRaises(EditorChanged):
+            scroll_observation(gesture, refresh, Mock())
+        refresh.assert_called_once_with()
+
     def test_stop_changed_editor_and_reader_failures_never_restart_a_scroll(self):
-        for error in (SnapshotAddressError("stale"), EditorChanged("slot"), RuntimeError("reader")):
+        for error in (EditorChanged("slot"), RuntimeError("reader")):
             gesture,refresh = Mock(side_effect=SnapshotAddressError("stale")),Mock(side_effect=error)
-            with self.assertRaises(EditorChanged if isinstance(error,SnapshotAddressError) else type(error)):
+            with self.assertRaises(type(error)):
                 scroll_observation(gesture,refresh,Mock())
             gesture.assert_called_once_with()
             refresh.assert_called_once_with()
