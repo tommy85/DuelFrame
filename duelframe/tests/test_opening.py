@@ -25,7 +25,8 @@ class PrivateOpening(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.cards = m.Cards.load()
-        cls.ids = [i for i in sorted(cls.cards.md) if i not in cls.cards.md_artworks][:45]
+        cls.ids = [i for i,code in sorted(cls.cards.md.items()) if i not in cls.cards.md_artworks
+                   and not cls.cards.stats[cls.cards.art.get(code,code)][0] & (0x40|0x2000|0x800000|0x4000000)][:45]
         cls.codes = [cls.cards.md[i] for i in cls.ids]
 
     def setUp(self):
@@ -89,6 +90,43 @@ class PrivateOpening(unittest.TestCase):
         (self.out/"ydk/a.ydk").write_text("#main\n!side\n")
         with self.assertRaises(ValueError):
             m.read_case(self.out)
+
+    def test_invalid_sections_do_not_create_a_deal_or_reach_an_sdk(self):
+        fusion = next(code for code in self.cards.md.values()
+                      if self.cards.stats[self.cards.art.get(code,code)][0] & 0x40)
+        for wrong in (f"#main\n{fusion}\n", f"#extra\n{self.codes[0]}\n"):
+            self.paths[0].write_text("#main\n"+"\n".join(map(str,self.codes[:40]))+"\n"+wrong)
+            with self.assertRaisesRegex(ValueError,"wrong deck section"):
+                self.prepare()
+            self.assertFalse(self.out.exists())
+
+    def test_engine_entry_rejects_a_matching_but_invalid_recipe(self):
+        spec = self.prepare()
+        recipes = [json.loads((self.out/"library"/(k+".json")).read_bytes()) for k in m.SEATS]
+        fusion = next(mid for mid,code in self.cards.md.items()
+                      if self.cards.stats[self.cards.art.get(code,code)][0] & 0x40)
+        spec["main"][0][0] = fusion
+        recipes[0]["m"]["ids"] = sorted(spec["main"][0])
+        with self.assertRaisesRegex(ValueError,"wrong deck section"):
+            m.server_decks(spec,recipes,78,False)
+
+    def test_lobby_check_and_registration_apply_the_same_rule(self):
+        from duelframe.room.server import Host
+        host = Host(self.cards,log=lambda *_:None)
+        fusion = next(code for code in self.cards.md.values()
+                      if self.cards.stats[self.cards.art.get(code,code)][0] & 0x40)
+        main = self.codes[0]
+        good = dict(ydk=f"#main\n{main}\n#extra\n{fusion}\n",name="short")
+        bad = dict(ydk=f"#main\n{fusion}\n#extra\n{main}\n",name="wrong")
+        user = dict(agent="local",version="1",decks=[good,bad])
+        result = host.call("/api/check",user,"localhost")["decks"]
+        self.assertEqual([x["ok"] for x in result],[True,False])
+        self.assertIn("wrong deck section",result[1]["problems"][0]["en"])
+        with self.assertRaisesRegex(ValueError,"wrong deck section"):
+            host.call("/api/enter",user,"localhost")
+        self.assertFalse(host.entries)
+        host.call("/api/enter",dict(user,decks=[good]),"localhost")
+        self.assertEqual(len(host.entries),1)
 
     def test_artwork_in_the_owners_initial_snapshot_is_preserved(self):
         art, normal = next(iter(self.cards.md_artworks.items()))

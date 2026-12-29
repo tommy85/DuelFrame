@@ -49,6 +49,15 @@ class LocalFixtures(unittest.TestCase):
         self.args = SimpleNamespace(folder=self.root,action="replay",check="files",seeds=None,deck=None,
                                     history=False,smoke=False,failed=None,pair=None)
 
+    def test_an_extra_card_in_the_main_deck_is_rejected_before_the_matrix_is_created(self):
+        cards = Cards.load()
+        extra = next(code for code in cards.md.values() if cards.stats[cards.art.get(code,code)][0] & 0x2000)
+        (self.decks/"b.ydk").write_text(f"#main\n{extra}\n#extra\n!side\n")
+        out = self.base/"wrong-section"
+        with self.assertRaisesRegex(ValueError,"wrong deck section"):
+            m.prepare(self.decks,out,2,100)
+        self.assertFalse(out.exists())
+
     def test_preparation_is_stable_and_existing_inputs_are_not_overwritten(self):
         self.assertEqual(m.load(self.root),self.manifest)
         self.assertEqual([d["name"] for d in self.manifest["decks"]],["a","b"])

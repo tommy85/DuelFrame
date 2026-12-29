@@ -57,7 +57,7 @@ def ordered_pairs(size, base=FIRST_SEED):
 
 
 def prepare(source, dest, size=100, base=FIRST_SEED):
-    from .cards import Cards, TABLE
+    from .cards import Cards, TABLE, check_md_sections
     from .live.session import load_recipe
 
     pairs = list(ordered_pairs(size, base))
@@ -66,6 +66,8 @@ def prepare(source, dest, size=100, base=FIRST_SEED):
     if len(paths) != size:
         raise ValueError(f"expected {size} YDKs in {source}, found {len(paths)}")
     cards = Cards.load()
+    for path in paths:
+        check_md_sections(cards,load_recipe(path,cards)[0])
     dest.mkdir(parents=True, exist_ok=False)
     (dest/".gitignore").write_text("*\n",encoding="ascii")
     for sub in ("ydk", "library"):
@@ -76,6 +78,7 @@ def prepare(source, dest, size=100, base=FIRST_SEED):
         ydk, library = dest/"ydk"/(key+".ydk"), dest/"library"/(key+".json")
         shutil.copyfile(path, ydk)
         deck, _ = load_recipe(ydk, cards)
+        check_md_sections(cards,deck)
         store_json(library, deck)
         decks.append(dict(id=key, name=path.stem, library=sha(library), ydk=sha(ydk),
                           main=len(deck["m"]["ids"]), extra=len(deck["e"]["ids"])))
@@ -451,7 +454,7 @@ def run(args, source, selected):
     generate = args.action == "generate"
     report = args.out/"results.jsonl" if generate else args.out
     if generate:
-        from .cards import TABLE
+        from .cards import TABLE, check_md_sections
         from .live.session import load_recipe
         if not DRIVER.is_file():
             raise ValueError("run the generator from a DuelFrame source checkout")
@@ -476,6 +479,7 @@ def run(args, source, selected):
         for entry in source["decks"]:
             key = entry["id"]
             original = load_recipe(args.out/"library"/f"{key}.json")[0]
+            check_md_sections(catalogue(),original)
             if load_recipe(args.out/"ydk"/f"{key}.ydk",catalogue())[0] != original:
                 raise ValueError(f"card mapping changed for {key}, prepare a new schedule")
         env = dict(driver=sha(DRIVER),policy=sha(args.agent) if args.agent else "random",

@@ -48,6 +48,26 @@ def previous_monster_names():
     return tuple(names.values())
 
 
+def check_sections(cards, main, extra):
+    """Use the same passcode and artwork rules at every fixture and room boundary."""
+    for in_extra, codes in ((False,main),(True,extra)):
+        for code in codes:
+            features = cards.stats.get(cards.art.get(code,code))
+            if not features:
+                raise ValueError(f"unknown card passcode {code}")
+            if bool(features[0] & (0x40 | 0x2000 | 0x800000 | 0x4000000)) != in_extra:
+                raise ValueError(f"passcode {code} is in the wrong deck section")
+
+
+def check_md_sections(cards, deck):
+    def convert(zone):
+        for mid in deck[zone]["ids"]:
+            if mid not in cards.md:
+                raise ValueError(f"unknown game card {mid}")
+            yield cards.md[mid]
+    check_sections(cards,convert("m"),convert("e"))
+
+
 class Cards:
     def __init__(self, cards, artworks=(), md=(), materials=(), material_names=(), placements=(), series=(), references=(),
                  md_artworks=()):

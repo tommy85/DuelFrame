@@ -22,7 +22,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-from .cards import Cards
+from .cards import Cards, check_md_sections
 from .live.session import load_recipe
 from . import regression
 
@@ -105,7 +105,7 @@ def order(main, cards, *, codes=(), observed=(), seed, seat):
     return first + rest
 
 
-def server_decks(spec, recipes, seed, first):
+def server_decks(spec, recipes, seed, first, *, cards=None):
     """Build the engine-only permutation. Never reorder the follower's recipe."""
     if (not isinstance(spec, dict) or spec.get("schema") != SCHEMA or type(seed) is not int or not 0 < seed <= 0x7FFFFFFF
             or type(spec.get("seed")) is not int or spec["seed"] != seed
@@ -113,6 +113,8 @@ def server_decks(spec, recipes, seed, first):
             or not isinstance(spec.get("main"), list) or len(spec["main"]) != 2 or len(recipes) != 2
             or not isinstance(spec.get("extra"), list) or len(spec["extra"]) != 2):
         raise ValueError("wrong fixed-deal schema, seed or seats")
+    if cards is None:
+        cards = Cards.load()
     result = []
     for seat, (deck, main) in enumerate(zip(recipes, spec["main"])):
         if (not isinstance(deck, dict) or set(deck) != {"m", "e", "s"}
@@ -127,6 +129,7 @@ def server_decks(spec, recipes, seed, first):
                        for items in (main, recipe, extra, spec["extra"][seat]) for v in items)
                 or deck["s"]["ids"] != []):
             raise ValueError(f"incorrect fixed-deal recipe for seat {seat}")
+        check_md_sections(cards,deck)
         result.append(dict(m=dict(ids=main.copy()), e=dict(ids=extra.copy()), s=dict(ids=[])))
     return result
 
@@ -154,6 +157,7 @@ def prepare(folder, paths, hands, journals, recording, seed, first):
     decks, ordered = [], []
     for p, key in enumerate(SEATS):
         deck, _ = load_recipe(paths[p], cards)
+        check_md_sections(cards, deck)
         if len(deck["m"]["ids"]) < 5:
             raise ValueError("deck cannot deal five cards")
         observed = (recorded(recording, p) if recording else
@@ -164,7 +168,7 @@ def prepare(folder, paths, hands, journals, recording, seed, first):
         decks.append(deck)
     spec = dict(schema=SCHEMA, seed=seed, first=first, main=ordered,
                 extra=[d["e"]["ids"] for d in decks])
-    server_decks(spec, decks, seed, first)
+    server_decks(spec, decks, seed, first, cards=cards)
     folder.mkdir(parents=True, exist_ok=False, mode=0o700)
     (folder / ".gitignore").write_text("*\n", "ascii")
     for name in ("server","library","ydk"):
@@ -189,8 +193,8 @@ def seat_ydk(cards, deck):
 def read_case(folder):
     spec = json.loads((folder / "server" / "deal.json").read_bytes())
     decks = [json.loads((folder / "library" / (key+".json")).read_bytes()) for key in SEATS]
-    server_decks(spec, decks, spec["seed"], spec["first"])
     cards = Cards.load()
+    server_decks(spec, decks, spec["seed"], spec["first"], cards=cards)
     for key, deck in zip(SEATS, decks):
         if (folder / "ydk" / (key+".ydk")).read_text("ascii") != seat_ydk(cards, deck):
             raise ValueError("wrong participant deck or order")

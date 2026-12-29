@@ -13,7 +13,7 @@ import time
 import unicodedata
 from uuid import uuid4
 
-from ..cards import Cards
+from ..cards import Cards, check_md_sections
 from .session import load_deck
 
 
@@ -420,13 +420,7 @@ def check_deck(deck, cards):
     m, e = (deck[k]["ids"] for k in "me")
     if not (40 <= len(m) <= 60 and len(e) <= 15):
         raise ValueError("a Master Duel deck needs 40 to 60 main cards and up to 15 Extra Deck cards")
-    for zone in "me":
-        for mid in deck[zone]["ids"]:
-            code = cards.md[mid]
-            kind = cards.stats[cards.art.get(code, code)][0]
-            extra = bool(kind & (0x40 | 0x2000 | 0x800000 | 0x4000000))
-            if extra != (zone == "e"):
-                raise ValueError(f"passcode {code} is in the wrong deck section")
+    check_md_sections(cards,deck)
 
 
 def deck_manager(reader, actuator, stopped, report):

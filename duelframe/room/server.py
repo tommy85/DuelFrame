@@ -27,6 +27,7 @@ from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from ..cards import check_sections
 from ..md.server import LARGEST, PORT, SCHEMA
 from ..seat import Unclear
 from . import SDK_CLIENTS, SDK_VERSIONS, wire
@@ -353,11 +354,7 @@ class Host:
             raise ValueError("invalid or unknown game deck")
         if self.cards.deck_key(main, extra) != key:
             raise ValueError("the game deck does not have the requested identity")
-        for zone, codes in (("main", main), ("extra", extra)):
-            for code in codes:
-                kind = self.cards.stats[self.cards.art.get(code, code)][0]
-                if bool(kind & (0x40 | 0x2000 | 0x800000 | 0x4000000)) != (zone == "extra"):
-                    raise ValueError("wrong deck section")
+        check_sections(self.cards, main, extra)
         with self.news:
             active = [entry for entry in self.entries if self.there(entry)]
             if len(active) != 1:
@@ -513,7 +510,13 @@ class Host:
         if path == "/api/check":
             out = []
             for x in said["decks"]:
-                wrong = [f"no card {code} is known here" for code in self.unknown(deck_of(x["ydk"]))]
+                deck = deck_of(x["ydk"])
+                wrong = [f"no card {code} is known here" for code in self.unknown(deck)]
+                if not wrong:
+                    try:
+                        check_sections(self.cards,deck["main"],deck["extra"])
+                    except ValueError as error:
+                        wrong.append(str(error))
                 out.append(dict(name=x["name"], ok=not wrong, kind=None, problems=[dict(zh=text, en=text, ja=text) for text in wrong]))
             return dict(decks=out)
         if path == "/api/enter":
@@ -524,6 +527,7 @@ class Host:
                 if wrong := self.unknown(deck):
                     self.log(f"{said['agent']} {said['version']} cannot play {x['name']}: no card {', '.join(map(str, wrong))} is known here")
                     raise ValueError(f"{x['name']}: unknown cards {wrong}")
+                check_sections(self.cards,deck["main"],deck["extra"])
             entry = hashlib.sha256("|".join((said["agent"], said["version"], *decks)).encode()).hexdigest()[:16]
             with self.news:
                 self.entries[entry], self.seen[entry] = decks, time.monotonic()
