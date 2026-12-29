@@ -635,6 +635,39 @@ class Rules:
         real = self.asked[self.next] if self.next < len(self.asked) else None
         return real is not None and real["end"] <= self.cursor and tuple(real["ask"][:2]) != ("RunDialog", 2)
 
+    def end_return_response(self, question, source, destination, card):
+        """An automatic return can be complete before the next
+        response window. Match the exact public stay and all survivors."""
+        p,z,_ = destination
+        at = self.cursor+2
+        packet = question["said"][0]
+        facts, frame = packet["facts"], packet["frame"]
+        board = frame.get("board",{})
+        counts = board.get("counts")
+        if (p != self.him or z >= 7 or question["end"] != at+1
+                or question.get("ask") != ["RunDialog",4,1,1] or facts.get("ask") != question["ask"]
+                or facts.get("placing") or facts.get("chain") != [] or facts.get("locked") != []
+                or facts.get("activating") is not None or facts.get("resolving") is not None
+                or not facts.get("happened") or facts["happened"][-1] !=
+                   dict(turn=board["turn"],player=p,zone=d.NOWHERE,card=card,effect=0)
+                or self.e("DuelGetCurrentPhase") != 2 or self.e("DuelGetCardNum",p,z)
+                or not counts or len(counts)!=2 or len(counts[p])<=OUT or counts[p][z] != 1
+                or [(x["index"],x["card_id"],x["face_up"] is True) for x in board.get("cards",())
+                    if (x["player"],x["locate"]) == (p,z)] != [(0,card,True)]):
+            return False
+        uid = piles.current(self,at)
+        if (not uid or uid & 1 != p or self.arrivals.by_row[at][1:] != (p,OUT,card)
+                or [r for r in facts.get("pile_refs",()) if self.cursor <= r[0] <= at] !=
+                    [[at,self.arrivals.by_row[at][0]]]):
+            return False
+        order = self.pile(p,OUT)
+        if (uid not in order or len(order) != self.e("DuelGetCardNum",p,OUT)
+                or not all(order) or len(set(order)) != len(order)
+                or source[2] not in (order.index(uid),len(order)-1)
+                or not all(self.up(p,i) for i in range(len(order)))):
+            return False
+        return piles.visible_order(self,packet,p,OUT,[u for u in order if u != uid])
+
     def end_return_placement(self, rows, question):
         """End can return the turn player's banished monster before we
         are asked where to put ours. Check both public instances and
@@ -655,10 +688,13 @@ class Rules:
         packet = question["said"][0]
         facts, frame = packet["facts"], packet.get("frame", {})
         board = frame.get("board", {})
-        if ((frame.get("window"), frame.get("subtype")) != ("WaitInput", 7)
-                or question.get("ask") != facts.get("ask")
+        if (question.get("ask") != facts.get("ask")
                 or (board.get("my_player"), board.get("turn_player"), board.get("phase")) != (self.me, self.him, 5)
                 or board.get("turn") != self.e("DuelGetTurnNum") or self.e("DuelWhichTurnNow") != self.him):
+            return False
+        if (frame.get("window"),frame.get("subtype")) == ("RunDialog",4):
+            return not discard and self.end_return_response(question,source,destination,card)
+        if (frame.get("window"),frame.get("subtype")) != ("WaitInput",7):
             return False
         placing = facts.get("placing") or {}
         remaining = placing.get("at")
