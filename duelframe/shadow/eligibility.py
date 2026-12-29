@@ -434,6 +434,85 @@ def paid_flip(s, at, end):
     return first_source(s, player, zone, flip[4])
 
 
+def visible_extra(s, board, facts, extra):
+    """The advertised face-up part has exactly the same slots in the
+    simulator. An anonymous witness may only use another slot."""
+    p = s.him
+    visible = facts.get("extra")
+    count = board.get("counts")
+    return (count is not None and type(count[p][EXTRA]) is int and len(extra) == count[p][EXTRA]
+            and all(extra) and len(set(extra)) == len(extra)
+            and isinstance(visible,list) and all(isinstance(x,list) and len(x) == 3
+                and all(type(n) is int for n in x) and x[0] in (0,1) for x in visible)
+            and [x for x in visible if x[0] == p] ==
+                [[p,i,s.card(u)] for i,u in enumerate(extra) if s.e("DuelGetCardFace",p,EXTRA,i) & 255])
+
+
+def paid_response(s, packet, start, at):
+    """A paid activation on top of an existing chain. Prove all
+    earlier sources and targets before relying on the new lock."""
+    p = s.him
+    lower = s.public.chain
+    if (not lower or not start or s.public.resolving or s.public.locked
+            or s.next and start <= s.asked[s.next-1]["end"]):
+        return False
+    action, fee, _, lock, link = s.want[start:start+5]
+    _, z, _ = place(action[1])
+    number, mid, effect = len(lower)+1, action[4], action[3] >> 16
+    uid = s.uid(p,z,0)
+    active = dict(player=p,zone=z,uid=uid,card=mid,effect=effect)
+    prev = lower[-1]
+    q = s.asked[s.next]
+    facts, frame = packet["facts"],packet["frame"]
+    board = frame["board"]
+    if (not uid or uid & 1 != p or s.card(uid) != mid or action[3] != effect << 16
+            or action[1] not in (p | z<<1 | 1<<14,p | z<<1 | 3<<14)
+            or link != ["ChainSet",257*p,z,number,mid]
+            or s.public.activating != (active if at > start else None)
+            or at > start and s.uids[start] != uid
+            or prev.get("player") != s.me or s.uids[start-1] != prev.get("uid")
+            or s.want[start-1] != ["ChainSet",257*s.me,prev["zone"],number-1,prev["card"]]
+            or q.get("ask") != ["RunDialog",4,1,3] or facts.get("ask") != q["ask"]
+            or frame.get("window") != "RunDialog" or frame.get("subtype") != 4
+            or facts.get("locked") != [] or facts.get("activating") is not None or facts.get("resolving") is not None
+            or not facts.get("happened") or facts["happened"][-1] !=
+               dict(player=p,zone=z,turn=board["turn"],card=mid,effect=effect)
+            or board.get("my_player") != s.me or board.get("turn") != s.e("DuelGetTurnNum")
+            or board.get("phase") != s.e("DuelGetCurrentPhase") or board.get("turn_player") != s.e("DuelWhichTurnNow")
+            or not visible_source(s,board,(p,z,0),uid,mid)):
+        return False
+    timing = s.battle_steps.get(start)
+    if board["phase"] == 3:
+        if timing is None or timing != d.battle_step(s.e):
+            return False
+    elif timing is not None:
+        return False
+    lp = [s.e("DuelGetLP",side) for side in (0,1)]
+    if at <= start+2:
+        lp[p] += fee[2]
+    if lp[p] < 0 or board["lp"] != lp:
+        return False
+    ref = getattr(getattr(s,"arrivals",None),"by_row",{}).get(start+3)
+    if (not ref or ref[1:3] != (p,GRAVE) or CARD_TYPES.get(ref[3]) not in (2,4)
+            or [r for r in facts.get("pile_refs",()) if start <= r[0] < start+5] != [[start+3,ref[0]]]
+            or facts["chain"][-1] != dict(player=p,zone=z,number=number,card=mid,effect=effect,
+                                           state=0,now=[p,z,0],targets=[[p,GRAVE,lock[2]>>8]])):
+        return False
+    seen = {uid}
+    for k,(local,shown) in enumerate(zip(lower,facts["chain"]),1):
+        if (not isinstance(shown,dict) or local["number"] != k or local["state"] != 0 or local["uid"] in seen
+                or any(local[key] != shown.get(key) for key in ("player","zone","number","card","effect","state"))
+                or not visible_source(s,board,shown.get("now"),local["uid"],local["card"])
+                or shown.get("targets") != [list(t["slot"]) for t in local["targets"]]):
+            return False
+        for t in local["targets"]:
+            _,zone,index = t["slot"]
+            if (zone >= HAND or index or not visible_source(s,board,t["slot"],t["uid"],s.card(t["uid"]))):
+                return False
+        seen.add(local["uid"])
+    return True
+
+
 def prior_fusion(s, at, end):
     """A confirmed grave target may require an eligible Extra Deck
     monster before the target can even appear. A previous public Fusion
@@ -445,11 +524,12 @@ def prior_fusion(s, at, end):
         return None
     effect, paid, debit, lock, link = s.want[start:end]
     p, z, index = place(effect[1])
+    number = len(s.public.chain)+1
     if (effect[0] != "CardHappen" or p != s.him or z >= 7 or index or not effect[1] >> 14 & 1
             or not effect[4] or not effect[3] >> 16 or effect[2] != effect[4]
-            or not paid_link(paid, debit, link, p, z, effect[4])
+            or not paid_link(paid, debit, link, p, z, effect[4], number)
             or lock[0] != "CardLockon" or lock[1] != p or lock[2] & 255 != GRAVE or lock[3:] != [0, 0]
-            or not first_source(s, p, z, effect[4]) or not s.asked[s.next].get("said")):
+            or not s.asked[s.next].get("said")):
         return None
     active = s.public.activating or {}
     if any(k in active and active[k] != value
@@ -458,12 +538,22 @@ def prior_fusion(s, at, end):
     q = s.asked[s.next]["said"][0]
     chain = q["facts"]["chain"]
     top = lock[2] >> 8
-    if (len(chain) != 1 or chain[0]["number"] != 1 or chain[0]["state"] or chain[0]["card"] != effect[4]
-            or chain[0]["zone"] != z or chain[0]["player"] != p or chain[0]["effect"] != effect[3] >> 16
-            or chain[0].get("now",[p,z,0]) != [p,z,0] or chain[0]["targets"] != [[p, GRAVE, top]]):
+    if len(chain) != number:
+        return None
+    if number > 1:
+        if not paid_response(s,q,start,at):
+            return None
+    elif (not first_source(s,p,z,effect[4]) or chain[0]["number"] != 1 or chain[0]["state"] or chain[0]["card"] != effect[4]
+          or chain[0]["zone"] != z or chain[0]["player"] != p or chain[0]["effect"] != effect[3] >> 16
+          or chain[0].get("now",[p,z,0]) != [p,z,0] or chain[0]["targets"] != [[p, GRAVE, top]]):
         return None
     target = promoted_pile(s,q,lock,(),start+3)
     if not target:
+        return None
+    extra = s.pile(p,EXTRA)
+    if (len(extra) != s.e("DuelGetCardNum",p,EXTRA)
+            or not visible_extra(s,q["frame"]["board"],q["facts"],extra)
+            or s.uid(p,z,0) in extra or set(extra).intersection(s.pile(p,GRAVE))):
         return None
     for i in range(start-1, 3, -1):
         finish = s.want[i]
@@ -474,9 +564,10 @@ def prior_fusion(s, at, end):
         while step >= 0 and s.want[step][0] == "CardMove":
             step -= 1
         if (step >= 0 and s.want[step] == ["ChainStep", finish[1], finish[2], 0, finish[4]]
-                and move[:2] == ["CardMove", 3 << 16] and place(move[2])[:2] == (p, EXTRA)
-                and place(move[3])[0] == p and place(move[3])[1] < 7 and move[4]
-                and summon == ["RunSpSummon", move[3], 0, 0, move[4]] and success[:2] == ["CutinSuccess", p]
+                and move[:3] == ["CardMove", 3 << 16, p | EXTRA << 1]
+                and place(move[3])[0] == p and place(move[3])[1] < 7 and not place(move[3])[2]
+                and move[3] >> 14 in (1,3) and PRINTED.get(move[4],(0,))[0] & 0x41 == 0x41
+                and summon == ["RunSpSummon", move[3], 0, 0, move[4]] and success[:3] == ["CutinSuccess", p, 0]
                 and success[3] & 0x800 and success[4] == move[4]):
             return move[4]
     return None
@@ -996,15 +1087,8 @@ def grave_branches(s, at, end):
         return {}
     products = summon_classes(source, [s.card(u) for u in picked])
     extra = s.pile(p,EXTRA)
-    if (not products or len(extra) != board["counts"][p][EXTRA] or not all(extra)
-            or len(set(extra)) != len(extra) or set(extra).intersection(pile)
+    if (not products or not visible_extra(s,board,facts,extra) or set(extra).intersection(pile)
             or uid in extra or uid in pile):
-        return {}
-    visible = facts.get("extra")
-    if (not isinstance(visible,list) or any(not isinstance(x,list) or len(x) != 3
-            or any(type(n) is not int for n in x) or x[0] not in (0,1) for x in visible)
-            or [x for x in visible if x[0] == p] !=
-               [[p,i,s.card(u)] for i,u in enumerate(extra) if s.e("DuelGetCardFace",p,EXTRA,i) & 255]):
         return {}
     present = {s.first(s.card(u)) for u in extra}
     required = [m for m in products if s.first(m) not in present]

@@ -67,6 +67,9 @@ class Conditions(unittest.TestCase):
 
     def test_a_previous_public_fusion_can_establish_a_confirmed_grave_targets_eligibility(self):
         s = self.s
+        printed = patch.dict(checks.PRINTED,{811:(0x61,1,1,6)})
+        printed.start()
+        self.addCleanup(printed.stop)
         face = slot(1, 1, face=True)
         self.trace(["ChainStep", 257, 9, 0, 333],
                    ["CardMove", 0, slot(1, HAND), slot(1, 17), 98],
@@ -77,7 +80,10 @@ class Conditions(unittest.TestCase):
                    ["CardLockon", 1, GRAVE, 0, 0], ["ChainSet", 257, 1, 1, 450])
         active = dict(number=1, state=0, card=450, zone=1, player=1, effect=11, targets=[[1, GRAVE, 0]])
         card = dict(player=1, locate=GRAVE, index=0, face_up=True, card_id=333)
-        s.asked[0]["said"] = [dict(facts=dict(chain=[active]), frame=dict(board=dict(cards=[card])))]
+        counts = [[0]*18 for _ in range(2)]
+        counts[1][GRAVE],counts[1][EXTRA] = 1,2
+        s.e.side_effect = lambda fn,*args: 2 if fn == "DuelGetCardNum" and args == (1,EXTRA) else 0
+        s.asked[0]["said"] = [dict(facts=dict(chain=[active],extra=[]), frame=dict(board=dict(cards=[card],counts=counts)))]
         s.cursor = 8
         s.pile = lambda p, z: {GRAVE: [19], EXTRA: [9, 11]}[z]
         self.assertEqual(checks.constraints(s), {11: 811})
