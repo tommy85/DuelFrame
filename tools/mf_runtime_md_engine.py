@@ -208,6 +208,9 @@ class Room:
             self.deck = None
         begun, wants = time.perf_counter(), needs(said, self.scales)
         got = self.follower.question(said)
+        from duelframe.shadow.display import events
+        if displays := events(got):
+            said = dict(said, events=[*said["events"], *displays])
         self.slow = max(self.slow, time.perf_counter() - begun)
         for reason in ("differs", "behind", "landed", "stood", "mismatch"):
             if reason in got:

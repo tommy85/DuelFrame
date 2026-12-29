@@ -17,6 +17,7 @@ from .link import Link
 from .session import Follower, Journal, Remote
 from .steps import Steps
 from ..shadow import engine
+from ..shadow.display import events as display_events
 from ..shadow.client import OutOfSync, Process
 
 
@@ -120,6 +121,7 @@ class SoloShadow:
             raise OutOfSync("the previous Solo decision has no receipt")
         visible = dict(said, frame=dict(frame, gate=None, choices=public_choices(frame)))
         self.seat.question(visible)
+        displays = display_events(self.seat.got)
         wanted = self.seat.got.get("needs", ())
         ahead = self.seat.reply(visible, wanted) if wanted else {}
         if not said["armed"]:
@@ -129,6 +131,8 @@ class SoloShadow:
                 self.seat.answer(visible, copies=["list", [0]])
             else:
                 raise OutOfSync(f"unrecognised automatic Solo action {facts.get('ask')}")
+        if displays:
+            visible = dict(visible, events=[*visible["events"], *displays])
         return dict(visible, facts={**facts, **ahead})
 
     def confirm(self, seq, row):
@@ -243,7 +247,9 @@ def exchange(link, hand, service, journal, output, say, shadow=None, on_result=N
                 if outcome:
                     on_result(outcome)
             if shadow is not None:
-                said = shadow.observe(said, local)
+                # Filter local receipts before adding the independently
+                # verified display. Keep private ordinals out of the SDK.
+                said = shadow.observe(dict(said,events=forwarded), local)
             else:
                 frame = said["frame"]
                 said = dict(said, frame=dict(frame, choices=public_choices(frame)))
@@ -255,7 +261,7 @@ def exchange(link, hand, service, journal, output, say, shadow=None, on_result=N
             last = said
             if shadow is None:
                 journal(request=said)
-            visible = dict(said,events=forwarded)
+            visible = said if shadow is not None else dict(said,events=forwarded)
             count = engine.blind_count(said["frame"]) if said["armed"] else 0
             if count:
                 # Keep the public observations in order, but the SDK

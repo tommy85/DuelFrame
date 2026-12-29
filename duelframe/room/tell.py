@@ -67,6 +67,7 @@ class Teller:
         self.extra_display = None
         self.extra_group = self.extra_choice = None
         self.extra_placing = None
+        self.hand_order = {}
         self.pending_shuffle = None
 
     def code(self, card):
@@ -453,6 +454,8 @@ class Teller:
         for player,zone,_ in (place(b),place(c)):
             if zone == EXTRA_DECK:
                 self.field.extra_shown[player].clear()
+            if zone == HAND:
+                self.hand_order.pop(player,None)
         if EXTRA_DECK in (place(b)[1], place(c)[1]):
             self.extra_placing = None
         # Keep the pre-move order until the departing object has been
@@ -1130,12 +1133,77 @@ class Teller:
         return (self.extra_display == (self.resolving,self.player(owner),tuple(x.code for x in pile))
                 and self.pending_shuffle == (self.resolving,owner))
 
+    def hand_places(self, owner, codes):
+        """Reserve publicly identified hand objects before matching
+        anonymous positions, including a partially revealed hand."""
+        pile = self.field.pile(owner,HAND)
+        anchors = self.hand_order.get(owner,{})
+        used = set(anchors.values())
+        if (len(codes) != len(pile) or len(used) != len(anchors) or not used <= set(pile)
+                or any(not 0 <= i < len(pile) or codes[i] not in (0,obj.code)
+                       for i,obj in anchors.items())):
+            return None
+        if not anchors:
+            return self.field.match_slots(pile,codes)
+        indices = [i for i in range(len(codes)) if i not in anchors]
+        free = [x for x in pile if x not in used]
+        slots = self.field.match_slots(free,[codes[i] for i in indices])
+        if slots is None:
+            return None
+        assigned = {**anchors, **{i:free[k] for i,k in zip(indices,slots)}}
+        return [pile.index(assigned[i]) for i in range(len(pile))]
+
+    def confirm_selected(self, marker, rows):
+        """A selected group discloses names but cannot set the deck top.
+        Each seat receives one confirmation. Only hand cards have slots."""
+        from ..shadow.display import public_group
+        _,owner,link,n = marker
+        if (not public_group(rows,owner) or len(rows) != n or self.resolving != link
+                or self.applied_link != link or not self.running_link or self.running_link[0] != owner
+                or link in self.disabled or link in self.negated):
+            raise ValueError("selected display outside its resolving link")
+        p = self.player(owner)
+        deck,hand = [],{}
+        pile = self.field.pile(owner,HAND)
+        for _,_,slot,_,mid in rows:
+            code = self.code(mid)
+            if not code:
+                raise ValueError("unnamed selected card")
+            if slot & 255 == DECK:
+                deck.append(code)
+            else:
+                i = slot >> 8
+                if i >= len(pile):
+                    raise ValueError("conflicting selected hand position")
+                hand[i] = code
+        if len(deck) > len(self.field.pile(owner,DECK)):
+            raise ValueError("too many selected deck cards")
+        # MD and the SDK can number a hand differently. Reuse the last
+        # verified positions until a shuffle or movement invalidates them.
+        # Otherwise reserve a separate copy for every row in one pass.
+        places = self.hand_places(owner,[hand.get(i,0) for i in range(len(pile))])
+        if places is None:
+            raise ValueError("conflicting displayed hand")
+        body = [v for i,code in enumerate(deck) for v in (code,p,wire.DECK,i)]
+        for i,code in hand.items():
+            obj = pile[places[i]]
+            obj.code = code
+            self.hand_order.setdefault(owner,{})[i] = obj
+            body.extend((code,p,wire.HAND,places[i]))
+        self.say(wire.CONFIRM_CARDS,"3B"+"I3B"*n,self.player(self.me),0,n,*body)
+
     def CardLockon(self, k, a, b, c, card):
         """c: 0 a card that is aimed at, or chosen by an effect, 2 one both players are shown."""
         display = getattr(self.rows[k],"blind_display",None)
+        selected = getattr(self.rows[k],"selected_display",None)
         self.extra_group = self.extra_choice = None
         rows = self.run(k, lambda row: row[3] == c and (c != 2 or row[1] == a)
-                        and getattr(row,"blind_display",None) == display)
+                        and getattr(row,"blind_display",None) == display
+                        and getattr(row,"selected_display",None) == selected)
+        if selected:
+            if display:
+                raise ValueError("overlapping public disclosures")
+            return self.confirm_selected(selected,rows)
         if display:
             _,owner,link,n = display
             if (a != owner or c != 2 or len(rows) != n
@@ -1253,6 +1321,7 @@ class Teller:
 
     def HandShuffle(self, k, a, b, c, card):
         """The seat's own cards stay in the order they have here: Master Duel does not say which one its hand takes."""
+        self.hand_order.pop(a,None)
         pile = self.field.pile(a, HAND)
         if a != self.me:
             for x in pile:
@@ -1388,13 +1457,16 @@ class Teller:
         """A hand or pile in Master Duel order. Keep closed and public
         copies separate in both the Extra Deck and banished pile."""
         field, pile = self.field, self.field.pile(p, zone)
-        places = field.slots(p, zone, codes, down=down if self.moved is not None or zone == EXTRA_DECK else None)
+        places = (self.hand_places(p,codes) if zone == HAND else
+                  field.slots(p, zone, codes, down=down if self.moved is not None or zone == EXTRA_DECK else None))
         if zone == EXTRA_DECK and self.extra_placing and self.extra_placing[0] == p:
             if places is None:
                 self.extra_placing = None
             else:
                 self.placing_slot(p, codes, down, places)
         if places is None:
+            if zone == HAND:
+                self.hand_order.pop(p,None)
             self.amended.append(f"player {p}, zone {zone}: the cards are {codes}, not {[x.code for x in pile]}")
             old, pile[:] = list(pile), []
             for i, code in enumerate(codes):
@@ -1417,6 +1489,8 @@ class Teller:
             if not self.attached:
                 x.under = []
             self.slots[p, zone, i] = *(self.player(p), spot(zone)[0], k), x.position
+        if zone == HAND:
+            self.hand_order.setdefault(p,{}).update({i:pile[k] for i,k in enumerate(places) if codes[i]})
         if self.moved is None and zone in (GRAVE, BANISHED):
             # Without arrival numbers, the permutation helps identify
             # the unchanged prefix. It cannot prove a particular copy

@@ -151,6 +151,9 @@ class Player:
         """The follower is told a request: the first at once, what is asked after it once the client has sent the answer."""
         if first:
             self.follower.question(said)
+            from ..shadow.display import events
+            if displays := events(getattr(self.follower,"got",None)):
+                self.frames.events.extend(displays)
         else:
             self.owed.append(("question", said))
 

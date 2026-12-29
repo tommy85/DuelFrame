@@ -10,7 +10,7 @@ import traceback
 from contextlib import contextmanager
 
 from ..cards import RACES
-from . import engine as d, extra, eligibility, coin
+from . import engine as d, extra, eligibility, coin, display
 from .base import ERRORS, EXTRA, HAND, OUT, PENDING_PHASE, Drawn, Fail, Lost, Off, Point, differ
 from .land import ASKED
 from .ledger import orders, place
@@ -215,17 +215,20 @@ class Course:
         out, start = {}, time.perf_counter()
         self.asked[-1]["said"].append(q) if on else self.tell(q)
         wanted = wanted and not on
+        groups = () if on else tuple(display.candidates(self.want,q["facts"]["log_at"]))
+        if groups and q["facts"]["ask"][0] == "RunList" and q["facts"]["ask"][2] == 138:
+            groups = tuple(g for g in groups if g[0]+g[3] < len(self.want))
         try:
             if self.adrift and not on:
                 raise Lost("adrift")
             if self.landing and not on:
                 self.depart()
-            if (goal := self.settled()) >= self.next or wanted:
+            if (goal := self.settled()) >= self.next or wanted or groups:
                 out["runs"] = self.catch(goal)
             else:
                 out["late"] = 1
-            if wanted:
-                self.look(q, out)
+            if wanted or groups:
+                self.look(q, out, groups, wanted)
         except ERRORS as error:
             out.pop("ahead", None)
             out.update(behind=repr(error)[:900], where="aside" if "main" in out else "main")
@@ -304,13 +307,19 @@ class Course:
         finally:
             self.leave(kept)
 
-    def look(self, q, out):
+    def look(self, q, out, groups=(), wanted=True):
         """The question is gone on to aside, for what only the engine knows of it, and all that is forgotten again."""
         out["main"] = 1
+        confirmed = []
         with self.isolated():
             out["aside"] = self.follow(q)
             out.update(self.apart(q))
-            out["ahead"] = self.ahead(q)
+            if groups and "differs" not in out:
+                confirmed = display.selected(self.stack, self.cursor, groups)
+            if wanted:
+                out["ahead"] = self.ahead(q)
+        if confirmed:
+            out["selected_displays"] = confirmed
 
     def apart(self, q):
         """Where the request here is another one than the real one. Once the cards had to be put, what lasts on them is put right first."""

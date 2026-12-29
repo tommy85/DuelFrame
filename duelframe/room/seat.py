@@ -88,6 +88,7 @@ class PublicMove(list):
     extra_arrival = 0
     extra_entry = 0
     blind_display = None
+    selected_display = None
     display_at = None
 
     def __init__(self, row):
@@ -108,6 +109,7 @@ class Standing(md.Standing):
         self.pending_notices, self.received_notices = {}, {}
         self.pending_events, self.received_displays = [], {}
         self.blind_groups, self.received_groups = {}, {}
+        self.selected_groups, self.confirmed_groups = {}, {}
         self.departures, self.received_departures = {}, {}
         self.covered_pick = None
 
@@ -205,6 +207,18 @@ class Standing(md.Standing):
         self.received_displays[key] = names
         self.pending_events.extend((at, ["ListDisplay", p, zone, link << 8 | i, mid]) for i, mid in enumerate(names))
 
+    def selected_display(self, event):
+        at,p,link,n = marker = tuple(event.get(k) for k in ("log_at","player","link","count"))
+        if (not all(type(v) is int for v in marker) or at < 2 or p not in (0,1)
+                or not 1 <= link <= 255 or not 2 <= n <= 255):
+            raise ValueError("invalid selected display")
+        if self.confirmed_groups.get(at) == marker:
+            return
+        if (at < (self.heard or 0) or any(at < i+size and i < at+n
+                for groups in (self.received_groups,self.confirmed_groups) for i,_,_,size in groups.values())):
+            raise ValueError("late or overlapping selected display")
+        self.selected_groups[at] = self.confirmed_groups[at] = marker
+
     def blind_display(self, event):
         start, owner, link, n = (event.get(k) for k in ("log_at","player","link","count"))
         if (not all(type(i) is int for i in (start,owner,link,n))
@@ -215,7 +229,8 @@ class Standing(md.Standing):
             if self.received_groups[start] != marker:
                 raise ValueError("conflicting blind display")
             return
-        if any(start < old+size and old < start+n for old,_,_,size in self.received_groups.values()):
+        if any(start < old+size and old < start+n for groups in (self.received_groups,self.confirmed_groups)
+               for old,_,_,size in groups.values()):
             raise ValueError("overlapping blind display")
         heard = self.heard or 0
         if start < heard:
@@ -261,11 +276,27 @@ class Standing(md.Standing):
         # Preserve the absolute slot only on a copy for the converter.
         # The public event log and sender's input stay immutable.
         original = rows
+        if self.selected_groups:
+            from ..shadow.display import candidates
+            # A selection may have been made at the very end of the
+            # preceding interval. Only its two public chain rows are needed.
+            before = self.public_log[max(0,first-2):first]
+            base = first-len(before)
+            found = {(base+at,p,link,n) for at,p,link,n in candidates([*before,*rows],len(before))}
+            if not set(self.selected_groups.values()) <= found:
+                raise ValueError("selection does not match a complete public display")
+            rows = list(original)
+            for start,p,link,n in self.selected_groups.values():
+                for i in range(start-first,start-first+n):
+                    row = PublicMove(rows[i])
+                    row.selected_display = start,p,link,n
+                    rows[i] = row
+            self.selected_groups.clear()
         for i,raw in enumerate(original):
             if raw[0] == "CardLockon" and raw[3] == 2 and raw[2] & 255 == DECK:
                 if rows is original:
                     rows = list(original)
-                item = PublicMove(raw)
+                item = PublicMove(rows[i])
                 item.display_at = first+i
                 rows[i] = item
         if self.blind_groups:
@@ -449,6 +480,8 @@ class Seat(md.Seat):
                 self.standing.displayed(event)
             elif event["name"] == "BlindDisplay":
                 self.standing.blind_display(event)
+            elif event["name"] == "SelectedDisplay":
+                self.standing.selected_display(event)
             elif event["name"] == "CardMove" and "entry" in event:
                 self.standing.moved(event)
         if given:

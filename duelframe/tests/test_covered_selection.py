@@ -54,7 +54,8 @@ class CoveredSelection(unittest.TestCase):
         return covered.acknowledge(self.t,self.picked_row(),self.second,(57,0),self.events,[])[1]
 
     def post(self,at=12,tail=()):
-        fake = SimpleNamespace(covered_pick=self.confirmed(),departures={},pending_events=[],blind_groups={})
+        fake = SimpleNamespace(covered_pick=self.confirmed(),departures={},pending_events=[],
+                               blind_groups={},selected_groups={})
         self.assertIsNotNone(fake.covered_pick)
         self.t.rows = Standing.conversion_rows(fake,at,[self.move,self.end,*tail])
         self.assertIsNone(fake.covered_pick)
