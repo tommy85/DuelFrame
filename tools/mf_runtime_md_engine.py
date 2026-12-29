@@ -87,6 +87,12 @@ QUIET = {"RunDialog", "RunList", "WaitInput", "CardUpdate", "CursorSet", "Noop",
          "MaterialReset", "MaterialSet", "LinkReset", "LinkSet", "TributeReset", "TributeSet", "CardLockon"}
 
 
+def client_pick(frame, rng):
+    """Use the test answer stream for a compulsory anonymous selection."""
+    n = blind_count(frame)
+    return ["blind", [rng.randrange(n)]] if n else None
+
+
 def service(port):
     def ask(said):
         link = HTTPConnection("127.0.0.1", port, timeout=60)
@@ -287,6 +293,10 @@ def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, follower
 
     def send(seat, said, **more):
         write(seat=seat.me, **more, **said)
+        if not said["armed"] and blind_count(said["frame"]):
+            # The private driver journal has the ordinal for replay.
+            # Only the observation, including reveals, goes to the service.
+            said = dict(said,frame=dict(said["frame"],choices=[],selection=None))
         return query(seat, said)
 
     def tell(seat):
@@ -358,10 +368,8 @@ def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, follower
                             rooms[who].answered(said, unoffered=[view, a, b, c], calls=calls)
                     break
                 copies = seat.copies if view == "RunList" and kind < 138 else None
-                if rooms and alone is None and (count := blind_count(said["frame"])):
-                    # Model a client-side random pick with the reproducible
-                    # answer stream. Only the private replay needs its index.
-                    copies = ["blind", [rng.randrange(count)]]
+                if alone is None and not copies:
+                    copies = client_pick(said["frame"],rng)
                 if copies:
                     calls = submit(e, view, kind, dict(api=copies[0], args=copies[1]))
                     send(seat, dict(said, armed=False), copies=copies, again=again)

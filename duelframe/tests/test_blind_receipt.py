@@ -130,6 +130,17 @@ class BlindReceipt(unittest.TestCase):
             self.assertEqual(blind_count(dict(frame,choices=[first,dict(second,**changed)])),0)
         self.assertEqual(blind_count(dict(frame,subtype=39)),0)
 
+    def test_both_driver_modes_use_the_seeded_answer_stream_only_for_blind_ordinals(self):
+        from tools.mf_runtime_md_engine import client_pick
+        rng = Mock()
+        rng.randrange.return_value = 1
+        frame = self.said["frame"]
+        self.assertEqual(client_pick(frame,rng),["blind",[1]])
+        optional = dict(frame,selection=dict(frame["selection"],min=0))
+        self.assertIsNone(client_pick(optional,rng))
+        self.assertIsNone(client_pick(dict(frame,subtype=6),rng))
+        rng.randrange.assert_called_once_with(2)
+
     def test_failed_or_unseen_ordinal_never_reaches_the_shadow_as_an_answer(self):
         for invalid in (None,(),(RESULT,[1]),(LIST,dict(multi=False,res=True)),
                         (LIST,dict(multi=False,res=2)),(LIST,dict(multi=True,res=[0]))):
