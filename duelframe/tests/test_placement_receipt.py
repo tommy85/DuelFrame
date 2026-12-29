@@ -246,6 +246,42 @@ class IdleNotice(unittest.TestCase):
         h.a._click_button.assert_called_once()
         self.assertEqual(h.counts["boxes clicked away"], 1)
 
+    def test_idle_ok_with_a_window_surface_rechecks_on_hover(self):
+        h = self.hand
+        panel = ui()
+        ok = panel.buttons[-1].btn_ref
+        ok.class_name = lambda: "YgomSystem.UI.SelectionButton"
+        surface = OwnedRef(None, 7, 0)
+        surface.class_name = lambda: "YgomSystem.UI.RectSelectionItem"
+        ok.get = surface.get = {}.__getitem__
+        surface.try_get = {"_interactable":True}.get
+        backing, items, selector = [OwnedRef(None, i, 0) for i in (8,9,10)]
+        backing.array_len = lambda: 2
+        items.try_get = {"_size":2, "_items":backing}.get
+        items.as_list = lambda n: [surface,ok][:n]
+        selector.try_get = {"items":items}.get
+        h.panel.try_get = {"isShowing":True, "selector":selector}.get
+        h.a.read_ui.side_effect = lambda: panel
+        self.ok.raw_data["notice_identity"] = None
+        h.prompt.return_value = self.ok
+        with (patch("duelframe.windows.reader.go_from_component", return_value=8),
+              patch("duelframe.windows.reader.go_name", return_value="Dialog"),
+              patch("duelframe.windows.reader.go_parent_name", return_value="Window")):
+            self.assertTrue(h.acknowledge_idle(8,self.ok))
+            press = h.a._click_button.side_effect
+            def replace_during_hover(hwnd, button, label, steps, check):
+                surface.class_name = lambda: "YgomSystem.UI.SelectionButton"
+                check()
+                self.fail("a second button was ignored")
+            h.a._click_button.side_effect = replace_during_hover
+            with self.assertRaises(Suspended):
+                h.acknowledge_idle(8,self.ok)
+            h.a._click_button.side_effect = press
+            surface.class_name = lambda: "YgomSystem.UI.RectSelectionItem"
+            for _ in range(4):
+                self.assertTrue(h.acknowledge_idle(8,self.ok))
+        self.assertEqual(h.counts["boxes clicked away"],1)
+
     def test_reader_and_idle_route_share_a_single_confirmation(self):
         for idle_first in (True,False):
             self.setUp()

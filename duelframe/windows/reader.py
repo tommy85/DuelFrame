@@ -50,7 +50,7 @@ from .il2cpp import (
     find_masterduel_pid,
 )
 from .state import CardSnapshot, DuelSnapshot, PendingPrompt, PromptOption
-from .ui_tree import UISnapshot, go_from_component, go_is_active, read_ui_snapshot_from_ctx
+from .ui_tree import UISnapshot, go_from_component, go_is_active, go_name, go_parent_name, read_ui_snapshot_from_ctx
 
 
 def selection_button(obj: Any) -> Optional[OwnedRef]:
@@ -2116,6 +2116,30 @@ class MasterDuelReader:
                 found[btn.a] = btn
         if len(found) == 1:
             return panel, next(iter(found.values()))
+        if (source == "okDialog" and isinstance(standalone,OwnedRef) and standalone.a in found
+                and isinstance(items,OwnedRef) and len(found) == len(controls) == size == 2):
+            # The OK panel can also register Window/Dialog as a selection
+            # surface. The independent HUD scan must have found exactly
+            # one visible ButtonGroup/Button. Never infer OK by row order.
+            button = found[standalone.a]
+            surface = next(item for key,item in found.items() if key != button.a)
+            if (button.class_name() != "YgomSystem.UI.SelectionButton"
+                    or surface.class_name() != "YgomSystem.UI.RectSelectionItem"
+                    or not all(item is found.get(item.a) for item in listed)):
+                return None
+            for item in listed:
+                for name in ("Item1","Item2","button","selectionButton","selectionItem","item"):
+                    try:
+                        if item.get(name) is not None:
+                            return None
+                    except KeyError:
+                        continue
+                    except Exception:
+                        return None
+            go = go_from_component(surface.c,surface)
+            if (go and go_name(surface.c,go) == "Dialog"
+                    and go_parent_name(surface.c,go) == "Window"):
+                return panel, button
 
     def _build_dialog_prompt(
         self,

@@ -2,7 +2,7 @@
 import io
 import json
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from duelframe.windows.constants import DLG_TYPES
 from duelframe.windows.il2cpp import OwnedRef
@@ -91,3 +91,44 @@ class Inventory(TestCase):
         result = log_counts([path])
         self.assertEqual(result, {"files":1,"clicked away":1,"notice closed":1,"notice pending":1})
         self.assertNotIn("PRIVATE",json.dumps(result))
+
+    def test_a_window_surface_is_not_a_second_choice_only_for_the_observed_ok_button(self):
+        reader = MasterDuelReader.__new__(MasterDuelReader)
+        reader._btn_visible_on_screen = reader._component_is_active = lambda *_: True
+        ok, surface = ref(9,_interactable=True), ref(12,_interactable=True)
+        ok.class_name = lambda: "YgomSystem.UI.SelectionButton"
+        backing = ref(5)
+        backing.array_len = lambda: 2
+        items = ref(4,_size=2,_items=backing)
+        panel = ref(2,isShowing=True,selector=ref(3,items=items))
+        root = ref(1,okDialog=panel)
+        with (patch("duelframe.windows.reader.go_from_component", return_value=8) as go,
+              patch("duelframe.windows.reader.go_name", return_value="Dialog") as name,
+              patch("duelframe.windows.reader.go_parent_name", return_value="Window") as parent):
+            for order in ([ok,surface], [surface,ok]):
+                items.as_list = lambda n: order[:n]
+                surface.class_name = lambda: "YgomSystem.UI.RectSelectionItem"
+                self.assertIsNone(reader.notice_button(root,"okDialog"))
+                self.assertEqual(reader.notice_button(root,"okDialog",standalone=ok),(panel,ok))
+                self.assertIsNone(reader.notice_button(root,"okDialog",standalone=surface))
+                self.assertIsNone(reader.notice_button(root,"okDialog",standalone=ref(30)))
+                self.assertIsNone(reader.notice_button(ref(1,infoDialog=panel),"infoDialog",standalone=ok))
+                for kind in ("SelectionButton","SelectionToggle","Other.RectSelectionItem"):
+                    surface.class_name = lambda: "YgomSystem.UI."+kind
+                    self.assertIsNone(reader.notice_button(root,"okDialog",standalone=ok))
+            surface.class_name = lambda: "YgomSystem.UI.RectSelectionItem"
+            wrapper = ref(42,Item1=surface,Item2=ref(32,_interactable=True))
+            wrapper.class_name = lambda: "System.ValueTuple"
+            items.as_list = lambda n: [wrapper,ok][:n]
+            self.assertIsNone(reader.notice_button(root,"okDialog",standalone=ok))
+            items.as_list = lambda n: [surface,ok][:n]
+            for get in ({"button":ref(11,_interactable=True)}.__getitem__,
+                        Mock(side_effect=ValueError("unreadable alias"))):
+                surface.get = get
+                self.assertIsNone(reader.notice_button(root,"okDialog",standalone=ok))
+            surface.get = {}.__getitem__
+            for check,wrong in ((go,0),(name,""),(parent,""),(name,"Button"),(parent,"List")):
+                previous = check.return_value
+                check.return_value = wrong
+                self.assertIsNone(reader.notice_button(root,"okDialog",standalone=ok))
+                check.return_value = previous
