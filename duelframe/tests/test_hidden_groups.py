@@ -191,6 +191,50 @@ class HiddenGroup(unittest.TestCase):
             self.assertIsNone(s.mixed_reveal(cards, rows, 3))
             rows[j][field] = old
 
+    def test_a_copy_already_at_the_top_precedes_a_promoted_grave_copy(self):
+        s = self.s
+        s.first = lambda n:8 if n==10 else n
+        self.piles[base.GRAVE] = [11,7,5]
+        self.piles[base.DECK] = [3,9]
+        s.card = {3:8,5:8,7:10,11:9}.__getitem__
+        s.seat = SimpleNamespace(stays={5:(5,1,base.GRAVE,8),7:(2,1,base.GRAVE,10)})
+        s.arrivals = SimpleNamespace(raised={3:s.seat.stays[7]})
+        s.public.said = dict(text=754,mix=[])
+        s.public.resolving = 1
+        s.public.chain = [dict(state=1,number=1,player=1,zone=4,card=16)]
+        s.cursor,s.next,s.asked = 2,0,[dict(end=6)]
+        s.stack,s.waiting = [],("RunList",1,9,0,1)
+        cards = [(8,3,base.DECK),(10,7,base.GRAVE),(8,5,base.GRAVE)]
+        rows = [["CardLockon",1,base.GRAVE | 2 << 8,1,0] for _ in range(2)]
+        rows.extend([["CardLockon",1,base.DECK,2,8],["CardMove",3 << 16,31,1,8]])
+        s.want = [["ChainRun",257,4,1,16],["ChainStep",257,4,0,16],*rows]
+        self.assertEqual(s.mixed_reveal(cards,rows,3),[2,1,0])
+        self.assertEqual(s.mixed_reveal(cards[::-1],rows,3),[0,1,2])
+        rows[2][4] = 10
+        self.assertIsNone(s.mixed_reveal(cards,rows,3))
+        rows[2][4] = 8
+        self.piles[base.DECK].append(5)
+        self.assertIsNone(s.mixed_reveal(cards,rows,3))
+        self.piles[base.DECK].pop()
+        s.stack = [SimpleNamespace(cursor=2,why="RunList 1 6")]
+        self.assertIsNone(s.mixed_reveal(cards,rows,3))
+        s.stack.append(SimpleNamespace(cursor=2,why="RunDialog 3 93"))
+        self.assertIsNone(s.mixed_reveal(cards,rows,3))
+        s.stack = [SimpleNamespace(cursor=1,why="RunDialog 4 1")]
+        self.assertEqual(s.mixed_reveal(cards,rows,3),[2,1,0])
+        s.public.chain[0]["zone"] = 3
+        self.assertIsNone(s.mixed_reveal(cards,rows,3))
+        s.public.chain[0]["zone"] = 4
+        s.arrivals.raised = {2:s.seat.stays[7],3:s.seat.stays[5]}
+        self.assertEqual(s.mixed_reveal(cards,rows,3),[1,2,0])
+        s.asked[0]["end"] = 3
+        self.assertIsNone(s.mixed_reveal(cards,rows,3))
+        s.asked[0]["end"] = 6
+        for marks in ({2:s.seat.stays[7]}, {3:s.seat.stays[5]}, {3:(20,1,base.GRAVE,10)},
+                      {2:s.seat.stays[7],3:s.seat.stays[7]}, {3:s.seat.stays[7],4:s.seat.stays[5]}):
+            s.arrivals.raised = marks
+            self.assertIsNone(s.mixed_reveal(cards,rows,3))
+
     def test_public_amount_can_include_the_activating_card(self):
         s = self.s
         s.waiting = ("RunDialog", 13, 97, 0x0313014B, 1)

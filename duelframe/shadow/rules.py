@@ -3251,6 +3251,49 @@ class Rules:
         if (self.pile(self.him, DECK).count(uid) != 1 or shown.get(uid, 0)
                 or any(u != uid and index == 0 for u, index in shown.items())):
             return None
+        # A copy which was already on top needs no promotion. Later
+        # highlights can refer to the same slot but explicitly identify
+        # another public grave arrival. Keep the order of the highlights,
+        # including when the menu shows the base artwork of every copy.
+        marks = getattr(getattr(self, "arrivals", None), "raised", {})
+        if any(self.cursor+i in marks for i in range(count-1)):
+            if (self.waiting != ("RunList",self.him,9,0,self.him)
+                    or self.stack and self.stack[-1].cursor >= self.cursor
+                    or self.card(uid) != name or uid & 1 != self.him or uid in pile
+                    or set(self.pile(self.him, DECK)).intersection(pile)
+                    or self.next >= len(self.asked) or self.cursor < 2
+                    or not self.cursor+count < self.asked[self.next]["end"] <= len(self.want)
+                    or self.want[self.cursor:self.cursor+count] != rows[:count]
+                    or self.cursor+count-1 in marks or (self.public.said or {}).get("text") != 754):
+                return None
+            link = self.public.resolving
+            active = [r for r in self.public.chain if r["state"] == 1 or r["number"] == link]
+            if not link or len(active) != 1:
+                return None
+            source = active[0]
+            side, zone, mid = self.him*257, source["zone"], source["card"]
+            if (source["number"] != link or source["state"] != 1 or source["player"] != self.him or not mid
+                    or self.want[self.cursor-2:self.cursor] != [["ChainRun",side,zone,link,mid],
+                                                               ["ChainStep",side,zone,0,mid]]):
+                return None
+            positions = []
+            for i in range(count-1):
+                stamp = marks.get(self.cursor+i)
+                if stamp is None:
+                    if i or self.cursor in marks:
+                        return None
+                    chosen = pile[-1]
+                    stay = self.seat.stays.get(chosen)
+                    if not stay or stay[1:] != (self.him,GRAVE,self.card(chosen)):
+                        return None
+                else:
+                    matches = [u for u in pile if self.seat.stays.get(u) == stamp]
+                    if (len(matches) != 1 or stamp[1:] != (self.him,GRAVE,self.card(matches[0]))):
+                        return None
+                    chosen = matches[0]
+                if chosen & 1 != self.him or chosen not in offered or offered[chosen] in positions:
+                    return None
+                positions.append(offered[chosen])
         return positions + deck
 
     def revived_group(self, cards, rows, about, low, high):
