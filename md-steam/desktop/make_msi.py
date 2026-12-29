@@ -1,6 +1,6 @@
 """Build a per-user Windows Installer from a verified DuelFrame portable bundle.
 
-    py -3.12-64 make_msi.py DuelFrame-Windows-x64.zip DuelFrame-x64.msi 1.9.11 --server DuelFrame-Server.zip
+    py -3.12-64 make_msi.py DuelFrame-Windows-x64.zip DuelFrame-x64.msi 1.9.12 --server DuelFrame-Server.zip
 
 No custom actions, services, credentials, game files, or administrator login.
 Only the build machine needs Python 3.12 x64 and its msilib module.
@@ -20,7 +20,7 @@ REQUIRED = frozenset({
     "DuelFrame.exe", "DuelFrame.Reader.exe", "LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSE.reader.txt",
     "launch.py", "duelframe/cards.json", "duelframe/windows/LICENSE", "duelframe/windows/reader.py",
     "duelframe/windows/il2cpp.py", "duelframe/windows/deck.py", "duelframe/windows/actuator.py",
-    "duelframe/windows/locales/en.json", "duelframe/windows/locales/zh.json",
+    "duelframe/windows/locales/en.json", "duelframe/windows/locales/zh.json", "duelframe/windows/plugin.py",
     "python/python.exe", "python/python312.zip", "python/python312.dll", "python/python312._pth",
     "python/LICENSE.txt", "python/vcruntime140.dll", "python/_sqlite3.pyd", "python/sqlite3.dll",
 })

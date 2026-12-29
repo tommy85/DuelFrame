@@ -19,6 +19,8 @@ if __name__ == "__main__":
         from duelframe.live.diagnose import main
     elif command == "stats":
         from duelframe.live.history import main
+    elif command == "plugin":
+        from duelframe.windows.plugin import main
     else:
         raise ValueError("unknown desktop command")
     try:

@@ -33,6 +33,7 @@ namespace DuelFrame
             { "打开录像", "Browse" }, { "开始复验", "Verify" }, { "打开目录", "Open folder" },
             { "SDK 推理服务", "SDK server" }, { "Python 解释器", "Python" }, { "规则引擎", "Rules engine" },
             { "已内置", "Built in" }, { "本地读取", "Local reader" },
+            { "引擎插件", "Engine plugin" },
             { "内置只读组件已安装", "Bundled read-only component installed" },
             { "未找到只读组件，请重新安装。", "Reader missing. Reinstall DuelFrame." },
             { "记录目录", "Log folder" }, { "浏览", "Browse" }, { "保存设置", "Save settings" }

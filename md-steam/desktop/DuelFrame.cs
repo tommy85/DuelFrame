@@ -13,7 +13,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("DuelFrame")]
 [assembly: System.Reflection.AssemblyProduct("DuelFrame")]
 [assembly: System.Reflection.AssemblyDescription("Master Duel · Solo, private rooms and authorized ranked tests")]
-[assembly: System.Reflection.AssemblyVersion("1.9.11.0")]
+[assembly: System.Reflection.AssemblyVersion("1.9.12.0")]
 
 namespace DuelFrame
 {
@@ -35,6 +35,7 @@ namespace DuelFrame
         public string Server = "http://127.0.0.1:19441";
         public string Python = "python.exe";
         public string Engine = "";
+        public string PluginGame = "";
         public string Logs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DuelFrame", "runs");
         public bool Solo;
         public bool Direct;

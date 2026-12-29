@@ -25,14 +25,16 @@ Only the build machine needs Windows PowerShell, the .NET Framework x64 C# compi
 
 ## Optional desktop plugin
 
-Only use an authorized test client with an existing MelonLoader .NET 6 setup. Use the .NET 6 SDK with its targeting packs available. In PowerShell set `$GameDir` to that installation. Use a different empty output directory for this build.
+Only use the plugin with permission and a compatible [MelonLoader .NET 6 setup](https://github.com/LavaGang/MelonLoader). Use the .NET 6 SDK with its targeting packs available. In PowerShell set `$GameDir` to that installation. Use a different empty output directory for this build.
 
 ```powershell
 .\md-steam\desktop\build.ps1 -Destination .\out\WithPlugin -GameDir $GameDir
 dotnet run --project .\md-steam\desktop-tests\DesktopTests.csproj -c Release
 ```
 
-The second command exercises fake game objects. It does not start a duel. For Solo or engine output, copy the new DLL from `out\WithPlugin\Mods` into the authorized test client's Mods directory while it is closed. Use a single input provider at a time. Remove it while the test client is closed to uninstall it. The build script does not install or update the game.
+The second command exercises fake game objects. For Solo or engine output, select **Settings → Engine plugin** and choose your existing `masterduel.exe`. Review the folder before confirming the installation. The app checks the game and engine versions, the packaged DLL checksum and its per-user installation record. It places only `DuelFrame.Desktop.dll` in `Mods`. Third-party loader setup remains a separate manual step.
+
+The game must be closed for installation, repair and removal. With your confirmation, conflicting legacy MirrorForce input plugins in the same folder are renamed with a `.duelframe-disabled` suffix. Uninstall the plugin from the app before uninstalling DuelFrame. Removal also works after an unsupported game update. Keep the per-user records in `%LOCALAPPDATA%\DuelFrame\plugins` and the disabled originals together until removal succeeds. If a managed file changes unexpectedly, inspect it before retrying. No other installed mods or loaders are removed.
 
 ## Check the app
 

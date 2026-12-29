@@ -25,7 +25,13 @@ Download `DuelFrame-x64.msi` from the [latest release](https://github.com/tommy8
 1. Select English in the app. Configure the local rule engine and the inference endpoint. Supply a compatible engine and matching card data locally. See the [build notes](windows.md).
 2. Select your deck in the game. Set the mode, preferred turn order and output method in the app. Check the connection before enabling input. The app transmits your main and extra deck for the game, without requiring an equivalent server-side YDK.
 3. Start listening before entering the first duel. In mouse mode, keep the game in the foreground. Returning it to the foreground resumes the same session. Press F8 to stop and take over manually. Starting to listen halfway through a duel is unsupported.
-4. For a private Room, use a separate client for each seat. Solo and engine output require an authorized test client with the optional desktop plugin. A replay that contains one seat's hand and deck should be treated as private.
+4. For a private Room, use a separate client for each seat. Solo and engine output require permission to use the desktop plugin and a compatible MelonLoader .NET 6 installation. A replay that contains one seat's hand and deck should be treated as private.
+
+### Manage engine output
+
+Selecting **Engine** checks your current installation. Open **Settings → Engine plugin** at any time. Choose the existing `masterduel.exe`, check the folder and close MD manually. Choose **Install / repair** only if authorized. **Back** leaves the game unchanged. No Steam launch options are needed. Third-party mods can affect stability and account access.
+
+If the loader is missing, use the [official MelonLoader installer](https://github.com/LavaGang/MelonLoader.Installer/releases/latest) for that game and recheck the files. Start MD manually, then use **Test connection** to verify a real plugin reply. Check again after game updates. Unsupported versions require a compatible release. Exit MD and use **Uninstall** before removing the desktop app. See the [Windows notes](windows.md) for recovery and source builds.
 
 ## Match training and inference
 

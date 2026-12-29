@@ -77,7 +77,7 @@ namespace DuelFrame
             prefs.Direct = direct;
             Switches();
             if (direct)
-                Run("check", new System.Collections.Generic.List<string> { "--plugin-only" });
+                PluginSetup(true);
             else
                 Write(T("已选择鼠标点击，游戏在前台时执行。", "Mouse selected. Input runs while the game is active."));
         }
@@ -250,6 +250,7 @@ namespace DuelFrame
             TextAt(p, installed ? "内置只读组件已安装" : "未找到只读组件，请重新安装。",
                 164, 230, 555, 37, 14, installed ? Accent : Color.Firebrick);
             Work(p, "检查连接", 24, 299, 149, Diagnose, false);
+            Work(p, "引擎插件", 184, 299, 152, ManagePlugin, false);
             Work(p, "保存设置", 570, 299, 149, delegate {
                 try { Save(); Write(T("设置已保存。", "Settings saved.")); }
                 catch (Exception ex) { LocalError(ex); }

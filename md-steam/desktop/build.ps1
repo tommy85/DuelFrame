@@ -47,6 +47,8 @@ if (-not $AppOnly) {
         $mods = Join-Path $package 'Mods'
         New-Item -ItemType Directory -Path $mods -Force | Out-Null
         Copy-Item -LiteralPath "$PSScriptRoot\..\desktop-plugin\bin\Release\net6.0\DuelFrame.Desktop.dll" -Destination $mods
+        $digest = (Get-FileHash -LiteralPath (Join-Path $mods 'DuelFrame.Desktop.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
+        Set-Content -LiteralPath (Join-Path $package 'SHA256SUMS') -Value "$digest  Mods/DuelFrame.Desktop.dll" -Encoding ASCII
     }
 }
 Write-Output "Built $package\DuelFrame.exe"
