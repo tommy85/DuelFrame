@@ -166,7 +166,7 @@ class Counters(unittest.TestCase):
         self.assertEqual([x.code for x in pile], [44, 77, 33, 77])
 
     def test_partial_extra_display_reuses_known_slots_without_claiming_a_second_copy(self):
-        t = Teller(SimpleNamespace(art={}, md={i: i for i in range(1, 8)}))
+        t = Teller(SimpleNamespace(art={}, md={i: i for i in range(1, 8)}, stats={}))
         t.field, t.out = Field(0), []
         pile = t.field.pile(1, 14)
         pile.extend([Card(4), Card(), Card(), Card(), Card(), Card()])

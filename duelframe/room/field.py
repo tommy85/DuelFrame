@@ -207,7 +207,7 @@ class Field:
         return next((x for name in (code, 0) for x in self.pile(player, 14)
                      if x.code == name and x not in used and not x.position & OPEN), None)
 
-    def confirm_extra(self, player, members):
+    def confirm_extra(self, player, members, *, face_only=()):
         """Assign one SDK object per display ordinal until the pile changes.
         The owner's list can have an independent order, including duplicates.
         Plan the entire group before changing a single visible binding.
@@ -238,13 +238,15 @@ class Field:
                 if face:
                     # A reveal ordinal is not evidence of a second hidden
                     # copy of an already public Pendulum monster.
-                    if named[code] != 1 or required[code] != 1 or mandatory < unknown:
+                    if named[code] != 1 or required[code] != 1 or (mandatory < unknown and code not in face_only):
                         raise ValueError("ambiguous Extra Deck face")
                     obj = face[0]
                 else:
                     obj = self.hidden_extra(player,code,used)
                 shown[ordinal] = obj
                 used.add(obj)
+            if code in face_only and (obj is None or not obj.position & OPEN):
+                raise ValueError("missing face-up Main Deck Pendulum Monster")
             if obj is None or obj.code not in (0,code) or obj in chosen:
                 raise ValueError("conflicting Extra Deck disclosure")
             chosen.append(obj)

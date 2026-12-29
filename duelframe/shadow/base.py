@@ -3,7 +3,7 @@ compared."""
 
 import json
 from . import engine as d
-from ..cards import Cards, monster_names, previous_monster_names
+from ..cards import EXTRA_MONSTER_TYPES, Cards, monster_names, previous_monster_names
 
 HAND, EXTRA, DECK, GRAVE, OUT = d.HAND, d.EXTRA, d.DECK, d.GRAVE, d.BANISHED
 LEVELS = {"m": (0, 4), "m1": (5, 6), "m2": (7, 12)}  # of a monster that is Set without a Tribute, with one, with two
@@ -55,7 +55,7 @@ PLACEMENT = placement_classes(_catalogue)
 # Only monsters originating in the Extra Deck can be face-down in it.
 # A Pendulum Monster shown there can also have come from the Main Deck.
 EXTRA_MONSTERS = frozenset(mid for mid, code in _catalogue.md.items()
-                           if _catalogue.stats.get(code, (0,))[0] & (0x40 | 0x2000 | 0x800000 | 0x4000000))
+                           if _catalogue.stats.get(code, (0,))[0] & EXTRA_MONSTER_TYPES)
 # Recipe membership is a public attribute just like Level. Every
 # illustration of a material has the same membership.
 _by_code = {code: mid for mid, code in sorted(_catalogue.md.items(), reverse=True)}

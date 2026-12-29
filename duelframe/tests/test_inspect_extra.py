@@ -218,6 +218,87 @@ class Inspections(unittest.TestCase):
         self.assertEqual(field.confirm_extra(0,[(0,31),(1,32)]),pile[::-1])
         self.assertEqual([c.code for c in pile],[32,31])
 
+    def test_main_deck_pendulum_confirmation_uses_the_published_copy(self):
+        for first in (0, 1):
+            for side in (0, 1):
+                t, _ = self.link(side, mode=None, first=first)
+                t.resolving = t.applied_link = t.running_link = None
+                t.out = []
+                code = t.code(22522)
+                pile = t.field.pile(1, EXTRA_DECK)
+                face = Card(code, wire.OPEN, extra_stay=57)
+                pile.append(face)
+                before = [x.code for x in pile]
+                t.rows = [["CardLockon", 1, 14, 2, 22522]]
+                t.CardLockon(0, *t.rows[0][1:])
+                self.assertEqual([x.code for x in pile], before)
+                self.assertIs(t.field.extra_shown[1][0], face)
+                self.assertEqual(struct.unpack("<I3B", t.out[-1][4:]), (code, 1-first, wire.EXTRA, 3))
+
+    def test_new_unnamed_extra_highlight_clears_placement(self):
+        for mixed in (False, True):
+            t, _ = self.link(0, mode=None)
+            t.rows = [["CardLockon", 1, 14, 2, 4386]]
+            t.CardLockon(0, *t.rows[0][1:])
+            self.assertIsNotNone(t.extra_placing)
+            t.rows = [["CardLockon", 1, 14, 2, 0]]
+            if mixed:
+                t.field.pile(1, 13).append(Card())
+                t.rows.insert(0, ["CardLockon", 1, 13, 2, 4386])
+            t.CardLockon(0, *t.rows[0][1:])
+            self.assertIsNone(t.extra_placing)
+
+    def test_main_deck_pendulum_never_names_a_hidden_back(self):
+        t, _ = self.link(0, mode=None)
+        t.rows = [["CardLockon", 1, 14, 2, 22522]]
+        with self.assertRaisesRegex(ValueError, "face-up"):
+            t.CardLockon(0, *t.rows[0][1:])
+        self.assertFalse(t.field.extra_shown[1])
+        self.assertFalse(any(x.code for x in t.field.pile(1, EXTRA_DECK)))
+
+    def test_mixed_confirmation_cannot_turn_a_pendulum_into_a_hidden_copy(self):
+        for mode in (None, "selected"):
+            for zone, location in ((13, wire.HAND), (15, wire.DECK)):
+                for reverse in (False, True):
+                    for n in (0, 1, 2):
+                        t, _ = self.link(0, mode=mode)
+                        t.out = []
+                        other = t.field.pile(1, zone)
+                        other.append(Card())
+                        code = t.code(22522)
+                        pile = t.field.pile(1, EXTRA_DECK)
+                        pile.extend(Card(code, wire.OPEN) for _ in range(n))
+                        t.rows = [["CardLockon", 1, 14, 2, 22522], ["CardLockon", 1, zone, 2, 4386]]
+                        expected = [(code, 1, wire.EXTRA, 3), (t.code(4386), 1, location, 0)]
+                        if reverse:
+                            t.rows.reverse()
+                            expected.reverse()
+                        if n == 1:
+                            t.CardLockon(0, *t.rows[0][1:])
+                            self.assertEqual(t.out[0][0], wire.CONFIRM_CARDS)
+                            self.assertEqual(list(struct.iter_unpack("<I3B", t.out[0][4:])), expected)
+                            self.assertFalse(t.confirmed_extra(1))
+                            self.assertIsNone(t.extra_placing)
+                        else:
+                            with self.assertRaises(ValueError):
+                                t.CardLockon(0, *t.rows[0][1:])
+                            self.assertFalse(t.out)
+                            self.assertFalse(other[0].code)
+                        self.assertFalse(any(x.code for x in pile[:3]))
+
+    def test_extra_deck_pendulum_still_needs_evidence_for_the_face(self):
+        t, _ = self.link(0, mode=None)
+        for kind in (0x40, 0x2000, 0x800000):
+            mid = next(mid for mid,code in self.cards.md.items()
+                       if t.kind(code) & kind and t.kind(code) & 0x1000000)
+            pile = t.field.pile(1, EXTRA_DECK)
+            pile[:] = [Card(), Card(t.code(mid), wire.OPEN)]
+            t.rows = [["CardLockon", 1, 14, 2, mid]]
+            with self.assertRaisesRegex(ValueError, "face"):
+                t.CardLockon(0, *t.rows[0][1:])
+            self.assertFalse(t.field.extra_shown[1])
+            self.assertEqual(pile[0].code, 0)
+
     def test_owner_activation_cost_assigns_two_different_copies(self):
         t,group = self.link(1,mode=None)
         t.resolving = t.applied_link = t.running_link = None

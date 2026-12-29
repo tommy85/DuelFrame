@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from itertools import takewhile
 
-from ..cards import declarations
+from ..cards import EXTRA_MONSTER_TYPES, declarations
 from ..traits import INSPECT_EXTRA, NEGATE_ACTIVATION
 from ..md.request import ATTRIBUTES, LINK, RACES
 from ..md.seat import lookup
@@ -1133,18 +1133,36 @@ class Teller:
                         and self.leaving(old, code) is self.field.find(owner, EXTRA_DECK, b >> 8, code)):
                     return
         bound = self.repeated_targets(k, rows) if c == 0 and len(rows) > 1 else {}
-        if (c == 2 and b & 255 == EXTRA_DECK and not self.inspection(a & 1)
-                and all(p == a and place_id & 255 == EXTRA_DECK and self.code(mid) for _,p,place_id,_,mid in rows)):
+        if c == 2:
             owner = a & 1
-            members = [(slot >> 8,self.code(mid)) for _,_,slot,_,mid in rows]
-            objects = self.field.confirm_extra(owner,members)
-            bound = dict(enumerate(objects))
-            pile = self.field.pile(owner,EXTRA_DECK)
-            if (self.resolving and self.applied_link == self.resolving and self.running_link
-                    and self.running_link[0] == 1-owner and self.resolving not in self.disabled
-                    and self.resolving not in self.negated):
-                self.extra_group = self.resolving,owner,tuple((order,pile.index(obj),obj,code)
-                                                               for obj,(order,code) in zip(objects,members))
+            if any(slot & 255 == EXTRA_DECK for _,_,slot,_,_ in rows):
+                self.extra_placing = None
+            extra = {i: (slot >> 8, self.code(mid)) for i,(_,_,slot,_,mid) in enumerate(rows)
+                     if slot & 255 == EXTRA_DECK and self.code(mid)}
+            # Main Deck Pendulums in this pile are already face-up. A
+            # Fusion, Synchro or Xyz Pendulum can also be in the closed part.
+            face_only = {code for _,code in extra.values() if self.kind(code) & PENDULUM
+                         and not self.kind(code) & EXTRA_MONSTER_TYPES}
+            if extra and self.inspection(owner):
+                # An inspection already has its own disclosure numbering.
+                # A highlight can also include a public Pendulum Monster.
+                for i,(_,code) in extra.items():
+                    if code in face_only:
+                        faces = [x for x in self.field.pile(owner,EXTRA_DECK)
+                                 if x.position & OPEN and x.code == code]
+                        if len(faces) != 1 or faces[0] in bound.values():
+                            raise ValueError("ambiguous face-up Extra Deck highlight")
+                        bound[i] = faces[0]
+            elif extra:
+                members = list(extra.values())
+                objects = self.field.confirm_extra(owner,members,face_only=face_only)
+                bound = dict(zip(extra,objects))
+                if (len(extra) == len(rows) and self.resolving and self.applied_link == self.resolving
+                        and self.running_link and self.running_link[0] == 1-owner
+                        and self.resolving not in self.disabled and self.resolving not in self.negated):
+                    pile = self.field.pile(owner,EXTRA_DECK)
+                    self.extra_group = self.resolving,owner,tuple((order,pile.index(obj),obj,code)
+                                                                   for obj,(order,code) in zip(objects,members))
         cards, used, promoted = [], set(), {}
         for n, (_, p, slot, _, mid) in enumerate(rows):
             p, z, code = p & 1, slot & 255, self.code(mid)
@@ -1183,11 +1201,10 @@ class Teller:
         for x, code in cards:
             if x and code:
                 x.code = code
-        if c == 2 and b & 255 == EXTRA_DECK:
-            self.extra_placing = None
-            if (len(cards) == 1 and a & 1 != self.me and self.resolving
-                    and self.resolving == self.applied_link and cards[0][0] and cards[0][1]):
-                self.extra_placing = (a & 1, self.resolving, None, cards[0][0])
+        if (c == 2 and b & 255 == EXTRA_DECK and len(cards) == 1 and a & 1 != self.me and self.resolving
+                and self.resolving == self.applied_link and cards[0][0] and cards[0][1]
+                and not cards[0][0].position & OPEN):
+            self.extra_placing = (a & 1, self.resolving, None, cards[0][0])
         places = [(code, *self.field.place(x)) for x, code in cards if x]
         if c == 0 and places:
             # YGOPro's SelectTarget emits one message per chosen card,
@@ -1195,7 +1212,7 @@ class Teller:
             for _, *at in places:
                 self.say(wire.BECOME_TARGET, "5B", 1, *at)
         elif c == 2 and places:
-            deck = places[0][2] == wire.DECK
+            deck = all(at[2] == wire.DECK for at in places)
             player = self.player(a & 1)
             what = [n for code, p, location, sequence, _ in places for n in (code, p, location, sequence)]
             if deck:

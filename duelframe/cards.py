@@ -10,6 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 
 TABLE = Path(__file__).with_name("cards.json")
+EXTRA_MONSTER_TYPES = 0x40 | 0x2000 | 0x800000 | 0x4000000  # Fusion, Synchro, Xyz, Link
 # Typed searches use the public catalogue. Other declaration types
 # enumerate a particular set of names supplied with the question.
 NAME_SEARCHES = {140: "card", 143: "monster", 147: "normal"}
@@ -55,7 +56,7 @@ def check_sections(cards, main, extra):
             features = cards.stats.get(cards.art.get(code,code))
             if not features:
                 raise ValueError(f"unknown card passcode {code}")
-            if bool(features[0] & (0x40 | 0x2000 | 0x800000 | 0x4000000)) != in_extra:
+            if bool(features[0] & EXTRA_MONSTER_TYPES) != in_extra:
                 raise ValueError(f"passcode {code} is in the wrong deck section")
 
 
