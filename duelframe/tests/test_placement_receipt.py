@@ -11,6 +11,9 @@ from duelframe.live.focus import Suspended
 from duelframe.live.packets import COMMAND
 from duelframe.live.player import Player, sends
 from duelframe.shadow.client import OutOfSync
+from duelframe.windows.il2cpp import OwnedRef
+from duelframe.windows.reader import MasterDuelReader
+from duelframe.windows.notices import PANEL_TYPES
 
 
 class Placement(unittest.TestCase):
@@ -195,7 +198,9 @@ class Placement(unittest.TestCase):
 
 def ui():
     def control(key, group, path):
-        return Obj(btn_ref=Obj(a=key), btn_ptr=key, group=group, go_path=path)
+        button = OwnedRef(None,key,0)
+        button.try_get = {"_interactable":True}.get
+        return Obj(btn_ref=button, btn_ptr=key, group=group, go_path=path)
 
     return Obj(connected=True, pid=17, in_duel=True, duel_over=False, dialog_stack=[], error="",
                top_view="DuelClient", buttons=[
@@ -208,8 +213,17 @@ def ui():
 class IdleNotice(unittest.TestCase):
     def setUp(self):
         self.hand = h = Clicks.__new__(Clicks)
-        h.responding, h.net, h.reader = False, Mock(items=[]), Obj(_pid=17)
+        h.responding, h.net, h.reader = False, Mock(items=[]), MasterDuelReader.__new__(MasterDuelReader)
+        h.reader._pid = 17
+        h.reader._btn_visible_on_screen = h.reader._component_is_active = lambda *_: True
+        h.mode = ROOM
+        h.worker = OwnedRef(None, 200, 0)
+        h.panel = OwnedRef(None, 201, 0)
+        h.panel.get = {}.__getitem__
+        h.panel.try_get = {"isShowing":True,"selector":None}.get
+        h.worker.try_get = {**dict.fromkeys(PANEL_TYPES),"okDialog":h.panel}.get
         h.ours, h.a, h.counts, h.say = Mock(), Mock(), Counter(), Mock()
+        h.a._get_live_roots.return_value = (None,h.worker,None,None)
         h.a.read_ui.side_effect = ui
         h.prompt = Mock(return_value=None)
 
@@ -226,6 +240,33 @@ class IdleNotice(unittest.TestCase):
             self.assertTrue(h.acknowledge_idle(8, None))
         h.a._click_button.assert_called_once()
         self.assertEqual(h.counts["boxes clicked away"], 1)
+
+    def test_another_overlay_during_hover_blocks_a_lingering_ok(self):
+        h = self.hand
+        h.acknowledge_idle(8,None)
+        def hover(hwnd,button,label,steps,check):
+            panel = OwnedRef(None,201,0)
+            panel.try_get = {"isShowing":True}.get
+            h.worker.try_get = {**dict.fromkeys(PANEL_TYPES),"okDialog":h.panel,"ritualDialog":panel}.get
+            check()
+            self.fail("pressed through another panel")
+        h.a._click_button.side_effect = hover
+        with self.assertRaises(Suspended):
+            h.acknowledge_idle(8,None)
+        self.assertEqual(h.counts["boxes clicked away"],0)
+
+    def test_stale_idle_button_cannot_override_a_closed_or_replaced_panel(self):
+        h = self.hand
+        self.assertTrue(h.acknowledge_idle(8,None))
+        h.panel.try_get = {"isShowing":False,"selector":None}.get
+        self.assertFalse(h.acknowledge_idle(8,None))
+        other = OwnedRef(None, 5, 0)
+        other.class_name = lambda:"SelectionButton"
+        other.try_get = {"_interactable":True}.get
+        h.panel.try_get = {"isShowing":True,"selector":None,"okButton":other}.get
+        h.panel.get = {"okButton":other}.__getitem__
+        self.assertFalse(h.acknowledge_idle(8,None))
+        h.a._click_button.assert_not_called()
 
     def test_no_action_on_replacement_focus_change_or_pending_input(self):
         h = self.hand

@@ -10,6 +10,7 @@ from functools import lru_cache
 from types import SimpleNamespace
 from ..cards import Cards
 from ..shadow import engine as d
+from ..windows.notices import ACKNOWLEDGEMENTS
 from .events import QUEUES, ROOM, SOLO, RoomEnded, local_mode
 from .focus import Focus, Suspended, active, now as active_time
 from .press import address, confirm_selection, display_source, list_buttons, list_control, press
@@ -434,11 +435,20 @@ class Clicks:
 
     def acknowledge_idle(self, hwnd, prompt):
         """Confirm only an active OK overlay. No engine decision or response is created."""
-        if self.responding or self.net.items or not passive_notice(prompt):
+        if self.responding or getattr(self.net, "items", ()) or not passive_notice(prompt):
             self.idle_box = None
             return False
         pid = self.reader._pid
-        observed = idle_notice(self.a.read_ui(), pid)
+        def observe():
+            live = idle_notice(self.a.read_ui(), pid)
+            if not live:
+                return None
+            key, button = live
+            worker = self.a._get_live_roots()[1]
+            control = self.reader.notice_button(worker, "okDialog", standalone=button)
+            if control and control[1].a == key[1]:
+                return (control[0].a,*key), button
+        observed = observe()
         if not observed:
             self.idle_box = None
             return False
@@ -451,9 +461,10 @@ class Clicks:
 
         def current():
             self.ours()
-            live = idle_notice(self.a.read_ui(), pid)
+            live = observe()
             if (not live or live[0] != key or self.responding
-                    or not passive_notice(self.prompt()) or self.advanced()):
+                    or not passive_notice(self.prompt())
+                    or self.mode != SOLO and self.advanced()):
                 self.idle_box = None
                 raise Suspended()
 
@@ -470,10 +481,11 @@ class Clicks:
 
     def agree(self, p):
         """A box that only tells something ("There is no applicable card for the effect.") and stays until it is clicked away: true if it was there."""
-        source = {"Info":"infoDialog","Ok":"okDialog"}
+        source = ACKNOWLEDGEMENTS
         if (p is None or p.kind != "DIALOG" or p.dialog_type not in source or len(p.options) != 1
                 or p.raw_data.get("dialog_source") != source[p.dialog_type]
-                or not p.raw_data.get("notice_identity") or p.options[0].action_type != "dialog"):
+                or not p.raw_data.get("notice_identity") or p.options[0].action_type != "dialog"
+                or p.options[0].index != 0):
             self.box = None
             return False
         key = p.signature, p.summary, p.raw_data["notice_identity"]

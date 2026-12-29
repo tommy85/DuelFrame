@@ -16,6 +16,7 @@ from duelframe.shadow.client import OutOfSync
 from duelframe.windows import actuator, i18n, il2cpp, screen
 from duelframe.windows.deck import DeckManager
 from duelframe.windows.reader import MasterDuelReader
+from duelframe.windows.notices import PANEL_TYPES
 from duelframe.windows.state import CardSnapshot, DuelSnapshot, PromptOption
 
 
@@ -23,7 +24,8 @@ class WindowsClient(unittest.TestCase):
     def test_a_stale_ok_after_list_selection_is_not_a_material_confirmation(self):
         def ref(**fields):
             obj = il2cpp.OwnedRef(None,8,0)
-            obj.try_get = fields.get
+            obj.get = fields.__getitem__
+            obj.try_get = {**dict.fromkeys(PANEL_TYPES), "selector":None, **fields}.get
             obj.try_any = lambda *keys,default=None:next((fields[k] for k in keys if k in fields),default)
             return obj
 
@@ -73,7 +75,8 @@ class WindowsClient(unittest.TestCase):
     def test_an_ok_never_falls_through_to_a_new_panel_or_replaced_button(self):
         def ref(address,**fields):
             target = il2cpp.OwnedRef(None,address,0)
-            target.try_get = fields.get
+            target.get = fields.__getitem__
+            target.try_get = {**dict.fromkeys(PANEL_TYPES), "selector":None, "_interactable":True, **fields}.get
             target.class_name = lambda:"SelectionButton"
             return target
         actor = actuator.MasterDuelActuator.__new__(actuator.MasterDuelActuator)

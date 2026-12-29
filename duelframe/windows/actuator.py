@@ -28,6 +28,7 @@ from .constants import (
     POS_SZONE_START,
 )
 from .i18n import available_languages, load_catalog, tr
+from .notices import ACKNOWLEDGEMENTS
 from .il2cpp import OwnedContext, OwnedRef
 from .reader import MasterDuelReader, selection_button as _extract_selection_button
 from .state import DuelSnapshot, PendingPrompt, PromptOption
@@ -2089,7 +2090,7 @@ class MasterDuelActuator:
         if prompt is not None and prompt.kind == "DIALOG" and prompt.dialog_type in ("Info","Ok","Final"):
             # This branch must not fall through to Yes/No if the Ok
             # panel disappeared since reading the request.
-            source = {"Info":"infoDialog","Ok":"okDialog"}.get(prompt.dialog_type)
+            source = ACKNOWLEDGEMENTS.get(prompt.dialog_type)
             expected = prompt.raw_data.get("notice_identity")
             if (not source or prompt.raw_data.get("dialog_source") != source or not expected
                     or len(prompt.options) != 1 or len(chosen_opts) != 1 or primary.index != 0

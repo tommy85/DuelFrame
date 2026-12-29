@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..cards import NAME_SEARCHES
 from .carddb import CardDB
+from .notices import ACKNOWLEDGEMENTS, PROMPT_PANELS, blocked
 from .constants import (
     ACTIVATE_CONFIRM_MODES,
     CMD_BIT_LABELS,
@@ -2015,21 +2016,39 @@ class MasterDuelReader:
             raw_data=raw_data,
         )
 
-    def notice_button(self, worker, source):
+    def notice_button(self, worker, source, *, standalone=None):
         """An acknowledgement cannot select a choice in another panel."""
-        if source not in ("okDialog","infoDialog"):
+        if blocked(worker,source):
             return None
-        for key in ("confirmDialog","selectDialog","okDialog","infoDialog","pullDownDialog","diceDialog","coinDialog"):
-            panel = worker.try_get(key)
-            if key != source and isinstance(panel,OwnedRef) and panel.try_get("isShowing",False):
-                return None
         panel = worker.try_get(source)
-        if not isinstance(panel,OwnedRef) or not panel.try_get("isShowing",False):
+        if not isinstance(panel,OwnedRef) or not panel.a or panel.try_get("isShowing") is not True:
             return None
         names = ("okButton","button","decideButton") + (("closeButton",) if source=="infoDialog" else ())
-        controls = [panel.try_get(key) for key in names]
-        selector = panel.try_get("selector")
+        controls = []
+        for name in names:
+            try:
+                item = panel.get(name)
+            except KeyError:
+                # Different panels expose different optional aliases.
+                continue
+            except Exception:
+                return None
+            if item is not None:
+                if not isinstance(item,OwnedRef):
+                    return None
+                controls.append(item)
+        unreadable = object()
+        selector = panel.try_get("selector", unreadable)
+        if selector is not None and not isinstance(selector,OwnedRef):
+            return None
+        if (source == "okDialog" and isinstance(standalone,OwnedRef) and selector is None
+                and not controls and standalone.try_get("_interactable") is True):
+            # An independent HUD button may be the sole control. Its
+            # exact path, visibility and hover are verified by the caller.
+            return panel, standalone
         items = selector.try_get("items") if isinstance(selector,OwnedRef) else None
+        if selector is not None and not isinstance(items,OwnedRef):
+            return None
         if isinstance(items,OwnedRef):
             size, backing = items.try_get("_size"), items.try_get("_items")
             if (type(size) is not int or size < 0 or not isinstance(backing,OwnedRef)
@@ -2042,8 +2061,12 @@ class MasterDuelReader:
         found = {}
         for control in controls:
             btn = selection_button(control)
-            if (btn and btn.a and btn.try_get("_interactable",True) and self._btn_visible_on_screen(btn)
-                    and self._component_is_active(btn)):
+            if not btn or not btn.a:
+                return None
+            enabled = btn.try_get("_interactable")
+            if type(enabled) is not bool:
+                return None
+            if enabled and self._btn_visible_on_screen(btn) and self._component_is_active(btn):
                 found[btn.a] = btn
         if len(found) == 1:
             return panel, next(iter(found.values()))
@@ -2064,7 +2087,7 @@ class MasterDuelReader:
         ui_right = ""
         showing_dlg_name = ""
         showing_dlg_obj: Optional[OwnedRef] = None
-        for dname in ("confirmDialog", "selectDialog", "okDialog", "infoDialog", "pullDownDialog", "diceDialog", "coinDialog"):
+        for dname in PROMPT_PANELS:
             dobj = w.try_get(dname)
             if not isinstance(dobj, OwnedRef):
                 continue
@@ -2108,7 +2131,7 @@ class MasterDuelReader:
             }
             dt_name = fallback_dt.get(showing_dlg_name, "Info")
 
-        if showing_dlg_name in ("infoDialog","okDialog"):
+        if showing_dlg_name in ACKNOWLEDGEMENTS.values():
             dt_name = "Info" if showing_dlg_name == "infoDialog" else "Ok"
 
         control = self.notice_button(w,showing_dlg_name)
