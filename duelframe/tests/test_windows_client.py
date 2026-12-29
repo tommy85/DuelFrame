@@ -20,6 +20,112 @@ from duelframe.windows.state import CardSnapshot, DuelSnapshot, PromptOption
 
 
 class WindowsClient(unittest.TestCase):
+    def test_a_stale_ok_after_list_selection_is_not_a_material_confirmation(self):
+        def ref(**fields):
+            obj = il2cpp.OwnedRef(None,8,0)
+            obj.try_get = fields.get
+            obj.try_any = lambda *keys,default=None:next((fields[k] for k in keys if k in fields),default)
+            return obj
+
+        reader = MasterDuelReader.__new__(MasterDuelReader)
+        reader.db = Mock()
+        reader.db.name_by_cid.return_value = "material"
+        reader._is_csl_visible = Mock(return_value=False)
+        dialog = {"dlgType":0}
+        work = ref(currentDialogData=ref(**dialog))
+        snap = DuelSnapshot(in_duel=True,my_team=1,current_act_type=8,inputting=True)
+        worker = ref(dlgTextId=100,currentViewType=11,okDialog=ref(isShowing=False))
+        def build(w, cards):
+            return reader._build_prompt(snap,ref(),w,ref(),work,1,cards,{}, {})
+        self.assertIsNone(build(worker,{}))
+        for kind in (0,1,14):
+            with self.subTest(kind=kind):
+                work = ref(currentDialogData=ref(dlgType=kind))
+                self.assertIsNone(reader._build_dialog_prompt(snap,worker,work,8,"",1,{}))
+        work = ref(currentDialogData=ref(dlgType=0))
+        hand = Clicks.__new__(Clicks)
+        hand.room,hand.mode,hand.target_act,hand.box = Room(1),ROOM,8,None
+        hand.room.s.cards = [dict(uid=77,id=42,flags=FACE,commands=1<<12)]
+        hand.room.s.order = [dict(pos=1,uid=77)]
+        row = dict(api="target",args=[1,0,0,12],card_id=42)
+        hand.rows = [row]
+        card = snap.boards[0].mzone[0] = CardSnapshot(uid=77,cid=42,controller=0,pos_id=0)
+        hand.field_targets(snap,{77:card})
+        prompt = build(worker,{77:card})
+        self.assertEqual(prompt.kind,"SELECT_TARGET")
+        self.assertFalse(hand.agree(prompt))
+        self.assertEqual(hand.move(prompt,("WaitInput",8,123,2),[row]),
+                         dict(index=0,field_target=[1,0,77,42]))
+        btn = ref(_interactable=True)
+        btn.class_name = lambda:"SelectionButton"
+        reader._btn_visible_on_screen = Mock(return_value=True)
+        reader._component_is_active = Mock(return_value=True)
+        visible = build(ref(dlgTextId=100,okDialog=ref(isShowing=True,okButton=btn)),{77:card})
+        self.assertEqual(visible.dialog_type,"Ok")
+        self.assertTrue(hand.agree(visible))
+        visible.raw_data["dialog_source"] = ""
+        self.assertFalse(hand.agree(visible))
+        self.assertIsNone(hand.box)
+        confirm = build(ref(dlgTextId=100,confirmDialog=ref(isShowing=True)),{77:card})
+        self.assertEqual(confirm.dialog_type,"Confirm")
+        self.assertFalse(hand.agree(confirm))
+
+    def test_an_ok_never_falls_through_to_a_new_panel_or_replaced_button(self):
+        def ref(address,**fields):
+            target = il2cpp.OwnedRef(None,address,0)
+            target.try_get = fields.get
+            target.class_name = lambda:"SelectionButton"
+            return target
+        actor = actuator.MasterDuelActuator.__new__(actuator.MasterDuelActuator)
+        reader = actor.reader = MasterDuelReader.__new__(MasterDuelReader)
+        reader._btn_visible_on_screen = Mock(return_value=True)
+        reader._component_is_active = Mock(return_value=True)
+        panel = ref(20,isShowing=True,okButton=ref(21))
+        worker = ref(1,okDialog=panel)
+        backing = ref(60)
+        backing.array_len = Mock(return_value=9)
+        items = ref(61,_size=9,_items=backing)
+        listed = [ref(21)]*9
+        items.as_list = lambda limit:listed[:limit]
+        notice = ref(1,okDialog=ref(20,isShowing=True,okButton=ref(21),selector=ref(62,items=items)))
+        self.assertEqual(reader.notice_button(notice,"okDialog")[1].a,21)
+        listed[-1] = ref(24)
+        self.assertIsNone(reader.notice_button(notice,"okDialog"))
+        listed.pop()
+        self.assertIsNone(reader.notice_button(notice,"okDialog"))
+        listed.append(ref(21))
+        backing.array_len.return_value = 8
+        self.assertIsNone(reader.notice_button(notice,"okDialog"))
+        other = ref(1,confirmDialog=ref(22,isShowing=True))
+        prompt = SimpleNamespace(kind="DIALOG",dialog_type="Ok",summary="ok",signature="sig",
+            raw_data=dict(dialog_source="okDialog",notice_identity=(20,21)),
+            options=[PromptOption(0,"dialog","OK")])
+        snap = DuelSnapshot(in_duel=True,needs_action=True,prompt=prompt)
+        reader.read_snapshot = Mock(return_value=snap)
+        def perform():
+            return actor._exec_dialog(1,prompt.options[0],[],prompt=prompt)
+        actor._get_live_roots = Mock(return_value=(None,other,None,None))
+        actor._click_button = Mock(return_value=(True,""))
+        self.assertFalse(perform()[0])
+        actor._click_button.assert_not_called()
+        for next_worker in (other,ref(1,okDialog=ref(20,isShowing=True,okButton=ref(23))),
+                            ref(1,okDialog=panel,selectDialog=ref(56,isShowing=True)),
+                            ref(1,okDialog=ref(20,isShowing=True,okButton=ref(21),button=ref(24)))):
+            actor._get_live_roots.side_effect = [(None,worker,None,None),(None,next_worker,None,None)]
+            pressed = []
+            def move(*args,check,**kwargs):
+                check()
+                pressed.append(True)
+                return True,""
+            actor._click_button.side_effect = move
+            with self.assertRaises(RuntimeError):
+                perform()
+            self.assertEqual(pressed,[])
+        actor._get_live_roots.side_effect = None
+        actor._get_live_roots.return_value = (None,worker,None,None)
+        self.assertTrue(perform()[0])
+        self.assertEqual(pressed,[True])
+
     def test_read_only_list_closes_without_submitting_a_card(self):
         hand = Clicks.__new__(Clicks)
         hand.mode, hand.room, hand.rows = ROOM, Room(0), []

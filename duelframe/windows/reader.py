@@ -50,6 +50,25 @@ from .il2cpp import (
 from .state import CardSnapshot, DuelSnapshot, PendingPrompt, PromptOption
 from .ui_tree import UISnapshot, go_from_component, go_is_active, read_ui_snapshot_from_ctx
 
+
+def selection_button(obj: Any) -> Optional[OwnedRef]:
+    """Unwrap a Unity selection button for both capture and delivery."""
+    if not isinstance(obj, OwnedRef):
+        return None
+    cn = obj.class_name()
+    if "Selection" in cn:
+        return obj
+    if "ValueTuple" in cn:
+        for fn in ("Item1", "Item2"):
+            v = obj.try_get(fn)
+            if isinstance(v, OwnedRef) and "Selection" in v.class_name():
+                return v
+    for fn in ("button", "selectionButton", "selectionItem", "item"):
+        v = obj.try_get(fn)
+        if isinstance(v, OwnedRef) and "Selection" in v.class_name():
+            return v
+    return None
+
 def _remaining_seconds(turn: Any, duel: Any) -> int:
     """The client spends the turn allowance before the shared reserve."""
     return int(sum(x for x in (turn, duel)
@@ -1996,6 +2015,39 @@ class MasterDuelReader:
             raw_data=raw_data,
         )
 
+    def notice_button(self, worker, source):
+        """An acknowledgement cannot select a choice in another panel."""
+        if source not in ("okDialog","infoDialog"):
+            return None
+        for key in ("confirmDialog","selectDialog","okDialog","infoDialog","pullDownDialog","diceDialog","coinDialog"):
+            panel = worker.try_get(key)
+            if key != source and isinstance(panel,OwnedRef) and panel.try_get("isShowing",False):
+                return None
+        panel = worker.try_get(source)
+        if not isinstance(panel,OwnedRef) or not panel.try_get("isShowing",False):
+            return None
+        names = ("okButton","button","decideButton") + (("closeButton",) if source=="infoDialog" else ())
+        controls = [panel.try_get(key) for key in names]
+        selector = panel.try_get("selector")
+        items = selector.try_get("items") if isinstance(selector,OwnedRef) else None
+        if isinstance(items,OwnedRef):
+            size, backing = items.try_get("_size"), items.try_get("_items")
+            if (type(size) is not int or size < 0 or not isinstance(backing,OwnedRef)
+                    or backing.array_len() < size):
+                return None
+            listed = items.as_list(size)
+            if len(listed) != size or any(not isinstance(item,OwnedRef) for item in listed):
+                return None
+            controls.extend(listed)
+        found = {}
+        for control in controls:
+            btn = selection_button(control)
+            if (btn and btn.a and btn.try_get("_interactable",True) and self._btn_visible_on_screen(btn)
+                    and self._component_is_active(btn)):
+                found[btn.a] = btn
+        if len(found) == 1:
+            return panel, next(iter(found.values()))
+
     def _build_dialog_prompt(
         self,
         snap: DuelSnapshot,
@@ -2038,9 +2090,13 @@ class MasterDuelReader:
         dt = dlg.try_get("dlgType", -1) if isinstance(dlg, OwnedRef) else -1
         dt_name = DLG_TYPES[dt] if isinstance(dt, int) and 0 <= dt < len(DLG_TYPES) else ""
         if not showing_dlg_name:
-            if not dt_name or dt_name in ("Close", "Update"):
+            # currentDialogData and dlgTextId outlive the panel. In
+            # particular a closed list may leave the default Ok value
+            # while a material selection is becoming available. None
+            # of these notices can be acted on without a live panel.
+            if not dt_name or dt_name in ("Close", "Update", "Ok", "Info", "Final"):
                 return None
-        elif not dt_name or dt_name in ("Close", "Update"):
+        elif not dt_name or dt_name in ("Close", "Update", "Ok", "Info", "Final"):
             fallback_dt = {
                 "infoDialog": "Info",
                 "okDialog": "Ok",
@@ -2052,9 +2108,11 @@ class MasterDuelReader:
             }
             dt_name = fallback_dt.get(showing_dlg_name, "Info")
 
-        if showing_dlg_name == "infoDialog":
-            dt_name = "Info"
+        if showing_dlg_name in ("infoDialog","okDialog"):
+            dt_name = "Info" if showing_dlg_name == "infoDialog" else "Ok"
 
+        control = self.notice_button(w,showing_dlg_name)
+        notice_identity = (control[0].a,control[1].a) if control else None
         text_id = dlg.try_get("textId", 0) if isinstance(dlg, OwnedRef) else 0
         sel_num = dlg.try_any("selNum", "selMax", default=0) if isinstance(dlg, OwnedRef) else 0
         yesno = dlg.try_get("yesno", 0) if isinstance(dlg, OwnedRef) else 0
@@ -2344,6 +2402,8 @@ class MasterDuelReader:
                 "pos_mask_summon": pos_mask_summon,
                 "ui_msg": ui_msg,
                 "dialog_kind": dialog_kind,
+                "dialog_source": showing_dlg_name,
+                "notice_identity": notice_identity,
             },
         )
 

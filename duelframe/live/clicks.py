@@ -387,15 +387,27 @@ class Clicks:
 
     def agree(self, p):
         """A box that only tells something ("There is no applicable card for the effect.") and stays until it is clicked away: true if it was there."""
-        if p is None or p.kind != "DIALOG" or p.dialog_type not in ("Info", "Ok", "Final") or len(p.options) != 1:
+        source = {"Info":"infoDialog","Ok":"okDialog"}
+        if (p is None or p.kind != "DIALOG" or p.dialog_type not in source or len(p.options) != 1
+                or p.raw_data.get("dialog_source") != source[p.dialog_type]
+                or not p.raw_data.get("notice_identity") or p.options[0].action_type != "dialog"):
             self.box = None
             return False
-        if self.box is None or self.box[0] != p.signature:
-            self.box = p.signature, time.monotonic()  # most of them go by themselves
+        key = p.signature, p.summary, p.raw_data["notice_identity"]
+        if self.box is None or self.box[0] != key:
+            self.box = key, time.monotonic()  # most of them go by themselves
         elif time.monotonic() - self.box[1] > 1.2:
             self.ours()
-            r = self.a.execute(index=0, wait_next=False, expect_signature=p.signature)
-            self.counts["boxes clicked away"] += 1
+            def same(snap):
+                now = snap.prompt
+                if (not now or now.kind != "DIALOG" or now.dialog_type != p.dialog_type
+                        or now.raw_data.get("dialog_source") != source[p.dialog_type]
+                        or (now.signature,now.summary,now.raw_data.get("notice_identity")) != key):
+                    return "notice changed"
+                return ""
+            r = self.a.execute(index=0, wait_next=False, expect_signature=p.signature, sequence_check=same)
+            if r.ok:
+                self.counts["boxes clicked away"] += 1
             self.say("clicked away", p.summary, r.ok, r.message[:120])
             self.box = None
         return True

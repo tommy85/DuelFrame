@@ -29,7 +29,7 @@ from .constants import (
 )
 from .i18n import available_languages, load_catalog, tr
 from .il2cpp import OwnedContext, OwnedRef
-from .reader import MasterDuelReader
+from .reader import MasterDuelReader, selection_button as _extract_selection_button
 from .state import DuelSnapshot, PendingPrompt, PromptOption
 from .ui_tree import UISnapshot
 from ..cards import Cards
@@ -211,25 +211,6 @@ def _inside_card(points, width, height, x, y):
     sides = [(b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])
              for a, b in zip(points, (*points[1:], points[0]))]
     return all(s > 0 for s in sides) or all(s < 0 for s in sides)
-
-
-def _extract_selection_button(obj: Any) -> Optional[OwnedRef]:
-    """Unwrap ValueTuple<SelectionButton, GameObject> or ElementObjectManager into SelectionButton."""
-    if not isinstance(obj, OwnedRef):
-        return None
-    cn = obj.class_name()
-    if "Selection" in cn:
-        return obj
-    if "ValueTuple" in cn:
-        for fn in ("Item1", "Item2"):
-            v = obj.try_get(fn)
-            if isinstance(v, OwnedRef) and "Selection" in v.class_name():
-                return v
-    for fn in ("button", "selectionButton", "selectionItem", "item"):
-        v = obj.try_get(fn)
-        if isinstance(v, OwnedRef) and "Selection" in v.class_name():
-            return v
-    return None
 
 
 class Win32Controller:
@@ -2095,6 +2076,32 @@ class MasterDuelActuator:
         chosen_opts = list(opts) if opts else [opt]
         primary = chosen_opts[0]
         _, worker, _, _ = self._get_live_roots()
+        if prompt is not None and prompt.kind == "DIALOG" and prompt.dialog_type in ("Info","Ok","Final"):
+            # This branch must not fall through to Yes/No if the Ok
+            # panel disappeared since reading the request.
+            source = {"Info":"infoDialog","Ok":"okDialog"}.get(prompt.dialog_type)
+            expected = prompt.raw_data.get("notice_identity")
+            if (not source or prompt.raw_data.get("dialog_source") != source or not expected
+                    or len(prompt.options) != 1 or len(chosen_opts) != 1 or primary.index != 0
+                    or primary.action_type != "dialog"):
+                return False, tr("act.prompt_changed")
+            def current(w):
+                control = self.reader.notice_button(w,source)
+                if not control or (control[0].a,control[1].a) != expected:
+                    return None
+                return control[1]
+            original = current(worker)
+            if original is None:
+                return False, tr("act.prompt_changed")
+            def check_notice():
+                snapshot = self.reader.read_snapshot()
+                live = snapshot.prompt
+                if (not snapshot.in_duel or snapshot.duel_over or not snapshot.needs_action or not live
+                        or live.signature != prompt.signature or live.summary != prompt.summary
+                        or live.raw_data.get("notice_identity") != expected
+                        or live.raw_data.get("dialog_source") != source or current(self._get_live_roots()[1]) is None):
+                    raise RuntimeError(tr("act.prompt_changed"))
+            return self._click_button(hwnd,original,source,steps,post_wait=0.35,check=check_notice)
 
         # 1. Confirm / YesNo Dialog
         cdlg = worker.try_get("confirmDialog")
