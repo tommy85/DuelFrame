@@ -35,6 +35,14 @@ def result_button(ui):
                    and b.go_path.endswith("/NextButton")])
 
 
+def room_return_button(ui):
+    """The room can have an extra score page after the end message."""
+    if ui.top_view != "DuelResultViewController" or ui.in_duel or ui.dialog_stack:
+        return None
+    return unique([b for b in ui.buttons if b.group == "DuelResultGroup"
+                   and b.go_path == "MenuButtons/BackButton" and b.btn_ptr])
+
+
 def reward_button(ui):
     if ui.dialog_stack or ui.top_view not in REWARDS:
         return None
@@ -202,8 +210,19 @@ class Series:
         # snapshot could now belong to another button in a new window.
         win = self.driver.win
         delivering = False
+        def pressed():
+            nonlocal delivering
+            delivering = True
+
         def deliver():
             nonlocal delivering
+            if getattr(self,"mode",None) == ROOM and action == "确认结算页面":
+                # The button may disappear or yield to a dialog on hover.
+                current = room_return_button(self.read())
+                if not current or current.btn_ptr != button.btn_ptr:
+                    raise Suspended("room result page changed before dispatch")
+                return press(self.driver, button.btn_ref, win.before_button, lambda: False, self.say,
+                             on_down=pressed)
             # Both ranked lobbies reuse the same Play object. Refuse a
             # changed binding after hovering, before starting the press.
             if getattr(self, "mode", None) in RANKED_MODES:
@@ -226,6 +245,8 @@ class Series:
             ok, error = self.driver._click_button(window, button.btn_ref, action, [], strict_hover=True)
         except Suspended:
             if delivering:
+                if self.mode == ROOM:
+                    raise RuntimeError("房间结算按钮已按下，未确认返回，自动连打已停止。")
                 raise RuntimeError("排位操作已开始但未能确认回执，为避免重复操作已停止连打。")
             return False
         finally:
@@ -434,11 +455,13 @@ class Series:
             if roles != last:
                 self.say("等待结算", *roles)
                 last = roles
-            if not self.dismissed:
+            if not self.dismissed and not (self.mode == ROOM and returned):
                 button = result_button(ui)
                 if button is not None:
                     self.dismissed = bool(self.click(button, "确认本局结果"))
-            if self.mode in RANKED_MODES and (button := reward_button(ui)) is not None:
+            if self.mode == ROOM and not returned and (button := room_return_button(ui)) is not None:
+                returned = self.click(button, "确认结算页面")
+            elif self.mode in RANKED_MODES and (button := reward_button(ui)) is not None:
                 key = ui.top_view, button.btn_ptr, button.go_path, button.match_label
                 if key not in handled and self.click(button, "确认结算页面"):
                     handled.add(key)

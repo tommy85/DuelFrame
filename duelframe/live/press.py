@@ -160,7 +160,7 @@ def state(actor, button, panel=None):
     return State(pointed,captured,busy,previous,closed,bool(manager.try_get("currentOnReleaseMouseType")),conflict)
 
 
-def deliver(read, send, guard, advanced, report, *, panel=False, deciding=False, clock=time.monotonic):
+def deliver(read, send, guard, advanced, report, *, panel=False, deciding=False, clock=time.monotonic, on_down=None):
     """An OS click does not mean Unity saw a press. Release on positive
     capture by this item. Never press again once its click was observed."""
     guard()
@@ -172,6 +172,8 @@ def deliver(read, send, guard, advanced, report, *, panel=False, deciding=False,
     started = clock()
     send(True)
     try:
+        if on_down is not None:
+            on_down()
         while True:
             guard()
             current = read()
@@ -214,8 +216,9 @@ def deliver(read, send, guard, advanced, report, *, panel=False, deciding=False,
         time.sleep(0.005)
 
 
-def press(actor, button, guard, advanced, report, panel=None):
+def press(actor, button, guard, advanced, report, panel=None, *, on_down=None):
     return deliver(lambda: state(actor, button, panel), left_button, guard, advanced, report,
+                   on_down=on_down,
                    panel=panel is not None,deciding=isinstance(getattr(actor,"confirm_selection",None),tuple))
 
 
