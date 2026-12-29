@@ -7,7 +7,8 @@ from unittest.mock import patch
 from duelframe.live.player import Frames
 from duelframe.room.verify import Observations
 from duelframe.shadow.engine import GRAVE, BANISHED, DECK, EXTRA, HAND, Seat
-from duelframe.shadow.piles import Arrivals, align_revival, current, selection
+from duelframe.shadow.piles import Arrivals, align_revival, current, revival_command, selection
+from duelframe.shadow.rules import Rules
 from duelframe.shadow.mend import Mend
 
 
@@ -347,6 +348,78 @@ class PublicPiles(unittest.TestCase):
             rows[i][j] ^= 1
         s.arrivals.by_row[2] = stays[13]
         self.assertIsNone(selection(s,menu,1,3,True,[]))
+
+    def test_interleaved_single_lists_before_a_draw_preserve_each_arrival(self):
+        stays = {u:(u,0,GRAVE,101) for u in (4,6,8)}
+        rows = [["ChainRun",0,GRAVE,1,150],["ChainStep",0,GRAVE,0,150],
+                ["CardLockon",0,528,1,0],["CardMove",0,slot(GRAVE)+128,slot(DECK,False),101],
+                ["CardLockon",0,272,1,0],["CardMove",0,slot(GRAVE)+64,slot(DECK,False),101],
+                ["DeckShuffle",0,0,0,0],["CardMove",9<<16,slot(DECK,False),slot(HAND,False)+64,0],
+                ["ChainEnd",0,GRAVE,1,150]]
+        counts = [[0]*18,[0]*18]
+        counts[0][GRAVE],counts[0][HAND],counts[0][DECK] = 1,2,21
+        survivor = dict(player=0,locate=GRAVE,index=0,face_up=True,card_id=101)
+        frame = dict(board=dict(cards=[survivor],my_player=1,counts=counts))
+        facts = dict(chain=[],resolving=None,locked=[],activating=None,pile_refs=[[3,6],[5,4]],
+                     pile_names=[[0,GRAVE,0,101,102,18]])
+        s = SimpleNamespace(him=0,me=1,cursor=2,next=0,asked=[dict(end=9,said=[dict(frame=frame,facts=facts)])],
+                want=rows,seat=SimpleNamespace(stays=stays,pile_entry={8:18}),waiting=("RunList",0,6,0,0),
+                arrivals=SimpleNamespace(by_row={3:stays[6],5:stays[4]},movement={8:18}),
+                arrival_board=Rules.arrival_board,e=lambda fn,p,z:{HAND:1,DECK:20}[z],
+                pile=lambda p,z:[4,6,8],card=lambda u:101,
+                public=SimpleNamespace(resolving=1,activating=None,locked=[],said=dict(text=78,mix=[]),
+                                       chain=[dict(number=1,state=1,player=0,zone=GRAVE,card=150)]))
+        menu = [(101,u,GRAVE) for u in (8,4,6)]
+        with patch("duelframe.shadow.piles.CARD_TYPES",{101:1}):
+            self.assertEqual(selection(s,menu,1,1,False,[]),[2])
+            self.assertEqual(selection(s,menu[:2],1,1,False,[6]),[1])
+            self.assertIsNone(selection(s,menu[:2],1,1,False,[8]))
+            self.assertIsNone(selection(s,menu,1,1,False,[6]))
+            for i,j in ((0,4),(1,2),(2,2),(3,3),(4,2),(5,4),(6,1),(7,3),(8,4)):
+                rows[i][j] ^= 1
+                self.assertIsNone(selection(s,menu,1,1,False,[]),(i,j))
+                rows[i][j] ^= 1
+            facts["pile_names"][0][-1] = 16
+            self.assertIsNone(selection(s,menu,1,1,False,[]))
+            facts["pile_names"][0][-1] = 18
+            s.asked[0]["end"] = 8
+            self.assertIsNone(selection(s,menu,1,1,False,[]))
+
+    def test_banished_tribute_preserves_the_highlighted_grave_instance(self):
+        stays = {i:(i,0,GRAVE,100) for i in (10,12)}
+        rows = [["ChainRun",0,9,1,150],["ChainStep",0,9,0,150],["CardLockon",0,272,1,0],
+                ["CardMove",8<<16,slot(3),slot(BANISHED)+64,98],
+                ["CardMove",3<<16,slot(GRAVE)+64,slot(3),100],
+                ["RunSpSummon",slot(3),0,0,100],["CutinSuccess",0,0,5,100],["ChainEnd",0,9,1,150]]
+        piles = {GRAVE:[10,12],BANISHED:[14],3:[20]}
+        s = SimpleNamespace(him=0,cursor=2,next=0,asked=[dict(end=8)],want=rows,
+            seat=SimpleNamespace(stays=stays),waiting=("RunList",0,39,0,0),uids=[0,0,10],
+            arrivals=SimpleNamespace(by_row={4:stays[10]}),uid=lambda p,z,i:piles[z][i],e=lambda *args:1,
+            pile=lambda p,z:piles[z],card=lambda u:98 if u==20 else 100,
+            public=SimpleNamespace(resolving=1,activating=None,locked=[],said=dict(text=285,mix=[]),
+                chain=[dict(number=1,state=1,player=0,zone=9,card=150)]))
+        menu = [(100,12,GRAVE),(100,10,GRAVE)]
+        self.assertEqual(selection(s,menu,1,1,False,[]),[1])
+        for key,value in (("activating",dict(uid=21)),("locked",[dict(uid=14)]),
+                          ("said",dict(text=285,mix=[[5,999]]))):
+            with patch.object(s.public,key,value):
+                self.assertIsNone(selection(s,menu,1,1,False,[]))
+        rows[6][3] = 0
+        self.assertIsNone(selection(s,menu,1,1,False,[]))
+        rows[6][3] = 5
+        s.waiting = ("WaitInput",8,48,0,0)
+        self.assertEqual(revival_command(s,[(0,GRAVE,0),(0,GRAVE,1)]),(0,GRAVE,0))
+        self.assertIsNone(revival_command(s,[(0,GRAVE,1)]))
+        s.cursor,s.waiting,s.public.said = 3,("WaitInput",8,150,2,0),None
+        self.assertIsNone(revival_command(s,[(0,3,0)]))
+        piles[GRAVE].reverse()
+        self.assertEqual(revival_command(s,[(0,3,0)]),(0,3,0))
+        s.uids[2] = 12
+        self.assertIsNone(revival_command(s,[(0,3,0)]))
+        s.uids[2] = 10
+        for invalid in ([20],[10],[14,16]):
+            piles[BANISHED] = invalid
+            self.assertIsNone(revival_command(s,[(0,3,0)]))
 
     def test_released_monster_and_revival_are_not_the_same_grave_stay(self):
         stays = {i:(i,0,GRAVE,100) for i in (10,12)}

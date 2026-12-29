@@ -3947,6 +3947,10 @@ class Rules:
                 self.stats["counter target from public removals"] += 1
                 return [do(*cost, 12)]
             left = [s for s in there if there[s] not in taken]
+            if (a == 8 and not taken and rows and rows[0][0] in ("CardLockon","CardMove")
+                    and (slot := piles.revival_command(self,left))):
+                self.stats["ritual revival from public exits"] += 1
+                return [do(*there[slot],12)]
             if (a == 8 and not c and not taken and rows and rows[0][:2] == ["CardMove",1<<24]
                     and self.public.said == dict(text=70,mix=[]) and self.next < len(self.asked)
                     and (proof := eligibility.summoned_payment(self,self.cursor,self.asked[self.next]["end"]))

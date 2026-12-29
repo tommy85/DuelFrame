@@ -108,6 +108,10 @@ def selection(shadow, cards, low, high, multi, taken):
             and getattr(shadow,"waiting",None) and shadow.waiting[0] == "RunList"
             and (members := collected_returns(shadow,cards,start,stop,low,high,multi,taken))):
         return members
+    if (not multi and low == high == 1 and shadow.want[start][0] == "CardLockon" and shadow.want[start][3] == 1
+            and getattr(shadow,"waiting",None) and shadow.waiting == ("RunList",shadow.him,6,0,shadow.him)
+            and (choice := returns_before_draw(shadow,cards,start,stop,taken)) is not None):
+        return [choice]
     if taken:
         return None
     if multi and shadow.want[start][:2] == ["CardMove",1 << 24] and high > 1:
@@ -142,6 +146,51 @@ def selection(shadow, cards, low, high, multi, taken):
             break
     if result and low <= len(result) <= high and (multi or low == high == 1):
         return result
+
+
+def returns_before_draw(s, cards, start, stop, taken):
+    """The engine requests one card per list, then highlights and
+    returns each chosen instance in sequence before shuffling to draw."""
+    p = s.him
+    if (start < 2 or start+7 > stop or s.next and s.asked[s.next-1]["end"] > start-2
+            or s.public.said != dict(text=78,mix=[]) or s.public.activating or s.public.locked
+            or not (link := resolving_link(s.public,p)) or link[2] != 1
+            or s.want[start-2:start] != [["ChainRun",*link],["ChainStep",link[0],link[1],0,link[3]]]
+            or not s.asked[s.next].get("said")):
+        return None
+    at = stop-3
+    count = (at-start)//2
+    hand, deck = (s.e("DuelGetCardNum",p,z) for z in (HAND,DECK))
+    if (at-start != count*2 or len(taken) >= count
+            or s.want[at:stop] != [["DeckShuffle",p,0,0,0],
+               ["CardMove",9<<16,p | DECK<<1,p | HAND<<1 | hand<<6,0],["ChainEnd",*link]]):
+        return None
+    grave = s.pile(p,GRAVE)
+    packet = s.asked[s.next]["said"][0]
+    board,facts = packet["frame"]["board"],packet["facts"]
+    if (len(grave) < count or not all(grave) or len(set(grave)) != len(grave)
+            or board["counts"][p][HAND] != hand+1 or board["counts"][p][DECK] != deck+count-1
+            or facts.get("chain") != [] or facts.get("resolving") is not None
+            or facts.get("locked") != [] or facts.get("activating") is not None):
+        return None
+    members, refs = [], []
+    for k in range(start,at,2):
+        if (s.want[k] != ["CardLockon",p,(len(grave)-len(members)-1)<<8 | GRAVE,1,0]
+                or s.want[k+1][:2] != ["CardMove",0] or s.want[k+1][3] != p | DECK<<1
+                or not (u := current(s,k+1)) or u not in grave or u & 1 != p or u in members):
+            return None
+        members.append(u)
+        refs.append([k+1,s.arrivals.by_row[k+1][0]])
+    if (list(taken) != members[:len(taken)] or any(item[1] in taken for item in cards)
+            or [r for r in facts.get("pile_refs",()) if start <= r[0] < stop] != refs
+            or not visible_order(s,packet,p,GRAVE,[u for u in grave if u not in members])):
+        return None
+    # Reuse the grouped check for names, source slots, destinations and
+    # the exact menu indices. Earlier choices are absent from this list.
+    full = [(s.card(u),u,GRAVE) for u in taken] + list(cards)
+    positions = highlighted_returns(s,full,count,count)
+    if positions and positions[:len(taken)] == list(range(len(taken))):
+        return positions[len(taken)] - len(taken)
 
 
 def collected_returns(s, cards, start, stop, low, high, multi, taken):
@@ -294,12 +343,13 @@ def resolving_link(public, player):
         return [player*257,link["zone"],number,link["card"]]
 
 
-def released_revival(s, cards, start, stop):
-    """Bind the highlighted grave copy before the Tribute enters the pile."""
+def revival_evidence(s, start, stop):
+    """Bind the highlighted grave copy before Tributes enter either
+    public pile. A replacement may banish a Tribute instead."""
     p = s.him
-    if (start < 2 or start+6 > stop or s.next and s.asked[s.next-1]["end"] > start-2
-            or s.waiting != ("RunList",p,39,0,p)
-            or (s.public.said or {}).get("text") != 285 or not s.public.resolving):
+    if (start < 2 or start+6 > stop or stop > len(s.want) or not s.public.resolving
+            or getattr(s.public,"activating",None) or getattr(s.public,"locked",())
+            or s.next and s.asked[s.next-1]["end"] > start-2):
         return None
     run, step, lock = s.want[start-2:start+1]
     link = resolving_link(s.public,p)
@@ -311,13 +361,23 @@ def released_revival(s, cards, start, stop):
             or lock != ["CardLockon",p,(len(grave)-1) << 8 | GRAVE,1,0]):
         return None
     paid, vacated, hand = set(),set(),None
+    destinations = {GRAVE:len(grave)}
+    removed = []
     at = start+1
     while at < stop and s.want[at][:2] == ["CardMove",8 << 16]:
         _,_,src,dst,name = s.want[at]
         owner,z,i = place(src)
+        target = place(dst)[1]
+        if target == OUT and OUT not in destinations:
+            removed = s.pile(p,OUT)
+            if (not all(removed) or len(set(removed)) != len(removed)
+                    or set(removed).intersection(grave) or set(removed).intersection(paid)):
+                return None
+            destinations[OUT] = len(removed)
         if (owner != p or not name or not dst >> 14 & 1
-                or place(dst) != (p,GRAVE,len(grave)+len(paid))):
+                or target not in destinations or place(dst) != (p,target,destinations[target])):
             return None
+        destinations[target] += 1
         if z == HAND:
             if hand is None:
                 hand = list(s.pile(p,HAND))
@@ -332,7 +392,7 @@ def released_revival(s, cards, start, stop):
             vacated.add(z)
         else:
             return None
-        if not uid or uid & 1 != p or uid in grave or uid in paid or s.card(uid) != name:
+        if not uid or uid & 1 != p or uid in grave or uid in removed or uid in paid or s.card(uid) != name:
             return None
         paid.add(uid)
         at += 1
@@ -341,17 +401,62 @@ def released_revival(s, cards, start, stop):
     move, summon, success, end = s.want[at:at+4]
     after = place(move[3])
     target = current(s,at)
-    if (not target or end != ["ChainEnd",*link] or move[:2] != ["CardMove",3 << 16]
+    if (not target or target not in grave or target & 1 != p
+            or end != ["ChainEnd",*link] or move[:2] != ["CardMove",3 << 16]
             or place(move[2]) != (p,GRAVE,len(grave)-1) or not move[2] & move[3] & (1 << 14)
             or after[0] != p or after[1] >= 7 or after[2]
             or after[1] not in vacated and s.e("DuelGetCardNum",p,after[1])
             or s.arrivals.by_row[at][1:] != (p,GRAVE,move[4])
             or summon != ["RunSpSummon",move[3],0,0,move[4]]
-            or success[:3] != ["CutinSuccess",p,0] or success[4] != move[4]):
+            or success != ["CutinSuccess",p,0,5,move[4]]):
         return None
+    return target, move[4], paid
+
+
+def released_revival(s, cards, start, stop):
+    if (s.waiting != ("RunList",s.him,39,0,s.him)
+            or s.public.said not in (dict(text=285),dict(text=285,mix=[]))):
+        return None
+    proof = revival_evidence(s,start,stop)
+    if not proof:
+        return None
+    target, name, _ = proof
     hits = [k for k,item in enumerate(cards) if item[1] == target]
-    if len(hits) == 1 and tuple(cards[hits[0]][:3]) == (move[4],target,GRAVE):
+    if len(hits) == 1 and tuple(cards[hits[0]][:3]) == (name,target,GRAVE):
         return hits
+
+
+def revival_command(s, offered):
+    """The same proof identifies the first command and a sole Tribute.
+    Return a real card slot only when the command mask offers it."""
+    p, at = s.him, s.cursor
+    if (not getattr(s,"arrivals",None) or s.next >= len(s.asked)
+            or not 0 <= at < s.asked[s.next]["end"] <= len(s.want)):
+        return None
+    release = s.want[at][:2] == ["CardMove",8<<16]
+    if release:
+        if (not at or s.want[at-1][0] != "CardLockon" or not (link := resolving_link(s.public,p))
+                or s.waiting != ("WaitInput",8,link[3],2,p) or s.public.said is not None):
+            return None
+    elif (s.waiting != ("WaitInput",8,48,0,p)
+          or s.public.said not in (dict(text=285),dict(text=285,mix=[]))):
+        return None
+    proof = revival_evidence(s,at-int(release),s.asked[s.next]["end"])
+    if not proof:
+        return None
+    uid, _, paid = proof
+    if release:
+        if len(paid) != 1 or s.uids[at-1] != uid or s.pile(p,GRAVE)[-1] != uid:
+            return None
+        loc = place(s.want[at][2])
+        if s.uid(*loc) not in paid:
+            return None
+    else:
+        loc = p,GRAVE,s.pile(p,GRAVE).index(uid)
+        if s.uid(*loc) != uid:
+            return None
+    if loc in offered:
+        return loc
 
 
 def material_group(shadow, *, opening=False):
