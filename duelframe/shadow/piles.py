@@ -570,21 +570,37 @@ def selection(shadow, cards, low, high, multi, taken):
         return selected_departure(shadow, cards, start, stop, multi)
     if shadow.want[start][0] != "CardLockon":
         return None
+    waiting = getattr(shadow,"waiting",None)
     if (shadow.want[start][3] == 2 and low == high == 1 and (proof := extra_receipt(shadow,start))
-            and getattr(shadow,"waiting",None) in (("RunList",shadow.him,6,0,shadow.him),
-                                                   ("RunList",shadow.him,11,0,shadow.him))):
+            and waiting in (("RunList",shadow.him,6,0,shadow.him),("RunList",shadow.him,7,0,shadow.him),
+                            ("RunList",shadow.him,11,0,shadow.him))):
         # For c=2 the high bits are the observation ordinal. They
         # cannot identify a slot, even if the index happens to fit.
         _,p,slot,_,mid = shadow.want[start]
         if (start+1 < stop and shadow.want[start+1][0] == "CardLockon"
                 and shadow.want[start+1][3] == 2):
             return None
-        if (p != shadow.him or slot & 255 != EXTRA or (p,EXTRA,mid) != proof[1:]
+        if (slot & 255 != EXTRA or (p,EXTRA,mid) != proof[1:]
                 or not 0 < proof[0] <= start or not (uid := current(shadow,start))):
+            return None
+        if waiting[2] == 7:
+            # The opponent chooses from this seat's Extra Deck. A
+            # face-up card keeps its public arrival across both the
+            # disclosure and the exit, regardless of the display order.
+            if (not multi or p != shadow.me or uid & 1 != p or start+1 >= stop
+                    or shadow.want[start+1][0] != "CardMove" or place(shadow.want[start+1][3])[:2] == (p,EXTRA)
+                    or extra_receipt(shadow,start+1) != proof
+                    or extra_source(shadow,start+1) != uid):
+                return None
+        elif p != shadow.him:
             return None
         pile = shadow.pile(p,EXTRA)
         if (not 0 <= slot >> 8 < len(pile) or len(pile) != len(set(pile)) or not all(pile)
                 or shadow.uid(p,EXTRA,pile.index(uid)) != uid):
+            return None
+        if (p != shadow.him and (len({u for _,u,z in cards}) != len(cards)
+                or any(z != EXTRA or u not in pile or u & 1 != p or not name or shadow.card(u) != name
+                       for name,u,z in cards))):
             return None
         shown = shadow.public.shown[EXTRA][p]
         if (not shown.keys() <= set(pile) or set(shown.values()) != set(range(len(shown)))

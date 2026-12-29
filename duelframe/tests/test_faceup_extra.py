@@ -18,6 +18,38 @@ def slot(z,i=0,up=True):
 
 
 class PublicCopies(unittest.TestCase):
+    def test_other_player_picks_a_disclosed_face_up_copy_from_my_pile(self):
+        receipt = (4,1,EXTRA,77)
+        s = SimpleNamespace(him=0, me=1, next=0, cursor=6, asked=[dict(end=8)],
+            waiting=("RunList",0,7,0,0),
+            want=[None]*6+[["CardLockon",1,EXTRA,2,77],["CardMove",0,slot(EXTRA,2),35,77]],
+            arrivals=SimpleNamespace(by_row={6:receipt,7:receipt}),
+            public=SimpleNamespace(shown={EXTRA:({}, {})}),
+            seat=SimpleNamespace(stays={11:receipt,13:(5,1,EXTRA,77)}),
+            e=lambda fn,p,z,i:int(i>0), pile=lambda p,z:[9,11,13], card=lambda uid:77)
+        s.uid = lambda p,z,i:s.pile(p,z)[i]
+        rows = [[77,13,EXTRA],[77,11,EXTRA],[77,9,EXTRA]]
+        pick = lambda: piles.selection(s,rows,1,1,True,[])
+        self.assertEqual(pick(),[1])
+        self.assertEqual(piles.selection(s,rows[1:]+rows[:1],1,1,True,[]),[0])
+        self.assertFalse(piles.selection(s,rows,1,1,False,[]))
+        self.assertFalse(piles.selection(s,rows+rows[:1],1,1,True,[]))
+        self.assertFalse(piles.selection(s,[[91,9,EXTRA],*rows[:2]],1,1,True,[]))
+        for destination in (s.want[7][2],slot(EXTRA,1),slot(EXTRA,0,False)):
+            s.want[7][3] = destination
+            self.assertIsNone(pick())
+        s.want[7][3] = 35
+        s.asked[0]["end"] = 7
+        self.assertIsNone(pick())
+        s.asked[0]["end"] = 8
+        s.arrivals.by_row[7] = (5,1,EXTRA,77)
+        self.assertIsNone(pick())
+        del s.arrivals.by_row[7]
+        self.assertIsNone(pick())
+        s.arrivals.by_row[7] = receipt
+        s.e = lambda *args:0
+        self.assertIsNone(pick())
+
     def test_disclosure_names_the_public_arrival_without_disclosing_a_handle(self):
         for chosen, stamp in ((51,1),(53,2),(55,None)):
             e = Mock(return_value=3)
