@@ -840,6 +840,12 @@ class Course:
         """The engine asks me. 1: it is a question of the real duel, and answered as there; 2: it is the last one, numbered goal; 3: what I am shown
         is not what the real duel showed me there; 0: it is another question."""
         view, a, b, *_ = asked
+        # Earlier offline recordings could include a separate question
+        # to decline this same activation. Respect its recorded answer.
+        if (view == "RunDialog" and a == 6 and getattr(self.seat,"from_pile",False)
+                and self.next < len(self.asked) and self.asked[self.next]["end"] == self.cursor
+                and self.asked[self.next]["ask"][:3] == ["RunDialog",3,d.UNUSED]):
+            self.seat.commanded = 0
         early, (placed, row) = self.seat.earlier(), self.seat.placed or (0, None)
         if (view, a, b) == ("WaitInput", 7, placed):
             self.seat.placed = None
@@ -1121,6 +1127,6 @@ class Course:
                 self.blind = kind, row["api"], list(row["args"]), {i: ks for i, ks in alike.items() if ks}, xs
         args = row["args"]
         command = row["api"] == "command"
-        seat.commanded = seat.subject(args) if command and args[-1] == 3 else 0
+        seat.commanded = d.activation_uid(seat,view,kind,row)
         seat.scales = command and args[1] in d.SCALES and args[3] == 2
         return d.submit(self.e, view, kind, row)

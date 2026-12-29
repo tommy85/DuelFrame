@@ -398,6 +398,41 @@ class Engine:
         return self.ints("DuelGetFldAffectIcon", 26, C.c_short, p, z, ..., me)[HAND * p + z] == DISABLE
 
 
+def activation_uid(seat, view, kind, row):
+    """Resolve 'activate from pile' and its list as one command.
+    The pile header has no instance. Only the submitted row in the
+    immediately following list can identify the activating copy."""
+    pending = getattr(seat,"pile_activation",None)
+    seat.pile_activation = None
+    seat.from_pile = False
+    args = row["args"]
+    if row["api"] == "command" and args[3] == 3:
+        p,z,i = args[:3]
+        if z in PILES and not i:
+            if view == "WaitInput" and kind in (2,3) and p == seat.me:
+                seat.pile_activation = p,z,seat.seq,seat.told
+            return 0
+        return seat.subject(args)
+    if not pending or view != "RunList" or kind != 39 or row["api"] != "list":
+        return 0
+    p,z,seq,at = pending
+    slot = row.get("candidate_slot")
+    if (seat.me != p or seat.seq != seq+1 or seat.told != at or not slot or len(slot) != 3
+            or tuple(slot[:2]) != (p,z) or type(slot[2]) is not int or slot[2] < 0
+            or len(args) != 1 or type(args[0]) is not int or not row.get("card_id")):
+        return 0
+    menu = seat.e.list()
+    if (menu["multi"] or menu["min"] != 1 or menu["max"] != 1
+            or not 0 <= args[0] < len(menu["items"])):
+        return 0
+    mid,uid,origin,words,*_ = menu["items"][args[0]]
+    if (not uid or origin != z or words != row["text_id"] or mid != row["card_id"]
+            or observed_uid(seat.e,*slot) != uid or seat.e.card(uid) != mid):
+        return 0
+    seat.from_pile = tuple(slot),seat.seq,seat.told,mid
+    return uid
+
+
 def observed_uid(e,p,z,i):
     """A slot beyond a pile's current size can retain an old handle."""
     if z in (GRAVE,BANISHED,EXTRA) and not 0 <= i < e("DuelGetCardNum",p,z):
@@ -529,6 +564,7 @@ class Seat:
         self.backs, self.back_refs = {}, []
         self.met = set()  # the unique ids of cards this seat has seen or a list has named to it since its last free choice
         self.commanded = 0  # the unique id of the card it has just commanded to activate
+        self.pile_activation, self.from_pile = None, False
         self.scales = False  # it has just commanded a Pendulum Summon
         self.zones = 0  # the zones offered for a monster whose position Master Duel has just asked for, while they are asked for
         self.placed = None  # the card a zone was chosen for before Master Duel asked for it, and the row chosen
@@ -702,6 +738,7 @@ class Seat:
             if timing := battle_step(self.e):
                 self.battle_steps.append([self.told + len(self.log) - 1, *timing])
             self.commanded = 0
+            self.pile_activation, self.from_pile = None, False
         if view == "RunList" and b == AUTO and asked == self.me:
             # Master Duel's client takes the card by itself (EffectTaskRunList.RunList: ListSendIndex) and asks nobody:
             # the seat is told that a choice of the effect's was made, as the plugin tells it.
@@ -866,8 +903,15 @@ class Seat:
         It is there until the effect is activated. Right after the seat's own command it only takes that back, which YGOPro
         has no word for. For an effect that is triggered nothing else asks whether to activate it: YGOPro does that first."""
         view, a, b, c = self.prompt
-        if view != "RunDialog" or a != 6 or c & 0xFFFF == self.commanded:
+        if view != "RunDialog" or a != 6:
             return None
+        if c & 0xFFFF == self.commanded:
+            if not self.from_pile:
+                return None
+            slot,seq,at,mid = self.from_pile
+            if (self.seq == seq and self.told+len(self.log) == at and slot[0] == self.me
+                    and observed_uid(self.e,*slot) == self.commanded and self.e.card(self.commanded) == mid):
+                return None
         return next((i for i in range(len(self.e.dialog()["items"])) if self.e("DuelDlgGetSelectItemDefault", i) & 255), None)
 
     def menu(self, board):

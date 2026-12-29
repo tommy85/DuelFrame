@@ -351,7 +351,6 @@ class Player:
                 seat.picks.append(args[0])
                 continue
             command = row["api"] == "command"
-            seat.commanded = seat.subject(args) if command and args[3] == 3 else 0
             seat.scales = command and args[1] in d.SCALES and args[3] == 2
             if (
                 command and view == "WaitInput" and a in (1, 2, 3) and args[1] in d.PILES and args[2]
@@ -545,12 +544,27 @@ class Player:
             if self.planned:
                 raise OutOfSync("the client submitted a different hand summon step")
             self.changed += 1
+            self.opens = None
             self.say("the client has sent something else", ask, "wanted", want, "sent", got)
             seat.placed = self.pile = self.zone_frame = None
             self.early = False
             seat.events = [e for e in seat.events if e["name"] not in ("Picked", "Submitted")] + [dict(name="ManualInput")]
             if (n := next((n for n, x in enumerate(self.owed) if x[0] == "answer"), None)) is not None:
                 self.owed = [*self.owed[:n], ("answer", self.owed[n][1], self.real(self.owed[n][1], ask, got))]
+        # The source of the next effect dialog belongs to the receipt.
+        # A pile command may have been collapsed to a header, or the
+        # operator may have selected a different identical copy.
+        if ask[0] == "WaitInput" or ask[:3] == ("RunList",self.t.me,OWN):
+            actual = next((q["frame"]["choices"][how["row"]]
+                           for what,q,how in (x for x in self.owed if x[0] == "answer")
+                           if type(how.get("row")) is int),None)
+            if actual is None:
+                seat.commanded,seat.pile_activation,seat.from_pile = 0,None,False
+            else:
+                kind = ask[1] if ask[0] == "WaitInput" else ask[2]
+                seat.commanded = d.activation_uid(seat,ask[0],kind,actual)
+        else:
+            seat.commanded,seat.pile_activation,seat.from_pile = 0,None,False
         for what, q, *more in self.owed:
             if what == "question":
                 self.follower.question(q)

@@ -28,7 +28,7 @@ from duelframe.shadow import AHEAD, alike, needs  # noqa: E402
 from duelframe.shadow.client import Process  # noqa: E402
 from duelframe.shadow.display import events as display_events  # noqa: E402
 from duelframe.shadow.engine import (ASKING, AUTO, COUNTED, DECK, EXTRA, FACTS, HAND, NOTICES, PILES, RESULTS, SCALES, TARGET, VIEWS,  # noqa: E402
-                                     Engine, Public, Seat, acknowledge, auto_copy, blind_count, blind_observation, closing_interval, service_frame, submit, unoffered)
+                                     Engine, Public, Seat, acknowledge, activation_uid, auto_copy, blind_count, blind_observation, closing_interval, service_frame, submit, unoffered)
 
 
 def fused(facts):
@@ -416,8 +416,7 @@ def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, follower
                     continue
                 if rows[i]["api"] != "pick":
                     args = rows[i]["args"]
-                    acts = rows[i]["api"] == "command" and args[-1] == 3
-                    seat.commanded = seat.subject(args) if acts else 0
+                    seat.commanded = activation_uid(seat,view,kind,rows[i])
                     seat.scales = rows[i]["api"] == "command" and args[1] in SCALES and args[3] == 2
                     calls = submit(e, view, kind, rows[i])
                     break
