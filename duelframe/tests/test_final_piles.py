@@ -60,7 +60,7 @@ class FinalPiles(unittest.TestCase):
         out = []
         seat = SimpleNamespace(events=[],request=lambda armed:dict(events=[],facts=None))
         table = SimpleNamespace(seat=seat,terminal=lambda:terminal)
-        Player.end(SimpleNamespace(t=table,frames=frames,planned=None),"Win",1)
+        Player.end(SimpleNamespace(t=table,frames=frames,planned=None,zone_receipt=None),"Win",1)
         self.assertEqual(out[0]["closing"],dict(log_at=7,log=[first,*terminal["log"]],pile_refs=[[7,2],[8,3]]))
         self.assertEqual(terminal["pile_refs"],[[8,3]])
         self.assertEqual(closing_interval(7,[first]),dict(log_at=7,log=[first]))

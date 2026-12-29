@@ -977,13 +977,23 @@ class MasterDuelActuator:
         return self._click_button(hwnd, cmd_btn, f"Cmd({cmd_bit_name})", steps, post_wait=0.1,
                                   check=(lambda: check_attack(cmd_btn, cc.a)) if attack_check else None)
 
-    def _exec_select_place(self, hwnd: int, opt: PromptOption, steps: List[str]) -> Tuple[bool, str]:
+    def _exec_select_place(self, hwnd: int, opt: PromptOption, steps: List[str], sequence_check=None) -> Tuple[bool, str]:
         _, _, _, df = self._get_live_roots()
         is_mine = bool(opt.meta.get("is_mine", True))
         btn = self._find_zone_button(df, is_mine=is_mine, pos_id=opt.pos_id)
         if btn is None:
             return False, tr("act.no_zone_button", pos_id=opt.pos_id, is_mine=is_mine)
-        return self._click_button(hwnd, btn, f"Place({opt.label})", steps, post_wait=0.1)
+        def still_valid():
+            reason = sequence_check(self.reader.read_snapshot())
+            if reason:
+                raise Suspended(reason)
+            field = self._get_live_roots()[3]
+            current = self._find_zone_button(field, is_mine=is_mine, pos_id=opt.pos_id)
+            if current is None or current.a != btn.a:
+                raise Suspended(tr("act.prompt_changed"))
+
+        return self._click_button(hwnd, btn, f"Place({opt.label})", steps, post_wait=0.1,
+                                  check=still_valid if sequence_check else None)
 
     def _exec_select_stand(self, hwnd: int, opt: PromptOption, steps: List[str]) -> Tuple[bool, str]:
         _, worker, _, _ = self._get_live_roots()
@@ -2552,7 +2562,7 @@ class MasterDuelActuator:
                             else:
                                 act_ok, act_err = self._exec_card_command(hwnd, opt, steps, retry=sequence_check is None)
                     elif prompt.kind == "SELECT_PLACE":
-                        act_ok, act_err = self._exec_select_place(hwnd, opt, steps)
+                        act_ok, act_err = self._exec_select_place(hwnd, opt, steps, sequence_check)
                     elif prompt.kind == "SELECT_STAND":
                         act_ok, act_err = self._exec_select_stand(hwnd, opt, steps)
                     elif prompt.kind == "SELECT_TARGET":

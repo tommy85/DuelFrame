@@ -100,6 +100,7 @@ class Player:
         self.changed = 0
         self.planned = deque()
         self.submitting, self.zone_frame = [], None
+        self.zone_receipt = None
         self.pile, self.owed, self.early, self.begun = (
             None,
             [],
@@ -129,7 +130,7 @@ class Player:
             self.end(*x)
 
     def end(self, result, finish):
-        if self.planned:
+        if self.planned or self.zone_receipt:
             raise OutOfSync("a planned summon step was never confirmed")
         seat = self.t.seat
         seat.events += [dict(name="Outcome", result=result, finish=finish), dict(name="Detached")]
@@ -185,8 +186,12 @@ class Player:
         if timing := simulation(self.hand):
             timing.begin()
         earlier, (placed, chosen), early = seat.earlier(), seat.placed or (0, None), self.early
+        if self.zone_receipt and ask[:2] == ("WaitInput", 7) and b != self.zone_receipt[0]:
+            raise OutOfSync("the server requested a different card for the early placement")
         seat.prompt = earlier or seat.prompt
         if early and (view == "WaitInput" and a <= 6 or view == "RunDialog" and a == 4):
+            if self.zone_receipt:
+                raise OutOfSync("the client submitted a placement the server did not request")
             self.say("the zone is not asked for", chosen, "but", ask)
             self.zone_frame = None
             early = False
@@ -395,6 +400,39 @@ class Player:
         seat.prompt, seat.zones, seat.placed = prompt, 0, (uid, row)
         return row
 
+    def placed_early(self, ask, plan, want, got):
+        """A hand command and its placement can share a single visible receipt.
+
+        Keep the command. Consume the observed target only when the server
+        opens the matching zone prompt for that same card and SDK frame.
+        """
+        if (not got or not self.early or self.planned or not self.zone_frame
+                or len(plan) != 2 or len(self.owed) != 1 or self.owed[0][0] != "answer"
+                or ask[0] != "WaitInput" or ask[1] not in (2, 3, 4, 5)
+                or getattr(self.hand, "delivered_zone", None) is not plan[1]):
+            return False
+        command, zone = plan
+        _, question, how = self.owed[0]
+        k = how.get("row")
+        if (command["api"] != "command" or command["args"][:2] != [self.t.me, d.HAND]
+                or not command["card_id"] or type(k) is not int or not 0 <= k < len(question["frame"]["choices"])
+                or list(ask) != question["facts"]["ask"]
+                or question["frame"]["choices"][k] != command
+                or want != sends(*ask[:2], command) or zone["api"] != "target"
+                or not fits(sends("WaitInput", 7, zone), got)):
+            return False
+        uid, chosen = self.t.seat.placed or (0, None)
+        if not uid or uid != self.t.seat.subject(command["args"]) or chosen is not zone:
+            return False
+        if self.zone_receipt:
+            raise OutOfSync("two placements claimed the same hand command")
+        self.zone_receipt = uid, self.zone_frame, got
+        self.say("early placement receipt", dict(frame=self.zone_frame, actual=got))
+        # The physical target was observed by the driver. Only the
+        # preceding command advanced without a separate receipt.
+        self.hand.counts["answered unseen"] += 1
+        return True
+
     def done(self, ask, rows, plan, want, said=None):
         """Has it done, and tells the follower what came of it."""
         self.hand.zone = lambda zones: self.place(
@@ -406,7 +444,15 @@ class Player:
         seq = submitted[-1] if submitted else 0
         self.say("dispatch", dict(frames=submitted))
         start = time.monotonic()
-        got = self.hand.do(ask, rows, plan, want)
+        if self.zone_receipt and ask[:2] == ("WaitInput", 7):
+            uid, frame, got = self.zone_receipt
+            if uid != ask[2] or submitted != [frame] or not want or not fits(want, got):
+                raise OutOfSync("the early placement is for a different card, frame or zone")
+            self.zone_receipt = None
+        else:
+            got = self.hand.do(ask, rows, plan, want)
+            if self.placed_early(ask, plan, want, got):
+                got = ()
         status = ("advanced" if got == () else "automatic" if want is None else
                   "matched" if got and fits(want, got) else "different")
         self.say("receipt", dict(seq=seq, frames=submitted, status=status, ms=round((time.monotonic() - start) * 1000),

@@ -66,7 +66,8 @@ class Steps:
         elif name in ("public", "click", "button pressed", "button still pending", "list confirmation", "window paused",
                       "window resumed", "engine issued", "solo click", "draw", "client already answered timing",
                       "on the screen is something else", "shadow ready", "match screen", "对局操作", "toss",
-                      "simulation enabled", "response delay", "pointer moved", "input state", "reader state"):
+                      "simulation enabled", "response delay", "pointer moved", "input state", "reader state",
+                      "early placement receipt", "notice closed"):
             # Only describe the transport here. The actual choices and
             # visible names are recorded once on the input row.
             if name == "click":

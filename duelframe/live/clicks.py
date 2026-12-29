@@ -6,7 +6,9 @@ monster's position and zone), and answers some by itself: so each step goes by w
 
 import time
 from collections import Counter
+from functools import lru_cache
 from types import SimpleNamespace
+from ..cards import Cards
 from ..shadow import engine as d
 from .events import QUEUES, ROOM, SOLO, RoomEnded, local_mode
 from .focus import Focus, Suspended, active, now as active_time
@@ -21,6 +23,46 @@ BITS = {
 }
 TURN = {BITS[k]: k for k in ("TurnAtk", "TurnDef")}
 ATTACK_MASK = 1 << BITS["Attack"]
+
+
+@lru_cache(maxsize=1)
+def artwork_names():
+    return Cards.load().md_artworks
+
+
+def same_printing(printed, shown):
+    if printed == shown:
+        return True
+    variants = artwork_names()
+    return variants.get(printed, printed) == variants.get(shown, shown)
+
+
+def idle_notice(ui, pid):
+    """A single acknowledgement can block the opponent's turn without an input prompt."""
+    if (ui.connected is not True or ui.pid != pid or not ui.in_duel or ui.duel_over
+            or ui.error or ui.dialog_stack or ui.top_view != "DuelClient"):
+        return None
+    backdrop, buttons = [], []
+    for b in ui.buttons:
+        if b.group == "DuelHUD":
+            continue
+        if b.group == "DuelDialogBase" and b.go_path == "DuelDialogBase(Clone)/FullScreen":
+            backdrop.append(b.btn_ptr)
+        elif b.group == "DuelOkDialog" and b.go_path == "ButtonGroup/Button":
+            buttons.append(b)
+        elif b.group != "DuelOkDialog" or b.go_path != "FieldViewButton/Button":
+            return None
+    if (len(backdrop) == len(buttons) == 1 and backdrop[0] and buttons[0].btn_ptr
+            and buttons[0].btn_ptr != backdrop[0] and address(buttons[0].btn_ref) == buttons[0].btn_ptr):
+        return (backdrop[0], buttons[0].btn_ptr), buttons[0].btn_ref
+
+
+def passive_notice(prompt):
+    return prompt is None or (
+        prompt.kind == "DIALOG" and prompt.dialog_type == "Ok"
+        and prompt.raw_data.get("dialog_source") == "okDialog" and len(prompt.options) <= 1
+        and all(o.action_type == "dialog" and o.index == 0 for o in prompt.options)
+    )
 
 
 def list_place(item):
@@ -207,6 +249,7 @@ class CheckedInput:
 
 class Clicks:
     simulation = None
+    idle_box = None
 
     def __init__(self, net, say, patience=40.0, mode=ROOM, simulate=False):
         from ..windows.actuator import MasterDuelActuator
@@ -348,7 +391,11 @@ class Clicks:
                     return
             if time.monotonic() - self.looked > 1.0:
                 self.looked = time.monotonic()
-                if self.agree(self.prompt()) and sim:
+                prompt = self.prompt()
+                if self.agree(prompt):
+                    self.idle_box = None
+                    return
+                if self.acknowledge_idle(hwnd, prompt):
                     return
             required = (self.mode in QUEUES.values()
                 and (worker.try_get("noOperationTimer", 0.0) > 20 or self.engine and time.monotonic() - self.moved >= 15)
@@ -384,6 +431,42 @@ class Clicks:
             self.moved = time.monotonic()
             self.counts["moved"] += 1
             self.say("pointer moved", self.counts["moved"])
+
+    def acknowledge_idle(self, hwnd, prompt):
+        """Confirm only an active OK overlay. No engine decision or response is created."""
+        if self.responding or self.net.items or not passive_notice(prompt):
+            self.idle_box = None
+            return False
+        pid = self.reader._pid
+        observed = idle_notice(self.a.read_ui(), pid)
+        if not observed:
+            self.idle_box = None
+            return False
+        key, button = observed
+        if not self.idle_box or key != self.idle_box[0]:
+            self.idle_box = key, False
+            return True
+        if self.idle_box[1]:
+            return True
+
+        def current():
+            self.ours()
+            live = idle_notice(self.a.read_ui(), pid)
+            if (not live or live[0] != key or self.responding
+                    or not passive_notice(self.prompt()) or self.advanced()):
+                self.idle_box = None
+                raise Suspended()
+
+        with mouse_operation(self):
+            current()
+            ok, why = self.a._click_button(hwnd, button, "DuelOkDialog", [], check=current)
+        if ok:
+            self.idle_box = key, True
+            self.counts["boxes clicked away"] += 1
+            self.say("notice closed", dict(source="DuelOkDialog"))
+        else:
+            self.say("notice pending", str(why)[:120])
+        return True
 
     def agree(self, p):
         """A box that only tells something ("There is no applicable card for the effect.") and stays until it is clicked away: true if it was there."""
@@ -499,6 +582,8 @@ class Clicks:
     def do(self, ask, rows, plan, want):
         """Clicks until the client has sent its answer to the question. What it has sent: (command, value), None if nothing has gone out."""
         self.delivered_row = None
+        self.delivered_zone = None
+        self.placement_uid = None
         self.checking_list = bool(ask[0] == "RunList" and 6 <= ask[2] <= 138
                                   and plan and plan[-1].get("api") in ("list","multi","blind"))
         self.checking_trigger = bool(ask[0] == "RunList" and ask[2] == 39 and len(plan) == 1
@@ -608,7 +693,7 @@ class Clicks:
             now = active_time(self)
             if now - begun > self.patience:
                 raise TimeoutError(f"client did not accept the selected row at {ask}")
-            if submitted_list:
+            if submitted_list or self.delivered_zone is not None:
                 self.net.pump(0.05)
                 continue
             self.tend()
@@ -673,6 +758,9 @@ class Clicks:
             was, at = p.signature, active_time(self)
             if r.ok:
                 delayed = None
+                if (command_sent and p.kind == "SELECT_PLACE" and "hand_source" in move and len(plan) == 2
+                        and plan[0]["api"] == "command" and plan[1]["api"] == "target"):
+                    self.delivered_zone = plan[1]
                 if getattr(self, "checking_trigger", False) and self.confirmed_trigger(p, move, plan[0]):
                     self.delivered_row = plan[0]
             command_sent |= command and r.ok
@@ -753,7 +841,45 @@ class Clicks:
             return candidates[0]
         return None
 
+    def hand_placement(self, prompt, source):
+        """Check the active command's own hand slot, artwork and operation."""
+        player, index, command, card = source
+        if (prompt is None or prompt.kind != "SELECT_PLACE" or player != self.room.me
+                or not card or not prompt.options or prompt.raw_data.get("key") != f"{player} {index} {command}"
+                or BITS.get(prompt.raw_data.get("target_command")) != command):
+            return False
+        uid = self.room.at(player, d.HAND, index)
+        if not uid or self.room.card(uid) != card:
+            return False
+        names = [prompt.trigger_cid, *(o.cid for o in prompt.options)]
+        if (any(names) and all(same_printing(card, name) for name in names if name)
+                and all(o.action_type == "place" and type(o.meta.get("is_mine")) is bool
+                        and BITS.get(o.meta.get("target_cmd")) == command for o in prompt.options)):
+            return uid
+
     def execute(self, prompt, move):
+        if "hand_source" in move:
+            source, i = move["hand_source"], move["index"]
+            player, index, _, printed = source
+            uid = self.placement_uid
+            zone = prompt.options[i]
+
+            def same_zone(snap):
+                current = snap.prompt
+                if (not snap.in_duel or snap.duel_over or snap.my_team != player or not uid
+                        or self.hand_placement(current, source) != uid or current.signature != prompt.signature
+                        or not 0 <= i < len(current.options)
+                        or current.options[i].pos_id != zone.pos_id
+                        or current.options[i].meta["is_mine"] != zone.meta["is_mine"]
+                        or self.advanced()):
+                    return "hand placement changed"
+                cards = [c for c in snap.boards[0].hand if c.index == index or c.uid == uid]
+                if (len(cards) != 1 or cards[0].uid != uid or cards[0].index != index
+                        or not cards[0].cid or not same_printing(printed, cards[0].cid)):
+                    return "hand instance changed"
+                return ""
+
+            return self.a.execute(index=i, wait_next=False, expect_signature=prompt.signature, sequence_check=same_zone)
         if "reposition" in move:
             return self.reposition(prompt, *move["reposition"])
         if "field_target" in move or "field_attack" in move:
@@ -912,6 +1038,13 @@ class Clicks:
         row = answers[-1] if view == "RunDialog" else answers[0]
         api, args = row["api"], list(row["args"])
         if kind == "SELECT_PLACE":
+            source = None
+            if api == "command" and args[1] == d.HAND and self.mode in QUEUES.values():
+                source = [args[0], args[2], args[3], row["card_id"]]
+                uid = self.hand_placement(p, source)
+                if not uid or getattr(self, "placement_uid", None) not in (None, uid):
+                    return None
+                self.placement_uid = uid
             place = next((r["args"] for r in reversed(plan) if r["api"] == "target" and r["args"][1] < d.HAND), None)
             if (
                 place is None
@@ -923,7 +1056,10 @@ class Clicks:
                 place = plan[-1][
                     "args"
                 ]  # before it sends the command; after another answer it is the server's next question, which is under way
-            return place and one(lambda x: x.pos_id == place[1] and mine(x) == (place[0] == me))
+            chosen = place and one(lambda x: x.pos_id == place[1] and mine(x) == (place[0] == me))
+            if chosen and source:
+                chosen["hand_source"] = source
+            return chosen
         if kind == "SELECT_STAND":
             return dict(index=row.get("value", args[0])) if view == "RunDialog" and a == 10 else None
         if api == "phase":
