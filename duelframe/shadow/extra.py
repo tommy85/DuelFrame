@@ -19,32 +19,32 @@ def displays(s, at):
     count, member = pending.reveal_count(e.work), None
     if not count:
         count = pending.member_count(e.work,player)
-        if not count or at <= start or not s.public.resolving:
-            return False
-        active = [r for r in s.public.chain if r["state"] == 1]
-        if len(active) != 1:
-            return False
-        link = active[0]
-        if (link["number"] != s.public.resolving or not link["card"] or link["player"] not in (0,1)
-                or s.want[at-1] != ["ChainStep",link["player"]*257,link["zone"],0,link["card"]]):
-            return False
         member = player
-    if at+count > end:
+    if not count or at <= start or not s.public.resolving or at+count > end:
+        return False
+    active = [r for r in s.public.chain if r["state"] == 1 or r["number"] == s.public.resolving]
+    if len(active) != 1:
+        return False
+    link = active[0]
+    if (link["state"] != 1 or link["number"] != s.public.resolving or not link["card"]
+            or link["player"] not in (0,1)
+            or s.want[at-1] != ["ChainStep",link["player"]*257,link["zone"],0,link["card"]]):
         return False
     group = []
     for view,a,b,c,card in s.want[at:at+count]:
-        if (view != "CardLockon" or a & 1 != player or b & 255 != EXTRA or c != 2
-                or member is not None and a != player):
+        if view != "CardLockon" or a != player or b & 255 != EXTRA or c != 2:
             return False
         group.append((b>>8,card))
-    if member is not None and at+count < end:
+    if at+count < end:
         v,a,b,c,_ = s.want[at+count]
         if v == "CardLockon" and c == 2 and b & 255 == EXTRA and a & 1 == player:
             return False
     pile = s.pile(player, EXTRA)
-    if len(set(pile)) != len(pile):
+    if len(set(pile)) != len(pile) or any(not u or u & 1 != player for u in pile):
         return False
     slots = {u:s.card(u) for i,u in enumerate(pile) if not e("DuelGetCardFace",player,EXTRA,i) & 255}
+    if member is None and not pending.queued_reveal(e,player,count):
+        return False
     return pending.displayed(e.work,group,slots,s.public.shown[EXTRA][player],
                              player=member,protected=s.seat.stays)
 

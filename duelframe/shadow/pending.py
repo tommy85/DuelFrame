@@ -12,7 +12,7 @@ DAMAGE = 23660
 TOSS, ROLL_ONE, HURT = 0x5E, 0x5F, 0x24
 FORFEIT = 0x22
 SINGLE = 1 << 24
-SHOW_GROUP, SHOW_UIDS = 0xFFFF0028, 23290
+SHOW_GROUP, SHOW_CURSOR, SHOW_UIDS = 0xFFFF0028, 23228, 23232
 SHOW_MEMBER, MEMBER_COUNT, MEMBER_UIDS = 0x59, 22316, 22318
 BLIND_GROUP, BLIND_UIDS = 0x0D, SOURCE + 2
 BLIND_REMAINDER = 22324
@@ -365,10 +365,35 @@ def reveal_count(work):
     """The grouped reveal command precedes each individual display.
     Only the pending list of instance numbers is mutable at this stage.
     """
-    if word(work, LENGTH) != 1 or word(work, QUEUE) != SHOW_GROUP:
+    if len(work) < SHOW_UIDS or word(work, LENGTH) != 1 or word(work, QUEUE) != SHOW_GROUP:
         return 0
     count, mode = struct.unpack_from("<HH", work, QUEUE + 4)
-    return count if mode == 0xFFFD else 0
+    end = SHOW_UIDS + 2*(word(work, SHOW_CURSOR) + count)
+    return count if mode == 0xFFFD and end <= min(len(work), COST_MASK) else 0
+
+
+def queued_reveal(e, player, count):
+    """Verify the current group with one local callback before binding it.
+
+    A group consumes exactly count entries starting at the engine's
+    cursor. Its next callback names the owner and the first instance.
+    """
+    from . import engine
+    from .base import EXTRA
+    work = e.work
+    if player not in (0,1) or not count or reveal_count(work) != count or e.waiting or e.events:
+        return False
+    index = word(work,SHOW_CURSOR)
+    first, = struct.unpack_from("<H",work,SHOW_UIDS+2*index)
+    if not first or first & 1 != player:
+        return False
+    with engine.aside(e):
+        e.events = []
+        if e.step() or e.waiting or e.events:
+            return False
+        return (word(work,SHOW_CURSOR) == index + count and word(work,LENGTH) == 1
+                and word(work,QUEUE) == ((EXTRA*2+player)<<15 | SHOW_MEMBER)
+                and word(work,QUEUE+4) == first)
 
 
 def member_count(work, player):
@@ -393,7 +418,9 @@ def displayed(work, group, slots, shown, *, player=None, protected=()):
     before applying any change.
     """
     n = reveal_count(work) if player is None else member_count(work,player)
-    offset = SHOW_UIDS if player is None else MEMBER_UIDS
+    if not n:
+        return False
+    offset = SHOW_UIDS+2*word(work,SHOW_CURSOR) if player is None else MEMBER_UIDS
     if (not n or n != len(group) or n > len(slots) or offset+2*n > len(work)
             or not shown.keys() <= slots.keys() or set(shown.values()) != set(range(len(shown)))
             or any(type(u) is not int or not 0 < u <= 0xffff

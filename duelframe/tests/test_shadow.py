@@ -194,6 +194,88 @@ class Parts(unittest.TestCase):
         struct.pack_into("<I", work, pending.QUEUE, 0)
         self.assertEqual(pending.reveal_count(work), 0)
 
+    def test_extra_group_uses_current_cursor_and_not_retired_display_slots(self):
+        for owner in (0,1):
+            for start in (0,5,29):
+                work = bytearray(base.LOW)
+                struct.pack_into("<I",work,pending.LENGTH,1)
+                struct.pack_into("<IHH",work,pending.QUEUE,pending.SHOW_GROUP,3,0xfffd)
+                struct.pack_into("<I",work,pending.SHOW_CURSOR,start)
+                a,b,c,d = (n+owner for n in (82,84,86,88))
+                names = {a:21,b:22,c:23,d:24}
+                if start:
+                    struct.pack_into("<3H",work,pending.SHOW_UIDS,d,b,a)
+                offset = pending.SHOW_UIDS + 2*start
+                struct.pack_into("<3H",work,offset,b,c,a)
+                expected = work.copy()
+                struct.pack_into("<3H",expected,offset,a,c,d)
+                self.assertTrue(pending.displayed(work,[(0,21),(1,23),(2,24)],names,{a:0}))
+                self.assertEqual(work,expected)
+                for cursor in (0xffff,0xffffffff,(pending.COST_MASK-pending.SHOW_UIDS)//2-2):
+                    struct.pack_into("<I",work,pending.SHOW_CURSOR,cursor)
+                    invalid = work.copy()
+                    self.assertFalse(pending.displayed(work,[(0,22),(1,21),(2,24)],names,{}))
+                    self.assertEqual(work,invalid)
+
+    def test_group_callback_must_confirm_the_same_count_owner_and_first_member(self):
+        for player in (0,1):
+            for change in ("ok","owner","another","length","count","prompt","event","ended"):
+                work = ctypes.create_string_buffer(base.LOW)
+                struct.pack_into("<I",work,pending.LENGTH,1)
+                struct.pack_into("<IHH",work,pending.QUEUE,pending.SHOW_GROUP,3,0xfffd)
+                struct.pack_into("<I",work,pending.SHOW_CURSOR,5)
+                struct.pack_into("<3H",work,pending.SHOW_UIDS+10,82+player,84+player,86+player)
+                original = work.raw
+                def step():
+                    e.busy["probe"] = True
+                    struct.pack_into("<I",work,pending.SHOW_CURSOR,7 if change=="count" else 8)
+                    struct.pack_into("<I",work,pending.LENGTH,2 if change=="length" else 1)
+                    p = 1-player if change=="owner" else player
+                    struct.pack_into("<II",work,pending.QUEUE, (base.EXTRA*2+p)<<15 | pending.SHOW_MEMBER,
+                                     (84 if change=="another" else 82)+player)
+                    if change=="prompt":
+                        e.waiting = ("RunDialog",3)
+                    if change=="event":
+                        e.events.append((1,))
+                    return int(change=="ended")
+                e = SimpleNamespace(work=work,events=[],busy={},waiting=None,step=step)
+                self.assertEqual(pending.queued_reveal(e,player,3),change=="ok")
+                self.assertEqual((work.raw,e.events,e.busy,e.waiting),(original,[],{},None))
+
+    def test_complete_group_precedes_one_private_callback(self):
+        from duelframe.shadow.extra import displays
+        work = ctypes.create_string_buffer(base.LOW)
+        struct.pack_into("<I",work,pending.LENGTH,1)
+        struct.pack_into("<IHH",work,pending.QUEUE,pending.SHOW_GROUP,2,0xfffd)
+        struct.pack_into("<I5H",work,pending.SHOW_CURSOR,3,84,80,82,84,82)
+        seen = []
+        class Game:
+            def __call__(self,*args):
+                return 0
+            def step(self):
+                seen.append(1)
+                struct.pack_into("<I",work,pending.SHOW_CURSOR,5)
+                struct.pack_into("<II",work,pending.QUEUE,base.EXTRA<<16 | pending.SHOW_MEMBER,84)
+                return 0
+        game = Game()
+        game.work,game.waiting,game.events,game.busy = work,None,[],{}
+        link = dict(number=1,player=1,zone=10,state=1,card=100)
+        cards = {80:24,82:24,84:26}
+        rows = [["ChainStep",257,10,0,100],["CardLockon",0,base.EXTRA,2,24],
+                ["CardLockon",0,base.EXTRA|256,2,26]]
+        s = SimpleNamespace(e=game,want=rows,cursor=1,asked=[dict(end=2)],next=0,
+                            public=SimpleNamespace(chain=[link],resolving=1,shown={base.EXTRA:[{80:0},{}]}),
+                            card=cards.__getitem__,pile=lambda p,z:list(cards),seat=SimpleNamespace(stays={}))
+        expected = bytearray(work.raw)
+        self.assertFalse(displays(s,1))
+        s.asked[0]["end"] = 3
+        with patch.dict(link,{"zone":7}):
+            self.assertFalse(displays(s,1))
+        self.assertEqual((work.raw,seen),(expected,[]))
+        self.assertTrue(displays(s,1))
+        struct.pack_into("<2H",expected,pending.SHOW_UIDS+6,80,84)
+        self.assertEqual((work.raw,seen),(expected,[1]))
+
     def test_extra_series_binds_the_first_animation_and_the_subsequent_selection(self):
         for player in (0,1):
             work = bytearray(base.LOW)
