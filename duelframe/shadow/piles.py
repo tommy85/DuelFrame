@@ -607,6 +607,115 @@ def material_conflict(s, menu, group, old, new):
                 and advance(old,items) == [x for x in items if x[1] not in (old,following)])
 
 
+def paid_prefix(s, group):
+    """Read only confirmed, consecutive selections of this same menu."""
+    p, picks = s.him, []
+    for point in reversed(s.stack):
+        if (point.cursor,point.next,point.waiting) != (s.cursor,s.next,s.waiting):
+            break
+        if (point.why != f"RunList {p} 39" or not 1 <= point.n <= len(point.ways) or not point.offer
+                or not all(point.offer) or len(set(point.offer)) != len(point.offer)):
+            return None
+        calls = point.ways[point.n-1]
+        if not calls or len(calls[-1]) != 2:
+            return None
+        index = calls[-1][1]
+        if (type(index) is not int or not 0 <= index < len(point.offer)
+                or calls != [("DuelDlgSetResult",1),("DuelListSetCardExData",index,1),("DuelListSetIndex",index)]
+                or point.offer.count(point.offer[index]) != 1):
+            return None
+        picks.append(point.offer[index])
+    if picks and picks[::-1] == group[:len(picks)] and len(picks) < len(group):
+        return len(picks)
+
+
+def previous_hand_reveal(s, uid, way, before):
+    """A reservation for a known deck exit can survive its delivery.
+    The item must actually have arrived and been exposed in this hand."""
+    for i in range(before-1,0,-1):
+        if s.uids[i] != uid:
+            continue
+        row = s.want[i]
+        move = s.want[i-1]
+        # A reserved deck card must have completed that deck exit. A
+        # separately known card can also have returned from the grave.
+        if move[2] == s.him | DECK<<1:
+            if move[1] != 11<<16 or move[4] not in (0,s.card(uid)):
+                return False
+        elif (uid in s.held or place(move[2])[:2] != (s.him,GRAVE) or not move[2] >> 14 & 1
+              or move[1] or move[4] != s.card(uid)
+              or s.arrivals.by_row.get(i-1,(0,))[1:] != (s.him,GRAVE,move[4])):
+            return False
+        return (row[0] == "CardLockon" and row[1] == s.him and row[2] & 255 == HAND
+                and row[3:] == [2,s.card(uid)] and s.uids[i-1] == uid and move[0] == "CardMove"
+                and move[3] == s.him | HAND<<1 | (row[2]>>8)<<6
+                and s.book.of[s.book.about[i]] == way and s.book.of[s.book.about[i-1]] == way)
+    return False
+
+
+def bind_remaining_material(s):
+    """At the actual hand pick, earlier confirmed grave choices can
+    have excluded a namesake. Preserve every earlier and later material,
+    and exchange only two previously revealed cards mixed together."""
+    p,at = s.him,s.cursor
+    if (s.waiting != ("RunList",p,39,0,p) or not s.stack or at >= len(s.want)
+            or s.stack[-1].waiting != s.waiting or s.stack[-1].cursor != at
+            or s.want[at][0] != "CardLockon" or s.public.activating or s.public.locked
+            or not (proof := material_group(s)) or not proof[1]):
+        return False
+    group,slots = proof
+    cut = paid_prefix(s,group)
+    if cut is None or (old := group[cut]) not in slots:
+        return False
+    menu = s.e.list()
+    if menu["min"] != 1 or menu["max"] != 1 or menu["multi"] or s.e.waiting != s.waiting:
+        return False
+    hand,grave = s.pile(p,HAND),s.pile(p,GRAVE)
+    summon = at+2*len(group)+1
+    move = s.want[summon]
+    survivors = [u for u in grave if u not in group]
+    index = place(move[2])[2]
+    if (place(move[2])[:2] != (p,GRAVE) or index >= len(survivors)
+            or survivors[index] != current(s,summon)
+            or s.want[summon+2] != ["CutinSuccess",p,0,5,move[4]]):
+        return False
+    offered = {u:z for _,u,z,*_ in menu["items"]}
+    if (old in offered or len(offered) != len(menu["items"]) or set(offered).intersection(group[:cut])
+            or old & 1 != p or set(hand).intersection(grave)
+            or any(offered.get(u) != (HAND if u in slots else GRAVE) for u in group[cut+1:])
+            or any(not u or not name or z not in (HAND,GRAVE) or u & 1 != p
+                   or u not in (hand if z == HAND else grave) or s.first(s.card(u)) != name
+                   for name,u,z,*_ in menu["items"])):
+        return False
+    candidates = [u for u in hand if u not in slots and offered.get(u) == HAND]
+    if len(candidates) != 1:
+        return False
+    new = candidates[0]
+    book,mark = s.book,at+cut
+    x,y = s.way(old),s.way(new)
+    stay = book.about[mark]
+    if (not x or not y or not stay or book.of[stay] != x or book.about[mark+len(group)] != stay
+            or (m := book.mixed[stay]) is None or s.mixed(x,y) != m):
+        return False
+    shuffle = book.shuffles[m][0]
+    if (not 0 <= shuffle < at or s.want[shuffle] != ["HandShuffle",p,0,0,0]
+            or any(s.owner(w) != u or not s.real(u) or s.real(u) != s.card(u)
+                   or s.e("DuelGetHandCardOpen",p,hand.index(u)) & 255
+                   or s.stay.get(u,-1) >= at or not previous_hand_reveal(s,u,w,shuffle)
+                   for u,w in ((old,x),(new,y)))):
+        return False
+    a,b = book.ways[x],book.ways[y]
+    i,j = book.cut(x,m),book.cut(y,m)
+    if (any(book.about[t] in (a[i],b[j]) for t in range(shuffle+1,at))
+            or any(book.name[t] for t in a[i:]+b[j:]) or not book.sound(a[:i]+b[j:])
+            or not book.sound(b[:j]+a[i:])):
+        return False
+    book.trade(m,x,y)
+    s.exchange(p,HAND,slots[old],hand.index(new))
+    s.stats["remaining hand material bound by the paid prefix"] += 1
+    return True
+
+
 def bind_shuffled_material(s):
     """One hand slot pays alongside a fully identified grave group.
     Match only previously revealed cards mixed in one hand shuffle.

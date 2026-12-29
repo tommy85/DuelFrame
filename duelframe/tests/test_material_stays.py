@@ -133,6 +133,78 @@ class MaterialStays(unittest.TestCase):
         s.e.list.return_value = dict(multi=0,min=1,max=1,items=menu)
         return s
 
+    def remaining_hand(self):
+        s = self.known_hand()
+        s.want[:0] = [
+            ["CardMove",11<<16,slot(DECK,up=False),slot(HAND,up=False),0],
+            ["CardLockon",0,HAND,2,104],
+            ["CardMove",11<<16,slot(DECK,up=False),slot(HAND,1,False),0],
+            ["CardLockon",0,256|HAND,2,103]]
+        s.book.about[:0] = [1,1,2,2]
+        s.uids = [50,50,52,52]+[0]*11
+        s.book.shuffles[0] = (4,self.stays)
+        s.arrivals.by_row = {i+4:v for i,v in s.arrivals.by_row.items()}
+        s.cursor,s.asked[0]["end"] = 5,15
+        s.waiting = s.e.waiting
+        s.e.list.return_value["items"].pop(1)
+        s.held.update((50,52))
+        calls = [("DuelDlgSetResult",1),("DuelListSetCardExData",1,1),("DuelListSetIndex",1)]
+        s.stack = [SimpleNamespace(next=0,cursor=5,why="RunList 0 39",waiting=s.waiting,
+                                   offer=[52,10,30],ways=[calls],n=1)]
+        return s
+
+    def test_the_remaining_list_and_previous_public_arrivals_identify_one_hand_material(self):
+        s = self.remaining_hand()
+        s.bind_hand_selection()
+        s.exchange.assert_called_once_with(0,HAND,0,1)
+        self.assertEqual([s.book.of[t] for t in self.stays],[2,1])
+        self.assertEqual(s.held,{50,52})
+        self.assertFalse(s.book.crossed)
+
+    def test_only_the_confirmed_prefix_and_real_hand_reveals_can_move_a_material(self):
+        for why in ("confirm","stale","other","missing","held","unseen","claimed","forbidden","taken",
+                    "old name","same hand","wrong deck","wrong receipt","reserved grave",
+                    "wrong source","wrong summon"):
+            with self.subTest(why=why):
+                self.setUp()
+                s = self.remaining_hand()
+                if why=="confirm":
+                    s.stack[0].ways[0][0] = ("DuelDlgSetResult",0)
+                if why=="stale":
+                    s.stack[0].next = 1
+                if why=="other":
+                    s.stack[0].offer[1] = 20
+                if why=="missing":
+                    s.e.list.return_value["items"].pop()
+                if why=="held":
+                    s.stay[52] = s.cursor
+                if why=="unseen":
+                    s.want[3][4] = 0
+                if why=="claimed":
+                    s.uids[2] = 50
+                if why=="forbidden":
+                    s.book.never[self.stays[0]].add(103)
+                if why=="taken":
+                    s.e.list.return_value["items"].append([101,10,GRAVE])
+                if why=="old name":
+                    s.want[2][4] = 104
+                if why=="same hand":
+                    s.want[2][2] = slot(HAND,up=False)
+                if why=="wrong deck":
+                    s.want[2][2] ^= 1
+                if why=="wrong receipt":
+                    s.want[2][1] = 0
+                if why=="reserved grave":
+                    s.want[2] = ["CardMove",0,slot(GRAVE,4),slot(HAND,1,False),103]
+                    s.arrivals.by_row[2] = (6,0,GRAVE,103)
+                if why=="wrong source":
+                    s.want[12][2] = slot(GRAVE,0)
+                if why=="wrong summon":
+                    s.want[14][3] = 0
+                self.assertFalse(piles.bind_remaining_material(s))
+                self.assertEqual(s.book.swaps,0)
+                s.exchange.assert_not_called()
+
     def test_unique_hand_payment_preserves_both_revealed_names(self):
         s = self.known_hand()
         menu = s.e.list.return_value

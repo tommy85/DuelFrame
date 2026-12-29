@@ -456,6 +456,9 @@ class Mend:
         n, book, player = self.cursor, self.book, self.him
         if n + 1 >= len(self.want):
             return
+        if (getattr(self,"waiting",None) == ("RunList",player,39,0,player)
+                and piles.bind_remaining_material(self)):
+            return
         if (getattr(self,"waiting",None) == ("RunList",player,39,0,player) and self.want[n][0] == "CardLockon"
                 and (not self.stack or self.stack[-1].cursor != n or self.stack[-1].why != f"RunList {player} 39")
                 and piles.bind_shuffled_material(self)):
