@@ -151,6 +151,13 @@ class Field:
             slots = [None] * len(codes)
             for up in (True, False):
                 source = [i for i, x in enumerate(pile) if bool(x.position & OPEN) == up]
+                if up and zone == 14:
+                    # Our closed cards can be sorted independently of
+                    # the public suffix. Keep a proved promotion even
+                    # when that hidden prefix uses another order.
+                    previous = self.promoted.get((player ^ self.first, EXTRA))
+                    if previous and len(previous) == len(pile) and set(previous) == set(pile):
+                        source = [pile.index(x) for x in previous if x.position & OPEN]
                 target = [i for i in range(len(codes)) if (i not in down) == up]
                 order = self.match_slots([pile[i] for i in source], [codes[i] for i in target])
                 if order is None:

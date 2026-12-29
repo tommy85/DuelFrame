@@ -165,6 +165,76 @@ def extra_receipt(s, n):
     return receipt if receipt and receipt[2] == EXTRA else None
 
 
+def before_returns(s, n, p, index):
+    """A summon command uses the index before its materials enter the
+    face-down Extra Deck. Each such return shifts every face-up slot.
+    Materials detached from a departing host enter the grave instead."""
+    start, stop = s.cursor, s.asked[s.next]["end"]
+    if (not 0 <= start < n or n+3 > stop or p != s.him
+            or s.want[n][:2] != ["CardMove",3<<16]):
+        return None
+    _,_,_,dest,mid = s.want[n]
+    owner,z,i = place(dest)
+    if (owner != p or z >= 7 or i or not dest >> 14 & 1 or not mid
+            or s.want[n+1:n+3] != [["RunSpSummon",dest,0,0,mid],["CutinSuccess",p,0,5,mid]]):
+        return None
+    grave, extra = s.pile(p,GRAVE),s.pile(p,EXTRA)
+    if (not all(grave) or len(set(grave)) != len(grave) or set(extra).intersection(grave)
+            or s.e("DuelGetCardNum",p,GRAVE) != len(grave)
+            or s.e("DuelGetCardNum",p,EXTRA) != len(extra)):
+        return None
+    top, at, marked = len(grave)-1, start, []
+    while at < n and s.want[at][0] == "CardLockon":
+        _,player,slot,kind,code = s.want[at]
+        if (player != p or kind != 1 or code or not (0 <= slot < 7 or slot == top<<8 | GRAVE)):
+            return None
+        marked.append(slot)
+        at += 1
+    shift, seen, detached = 0,set(),{}
+    for k in range(at,n):
+        view,how,old,new,name = s.want[k]
+        side,zone,where = place(old)
+        if (view != "CardMove" or how or side != p or not old >> 14 & 1 or not name):
+            return None
+        if zone < 7 and where:
+            if (zone not in detached or where != 1 or new != (p | GRAVE<<1 | (top+1)<<6 | 1<<14)):
+                return None
+            detached[zone] += 1
+            if (detached[zone] >= s.e("DuelGetCardNum",p,zone)
+                    or not s.e("DuelGetCardFace",p,zone,detached[zone]) & 255):
+                return None
+            uid = s.uid(p,zone,detached[zone])
+            top += 1
+        else:
+            if new != p | EXTRA<<1 or name not in EXTRA_MONSTERS:
+                return None
+            if zone == GRAVE and where == top:
+                uid = current(s,k)
+                label = (len(grave)-1)<<8 | GRAVE
+                if not uid or uid not in grave or s.arrivals.by_row[k][1:] != (p,GRAVE,name):
+                    return None
+                top -= 1
+            elif zone < 7 and not where and zone not in detached:
+                if not s.e("DuelGetCardNum",p,zone) or not s.e("DuelGetCardFace",p,zone,0) & 255:
+                    return None
+                uid,label = s.uid(p,zone,0),zone
+                detached[zone] = 0
+            else:
+                return None
+            if label not in marked:
+                return None
+            marked.remove(label)
+            shift += 1
+        if (not uid or uid & 1 != p or uid in seen or uid in extra or s.card(uid) != name
+                or zone != GRAVE and uid in grave):
+            return None
+        seen.add(uid)
+    if (not marked and shift > 0 and index >= shift
+            and (z in detached or not s.e("DuelGetCardNum",p,z))
+            and all(s.e("DuelGetCardNum",p,zone) == count+1 for zone,count in detached.items())):
+        return index-shift
+
+
 def extra_source(s, n):
     """Only an already observed entrance can override a displayed
     Extra Deck index. Never use a temporary inspection as proof."""
@@ -187,6 +257,12 @@ def extra_source(s, n):
         return None
     if z != EXTRA or p != receipt[1] or not 0 < receipt[0] <= n:
         return None
+    if (n > s.cursor and view == "CardMove" and a == 3<<16
+            and any(row[0] == "CardMove" and place(row[3])[:2] == (p,EXTRA)
+                    for row in s.want[s.cursor:n])):
+        index = before_returns(s,n,p,index)
+        if index is None:
+            return None
     pile = s.pile(p,EXTRA)
     if (not 0 <= index < len(pile) or not all(pile) or len(set(pile)) != len(pile)
             or not s.e("DuelGetCardFace",p,EXTRA,index) & 255):
