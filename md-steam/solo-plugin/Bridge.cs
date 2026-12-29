@@ -153,6 +153,13 @@ internal sealed class Bridge
         // CardHappen: a is the packed position, b the card id.
         int? known = view == "CardHappen" && b > 0 &&
             latest?.cards.Any(c => c.card_id == b) == true ? b : null;
+#if DUELFRAME_DESKTOP
+        if (view == "CardMove" && told?.Departure is { } move)
+        {
+            Append(new Event(view, entry: move.entry, log_at: move.at));
+            return;
+        }
+#endif
         Append(new Event(view, card_id: known));
     }
 
@@ -165,7 +172,7 @@ internal sealed class Bridge
         {
             told.Event(view, a, b, c, asked);
 #if DUELFRAME_DESKTOP
-            if (view == "RunList" && told.DisplayedList(a, b) is { } display)
+            if (view == "RunList" && told.Display is { } display)
                 Append(new Event("CardsShown", player: a, zone: display.zone, link: display.link,
                     cards: display.cards, log_at: display.at));
             if (asked != null && view == "RunDialog" && a == 0 && b == 1 && told.MissedEffect() is { } missed)
@@ -183,11 +190,13 @@ internal sealed class Bridge
 
     void Append(Event item)
     {
+#if !DUELFRAME_DESKTOP
         if (events.Count >= 512)
         {
             events.Clear();
             events.Add(new Event("Gap"));
         }
+#endif
         events.Add(item);
     }
 
@@ -230,22 +239,31 @@ internal sealed class Bridge
         var frame = new Game.Frame(latest, "", 0, new());
         Append(new Event("Detached"));
         var end = new Request("mirrorforce.md/1", duel, ++seq, frame, events.ToArray(), false);
+        object? afterReceipt = null;
 #if DUELFRAME_DESKTOP
         if (told != null && events.Any(x => x.name == "Outcome"))
         {
-            // Flush awaits the preceding request. Its log is already
-            // represented in that frame even when its receipt is pending.
-            if (pending?.Request.facts != null) told.Heard(pending.LogEnd);
-            end = end with { terminal = told.Tail(), facts_version = Told.Version };
+            // Snapshot both intervals on the game thread. An unconfirmed
+            // request keeps its full log and cannot certify a clean end.
+            bool unsettled = pending?.Request.facts != null;
+            end = end with { terminal = told.Tail(unconfirmed: unsettled), facts_version = Told.Version };
+            if (unsettled) afterReceipt = told.Tail(pending!.LogEnd);
         }
 #endif
-        _ = Flush(end, pending?.Task);
+        _ = Flush(end, pending, afterReceipt);
     }
 
-    async Task Flush(Request end, Task<Reply?>? before)
+    async Task Flush(Request end, Pending? before, object? afterReceipt)
     {
         if (before != null)
-            try { await before.ConfigureAwait(false); }
+            try
+            {
+                var reply = await before.Task.ConfigureAwait(false);
+#if DUELFRAME_DESKTOP
+                if (afterReceipt != null && reply != null && reply.duel == end.duel && reply.seq == before.Request.seq)
+                    end = end with { terminal = afterReceipt };
+#endif
+            }
             catch (Exception ex) { log("Previous frame: " + ex.Message); }
         try { await send(end).ConfigureAwait(false); }
         catch (Exception ex) { log("Closing bridge: " + ex.Message); }

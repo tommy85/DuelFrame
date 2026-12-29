@@ -349,6 +349,13 @@ class Engine:
         return self.ints("DuelGetFldAffectIcon", 26, C.c_short, p, z, ..., me)[HAND * p + z] == DISABLE
 
 
+def observed_uid(e,p,z,i):
+    """A slot beyond a pile's current size can retain an old handle."""
+    if z in (GRAVE,BANISHED,EXTRA) and not 0 <= i < e("DuelGetCardNum",p,z):
+        return 0
+    return e("DuelGetCardUniqueID",p,z,i)
+
+
 class Public:
     """What both players are told as the duel runs: the chain with its targets, activations, the text of the last message."""
 
@@ -414,7 +421,7 @@ class Public:
             self.activating = None
         elif view == "CardLockon" and c == 0:
             slot = a & 1, b & 255, b >> 8
-            self.locked.append(dict(slot=slot, uid=self.e("DuelGetCardUniqueID", *slot)))
+            self.locked.append(dict(slot=slot, uid=observed_uid(self.e,*slot)))
         elif view == "ChainSet":
             uid, self.activating = c >> 16, None
             last = next((h for h in reversed(self.happened) if h["uid"] == uid), None)
@@ -515,7 +522,7 @@ class Seat:
                 self.met.discard(uid)
             known = known or any(at(v)[1] == EXTRA and at(v)[3] for v in (b, c))  # face-up there, or turned up to be shown
         elif view == "CardFlipTurn":
-            known, uid = own(a) or seen(a), self.e("DuelGetCardUniqueID", *at(a)[:3])
+            known, uid = own(a) or seen(a), observed_uid(self.e,*at(a)[:3])
             if not seen(a):
                 # The flip ends just this public stay. Name no hidden
                 # card and never transfer the number to a later reveal.
@@ -993,7 +1000,7 @@ class Seat:
                             row.append(arrival)
                     pile_names.append(row)
         there = lambda p, z, i: z < HAND or i < board["counts"][p][z]  # the engine leaves the number of a card behind the end of a pile
-        still = lambda t: there(*t["slot"]) and e("DuelGetCardUniqueID", *t["slot"]) == t["uid"]
+        still = lambda t: (t["uid"] or t["slot"][1] not in (GRAVE,BANISHED,EXTRA)) and there(*t["slot"]) and e("DuelGetCardUniqueID", *t["slot"]) == t["uid"]
         offered = {tuple(r["args"][:3]) for r in rows if r["api"] == "target"}
         asked = self.prompt and self.prompt[0] == "WaitInput" and self.prompt[1] >= 7
         real = lambda p, z, i: i == 0 if z < HAND else z not in PILES or i > 0  # a field zone answers for any index

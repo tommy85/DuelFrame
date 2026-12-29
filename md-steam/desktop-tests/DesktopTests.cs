@@ -12,6 +12,11 @@ internal static class DesktopTests
 
     static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "public-events")
+        {
+            PublicEvents.Run();
+            return;
+        }
         if (args.Length > 0)
         {
             if (args.Length < 2 || args[0] is not ("room" or "solo"))

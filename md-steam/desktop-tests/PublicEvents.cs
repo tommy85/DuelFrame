@@ -1,0 +1,248 @@
+using System.Text.Json;
+using MirrorForce.MD;
+
+internal static class PublicEvents
+{
+    static int checks;
+
+    static void Require(bool passes)
+    {
+        if (!passes) throw new InvalidDataException($"Public event check {checks + 1} failed");
+        checks++;
+    }
+
+    static void Set(int value, params object[] args) =>
+        Traced.Calls[JsonSerializer.Serialize(args)] = JsonSerializer.SerializeToElement(value);
+
+    static int Slot(int zone, int index = 0, bool up = true) =>
+        zone << 1 | index << 6 | (up ? 1 << 14 : 0);
+
+    static void At(int zone, int index, int handle, bool face)
+    {
+        Set(index + 1, "DuelGetCardNum", 0, zone);
+        Set(handle, "DuelGetCardUniqueID", 0, zone, index);
+        Set(face ? 1 : 0, "DuelGetCardFace", 0, zone, index);
+    }
+
+    static JsonElement Tail(Told told) => JsonSerializer.SerializeToElement(told.Tail());
+
+    static void Piles()
+    {
+        var t = new Told(new Game(typeof(Traced)), 1);
+        // No name callback is installed for either concealed card.
+        int deck = Slot(15, 0, false), back = Slot(17, 1, false);
+        t.Event("CardMove", 802, deck, Slot(17, 0, false), null);
+        t.Event("CardMove", 804, deck, back, null);
+        At(17, 1, 802, false);
+        t.Event("CardLockon", 0, 273, 0, null);
+        t.Event("CardMove", 802, back, deck, null);
+        Require(t.Departure == null);
+        t.Event("CardMove", 802, deck, back, null);
+        Require(Traced.Missed.Count == 0);
+        var closed = Tail(t);
+        Require(closed.GetProperty("back_refs").GetRawText() == "[[2,1],[3,1]]");
+        Require(!closed.TryGetProperty("pile_refs", out _));
+        Require(closed.GetProperty("log").EnumerateArray().All(row => row[4].GetInt32() == 0));
+        Require(!closed.GetRawText().Contains("802") && !closed.GetRawText().Contains("804"));
+        Set(70, "DuelGetCardIDByUniqueID2", 802);
+        At(17, 1, 802, true);
+        t.Event("CardFlipTurn", Slot(17, 1), 1, 0, null);
+        t.Event("CardLockon", 0, 273, 0, null);
+        At(17, 1, 802, false);
+        t.Event("CardFlipTurn", back, 0, 0, null);
+        t.Event("CardMove", 802, back, Slot(16), null);
+        t.Event("CardMove", 802, Slot(16), Slot(14, 9), null);
+        Require(t.Departure is (9, 1));
+        Set(2, "DuelGetTurnNum");
+        Set(2, "DuelGetCurrentPhase");
+        t.Event("CardHappen", Slot(14, 9), 70, 12 << 16 | 802, null);
+        t.Event("CardMove", 802, Slot(14, 9), Slot(13, 0, false), null);
+        Require(t.Departure == null);
+        var output = Tail(t);
+        Require(output.GetProperty("pile_refs").GetRawText() == "[[6,1],[7,1],[9,2],[10,10],[11,10]]");
+        Require(output.GetProperty("back_refs").GetRawText() == "[[2,1],[3,1],[5,5],[8,8]]");
+        Require(output.GetProperty("log")[7][4].GetInt32() == 0);
+        t.Heard(7);
+        var partial = Tail(t);
+        Require(partial.GetProperty("log_at").GetInt64() == 7);
+        Require(partial.GetProperty("back_refs").GetRawText() == "[[8,8]]");
+        Require(partial.GetProperty("pile_refs").GetRawText() == "[[7,1],[9,2],[10,10],[11,10]]");
+        t.Heard(12);
+        Require(!Tail(t).TryGetProperty("back_refs", out _) && !Tail(t).TryGetProperty("pile_refs", out _));
+        Require(Traced.Missed.Count == 0 && t.Lost == 0);
+    }
+
+    static void Receipt()
+    {
+        var t = new Told(new Game(typeof(Traced)), 1);
+        Bridge.Request? captured = null;
+        var bridge = new Bridge(_ => { }, send: frame =>
+        {
+            captured = frame;
+            return Task.FromResult<Bridge.Reply?>(null);
+        }, told: t);
+        int grave = Slot(16), end = Slot(16, 1);
+        Set(99, "DuelGetCardIDByUniqueID2", 902);
+        Set(99, "DuelGetCardIDByUniqueID2", 904);
+        bridge.Effect("CardMove", 902, Slot(3), grave);
+        bridge.Effect("CardMove", 904, Slot(4), end);
+        At(16, 1, 902, true);
+        bridge.Effect("CardLockon", 0, 272, 0);
+        bridge.Effect("CardMove", 902, end, Slot(15, 0, false));
+        bridge.Effect("DuelEnd", 1, 1);
+        bridge.End("Win", 1, new Game.Board(1, 3, 0, 5, new[] { 0, 8000 }, new[] { new int[18], new int[18] }, new()));
+        bridge.Close();
+        Require(captured?.terminal != null);
+        var receipt = captured!.events.Single(x => x.name == "CardMove" && x.entry.HasValue);
+        Require(receipt.entry == 1 && receipt.log_at == 3);
+        var tail = JsonSerializer.SerializeToElement(captured.terminal);
+        Require(tail.GetProperty("pile_refs").GetRawText() == "[[2,1],[3,1]]");
+        Require(!tail.GetRawText().Contains("902") && !tail.GetRawText().Contains("904"));
+        Require(Traced.Missed.Count == 0 && t.Lost == 0);
+    }
+
+    static void LongInterval()
+    {
+        var t = new Told(new Game(typeof(Traced)), 1);
+        for (int i = 0; i < 8200; i++) t.Event("DeckShuffle", 0, 0, 0, null);
+        Require(t.Lost == 0 && Tail(t).GetProperty("log").GetArrayLength() == 8200);
+        t.Heard(8200);
+        Require(Tail(t).GetProperty("log").GetArrayLength() == 0);
+    }
+
+    static void MissingPosition()
+    {
+        foreach (var z in new[] { 14, 16, 17 })
+        {
+            Traced.Calls.Clear();
+            var t = new Told(new Game(typeof(Traced)), 1);
+            Set(99, "DuelGetCardIDByUniqueID2", 902);
+            t.Event("CardMove", 902, Slot(0), Slot(z, 1), null);
+            Set(1, "DuelGetCardNum", 0, z);
+            t.Event("CardLockon", 0, 256 | z, 0, null);
+            if (z == 17) t.Event("CardFlipTurn", Slot(z, 1, false), 0, 0, null);
+            Require(!Tail(t).TryGetProperty("pile_refs", out _));
+            Require(Traced.Missed.Count == 0);
+            At(z, 1, 902, true);
+            t.Event("CardLockon", 0, 256 | z, 0, null);
+            Require(Tail(t).GetProperty("pile_refs").GetArrayLength() == 1);
+            Set(1, "DuelGetCardNum", 0, z);
+            t.Event("CardLockon", 0, 256 | z, 0, null);
+            Require(Tail(t).GetProperty("pile_refs").GetArrayLength() == 1);
+        }
+    }
+
+    static void PendingClose(string result)
+    {
+        var t = new Told(new Game(typeof(Traced)), 1);
+        var response = new TaskCompletionSource<Bridge.Reply?>();
+        var sent = new TaskCompletionSource<Bridge.Request>();
+        Bridge.Request? previous = null;
+        var bridge = new Bridge(_ => { }, send: frame =>
+        {
+            if (frame.terminal != null)
+            {
+                sent.SetResult(frame);
+                return Task.FromResult<Bridge.Reply?>(null);
+            }
+            previous = frame;
+            return response.Task;
+        }, told: t);
+        var board = new Game.Board(1, 3, 0, 5, new[] { 0, 8000 }, new[] { new int[18], new int[18] }, new());
+        At(16, 0, 902, true);
+        At(17, 0, 904, false);
+        Set(99, "DuelGetCardIDByUniqueID2", 902);
+        bridge.Effect("CardMove", 902, Slot(2), Slot(16));
+        bridge.Effect("CardLockon", 0, 16, 0);
+        bridge.Effect("CardMove", 904, Slot(15, up: false), Slot(17, up: false));
+        bridge.Effect("CardLockon", 0, 17, 0);
+        var request = new Game.Frame(board, "", 0, new());
+        var facts = JsonSerializer.Deserialize<Dictionary<string, object?>>(Tail(t).GetRawText())!;
+        typeof(Bridge).GetMethod("Send", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(bridge, new object[] { request, "", Array.Empty<int>(), false, facts, 4L, 0L });
+        bridge.Effect("CardMove", 902, Slot(16), Slot(15, up: false));
+        bridge.Effect("CardMove", 904, Slot(17, up: false), Slot(15, up: false));
+        for (int i = 0; i < 520; i++) bridge.Effect("DeckShuffle", 0, 0);
+        bridge.Effect("DuelEnd", 1, 1);
+        bridge.End("Win", 1, board);
+        bridge.Close();
+        Require(!sent.Task.IsCompleted && previous != null);
+        if (result == "failure") response.SetException(new IOException("reply failed"));
+        else if (result == "missing") response.SetResult(null);
+        else response.SetResult(new(result == "duel" ? "other" : previous!.duel,
+                                   previous!.seq + (result == "seq" ? 1 : 0), null));
+        var end = sent.Task.GetAwaiter().GetResult();
+        var tail = JsonSerializer.SerializeToElement(end.terminal);
+        bool confirmed = result == "matching";
+        Require(tail.GetProperty("log_at").GetInt64() == (confirmed ? 4 : 0));
+        Require(tail.GetProperty("lost").GetInt32() == (confirmed ? 0 : 1));
+        Require(tail.GetProperty("log").GetArrayLength() == (confirmed ? 523 : 527));
+        Require(tail.GetProperty("pile_refs").GetRawText() == (confirmed ? "[[4,1]]" : "[[1,1],[4,1]]"));
+        Require(tail.GetProperty("back_refs").GetRawText() == (confirmed ? "[[5,3]]" : "[[3,3],[5,3]]"));
+        Require(end.events.Count(x => x.entry == 1 && x.log_at == 4) == 1);
+        Require(end.events.Count(x => x.name == "DeckShuffle") == 520);
+        Require(Traced.Missed.Count == 0);
+    }
+
+    static void Inspections()
+    {
+        Traced.Calls.Clear();
+        var game = new Game(typeof(Traced));
+        var t = new Told(game, 1);
+        Set(77, "DuelGetCardIDByUniqueID2", 901);
+        t.Event("ChainSet", 257, 1, 901 << 16 | 1, null);
+        t.Event("ChainRun", 257, 1, 901 << 16 | 1, null);
+        Set(3, "DuelListGetItemMax");
+        Set(3, "DuelGetCardNum", 0, 14);
+        Set(0, "DuelListGetSelectMin");
+        Set(0, "DuelListGetSelectMax");
+        Set(0, "DuelListIsMultiMode");
+        for (int i = 0; i < 3; i++)
+        {
+            Set(800 + 2 * i, "DuelListGetItemUniqueID", i);
+            Set(14, "DuelListGetItemFrom", i);
+            Set(0x8010, "DuelListGetItemAttribute", i);
+            Set(i == 1 ? 72 : 82, "DuelListGetItemID", i);
+            Set(0, "DuelGetCardFace", 0, 14, i);
+        }
+        t.Event("RunList", 0, 1, 0, null);
+        Require(t.Display is { } x && x.cards.SequenceEqual(new[] { 72, 82, 82 }));
+        t.Event("CardUpdate", 0, 0, 0, null);
+        Require(t.Display == null);
+        int[][] counts = { new int[18], new int[18] };
+        counts[0][14] = 3;
+        var board = new Game.Board(1, 0, 1, 2, new[] { 8000, 8000 }, counts, new());
+        for (int p = 0; p <= 1; p++)
+            for (int z = 0; z < 12; z++) Set(1, "DuelIsThisZoneAvailable2", p, z, 1);
+        Traced.Calls["[\"DuelGetAttachedEffectList\",null]"] = JsonSerializer.SerializeToElement(0);
+        var (facts,end) = t.Facts(board, new());
+        Require(JsonSerializer.Serialize(facts["inspections"]) == "[[2,0,1,[72,82,82]]]");
+        Set(71, "DuelListGetItemID", 2);
+        t.Event("RunList", 0, 1, 0, null);
+        Require(Tail(t).GetProperty("inspections").GetArrayLength() == 2);
+        Require(JsonSerializer.SerializeToElement(t.Tail(end)).GetProperty("inspections").GetRawText()
+                == "[[2,0,1,[71,72,82]]]");
+        t.Heard(end);
+        Require(Tail(t).GetProperty("inspections").GetRawText() == "[[2,0,1,[71,72,82]]]");
+        (_, end) = t.Facts(board, new());
+        t.Heard(end);
+        Set(1, "DuelListGetSelectMax");
+        t.Event("RunList", 0, 1, 0, null);
+        Require(!Tail(t).TryGetProperty("inspections", out _));
+        Require(Traced.Missed.Count == 0);
+    }
+
+    internal static void Run()
+    {
+        Traced.Strict = true;
+        Traced.Missed.Clear();
+        Traced.Calls.Clear();
+        Piles();
+        Receipt();
+        LongInterval();
+        MissingPosition();
+        foreach (string result in new[] { "matching", "seq", "duel", "failure", "missing" }) PendingClose(result);
+        Inspections();
+        Console.WriteLine($"Passed {checks} public event checks");
+    }
+}

@@ -11,6 +11,6 @@
     <EmbeddedResource Include="../../duelframe/cards.json" LogicalName="DuelFrame.Cards" />
     <EmbeddedResource Include="../../duelframe/md/declarations.json" LogicalName="DuelFrame.Declarations" />
     <Compile Include="../solo-plugin/Game.cs;../solo-plugin/SoloActions.cs;../solo-plugin/Menus.cs;../solo-plugin/Bridge.cs;../solo-plugin/Told.cs"/>
-    <Compile Include="../solo-tests/Smoke.cs;../solo-tests/Replay.cs;../desktop-plugin/Exchange.cs"/>
+    <Compile Include="../solo-tests/Smoke.cs;../solo-tests/Replay.cs;../desktop-plugin/Exchange.cs;../desktop-plugin/ToldDesktop.cs"/>
   </ItemGroup>
 </Project>

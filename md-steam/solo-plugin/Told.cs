@@ -9,7 +9,7 @@ namespace MirrorForce.MD;
 // was shown the card. It also keeps the order of the questions: whether to activate before which effect or line, and
 // the zone of a monster before its position (Open, Answer). solo-tests replays the driver's recorded duels through
 // this code and compares what is sent, request for request.
-internal sealed class Told
+internal sealed partial class Told
 {
     // What "facts" hold, and the order of the questions (the driver's FACTS).
 #if DUELFRAME_DESKTOP
@@ -17,8 +17,6 @@ internal sealed class Told
     readonly List<object[]> rolls = new();
     readonly List<long[]> battleSteps = new();
     int sentRolls;
-    internal object Tail() => new { log_at = logAt, log = log.ToArray(), throws = rolls.ToArray(),
-                                    battle_steps = battleSteps.ToArray(), lost = Lost };
 #else
     internal const int Version = 8;
 #endif
@@ -106,6 +104,10 @@ internal sealed class Told
     // An event of the duel, in the order the client shows them. asked: the prompt, when it asks this seat.
     internal void Event(string view, int a, int b, int c, Game.Prompt? asked)
     {
+#if DUELFRAME_DESKTOP
+        Departure = null;
+        Display = null;
+#endif
         Tell(view, a, b, c);
         Hear(view, a, b, c);
         log.AddRange(told);
@@ -119,16 +121,21 @@ internal sealed class Told
         }
 #endif
         if (Logged.ContainsKey(view) && !(view == "CardLockon" && c == 2)) Note(view, a, b, c);
+#if DUELFRAME_DESKTOP
+        if (view == "RunList" && b is 1 or 5) ObserveDisplay(a, b);
+#endif
         // 0.1.18: a list of copies of one card (ListType AutoSelect, 139) is answered by the client itself
         // (EffectTaskRunList.RunList sends the index) and asks nobody. The seat is told that a choice of the
         // effect's was made, so that the hints of the effect's later choices are counted from the right one.
         if (view == "RunList" && b == AutoSelect && asked != null) log.Add(new object[] { view, a, b, 0, 0 });
+#if !DUELFRAME_DESKTOP
         if (log.Count > MaxLog)
         {
             Lost += log.Count - MaxLog;
             logAt += log.Count - MaxLog;
             log.RemoveRange(0, log.Count - MaxLog);
         }
+#endif
         if (view == "CardHappen") Commanded = 0;
         if (asked != null) Asked = asked;
     }
@@ -222,7 +229,11 @@ internal sealed class Told
         else if (view == "CardLockon" && c == 0)
         {
             var slot = new[] { a & 1, b & 255, b >> 8 };
+#if DUELFRAME_DESKTOP
+            locked.Add(new Lock(slot, ObservedUid(slot[0], slot[1], slot[2])));
+#else
             locked.Add(new Lock(slot, Uid(slot[0], slot[1], slot[2])));
+#endif
         }
         else if (view == "ChainSet")
         {
@@ -279,14 +290,6 @@ internal sealed class Told
         bool known;
         if (view == "CardMove")
         {
-#if DUELFRAME_DESKTOP
-            pileEntry.Remove(uid);
-            if (At(c).z is Grave or Banished && Seen(c))
-            {
-                pileSerial++;
-                if (uid != 0) pileEntry[uid] = pileSerial;
-            }
-#endif
             known = Own(b) || Own(c) || Seen(b) || Seen(c);
             // Not where in a pile it cannot look into.
             int Blind(int v) => At(v).z == Deck || (At(v).z == Extra && At(v).p != Me && At(v).up == 0) ? v & ~(255 << 6) : v;
@@ -299,7 +302,11 @@ internal sealed class Told
         else if (view == "CardFlipTurn")
         {
             known = Own(a) || Seen(a);
+#if DUELFRAME_DESKTOP
+            uid = ObservedUid(At(a).p, At(a).z, At(a).i);
+#else
             uid = Uid(At(a).p, At(a).z, At(a).i);
+#endif
             if (!known) met.Remove(uid);
         }
         else if (view is "RunSummon" or "RunSpSummon") known = Own(a) || Seen(a);
@@ -321,7 +328,11 @@ internal sealed class Told
         else if (view == "CardEquip") known = true;
 #endif
         else known = Named.Contains(view) || visible.ContainsKey(uid);
-        log.Add(new object[] { view, args[0], args[1], args[2], known && uid != 0 ? game.CardOf(uid) : 0 });
+        int mid = known && uid != 0 ? game.CardOf(uid) : 0;
+        log.Add(new object[] { view, args[0], args[1], args[2], mid });
+#if DUELFRAME_DESKTOP
+        ObservePile(view, a, b, c, uid, mid);
+#endif
     }
 
     // The cards of the board just read: what the seat sees now.
@@ -547,8 +558,14 @@ internal sealed class Told
         for (int p = 0; p < 2; p++)
             for (int i = 0; i < board.counts[p][Extra]; i++)
                 if (game.Flag("GetCardFace", p, Extra, i)) extra.Add(new[] { p, i, game.CardOf(Uid(p, Extra, i)) });
+#if DUELFRAME_DESKTOP
+        bool Still(Lock t) => (t.slot[1] < Hand || t.slot[2] >= 0 && t.slot[1] <= Banished
+            && t.slot[2] < board.counts[t.slot[0]][t.slot[1]] && (t.slot[1] is not (Grave or Banished or Extra) || t.uid > 0))
+            && Uid(t.slot[0], t.slot[1], t.slot[2]) == t.uid;
+#else
         bool Still(Lock t) => (t.slot[1] < Hand || t.slot[2] < board.counts[t.slot[0]][t.slot[1]])
             && Uid(t.slot[0], t.slot[1], t.slot[2]) == t.uid;
+#endif
         var unseen = new List<int[]>();
         if (Asked is { Name: "WaitInput", A: >= 7 })
         {
@@ -642,6 +659,8 @@ internal sealed class Told
         sentRolls = rolls.Count;
         if (sentRolls != 0) facts["throws"] = rolls.ToArray();
         if (battleSteps.Count != 0) facts["battle_steps"] = battleSteps.ToArray();
+        sentInspections = inspections.Count;
+        AddPublicRows(facts, logAt);
 #endif
         return (facts, logAt + log.Count);
     }
@@ -651,6 +670,7 @@ internal sealed class Told
     {
 #if DUELFRAME_DESKTOP
         battleSteps.RemoveAll(mark => mark[0] < logEnd);
+        AcknowledgePublicRows(logEnd);
         if (sentRolls > 0 && logEnd >= logAt)
         {
             rolls.RemoveRange(0, sentRolls);

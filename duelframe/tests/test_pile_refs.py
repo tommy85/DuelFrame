@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from duelframe.live.player import Frames
 from duelframe.room.verify import Observations
-from duelframe.shadow.engine import GRAVE, BANISHED, DECK, EXTRA, HAND, Seat
+from duelframe.shadow.engine import GRAVE, BANISHED, DECK, EXTRA, HAND, Public, Seat
 from duelframe.shadow.piles import Arrivals, align_revival, current, revival_command, selection
 from duelframe.shadow.rules import Rules
 from duelframe.shadow.mend import Mend
@@ -21,6 +21,8 @@ class Game:
         self.face = True
 
     def __call__(self, op, *args):
+        if op == "DuelGetCardNum":
+            return getattr(self,"count",3)
         if op == "DuelGetCardFace":
             return int(self.face)
         if op == "DuelGetCardUniqueID":
@@ -70,6 +72,17 @@ class PublicPiles(unittest.TestCase):
         self.game.face = False
         self.lock(601, BANISHED)
         self.assertFalse(s.pile_refs)
+
+    def test_stale_slot_cannot_supply_a_target_or_flip_handle(self):
+        self.game.count = 1
+        public = Public(self.game)
+        seat = Seat(self.game,public,1,"test")
+        for zone in (GRAVE,BANISHED,EXTRA):
+            public.event("CardLockon",0,256|zone,0)
+            self.assertEqual(public.locked[-1]["uid"],0)
+        seat.note("CardFlipTurn",slot(BANISHED)+64,1,0)
+        self.assertEqual(seat.log[-1][-1],0)
+        self.assertFalse(seat.stays)
 
     def test_turning_one_card_down_preserves_the_other_stay(self):
         s = self.seat
