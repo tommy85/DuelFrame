@@ -40,6 +40,7 @@ class Arrivals:
         self.moves = 0
         self.movement = {}
         self.visible = {}
+        self.faceup_extra = {}
         self.by_row = {}
         self.backs, self.back_by_row = {}, {}
 
@@ -49,6 +50,7 @@ class Arrivals:
         result = Arrivals()
         result.count, result.moves = self.count, self.moves
         result.movement, result.visible = self.movement.copy(), self.visible.copy()
+        result.faceup_extra = self.faceup_extra.copy()
         result.by_row = self.by_row.copy()
         result.backs, result.back_by_row = self.backs.copy(), self.back_by_row.copy()
         return result
@@ -100,18 +102,24 @@ class Arrivals:
                     zone = a & 1, b & 255
                 elif view == "CardFlipTurn" and place(a)[1] == OUT and not exposed(a):
                     zone = place(a)[:2]
-                elif view in ("CardHappen", "CardMove") and name and exposed(slot := a if view == "CardHappen" else b):
+                elif (view in ("CardHappen", "CardMove") and name
+                      and (exposed(slot := a if view == "CardHappen" else b)
+                           or place(slot)[1] == EXTRA and slot >> 14 & 1)):
                     zone = place(slot)[:2]
                 else:
                     raise ValueError("not a public pile action")
-                origin = self.visible.get(entry)
+                active = self.faceup_extra if zone[1] == EXTRA else self.visible
+                origin = active.get(entry)
                 if not origin or origin[:2] != zone or name and origin[2] != name:
                     raise ValueError("invalid public pile origin")
                 if view == "CardFlipTurn":
                     concealed[n] = origin[2]
                 self.by_row[n] = (entry, *zone, 0 if view == "CardFlipTurn" else origin[2])
                 if view in ("CardMove", "CardFlipTurn"):
-                    del self.visible[entry]
+                    del active[entry]
+            elif view == "CardMove" and place(b)[1] == EXTRA and b >> 14 & 1:
+                self.faceup_extra = {i:v for i,v in self.faceup_extra.items()
+                                     if v[0] != b & 1 or name and v[2] != name}
             elif view == "CardMove" and exposed(b) or view == "CardFlipTurn" and place(a)[1] == OUT and not exposed(a):
                 # With legacy data we can no longer certify the duration
                 # of an indistinguishable stay across an unlabelled exit.
@@ -131,6 +139,8 @@ class Arrivals:
                     incoming[n] = -self.count
                 if name:
                     self.visible[self.count] = (*place(c if view == "CardMove" else a)[:2], name)
+            if view == "CardMove" and place(c)[1] == EXTRA and c >> 14 & 1 and name:
+                self.faceup_extra[n+1] = (c & 1, EXTRA, name)
         return incoming, concealed
 
 
@@ -143,9 +153,62 @@ def current(shadow, n):
     entry, p, z, name = proof
     possible = [u for i, u in enumerate(shadow.pile(p, z)) if shadow.seat.stays.get(u) == proof
                 and shadow.card(u) == name
-                and (z == GRAVE or shadow.up(p, i))]
+                and (z == GRAVE or z == OUT and shadow.up(p, i)
+                     or z == EXTRA and shadow.e("DuelGetCardFace",p,EXTRA,i) & 255)]
     if len(possible) == 1:
         return possible[0]
+
+
+def extra_receipt(s, n):
+    history = getattr(s,"arrivals",None)
+    receipt = history and history.by_row.get(n)
+    return receipt if receipt and receipt[2] == EXTRA else None
+
+
+def extra_source(s, n):
+    """Only an already observed entrance can override a displayed
+    Extra Deck index. Never use a temporary inspection as proof."""
+    receipt = extra_receipt(s,n)
+    if not receipt or not s.cursor <= n < len(s.want):
+        return None
+    if s.next >= len(s.asked) or n >= s.asked[s.next]["end"]:
+        return None
+    view,a,b,c,mid = s.want[n]
+    if view == "CardLockon" and not c:
+        p,z,index = a & 1,b & 255,b >> 8
+        if mid and mid != receipt[-1]:
+            return None
+    elif view in ("CardMove","CardHappen"):
+        src = a if view == "CardHappen" else b
+        p,z,index = place(src)
+        if not src >> 14 & 1 or not mid or mid != receipt[-1]:
+            return None
+    else:
+        return None
+    if z != EXTRA or p != receipt[1] or not 0 < receipt[0] <= n:
+        return None
+    pile = s.pile(p,EXTRA)
+    if (not 0 <= index < len(pile) or not all(pile) or len(set(pile)) != len(pile)
+            or not s.e("DuelGetCardFace",p,EXTRA,index) & 255):
+        return None
+    uid = current(s,n)
+    if uid and (index == len(pile)-1 or pile[index] == uid):
+        return uid
+
+
+def extra_trigger(s,n,items):
+    """A confirmed simultaneous trigger needs the same object and
+    effect. Other effects of the same card can be in the list too."""
+    uid = extra_source(s,n)
+    if not uid:
+        return None
+    view,_,label,number,mid = s.want[n]
+    if view != "CardHappen" or not label or not number >> 16:
+        return None
+    hits = [i for i,x in enumerate(items) if x[1] == uid and x[2] == EXTRA
+            and x[0] == mid and x[3] & 0xffff == label and (x[3] >> 16)+1 == number >> 16]
+    if len(hits) == 1 and all(x[2] == EXTRA and x[0] == mid for x in items if x[1] == uid):
+        return hits[0]
 
 
 def back_index(shadow, cards, n):
@@ -200,6 +263,11 @@ def selection(shadow, cards, low, high, multi, taken):
     if shadow.want[start][0] == "CardMove" and low == high == 1:
         if (index := back_index(shadow, cards, start)) is not None:
             return [index]
+        if (place(shadow.want[start][2])[1] == EXTRA and shadow.want[start][2] >> 14 & 1
+                and (uid := extra_source(shadow,start))):
+            matches = [i for i,row in enumerate(cards) if row[1] == uid]
+            if (len(matches) == 1 and tuple(cards[matches[0]][:3]) == (shadow.want[start][4],uid,EXTRA)):
+                return matches
         return selected_departure(shadow, cards, start, stop, multi)
     if shadow.want[start][0] != "CardLockon":
         return None
@@ -222,7 +290,7 @@ def selection(shadow, cards, low, high, multi, taken):
             if not multi or len(result) == high:
                 break
             continue
-        uid = current(shadow, n)
+        uid = extra_source(shadow,n) if extra_receipt(shadow,n) else current(shadow,n)
         if not uid:
             return None
         _, _, zone, name = shadow.arrivals.by_row[n]

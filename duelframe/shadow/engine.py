@@ -553,12 +553,18 @@ class Seat:
                 self.backs[uid] = (event+1, dest & 1)
             if (old and old[1:3] == at(source)[:2]
                     and (view == "CardFlipTurn" and not seen(a)
-                         or view == "CardMove" and seen(b) and old[3] == self.log[-1][4])):
+                         or view == "CardMove" and (seen(b) or at(b)[1] == EXTRA and at(b)[3])
+                         and old[3] == self.log[-1][4])):
                 self.pile_refs.append([event, old[0]])
             if at(dest)[1] in (GRAVE, BANISHED) and seen(dest):
                 self.stay_count += 1
                 if uid and self.log[-1][4]:
                     self.stays[uid] = (self.stay_count, *at(dest)[:2], self.log[-1][4])
+            elif uid and at(dest)[1] == EXTRA and at(dest)[3] and self.log[-1][4]:
+                # A face-up Extra Deck entrance is a public movement.
+                # Its one-based row is local to this zone and does not
+                # change graveyard or banished movement counters.
+                self.stays[uid] = (event+1, dest & 1, EXTRA, self.log[-1][4])
 
     def event(self, view, a, b, c, asked):
         self.log += [list(x) for x in self.public.told]
@@ -580,7 +586,7 @@ class Seat:
         if view == "CardLockon" and not c:
             slot = a & 1, b & 255, b >> 8
             targets = getattr(self.public, "locked", ())
-            if targets and targets[-1]["slot"] == slot and slot[1] in (GRAVE, BANISHED):
+            if targets and targets[-1]["slot"] == slot and slot[1] in (GRAVE, BANISHED, EXTRA):
                 uid = targets[-1]["uid"]
                 stay = self.stays.get(uid)
                 if (stay and stay[1:3] == slot[:2]
@@ -592,7 +598,7 @@ class Seat:
         elif view == "CardHappen":
             uid, z = c & 0xffff, a >> 1 & 31
             stay = self.stays.get(uid)
-            if (stay and (z == GRAVE or z == BANISHED and a >> 14 & 1)
+            if (stay and (z == GRAVE or z in (BANISHED, EXTRA) and a >> 14 & 1)
                     and stay[1:] == (a & 1, z, self.log[-1][4])):
                 self.pile_refs.append([self.told + len(self.log)-1, stay[0]])
         if view == "CardHappen":

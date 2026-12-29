@@ -38,6 +38,8 @@ class PublicMove(list):
     covered_pick = None
     back = 0
     back_arrival = 0
+    extra_arrival = 0
+    extra_entry = 0
 
     def __init__(self, row):
         super().__init__(row)
@@ -62,7 +64,7 @@ class Standing(md.Standing):
     def hear(self, facts):
         """Bind visible target callbacks before the converter can
         defer their rows until a later request or insert idle notices."""
-        from ..shadow.piles import back_entrance, references
+        from ..shadow.piles import EXTRA, back_entrance, references
         start = facts.get("log_at", self.heard or 0)
         if type(start) is not int or start < 0:
             raise ValueError("invalid public log offset")
@@ -87,9 +89,12 @@ class Standing(md.Standing):
                 incoming, concealed = history.read(first, fresh, new, new_backs)
                 rows = list(rows)
                 for at, original in enumerate(fresh, first):
-                    if back_entrance(original) is not None or at in backs:
+                    extra = original[0] == "CardMove" and original[3] >> 1 & 31 == EXTRA and original[3] >> 14 & 1
+                    if back_entrance(original) is not None or at in backs or extra:
                         row = PublicMove(original)
                         row.back = backs.get(at, 0)
+                        if extra and row[4]:
+                            row.extra_arrival = at + 1
                         if back_entrance(original) is not None:
                             row.back_arrival = at + 1
                         rows[at-start] = row
@@ -98,6 +103,11 @@ class Standing(md.Standing):
                     row.arrival = movement
                     rows[at-start] = row
                 for at, stamp in new:
+                    if history.by_row[at][2] == EXTRA:
+                        row = PublicMove(rows[at-start])
+                        row.extra_entry = stamp
+                        rows[at-start] = row
+                        continue
                     kind, move = rows[at-start][0], history.movement.get(stamp, -stamp)
                     if kind == "CardMove" and at in self.received_departures and self.received_departures[at] != move:
                         raise ValueError("inconsistent public departure")

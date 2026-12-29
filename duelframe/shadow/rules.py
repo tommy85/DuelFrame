@@ -93,9 +93,15 @@ class Rules:
         slot = place(row[2])
         if not self.e("DuelGetCardFace", *slot) & 255:
             return None
-        uid = self.uid(*slot)
-        indices = [i for i, x in enumerate(items) if x[2] == EXTRA and x[1] == uid and x[0] == row[4]]
-        return indices[0] if uid and len(indices) == 1 else None
+        if piles.extra_receipt(self,getattr(self,"cursor",0)):
+            uid = piles.extra_source(self,self.cursor)
+            if not uid or row != self.want[self.cursor]:
+                return None
+        else:
+            uid = self.uid(*slot)
+        indices = [i for i,x in enumerate(items) if x[1] == uid]
+        if uid and len(indices) == 1 and tuple(items[indices[0]][:3]) == (row[4],uid,EXTRA):
+            return indices[0]
 
     def inclusive_payment(self, paid, prompt=None):
         """Require the source, exact cost and resulting public activation."""
@@ -1308,6 +1314,11 @@ class Rules:
         """The calls for that act, if the engine offers it."""
         (p, z, i), ks, cid, n = act
         e = self.e
+        extra_uid = None
+        if z == EXTRA and piles.extra_receipt(self,self.cursor+n):
+            extra_uid = piles.extra_source(self,self.cursor+n)
+            if not extra_uid or self.card(extra_uid) != cid:
+                return None
         if ks == (2,):
             # A monster with a summoning procedure of its own can also
             # come from a scale. The success event records the procedure,
@@ -1326,6 +1337,9 @@ class Rules:
             5,
         ):  # what the time itself offers: in the log an effect that is only finished then has no place, and its giver may be all that is said
             row = self.want[self.cursor + n]
+            if extra_uid:
+                k = piles.extra_trigger(self,self.cursor+n,self.items())
+                return [("DuelComDoCommand",p,d.NOWHERE,k,3)] if k is not None else None
             nth = row[3] >> 16 if row[0] == "CardHappen" else 0  # which of the card's effects: it may have another one he can use then
             at = next(
                 (
@@ -1341,9 +1355,7 @@ class Rules:
             )
             if at is not None:
                 return [("DuelComDoCommand", p, d.NOWHERE, at, 3)]
-        mine = (
-            self.whose(self.cursor + n) if z in (GRAVE, OUT) else 0
-        )  # of face-up cards of the Extra Deck the log says the place, of the copies in another pile the ledger says which it is
+        mine = self.whose(self.cursor+n) if z in (GRAVE,OUT) else 0
         if 3 in ks and z in (GRAVE, OUT):
             mine = self.activated_copy(p, z, cid, n, mine)
         for i in (
@@ -1351,6 +1363,8 @@ class Rules:
             if z in (EXTRA, GRAVE, OUT)
             else (i,)
         ):
+            if extra_uid and self.uid(p,z,i) != extra_uid:
+                continue
             if cid and self.card(self.uid(p, z, i)) != cid:
                 continue
             at = i + (z in d.PILES)
@@ -4404,8 +4418,12 @@ class Rules:
                 return []
             self.stats["blind choices bound to public exits"] += 1
             return [d.submit(e, view, b, dict(api="blind", args=[pick]))]
-        if b == 6 and rows and not multi and (index := self.extra_summon(rows[0], xs)) is not None:
-            return [d.submit(e, view, b, dict(api="list", args=[index]))]
+        if b == 6 and rows and not multi:
+            if (index := self.extra_summon(rows[0],xs)) is not None:
+                return [d.submit(e,view,b,dict(api="list",args=[index]))]
+            if (rows[0][:2] == ["CardMove",3<<16] and piles.extra_receipt(self,self.cursor)
+                    and any(x[2] == EXTRA and x[0] == rows[0][4] for x in xs)):
+                return []
         if b in (106, 107, 108) and not low and rows and xs:
             # The other half of a Pendulum Summon ends before a later
             # Normal Summon, even when it names a card in this list.
@@ -4428,6 +4446,9 @@ class Rules:
                 None,
             )
             r = rows[n] if n is not None and rows[n][0] == "CardHappen" else None
+            if r and piles.extra_receipt(self,self.cursor+n):
+                k = piles.extra_trigger(self,self.cursor+n,xs)
+                return [d.submit(e,view,b,dict(api="list",args=[k]))] if k is not None else []
             here = self.uid(*place(r[1])) if r and place(r[1])[1] < DECK else 0
             if r and place(r[1])[1] in (GRAVE, OUT):
                 # Ordering simultaneous triggers also promotes the
@@ -4527,6 +4548,10 @@ class Rules:
                 and (indices := piles.selection(self, cards, low, high, multi, taken))):
             self.stats["selected by public pile arrival"] += 1
             return [d.submit(e, view, b, dict(api="multi" if multi else "list", args=indices))]
+        if (not taken and low == high == 1 and rows and rows[0][0] in ("CardMove","CardLockon")
+                and (receipt := piles.extra_receipt(self,self.cursor))
+                and any(x[2] == EXTRA and x[0] == receipt[-1] for x in cards)):
+            return []
         if (not multi and b in (6, 39) and low == high == 1 and rows and rows[0][:2] == ["CardMove", 1 << 24]
                 and (decision := self.sequential_send(cards, b)) is not None):
             self.stats["hand and deck payment bound by public grave exits"] += 1

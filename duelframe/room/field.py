@@ -27,6 +27,7 @@ class Card:
     arrival: int = 0  # positive for a public move, negative for a flip to face-up banished
     pile_name: int = 0  # name in that pile only
     back: int = 0  # one-based entrance row while banished face-down
+    extra_stay: int = 0  # one-based entrance row while in the face-up Extra Deck
 
 
 def spot(zone):
@@ -138,13 +139,13 @@ class Field:
         """The sequence of each of a pile's cards, given by their names in Master Duel's order, 0 for one without. None where they
         are not the cards that are there."""
         pile = self.pile(player, zone)
-        if zone == 17 and down:
-            order = self.promoted.get((player ^ self.first, REMOVED))
+        if zone == 17 and down or zone == 14 and down is not None:
+            order = self.promoted.get((player ^ self.first, PILES[zone]))
             if (order and len(order) == len(pile) == len(codes) and set(order) == set(pile)
                     and all(bool(x.position & OPEN) == (i not in down) and code in (0,x.code)
                             for i,(x,code) in enumerate(zip(order,codes)))):
                 return [pile.index(x) for x in order]
-        if zone == 17 and down and len(down) < len(codes):
+        if zone in (14,17) and down and len(down) < len(codes):
             # Promoting a public card can move it past a concealed copy
             # of the same printing. Match each face before inferring flips.
             slots = [None] * len(codes)
