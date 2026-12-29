@@ -461,7 +461,7 @@ class Mend:
             return
         if (getattr(self,"waiting",None) == ("RunList",player,39,0,player) and self.want[n][0] == "CardLockon"
                 and (not self.stack or self.stack[-1].cursor != n or self.stack[-1].why != f"RunList {player} 39")
-                and piles.bind_shuffled_material(self)):
+                and (piles.bind_anonymous_material(self) or piles.bind_shuffled_material(self))):
             return
         mark, move = self.want[n:n + 2]
         if (mark[0] != "CardLockon" or mark[1] & 1 != player or mark[2] & 255 != HAND or mark[3] != 1

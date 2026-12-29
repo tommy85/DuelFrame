@@ -1,7 +1,7 @@
 """Public arrival numbers for the lifetime of an exposed pile card."""
 
 from . import engine as d
-from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, LEVEL_CLASSES, MONSTER, OUT
+from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, LEVEL_CLASSES, MONSTER, OUT, PRINTED, SERIES
 from .ledger import place
 
 
@@ -719,7 +719,7 @@ def paid_prefix(s, group):
         return len(picks)
 
 
-def previous_hand_reveal(s, uid, way, before):
+def previous_hand_reveal(s, uid, way, before, *, banished=False):
     """A reservation for a known deck exit can survive its delivery.
     The item must actually have arrived and been exposed in this hand."""
     for i in range(before-1,0,-1):
@@ -732,15 +732,141 @@ def previous_hand_reveal(s, uid, way, before):
         if move[2] == s.him | DECK<<1:
             if move[1] != 11<<16 or move[4] not in (0,s.card(uid)):
                 return False
-        elif (uid in s.held or place(move[2])[:2] != (s.him,GRAVE) or not move[2] >> 14 & 1
+        elif (uid in s.held or place(move[2])[0] != s.him or not move[2] >> 14 & 1
+              or place(move[2])[1] not in ((GRAVE,OUT) if banished else (GRAVE,))
               or move[1] or move[4] != s.card(uid)
-              or s.arrivals.by_row.get(i-1,(0,))[1:] != (s.him,GRAVE,move[4])):
+              or s.arrivals.by_row.get(i-1,(0,))[1:] != (*place(move[2])[:2],move[4])):
             return False
         return (row[0] == "CardLockon" and row[1] == s.him and row[2] & 255 == HAND
                 and row[3:] == [2,s.card(uid)] and s.uids[i-1] == uid and move[0] == "CardMove"
                 and move[3] == s.him | HAND<<1 | (row[2]>>8)<<6
                 and s.book.of[s.book.about[i]] == way and s.book.of[s.book.about[i-1]] == way)
     return False
+
+
+def pending_material(s, at):
+    """During the availability check, allow the only unassigned hand
+    card to qualify for the observed payment. Leave it in place until
+    the native material menu proves which slot it must occupy."""
+    p = s.him
+    if (not at or at != s.cursor or not 0 < s.next < len(s.asked)
+            or s.asked[s.next-1]["end"] != at or not at < len(s.want)
+            or s.want[at-1] != ["HandShuffle",p,0,0,0] or s.want[at][0] != "CardLockon"
+            or s.want[at][3] != 1 or s.public.activating or s.public.locked or s.e("DuelWhichTurnNow") != p
+            or s.public.said not in (dict(text=275,mix=[]),dict(text=78,mix=[]))
+            or not (proof := material_group(s,opening=True))):
+        return False
+    group,slots = proof
+    q = s.asked[s.next]
+    n = len(group)
+    summon = at+2*n+1
+    if (len(slots) < 2 or len(group)-len(slots) < 2 or summon+3 != q["end"] or not q.get("said")):
+        return False
+    move = s.want[summon]
+    source, dest = move[4],place(move[3])
+    caller = current(s,summon)
+    pile,hand = s.pile(p,GRAVE),s.pile(p,HAND)
+    left = [u for u in pile if u not in group]
+    if (not caller or caller not in left or place(move[2]) != (p,GRAVE,left.index(caller))
+            or PRINTED.get(source,(0,))[0] & 0x2000001 != 0x2000001
+            or dest[1] >= 5 or s.e("DuelGetCardNum",p,dest[1])
+            or s.want[summon+2] != ["CutinSuccess",p,0,5,source]
+            or set(pile).intersection(hand) or any(not u or u & 1 != p for u in hand+pile)):
+        return False
+    packet = q["said"][0]
+    frame,facts = packet["frame"],packet["facts"]
+    board = frame["board"]
+    counts = board["counts"][p]
+    if (q.get("ask") != ["RunDialog",4,1,3] or facts.get("ask") != q["ask"]
+            or frame.get("window") != "RunDialog" or frame.get("subtype") != 4
+            or facts.get("hand") != [] or facts.get("chain") != [] or facts.get("locked") != []
+            or facts.get("activating") is not None or facts.get("resolving") is not None
+            or board["turn_player"] != p or board["turn"] != s.e("DuelGetTurnNum")
+            or board["phase"] != s.e("DuelGetCurrentPhase") or counts[dest[1]] != 1
+            or [(x["index"],x["card_id"],x["face_up"] is True) for x in board["cards"]
+                if (x["player"],x["locate"]) == dest[:2]] != [(0,source,True)]
+            or s.e("DuelGetCardNum",p,HAND) != len(hand) or s.e("DuelGetCardNum",p,GRAVE) != len(pile)
+            or counts[HAND] != len(hand)-len(slots) or counts[DECK] != s.e("DuelGetCardNum",p,DECK)+n
+            or counts[EXTRA] != s.e("DuelGetCardNum",p,EXTRA)
+            or any(s.e("DuelGetHandCardOpen",p,i) & 255 for i in range(len(hand)))
+            or not visible_order(s,packet,p,GRAVE,[u for u in left if u != caller])):
+        return False
+    refs = [[k,s.arrivals.by_row[k][0]] for k in range(at+n,summon+1) if k in s.arrivals.by_row]
+    if (len(refs) != n-len(slots)+1
+            or [r for r in facts.get("pile_refs",()) if at <= r[0] < q["end"]] != refs):
+        return False
+    # All other materials are distinct monsters of the summoner's
+    # series. This proposes a candidate only. The material menu below
+    # must exclude the spell or trap and include the anonymous back.
+    wrong = [u for u in slots if CARD_TYPES.get(s.card(u)) in (2,4)]
+    free = [u for u in hand if s.loose(u)]
+    if len(wrong) != 1 or len(free) != 1:
+        return False
+    old,new = wrong[0],free[0]
+    if (new in slots or s.card(new) != MONSTER or (at,new) in s.excluded
+            or s.stay.get(old,-1) >= at or old in s.held or s.real(old) != s.card(old)):
+        return False
+    names,groups = set(),SERIES.get(source,frozenset())
+    for u in group:
+        if u == old:
+            continue
+        name = s.card(u)
+        if (CARD_TYPES.get(name) != 1 or s.first(name) in names or name in EXTRA_MONSTERS
+                or u in slots and s.real(u) != name):
+            return False
+        groups = groups.intersection(SERIES.get(name,()))
+        names.add(s.first(name))
+    if len(names) != n-1 or len(groups) != 1:
+        return False
+    book = s.book
+    mark = at+group.index(old)
+    stay = book.about[mark]
+    if not stay or (m := book.mixed[stay]) is None:
+        return False
+    shuffle,stays = book.shuffles[m]
+    if (shuffle != at-1 or len(stays) != len(hand) or len(set(stays)) != len(hand)
+            or [s.owner(book.of[t]) for t in stays] != hand
+            or any(book.about[at+k] != stays[slots[u]] or book.about[at+n+k] != stays[slots[u]]
+                   for k,u in enumerate(group) if u in slots)):
+        return False
+    x,y = book.of[stay],book.of[stays[hand.index(new)]]
+    if (not x or not y or x == y or s.mixed(x,y) != m or book.label(x) != s.card(old)
+            or book.label(y) or book.must(y) or any(book.never.get(t) for t in book.ways[y])
+            or not previous_hand_reveal(s,old,x,shuffle,banished=True)):
+        return False
+    a,b = book.ways[x],book.ways[y]
+    i,j = book.cut(x,m),book.cut(y,m)
+    if (any(book.name[t] or book.kind[t] or book.never.get(t) for t in a[i:]+b[j:])
+            or not book.sound(a[:i]+b[j:]) or not book.sound(b[:j]+a[i:])):
+        return False
+    return new, old, m, x, y, caller, group, slots
+
+
+def bind_anonymous_material(s):
+    """The first native menu must offer exactly the public payment
+    group with one replacement. No list entry is tried or submitted."""
+    p, at = s.him, s.cursor
+    if (not s.stack or s.waiting != ("RunList",p,39,0,p) or s.e.waiting != s.waiting
+            or s.public.said != dict(text=78,mix=[]) or not (proof := pending_material(s,at))):
+        return False
+    new,old,m,x,y,caller,group,slots = proof
+    previous = s.stack[-1]
+    grave,hand = s.pile(p,GRAVE),s.pile(p,HAND)
+    if (previous.cursor != at or previous.next != s.next or not 1 <= previous.n <= len(previous.ways)
+            or previous.waiting != ("WaitInput",s.e("DuelGetCurrentPhase"),0,2,p)
+            or previous.ways[previous.n-1] != [("DuelComDoCommand",p,GRAVE,grave.index(caller)+1,2)]):
+        return False
+    menu = s.e.list()
+    wanted = set(group) - {old} | {new}
+    if (menu["min"] != 1 or menu["max"] != 1 or menu["multi"] or len(menu["items"]) != len(wanted)
+            or {row[1] for row in menu["items"]} != wanted
+            or any(not mid or s.first(s.card(uid)) != mid or zone != (HAND if uid in hand else GRAVE)
+                   for mid,uid,zone,*_ in menu["items"])):
+        return False
+    s.book.trade(m,x,y)
+    s.exchange(p,HAND,slots[old],hand.index(new))
+    s.stats["anonymous payment bound at hand shuffle"] += 1
+    return True
 
 
 def bind_remaining_material(s):

@@ -1,0 +1,152 @@
+"""Distinct monster returns preserve every publicly recovered hand copy."""
+from collections import Counter
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from duelframe.shadow import piles
+from duelframe.shadow.base import DECK, EXTRA, GRAVE, HAND, MONSTER, OUT
+from duelframe.shadow.ledger import Ledger
+from duelframe.shadow.shadow import Shadow
+
+
+def slot(zone,index=0,up=True):
+    return zone<<1 | index<<6 | int(up)<<14
+
+
+class Payment(unittest.TestCase):
+    def setUp(self):
+        s = self.s = Shadow.__new__(Shadow)
+        s.me,s.him,s.cursor,s.next = 1,0,4,1
+        s.stay,s.stats,s.excluded,s.held = {},Counter(),set(),set()
+        s.public = SimpleNamespace(said=dict(text=78,mix=[]),activating=None,locked=[],resolving=None,chain=[])
+        self.hand = [2,4,6,8]
+        self.grave = [10,12,14,16]
+        self.names = {2:MONSTER,4:71,6:81,8:81,10:91,12:95,14:73,16:72}
+        s.pile = lambda p,z: {GRAVE:self.grave,HAND:self.hand}[z]
+        s.card,s.first = self.names.get,lambda x:x
+        s.real = lambda u:0 if u == 2 else s.card(u)
+        s.loose = lambda u:u == 2
+        s.e = Mock(side_effect=lambda fn,*a: {"DuelGetTurnNum":3,"DuelWhichTurnNow":0,
+                    "DuelGetCurrentPhase":2,"DuelGetHandCardOpen":0}.get(fn,
+                    {DECK:20,EXTRA:12,HAND:4,GRAVE:4}.get(a[-1],0) if a else 0))
+        s.seat = SimpleNamespace(stays={10:(1,0,GRAVE,91),14:(3,0,GRAVE,73),16:(4,0,GRAVE,72)})
+        s.arrivals = SimpleNamespace(by_row={1:(8,0,OUT,81),9:s.seat.stays[16],
+                                             10:s.seat.stays[14],13:s.seat.stays[10]})
+        s.want = [["ChainStep",0,2,0,72],
+                  ["CardMove",0,slot(OUT),slot(HAND,2,False),81],["CardLockon",0,525,2,81],
+                  ["HandShuffle",0,0,0,0],["CardLockon",0,525,1,0],
+                  ["CardLockon",0,784,1,0],["CardLockon",0,784,1,0],["CardLockon",0,269,1,0],
+                  ["CardMove",0,slot(HAND,2),slot(DECK,up=False),0],
+                  ["CardMove",0,slot(GRAVE,3),slot(DECK,up=False),72],
+                  ["CardMove",0,slot(GRAVE,2),slot(DECK,up=False),73],
+                  ["CardMove",0,slot(HAND,1),slot(DECK,up=False),0],
+                  ["DeckShuffle",0,0,0,0],["CardMove",3<<16,slot(GRAVE),slot(3),91],
+                  ["RunSpSummon",slot(3),0,0,91],["CutinSuccess",0,0,5,91]]
+        s.uids = [0,6,6]+[0]*13
+        s.waiting = s.e.waiting = ("RunList",0,39,0,0)
+        self.menu = [[MONSTER,2,HAND],[71,4,HAND],[73,14,GRAVE],[72,16,GRAVE]]
+        s.e.list.return_value = dict(min=1,max=1,multi=0,items=self.menu)
+        s.stack = [SimpleNamespace(cursor=4,next=1,n=1,waiting=("WaitInput",2,0,2,0),
+                                   ways=[[("DuelComDoCommand",0,GRAVE,1,2)]])]
+        book = s.book = Ledger(lambda *args:True)
+        original = [book.new(None) for _ in self.hand]
+        for t,u in zip(original,self.hand):
+            book.name[t] = s.real(u)
+        self.stays = book.mix(3,original)
+        self.old,self.free = book.of[original[2]],book.of[original[0]]
+        book.about = [0]*len(s.want)
+        book.about[1] = book.about[2] = original[2]
+        book.about[4] = book.about[8] = self.stays[2]
+        book.about[7] = book.about[11] = self.stays[1]
+        s.here = {book.of[t]:u for t,u in zip(original,self.hand)}
+        def exchange(p,z,i,j):
+            self.assertEqual((p,z),(0,HAND))
+            self.hand[i],self.hand[j] = self.hand[j],self.hand[i]
+        s.exchange = exchange
+        ask = ["RunDialog",4,1,3]
+        self.facts = dict(hand=[],chain=[],locked=[],activating=None,resolving=None,
+                          ask=ask,pile_refs=[[9,4],[10,3],[13,1]])
+        counts = [[0]*18 for _ in range(2)]
+        counts[0][3],counts[0][GRAVE],counts[0][HAND],counts[0][DECK],counts[0][EXTRA] = 1,1,2,24,12
+        self.board = dict(my_player=1,turn=3,turn_player=0,phase=2,counts=counts,cards=[
+                         dict(player=0,locate=z,index=0,card_id=code,face_up=True) for z,code in ((3,91),(GRAVE,95))])
+        packet = dict(frame=dict(board=self.board,window="RunDialog",subtype=4),facts=self.facts)
+        s.asked = [dict(end=4),dict(ask=ask,end=16,said=[packet])]
+        catalog = patch.multiple(piles,
+                      CARD_TYPES={71:1,72:1,73:1,81:2,91:1},SERIES={k:{60} for k in (71,72,73,91)},
+                      PRINTED={91:(0x2000021,1,1,11)},EXTRA_MONSTERS=frozenset())
+        catalog.start()
+        self.addCleanup(catalog.stop)
+
+    def test_the_spell_and_its_namesake_stay_in_hand_and_the_back_stays_anonymous(self):
+        s = self.s
+        self.assertEqual(piles.pending_material(s,4)[0],2)
+        self.assertEqual(self.hand,[2,4,6,8])
+        self.assertTrue(piles.bind_anonymous_material(s))
+        self.assertEqual(self.hand,[6,4,2,8])
+        self.assertEqual([s.owner(s.book.of[t]) for t in self.stays],self.hand)
+        self.assertEqual(s.book.of[self.stays[2]],self.free)
+        self.assertEqual(s.book.label(self.free),0)
+        self.assertEqual(s.book.of[self.stays[0]],self.old)
+        self.assertEqual(s.book.label(self.old),81)
+        self.assertEqual(self.grave,[10,12,14,16])
+        self.assertFalse(piles.bind_anonymous_material(s))
+        self.assertEqual(s.book.swaps,1)
+
+    def test_incomplete_observations_or_inconsistent_history_do_not_move_a_card(self):
+        s = self.s
+        for entry,changes in ((piles.SERIES, {73:{50}}), (self.facts,dict(hand=[[2,81]])),
+                              (self.facts,dict(pile_refs=[[9,4],[13,1]])),
+                              (self.board["cards"][1],dict(card_id=96)),
+                              (s.arrivals.by_row,{1:(8,0,OUT,82)}),
+                              (s.here,{self.old:8}),(s.book.excluded,{self.stays[2]:{s.book.ways[self.free][0]}})):
+            with patch.dict(entry,changes):
+                self.assertFalse(piles.bind_anonymous_material(s),changes)
+        s.excluded.add((4,2))
+        self.assertFalse(piles.bind_anonymous_material(s))
+        s.excluded.clear()
+        s.loose = lambda u:u in (2,8)
+        self.assertFalse(piles.bind_anonymous_material(s))
+        self.assertFalse(s.book.swaps)
+        self.assertEqual(self.hand,[2,4,6,8])
+
+    def test_each_required_history_and_public_slot_is_bound_once(self):
+        s = self.s
+        for i,j in ((1,2),(1,4),(2,2),(3,1),(4,2),(7,1),(8,3),(10,4),(12,1),(13,2),(14,1),(15,3)):
+            s.want[i][j] ^= 1
+            self.assertFalse(piles.bind_anonymous_material(s),(i,j))
+            s.want[i][j] ^= 1
+        s.uids[1] = 8
+        self.assertFalse(piles.bind_anonymous_material(s))
+        self.assertEqual(self.hand,[2,4,6,8])
+
+    def test_only_the_actual_first_menu_can_establish_the_anonymous_payment(self):
+        s = self.s
+        for items in (self.menu[:-1],self.menu+self.menu[:1],self.menu+[[81,6,HAND]],
+                      [[MONSTER,2,GRAVE],*self.menu[1:]],[[81,6,HAND],*self.menu[1:]],
+                      [[MONSTER,2,HAND],*self.menu[:-1]]):
+            with patch.dict(s.e.list.return_value,items=items):
+                self.assertFalse(piles.bind_anonymous_material(s))
+        with patch.dict(s.e.list.return_value,multi=1):
+            self.assertFalse(piles.bind_anonymous_material(s))
+        s.stack[0].ways[0][0] = ("DuelComDoCommand",0,GRAVE,2,2)
+        self.assertFalse(piles.bind_anonymous_material(s))
+        self.assertEqual(s.book.swaps,0)
+        self.assertEqual(self.hand,[2,4,6,8])
+
+    def test_eligibility_is_temporary_and_never_expands_to_an_excluded_slot(self):
+        s = self.s
+        s.public.said = dict(text=275,mix=[])
+        s.waiting = None
+        s.force = SimpleNamespace(wild=SimpleNamespace(value=0),unknown=frozenset({8}))
+        s.eligibility_at(4,near=True)
+        self.assertEqual(s.force.unknown,frozenset({2}))
+        self.assertTrue(s.force.wild.value)
+        s.excluded.add((4,2))
+        s.eligibility_at(4,near=True)
+        self.assertFalse(s.force.wild.value)
+        self.assertEqual(s.force.unknown,frozenset())
+        self.assertFalse(s.book.swaps)
+        self.assertEqual(self.hand,[2,4,6,8])
+        s.e.list.assert_not_called()

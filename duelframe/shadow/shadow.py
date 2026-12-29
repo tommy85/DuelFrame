@@ -1598,6 +1598,10 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                    or eligibility.field_response(self,at,paid=True))):
             self.force.unknown = frozenset(eligibility.available(self,DECK,MONSTER))
             self.force.wild.value = bool(self.force.unknown)
+        elif (at < len(self.want) and self.want[at][0] == "CardLockon"
+              and (payment := piles.pending_material(self,at))):
+            self.force.unknown = frozenset((payment[0],))
+            self.force.wild.value = 1
         elif (members := self.anonymous_materials(at)) is not None:
             self.force.unknown = frozenset(members)
             self.force.wild.value = bool(members)
