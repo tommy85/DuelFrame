@@ -52,6 +52,43 @@ class Reveals(unittest.TestCase):
         s.asked[0]["end"] -= 1
         self.assertIsNone(s.split_deck_group(group, []))
 
+    def test_split_exits_allow_only_indistinguishable_local_main_deck_copies(self):
+        s = self.s
+        s.want = [["ChainRun",0,12,2,11],["ChainStep",0,12,0,11],*s.want,
+                  ["CardLockon",0,527,2,44],["CardMove",11 << 16,30,26,0],
+                  ["CardLockon",0,HAND,2,44],["CardMove",0,30,16418,22],
+                  ["CardMove",0,30,16416,33],["DeckShuffle",0,0,0,0],["ChainEnd",0,12,2,11]]
+        s.cursor = 2
+        s.waiting = ("RunList",0,6,0,0)
+        s.asked = [dict(end=len(s.want))]
+        s.public.resolving = 2
+        s.public.chain = [dict(player=0,state=1,number=2,zone=12,card=11)]
+        s.e = lambda *_:0
+        s.pile = lambda *_:[10,12,14,16]
+        s.card = {10:22,12:33,14:44,16:33}.__getitem__
+        s.shown,s.held,s.stay,s.binds,s.excluded = {},{12,16},{},{},set()
+        s.real = lambda u:0
+        s.seat = SimpleNamespace(stays={})
+        remaining = [(22,10,DECK),(33,16,DECK),(33,12,DECK)]
+        details = [[*r,0,2052,0] for r in remaining]
+        self.assertEqual(s.split_deck_group(remaining,[14],details),2)
+        self.assertEqual(s.split_deck_group(remaining[::-1],[14],details[::-1]),0)
+        self.assertIsNone(s.split_deck_group(remaining,[14]))
+        for column in (1,3,4,5):
+            changed = [r[:] for r in details]
+            changed[1][column] += 1
+            self.assertIsNone(s.split_deck_group(remaining,[14],changed))
+        self.assertIsNone(s.disclosed_pick(remaining,[14],s.want[2:5]))
+        self.assertIsNone(s.split_deck_group(remaining+remaining[:1],[14],details+details[:1]))
+        for field,changed in (("held",{12}),("shown",{12:33}),("stay",{12:6}),("excluded",{(3,16)}),
+                              ("binds",{12:{4}}),("seat",SimpleNamespace(stays={12:(5,0,16,33)}))):
+            old = getattr(s,field)
+            setattr(s,field,changed)
+            self.assertIsNone(s.split_deck_group(remaining,[14],details))
+            setattr(s,field,old)
+        s.want[-1][2] += 1
+        self.assertIsNone(s.split_deck_group(remaining,[14],details))
+
     def test_only_the_identified_hand_exit_can_gain_the_returned_name(self):
         rows = [["DeckShuffle", 0, 0, 0, 0], ["CardMove", 1 << 25, 90, 30, 0],
                 ["CardLockon", 0, DECK, 2, 77], ["ChainEnd", 0, 9, 2, 44]]

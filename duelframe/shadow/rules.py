@@ -3171,7 +3171,7 @@ class Rules:
             return None
         return self.disclosed_pick(cards, taken, rows)
 
-    def split_deck_group(self, cards, taken):
+    def split_deck_group(self, cards, taken, details=()):
         """A group displayed together is selected in reverse display
         order. Require every revealed name to leave the deck in the
         same link, with a public confirmation of the hand card."""
@@ -3204,9 +3204,9 @@ class Rules:
             start = self.e("DuelGetCardNum", p, zone)
             if not indices or indices != list(range(start, start + len(indices))):
                 return None
-        return self.disclosed_pick(cards, taken, rows[:n])
+        return self.disclosed_pick(cards, taken, rows[:n], split=end, details=details)
 
-    def disclosed_pick(self, cards, taken, rows):
+    def disclosed_pick(self, cards, taken, rows, *, split=None, details=()):
         if any(r[:4] != ["CardLockon", self.him, DECK | i << 8, 2] or not r[4] for i, r in enumerate(rows)):
             return None
         order = [r[4] for r in reversed(rows)]
@@ -3220,7 +3220,34 @@ class Rules:
                 or not set(order[len(taken):]) <= {name for name, u, _ in cards if u not in taken}):
             return None
         matches = [i for i, (name, uid, _) in enumerate(cards) if uid not in taken and name == order[len(taken)]]
-        return matches[0] if len(matches) == 1 else None
+        if len(matches) == 1:
+            return matches[0]
+        # All names and destinations were confirmed and this pile was
+        # shuffled before the link ended. Identical anonymous slots in
+        # the local Main Deck can represent the same public disclosure.
+        # No instance is merged and no name moves between zones.
+        if (not split or not matches or self.cursor < 2 or len(details) != len(cards)
+                or any(len(d) != 6 or tuple(d[:3]) != tuple(row) for d,row in zip(details,cards))
+                or any(details[i][5] or details[i][3:] != details[matches[0]][3:] for i in matches)
+                or self.waiting != ("RunList",self.him,6,0,self.him)
+                or len({u for _,u,_ in cards}) != len(cards)):
+            return None
+        active = [r for r in self.public.chain if r["state"] == 1 or r["number"] == self.public.resolving]
+        if len(active) != 1:
+            return None
+        source = active[0]
+        p,z,link,mid = self.him*257,source["zone"],self.public.resolving,source["card"]
+        if (not mid or source["number"] != link or source["player"] != self.him or source["state"] != 1
+                or split != ["ChainEnd",p,z,link,mid]
+                or self.want[self.cursor-2:self.cursor] != [["ChainRun",p,z,link,mid],["ChainStep",p,z,0,mid]]):
+            return None
+        uids = {cards[i][1] for i in matches}
+        if (len({u in self.held for u in uids}) != 1
+                or any(u & 1 != self.him or not self.free(u) or self.binds.get(u)
+                       or self.stay.get(u,-1) >= self.cursor or u in self.seat.stays for u in uids)
+                or any(at >= self.cursor and uid in uids for at,uid in self.excluded)):
+            return None
+        return min(matches,key=lambda i:cards[i][1])
 
     def mixed_reveal(self, cards, rows, count):
         """Bind a group of same-name copies offered from the graveyard and
@@ -4766,7 +4793,7 @@ class Rules:
             if index is not None:
                 self.stats["deck selections bound by the blind reveal"] += 1
                 return [d.submit(e, view, b, dict(api="list", args=[index]))]
-            index = self.split_deck_group(cards, taken)
+            index = self.split_deck_group(cards, taken, xs)
             if index is not None:
                 self.stats["deck selections bound by disclosed destinations"] += 1
                 return [d.submit(e, view, b, dict(api="list", args=[index]))]
