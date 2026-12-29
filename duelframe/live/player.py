@@ -13,7 +13,8 @@ from secrets import randbelow
 import time
 
 from ..shadow import engine as d, needs
-from ..shadow.client import OutOfSync
+from ..shadow import token_placement
+from ..shadow.client import FAILURES, OutOfSync
 from ..shadow import display
 from .packets import CANCEL, COMMAND, LIST, PHASE, RESULT
 from .simulation import simulation
@@ -103,6 +104,7 @@ class Player:
         self.planned = deque()
         self.submitting, self.zone_frame = [], None
         self.zone_receipt = None
+        self.token_placement = None
         self.pile, self.owed, self.early, self.begun = (
             None,
             [],
@@ -115,6 +117,7 @@ class Player:
             self.take(what, x)
 
     def take(self, what, x):
+        self.token_placement = None
         if not self.begun:
             self.begun = True
             self.follower.start(self.t.me, self.t.first, self.t.counts)
@@ -150,8 +153,10 @@ class Player:
         self.frames.post(said)
 
     # One question of the server's, which may be several of the converter's ---------------------------------------------------
-    def hears(self, said, first):
+    def hears(self, said, first, *, requested=False):
         """The follower is told a request: the first at once, what is asked after it once the client has sent the answer."""
+        if first or not requested:
+            self.token_placement = None
         if first:
             self.follower.question(said)
             if displays := display.events(getattr(self.follower,"got",None)):
@@ -162,13 +167,15 @@ class Player:
     def ask(self, said, first):
         """The row of a request to take: the converter hears of it with the next one."""
         if self.planned:
+            self.token_placement = None
             return self.confirm_step(said, first)
-        self.hears(said, first)
+        self.hears(said, first, requested=True)
         wants = needs(said, self.t.seat.scales)
         if wants and not first:
             raise OutOfSync(f"missing advance menu for a nested question {wants}")
         ahead = self.follower.reply(said, wants) if wants and first else {}
-        k = self.frames.post(said, ahead)
+        outgoing = self.name_token(said, first)
+        k = self.frames.post(outgoing, ahead)
         self.submitting.append(self.frames.seq)
         row = said["frame"]["choices"][k]
         self.opens = (
@@ -177,6 +184,28 @@ class Player:
         self.owed.append(("answer", said, dict(row=k)))
         self.t.seat.events.append(dict(name="Picked" if row["api"] == "pick" else "Submitted", choice=k, request=self.frames.seq))
         return row
+
+    def name_token(self, said, first):
+        """Only a nested position for this same zone choice shares its proof."""
+        prior, self.token_placement = getattr(self, "token_placement", None), None
+        if first:
+            got = getattr(self.follower, "got", None)
+            if not isinstance(got, dict) or not got.get("generated_token"):
+                return said
+            if got.get("seq") != said["seq"] or any(f in got for f in FAILURES):
+                raise OutOfSync("unverified placement")
+            facts = said["facts"]
+            proof = token_placement.placement(said), got["generated_token"]
+            outgoing = token_placement.named(said, proof)
+            if tuple(facts["ask"][:2]) == ("WaitInput", 7):
+                self.token_placement = (said["seq"] + 1, facts["log_at"] + len(facts["log"]), proof)
+            return outgoing
+        facts = said.get("facts")
+        if (prior and facts and (said["seq"], facts.get("log_at")) == prior[:2]
+                and tuple(facts["ask"][:2]) == ("RunDialog", 10) and not facts["log"]
+                and (facts.get("placing") or {}).get("card") == 0):
+            return token_placement.named(said, prior[2])
+        return said
 
     def quiet(self, said, first, **answer):
         """A request that only the follower is told of, with what is answered."""

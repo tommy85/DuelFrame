@@ -10,7 +10,7 @@ import traceback
 from contextlib import contextmanager
 
 from ..cards import RACES
-from . import engine as d, extra, eligibility, coin, display
+from . import engine as d, extra, eligibility, coin, display, token_placement
 from .base import ERRORS, EXTRA, HAND, OUT, PENDING_PHASE, Drawn, Fail, Lost, Off, Point, differ
 from .land import ASKED
 from .ledger import orders, place
@@ -216,6 +216,7 @@ class Course:
         self.asked[-1]["said"].append(q) if on else self.tell(q)
         wanted = wanted and not on
         groups = () if on else tuple(display.candidates(self.want,q["facts"]["log_at"]))
+        token = not on and self.room and token_placement.missing(q, self.me, self.e.dealt)
         if groups and q["facts"]["ask"][0] == "RunList" and q["facts"]["ask"][2] == 138:
             groups = tuple(g for g in groups if g[0]+g[3] < len(self.want))
         try:
@@ -223,11 +224,11 @@ class Course:
                 raise Lost("adrift")
             if self.landing and not on:
                 self.depart()
-            if (goal := self.settled()) >= self.next or wanted or groups:
+            if (goal := self.settled()) >= self.next or wanted or groups or token:
                 out["runs"] = self.catch(goal)
             else:
                 out["late"] = 1
-            if wanted or groups:
+            if wanted or groups or token:
                 self.look(q, out, groups, wanted)
         except ERRORS as error:
             out.pop("ahead", None)
@@ -314,10 +315,13 @@ class Course:
         with self.isolated():
             out["aside"] = self.follow(q)
             out.update(self.apart(q))
+            card = None if "differs" in out else token_placement.generated(self, self.said, q)
             if groups and "differs" not in out:
                 confirmed = display.selected(self.stack, self.cursor, groups)
             if wanted:
                 out["ahead"] = self.ahead(q)
+        if card:
+            out["generated_token"] = card
         if confirmed:
             out["selected_displays"] = confirmed
 
@@ -928,6 +932,8 @@ class Course:
         """Compare public field facts when supplied. An explicit change
         back to the printed identity still counts in modern journals."""
         frame, facts = self.plain(calculated)
+        if token_placement.generated(self, calculated, observed):
+            facts["placing"]["card"] = 0
         if (facts.get("ask") == ["RunDialog", 4, 1, 3] and self.end_phase_response(calculated, observed)):
             facts["ask"] = list(observed["facts"]["ask"])
         if "pile_names" not in observed["facts"]:
