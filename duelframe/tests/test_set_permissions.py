@@ -57,6 +57,88 @@ class SetPermission(unittest.TestCase):
         self.up.clear()
         self.assertIsNone(s.permitted_flip(0))
 
+    def test_all_continuous_sources_precede_one_activated_instance(self):
+        s = self.s
+        another = ["CardHappen", 5, 41, 0, 41]
+        self.slots[1,2,0] = 11
+        self.cards[11] = 41
+        self.up.add((1,2,0))
+        s.want = [self.source,another,self.flip,self.effect,["CardLockon",1,4,0,0],self.link]
+        s.asked[0]["end"] = len(s.want)
+        s.e = lambda key,*place: 2 if key == "DuelGetCurrentPhase" else int(place in self.up)
+        for cid in (41,42):
+            self.cards[11] = another[2] = another[4] = cid
+            self.assertEqual(s.deed(False),((1,9,0),(3,),44,2))
+            self.assertEqual(s.disclosed_activation(0),5)
+            self.assertEqual(s.own_activation_cost(self.mix,5),0)
+        s.excluded[2,5] = {44}
+        self.assertIsNone(s.permitted_flip(0))
+        s.excluded.clear()
+        s.asked[0]["end"] = 5
+        self.assertIsNone(s.permitted_flip(0))
+        s.asked[0]["end"] = 6
+        self.up.remove((1,2,0))
+        self.assertIsNone(s.permitted_flip(0))
+        self.up.add((1,2,0))
+        self.cards[11] = 41
+        self.assertIsNone(s.permitted_flip(0))
+        s.want[1] = self.source
+        self.assertIsNone(s.permitted_flip(0))
+
+    def test_several_permissions_use_the_actual_link_timing(self):
+        s = self.s
+        self.slots[1,2,0] = 11
+        self.cards[11] = 41
+        self.up.add((1,2,0))
+        s.want.insert(1,["CardHappen",5,41,0,41])
+        s.asked[0]["end"] = 5
+        s.waiting = ("RunDialog",4,1,2,s.him)
+        s.battle_steps,s.stats = {3:(4,0)},Counter()
+        s.soon = lambda:False
+        s.whose = lambda n:0
+        with patch.object(engine,"battle_step",return_value=(2,0)):
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",0)]])
+        with patch.object(engine,"battle_step",return_value=(4,0)):
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+            s.battle_steps[3] = (2,0)
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",0)]])
+        s.want[1][3] = 1 << 16
+        self.assertIsNone(s.permitted_flip(0))
+
+    def test_rewinding_between_givers_never_makes_them_the_activated_source(self):
+        s = self.s
+        self.slots[1,2,0] = 11
+        self.cards[11] = 41
+        self.up.add((1,2,0))
+        s.want.insert(1,["CardHappen",5,41,0,41])
+        s.asked[0]["end"] = 5
+        s.uids = [3,11,0,0,0]
+        s.pushed = {0}
+        for s.cursor in (0,1,2):
+            self.assertEqual(s.next_used(0),(5,[5]))
+            self.assertEqual(s.next_used(5),(5,[]))
+            self.assertEqual(s.next_used(3),(5,[5]))
+        self.up.add((1,9,0))
+        s.cursor = 3
+        self.assertEqual(s.next_used(0),(5,[5]))
+        self.assertEqual(s.next_used(5),(5,[]))
+        self.up.remove((1,9,0))
+        for s.cursor in (0,1,2):
+            with patch.dict(s.asked[0],end=4):
+                self.assertEqual(s.next_used(0),(0,[]))
+            with patch.dict(s.excluded,{(2,5):{44}}):
+                self.assertEqual(s.next_used(0),(0,[]))
+            self.link[3] = 3
+            self.assertEqual(s.next_used(0),(0,[]))
+            self.link[3] = 2
+        with patch.dict(s.asked[0],end=2):
+            for suffix in (s.want,s.want[:2]):
+                with patch.object(s,"want",suffix):
+                    for s.cursor in (0,1):
+                        self.assertEqual(s.next_used(0),(0,[]))
+        s.want[2] = ["BattleRun",0,0,0,0]
+        self.assertIsNone(s.pending_flip(2))
+
     def test_payment_instead_shows_another_set_card_then_closes_it(self):
         s = self.s
         s.want = [self.flip, self.effect, ["CardFlipTurn", 16405, 1, 4, 47],

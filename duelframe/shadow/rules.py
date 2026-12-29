@@ -966,31 +966,43 @@ class Rules:
                 return False
         return False
 
-    def permitted_flip(self, at):
-        """A continuous permission is reported before the set card
-        actually activated. Only the second instance opens a link."""
+    def permitted_flip(self, at, *, flipped=False):
+        """One or more face-up cards permit a set card to activate.
+        Each permission is announced, but only the flip opens a link."""
         if self.next >= len(self.asked) or at < 0 or self.public.resolving:
             return None
         end = self.asked[self.next]["end"]
         if at+4 > end or end > len(self.want):
             return None
-        giver, flip, effect = self.want[at:at+3]
-        player, zone, index = source = place(giver[1])
+        pos, sources = at, set()
+        while pos < end and self.want[pos][0] == "CardHappen":
+            giver = self.want[pos]
+            player, zone, index = source = place(giver[1])
+            if (player != self.him or zone >= HAND or index or giver[1] != player | zone << 1
+                    or not giver[4] or giver[2:] != [giver[4], 0, giver[4]]):
+                return None
+            uid = self.uid(*source)
+            if (not uid or uid in sources or self.card(uid) != giver[4]
+                    or not self.e("DuelGetCardFace", *source) & 255):
+                return None
+            sources.add(uid)
+            pos += 1
+        if not sources or pos+3 > end:
+            return None
+        flip, effect = self.want[pos:pos+2]
         p, z, i = slot = place(flip[1])
-        if (giver[0] != "CardHappen" or player != self.him or zone >= HAND or index
-                or giver[1] >> 14 & 1 or not giver[4] or giver[2:] != [giver[4], 0, giver[4]]
-                or flip[0] != "CardFlipTurn" or flip[2:4] != [1, 0] or not flip[4] or not flip[1] >> 14 & 1
-                or p != player or not 7 <= z < HAND or z == zone or i
+        if (p != self.him or not 7 <= z < HAND or i or not flip[4]
+                or flip != ["CardFlipTurn", 1 << 14 | z << 1 | p, 1, 0, flip[4]]
                 or effect[:3] != ["CardHappen", flip[1], flip[4]] or effect[4] != flip[4]
-                or not self.set_link(at+2, end)):
+                or not self.set_link(pos+1, end)):
             return None
-        first, second = self.uid(*source), self.uid(*slot)
-        if (not first or not second or first == second or self.card(first) != giver[4]
-                or not self.e("DuelGetCardFace", *source) & 255 or self.e("DuelGetCardFace", *slot) & 255
-                or flip[4] in self.excluded.get((at+1, second), ())
-                or self.card(second) != flip[4] and not self.free(second)):
+        target = self.uid(*slot)
+        if (not target or target in sources or flipped and self.cursor != pos+1
+                or bool(self.e("DuelGetCardFace", *slot) & 255) != flipped
+                or flip[4] in self.excluded.get((pos, target), ())
+                or self.card(target) != flip[4] and (flipped or not self.free(target))):
             return None
-        return slot, (3,), flip[4], 1
+        return slot, (3,), flip[4], pos-at
 
     def own_activation_cost(self, mix, uid):
         """Using the set card's own permission reveals a separate set
@@ -4497,8 +4509,8 @@ class Rules:
                 if act and self.battle_steps and self.later_battle_window(self.cursor + act[3]):
                     self.stats["early battle responses excluded"] += 1
                     return [say(0)]
-                if act and act[3] == 1 and self.permitted_flip(self.cursor) == act:
-                    timing = self.battle_steps.get(self.cursor+2)
+                if act and act[3] and self.permitted_flip(self.cursor) == act:
+                    timing = self.battle_steps.get(self.cursor+act[3]+1)
                     if timing is not None and timing != d.battle_step(e):
                         return [say(0)]
                     return [say(int(bool(c & 1 or c & 2 and self.public.chain)))]

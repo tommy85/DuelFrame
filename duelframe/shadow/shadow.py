@@ -1072,6 +1072,39 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 return n
         return None
 
+    def pending_flip(self, at):
+        """A rewind may have marked the first permission. It never
+        authorizes the giver itself, even between two announcements."""
+        if not self.pushed or not 0 <= at < len(self.want) or self.next >= len(self.asked):
+            return None
+        lower = self.asked[self.next-1]["end"] if self.next else 0
+        flipped = at > lower and self.want[at-1][0] == "CardFlipTurn"
+        start = pos = at - int(flipped)
+        end = min(len(self.want),self.asked[self.next]["end"])
+        while start > lower and self.want[start-1][0] == "CardHappen" and not self.want[start-1][3]:
+            start -= 1
+        while pos < end and self.want[pos][0] == "CardHappen" and not self.want[pos][3]:
+            pos += 1
+        if start == pos or not any(i in self.pushed for i in range(start,pos)):
+            return None
+        if pos >= end:
+            # Replaying an earlier prompt can leave the later flip in
+            # want. A batch ending here has no public link in this interval.
+            if pos-start > 1 and all(
+                    place(a)[0] == self.him and place(a)[1] < HAND and not place(a)[2]
+                    and not a >> 14 and mid and b == mid for _,a,b,_,mid in self.want[start:pos]):
+                return 0
+            return None
+        if self.want[pos][0] != "CardFlipTurn" or self.want[pos][2:4] != [1,0]:
+            return None
+        # A missing link or conflicting slot cannot turn a permission
+        # into a separate activation on the generic begun() path.
+        grant = self.permitted_flip(start,flipped=flipped)
+        if not grant:
+            return 0
+        uid = self.uid(*grant[0])
+        return uid if self.card(uid) == grant[2] else 0
+
     def next_used(self, able):
         """The unique ids of the cards he uses next by the log although the engine says no: what an event sets off is told apart when it happens, rows
         before it is used, and there may be several. First the one that is used next, then those that are let. able: the card the engine lets him use
@@ -1082,6 +1115,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             # row, its published post-activation slot can still be occupied
             # by a different card in the pre-activation pile.
             return (source if now in self.pushed else 0), ([source] if source and source != able else [])
+        if (source := self.pending_flip(now)) is not None:
+            return source, [source] if source and source != able else []
         if (n := self.begun(now)) is not None and n in self.pushed:
             k = next(k for k in range(n, now) if self.want[k][0] == "CardHappen")
             out.append(self.uids[k])
@@ -1302,8 +1337,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         """A public flip or move from hand, effect announcement and
         matching link identify a previously hidden source. Confine the
         permission to that instance before building the response menu."""
-        if at < len(self.want) and self.want[at][0] == "CardHappen" and not self.want[at][3] and self.permitted_flip(at):
-            at += 1
+        if (at < len(self.want) and self.want[at][0] == "CardHappen" and not self.want[at][3]
+                and (grant := self.permitted_flip(at))):
+            at += grant[3]
         if at >= len(self.want) or self.want[at][0] not in ("CardFlipTurn", "CardMove"):
             return 0
         if not self.visible_activation(at) or self.e("DuelGetCurrentPhase") == 3:
