@@ -100,6 +100,50 @@ class LevelChanges(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sh.observed_levels(end["log"],bad)
 
+    def test_choose_the_monster_whose_level_the_public_resolution_changed(self):
+        s = Shadow.__new__(Shadow)
+        s.him,s.me,s.stats,s.room = 1,0,Counter(),True
+        s.want,s.cursor,s.next = [["ChainEnd",257,3,1,710]],0,0
+        s.asked = [dict(end=1,level_changes={0:(1,3,1,710,4,8)})]
+        source,other = (1,3,0),(1,2,0)
+        offered = {slot:slot for slot in (other,source)}
+        target = dict(uid=23,slot=other)
+        link = dict(uid=15,player=1,zone=3,number=1,state=1,card=710,targets=[target])
+        s.public = SimpleNamespace(chain=[link],resolving=1,locked=[],said=dict(text=392,mix=[]))
+        s.waiting = ("WaitInput",9,710,0,1)
+        s.card = Mock(return_value=710)  # same print, different objects
+        s.uid = lambda p,z,i:15 if z == 3 else 23
+        s.whose = Mock(return_value=0)
+        s.picked = Mock(return_value=[])
+        s.e = Mock(side_effect=lambda fn,*rest:d.TARGET if fn == "DuelComGetCommandMask" else 1)
+        s.e.slots.return_value = [other,source]
+        expected = [("DuelComDoCommand",1,3,0,12)]
+        def apply(engine,calls,seen):
+            self.assertEqual(calls,expected)
+            seen.extend([("ChainEnd",257,3,15<<16 | 1),("RunDialog",4,1,0)])
+            return seen[-1]
+        def levels(*values):
+            s.e.basic.side_effect = [[0]*9+[v] for v in values]
+        with patch.object(d,"aside",return_value=nullcontext()),patch.object(d,"after",side_effect=apply) as run:
+            levels(4,8,8,8)
+            self.assertEqual(s.ways(),[expected])
+            run.assert_called_once()
+            for values in ((4,7), (5,), (4,8,4), (4,8,8,4)):
+                levels(*values)
+                self.assertFalse(s.resolved_level(offered))
+            for key,wrong in (("uid",15),("slot",source)):
+                levels(4)
+                with patch.dict(target,{key:wrong}):
+                    self.assertFalse(s.resolved_level(offered))
+            for slots in ({source:source}, {**offered,(1,1,0):(1,1,0)}):
+                levels(4)
+                self.assertFalse(s.resolved_level(slots))
+            for changed in (dict(locked=[1]),dict(said=None),dict(said=dict(text=393,mix=[]))):
+                levels(4)
+                with patch.dict(vars(s.public),changed):
+                    self.assertFalse(s.resolved_level(offered))
+            self.assertEqual(run.call_count,3)
+
     def test_matching_level_requires_the_exact_live_instance_and_resolution(self):
         self.end()
         s = Shadow.__new__(Shadow)
