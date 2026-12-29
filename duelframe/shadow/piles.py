@@ -829,6 +829,9 @@ def material_group(shadow, *, opening=False):
                 return None
             if highlighted and shadow.want[start+j] != ["CardLockon",p,top << 8 | GRAVE,1,0]:
                 return None
+            if (highlighted and (mark := getattr(shadow.arrivals,"raised",{}).get(start+j))
+                    and mark != shadow.arrivals.by_row[at+j]):
+                return None
             if banish:
                 if place(new) != (p,OUT,base+j) or not exposed(new):
                     return None
@@ -861,8 +864,14 @@ def material_group(shadow, *, opening=False):
         return None
     if highlighted and place(src)[:2] == (p,HAND):
         hand, index = shadow.pile(p,HAND), place(src)[2]
-        if (hand_slots or index >= len(hand) or len(hand) != len(set(hand)) or not hand[index] or hand[index] in grave
-                or shadow.card(hand[index]) != name):
+        # The summon address also follows all payments. Its original
+        # slot can be different even when every remaining name is equal.
+        left = [u for u in hand if u not in hand_slots]
+        if (index >= len(left) or len(hand) != len(set(hand)) or not all(hand)
+                or set(hand).intersection(grave) or shadow.card(left[index]) != name):
+            return None
+        if hand_slots and (src != p | HAND<<1 | index<<6 or shadow.whose(summon) != left[index]
+                           or any(u & 1 != p for u in hand)):
             return None
     elif highlighted:
         active = current(shadow,summon)
@@ -922,11 +931,14 @@ def material_conflict(s, menu, group, old, new):
                 and advance(old,items) == [x for x in items if x[1] not in (old,following)])
 
 
-def paid_prefix(s, group):
-    """Read only confirmed, consecutive selections of this same menu."""
+def paid_prefix(s, group, *, waiting=None):
+    """Count confirmed consecutive selections. None means a conflict,
+    zero means this menu has no receipt yet."""
     p, picks = s.him, []
+    if waiting is None:
+        waiting = s.waiting
     for point in reversed(s.stack):
-        if (point.cursor,point.next,point.waiting) != (s.cursor,s.next,s.waiting):
+        if (point.cursor,point.next,point.waiting) != (s.cursor,s.next,waiting):
             break
         if (point.why != f"RunList {p} 39" or not 1 <= point.n <= len(point.ways) or not point.offer
                 or not all(point.offer) or len(set(point.offer)) != len(point.offer)):
@@ -940,8 +952,9 @@ def paid_prefix(s, group):
                 or point.offer.count(point.offer[index]) != 1):
             return None
         picks.append(point.offer[index])
-    if picks and picks[::-1] == group[:len(picks)] and len(picks) < len(group):
+    if picks[::-1] == group[:len(picks)]:
         return len(picks)
+    return None
 
 
 def previous_hand_reveal(s, uid, way, before):
@@ -1106,7 +1119,7 @@ def bind_remaining_material(s):
         return False
     group,slots = proof
     cut = paid_prefix(s,group)
-    if cut is None or (old := group[cut]) not in slots:
+    if not cut or cut == len(group) or (old := group[cut]) not in slots:
         return False
     menu = s.e.list()
     if menu["min"] != 1 or menu["max"] != 1 or menu["multi"] or s.e.waiting != s.waiting:
@@ -1114,10 +1127,12 @@ def bind_remaining_material(s):
     hand,grave = s.pile(p,HAND),s.pile(p,GRAVE)
     summon = at+2*len(group)+1
     move = s.want[summon]
-    survivors = [u for u in grave if u not in group]
-    index = place(move[2])[2]
-    if (place(move[2])[:2] != (p,GRAVE) or index >= len(survivors)
-            or survivors[index] != current(s,summon)
+    owner,zone,index = place(move[2])
+    origin = hand if zone == HAND else grave
+    survivors = [u for u in origin if u not in group]
+    caller = s.whose(summon) if zone == HAND else current(s,summon)
+    if (owner != p or zone not in (HAND,GRAVE) or index >= len(survivors)
+            or survivors[index] != caller
             or s.want[summon+2] != ["CutinSuccess",p,0,5,move[4]]):
         return False
     offered = {u:z for _,u,z,*_ in menu["items"]}
@@ -1129,7 +1144,7 @@ def bind_remaining_material(s):
                    for name,u,z,*_ in menu["items"])):
         return False
     candidates = [u for u in hand if u not in slots and offered.get(u) == HAND]
-    if len(candidates) != 1:
+    if len(candidates) != 1 or candidates[0] == caller:
         return False
     new = candidates[0]
     book,mark = s.book,at+cut
@@ -1189,6 +1204,9 @@ def bind_shuffled_material(s):
     if len(candidates) != 1:
         return False
     new = candidates[0]
+    summon = s.cursor+2*len(group)+1
+    if place(s.want[summon][2])[:2] == (p,HAND) and new == s.whose(summon):
+        return False
     x, y = s.way(old),s.way(new)
     if (not x or not y or book.of[stay] != x or s.mixed(x,y) != m
             or any(s.owner(w) != u or not s.real(u) or s.real(u) != s.card(u)

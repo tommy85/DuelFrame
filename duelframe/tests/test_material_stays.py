@@ -93,6 +93,50 @@ class MaterialStays(unittest.TestCase):
         s.want[3][2] = HAND
         self.assertIsNone(piles.material_group(s))
 
+    def test_a_hand_summon_uses_the_index_after_all_hand_payments(self):
+        s = self.s
+        self.zones[HAND] = [50,52,54]
+        s.card = lambda u:103 if u in self.zones[HAND] else s.seat.stays[u][3]
+        # The summon comes from original slot 2, now at slot 1. The
+        # other two copies have the same name, including the paid one.
+        s.want[7][2] = slot(HAND,1,False)
+        del s.arrivals.by_row[7]
+        s.whose = lambda at:54 if at == 7 else 0
+        s.arrivals.raised = {0:s.seat.stays[10], 2:s.seat.stays[30]}
+        self.assertEqual(piles.material_group(s),([10,50,30],{50:0}))
+        s.whose = lambda at:52
+        self.assertIsNone(piles.material_group(s))
+        s.whose = lambda at:54
+        s.arrivals.raised[0] = s.seat.stays[20]
+        self.assertIsNone(piles.material_group(s))
+        s.arrivals.raised.clear()
+        s.want[7][2] = slot(HAND,2,False)
+        self.assertIsNone(piles.material_group(s))
+
+    def test_paid_anonymous_card_cannot_be_offered_again(self):
+        s = self.s
+        def point(uid):
+            return SimpleNamespace(next=0,cursor=0,why="RunList 0 39",
+                waiting=("RunList",0,39,0,0), offer=[uid], n=1,
+                ways=[[("DuelDlgSetResult",1),("DuelListSetCardExData",0,1),("DuelListSetIndex",0)]])
+        s.stack = [point(10)]
+        self.assertEqual(s.anonymous_materials(0),(50,))
+        s.stack.append(point(50))
+        self.assertEqual(s.anonymous_materials(0),())
+        s.stack.append(point(30))
+        self.assertEqual(s.anonymous_materials(0),())
+        s.stack[1].next = 1
+        self.assertIsNone(piles.paid_prefix(s,[10,50,30],waiting=s.stack[0].waiting))
+        s.force = SimpleNamespace(unknown={50},wild=SimpleNamespace(value=1))
+        for invalid in (point(20),point(30)):
+            if invalid.offer == [30]:
+                invalid.ways[0].pop()
+            s.stack = [point(10),point(50),invalid]
+            self.assertEqual(s.anonymous_materials(0),())
+            s.eligibility_at(0,near=True)
+            self.assertFalse(s.force.unknown)
+            self.assertFalse(s.force.wild.value)
+
     def test_require_every_exit_and_the_actual_summon_in_this_interval(self):
         s = self.s
         for i,j in ((0,1),(0,2),(1,3),(2,4),(3,4),(4,2),(4,4),(5,3),(6,1),(7,4),(8,1),(9,1)):
@@ -160,6 +204,24 @@ class MaterialStays(unittest.TestCase):
         self.assertEqual([s.book.of[t] for t in self.stays],[2,1])
         self.assertEqual(s.held,{50,52})
         self.assertFalse(s.book.crossed)
+
+    def test_bind_a_remaining_slot_without_moving_the_hand_summon(self):
+        for caller in (54,52):
+            self.setUp()
+            s = self.remaining_hand()
+            self.zones[HAND].append(54)
+            original = s.card
+            s.card = lambda u:103 if u == 54 else original(u)
+            s.whose = lambda at:caller if at == 12 else 0
+            s.want[12][2] = slot(HAND,int(caller==54),False)
+            del s.arrivals.by_row[12]
+            result = piles.bind_remaining_material(s)
+            if caller == 54:
+                self.assertTrue(result)
+                s.exchange.assert_called_once_with(0,HAND,0,1)
+            else:
+                self.assertFalse(result)
+                s.exchange.assert_not_called()
 
     def test_a_return_from_face_up_banishment_requires_its_arrival_and_reveal(self):
         for issue in ("valid", "face down", "missing", "other name", "other owner", "reserved"):

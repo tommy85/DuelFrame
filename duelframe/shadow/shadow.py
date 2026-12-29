@@ -1357,8 +1357,14 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 or not proof[1]):
             return None
         allowed = []
+        submitted = ()
+        if getattr(self,"stack",None):
+            cut = piles.paid_prefix(self,proof[0],waiting=("RunList",self.him,39,0,self.him))
+            if cut is None:
+                return ()
+            submitted = proof[0][:cut]
         for uid, index in proof[1].items():
-            if (not self.loose(uid) or (at,uid) in self.excluded
+            if (uid in submitted or not self.loose(uid) or (at,uid) in self.excluded
                     or self.e("DuelGetHandCardOpen",self.him,index) & 255):
                 continue
             way = self.way(uid)
