@@ -120,6 +120,137 @@ def inspected(s):
     s.stats["public Extra Deck inspections"] += 1
 
 
+def paired_exits(s, n):
+    """One link banishes a hidden group and shows this seat the same
+    number of its own Extra Deck cards. A partial log proves no group."""
+    at = s.cursor
+    stop = at + 2*n
+    if (n < 1 or at < 2 or s.next >= len(s.asked) or not s.public.resolving
+            or not stop < s.asked[s.next]["end"] <= len(s.want)):
+        return None
+    links = [r for r in s.public.chain if r["state"] == 1]
+    if len(links) != 1 or sum(r["number"] == s.public.resolving for r in s.public.chain) != 1:
+        return None
+    source = links[0]
+    player, zone, link, name = s.him*257, source["zone"], source["number"], source["card"]
+    if (not name or source["player"] != s.him or link != s.public.resolving
+            or s.want[at-2:at] != [["ChainRun", player, zone, link, name], ["ChainStep", player, zone, 0, name]]
+            or s.want[stop] != ["ChainEnd", player, zone, link, name]):
+        return None
+    counts = {p: s.e("DuelGetCardNum", p, OUT) for p in (s.me, s.him)}
+    size = s.e("DuelGetCardNum", s.me, EXTRA)
+    if size < n or any(s.e("DuelGetCardFace",s.me,EXTRA,i) & 255 for i in range(size)):
+        return None
+    result = []
+    for i in range(n):
+        hidden = [0, s.him | EXTRA << 1, s.him | OUT << 1 | (counts[s.him]+i) << 6, 0]
+        if s.want[at+i] != ["CardMove", *hidden]:
+            return None
+        own = s.want[at+n+i]
+        b = s.me | EXTRA << 1 | (size-i-1) << 6
+        c = s.me | OUT << 1 | (counts[s.me]+i) << 6 | 1 << 14
+        if own[:4] != ["CardMove",0,b,c] or own[4] not in EXTRA_MONSTERS:
+            return None
+        result.append(own[4])
+    return result
+
+
+def paired_order(s, calls, pile, selected):
+    """Resolve the committed selection once in the saved local engine.
+    Read the permutation of this seat's own pile, never the server's."""
+    e, moved, seen, n = s.e, [], set(), len(selected)
+    if e.waiting != s.waiting or e.events:
+        return None
+    ending = s.want[s.cursor+2*n]
+    source = next(r for r in s.public.chain if r["number"] == s.public.resolving)
+    uid = source.get("uid")
+    if not uid or s.card(uid) != ending[4]:
+        return None
+    with engine.aside(e):
+        e.events = []
+        e.respond(e.waiting, calls)
+        while True:
+            state = len(moved), engine.question_state(e)
+            if state in seen:
+                return None
+            seen.add(state)
+            over = e.step()
+            for k, a, b, c, *_ in e.events:
+                view = engine.VIEWS[k]
+                if view == "ChainEnd":
+                    if (len(moved) != 2*n or set(moved[:n]) != selected
+                            or [a,b,c & 0xffff] != ending[1:4] or (c >> 16 & 0xffff) != uid):
+                        return None
+                    return [pile.index(u) for u in moved[n:]]
+                if view == "CardMove":
+                    i = len(moved)
+                    if i >= n*2 or a >> 16 or a in moved or c != s.want[s.cursor+i][3]:
+                        return None
+                    if i < n:
+                        if (b & ~(255 << 6)) != 2*EXTRA+s.him or a not in selected:
+                            return None
+                    elif a not in pile or b != s.want[s.cursor+i][2]:
+                        return None
+                    moved.append(a)
+                elif view in engine.LOGGED:
+                    return None
+            if over or e.waiting:
+                return None
+            e.events = []
+
+
+def paired_selection(s, calls):
+    """Map each observed name to a distinct local copy before resolving
+    the batch. No reroll, and no change to the opponent's selection."""
+    if (not calls or calls[-1][0] != "DuelListSetIndex" or (s.public.said or {}).get("text") != 70
+            or not (names := paired_exits(s, calls[-1][1]))):
+        return
+    data = s.e.list()
+    n = len(names)
+    indices = [args[1] for args in calls if args[0] == "DuelListSetCardExData"]
+    if (not data["multi"] or not data["min"] <= n <= data["max"]
+            or len(indices) != len(set(indices)) or len(indices) != n
+            or not all(0 <= i < len(data["items"]) for i in indices)
+            or calls != engine.submit(s.e,"RunList",s.waiting[2],dict(api="multi",args=indices))
+            or any(z != EXTRA or not uid or uid & 1 != s.him for _,uid,z,*_ in data["items"])):
+        return
+    offered = s.pile(s.him,EXTRA)
+    if len(data["items"]) != len(offered) or {r[1] for r in data["items"]} != set(offered):
+        return
+    cards = []
+    for displayed,uid,zone,*_ in data["items"]:
+        printed = s.card(uid)
+        if displayed and displayed != printed and displayed != s.first(printed):
+            return
+        cards.append((printed,uid,zone))
+    if indices != s.hidden_extra_group(cards,s.want[s.cursor:s.asked[s.next]["end"]],data["min"],data["max"]):
+        return
+    selected = {cards[i][1] for i in indices}
+    if len(selected) != n or any((s.cursor+i,u) in s.excluded for i in range(n) for u in selected):
+        return
+    pile = s.pile(s.me, EXTRA)
+    if (not all(pile) or len(set(pile)) != len(pile) or any(u & 1 != s.me for u in pile)
+            or len(pile) != s.e("DuelGetCardNum",s.me,EXTRA)
+            or s.public.shown[EXTRA][s.me]):
+        return
+    sources = paired_order(s, calls, pile, selected)
+    if sources is None:
+        return
+    targets = [pile[i] if s.card(pile[i]) == name else None for i,name in zip(sources,names)]
+    for i,name in enumerate(names):
+        if targets[i] is None:
+            possible = [u for u in pile if u not in targets and s.card(u) == name]
+            if len(possible) != 1:
+                return
+            targets[i] = possible[0]
+    for i,uid in zip(sources,targets):
+        j = pile.index(uid)
+        if i != j:
+            s.exchange(s.me, EXTRA, i, j)
+            pile[i], pile[j] = pile[j], pile[i]
+    s.stats["own extra group bound to observed exits"] += 1
+
+
 def disclosed(s, at):
     """The same link removes one group face-down from our Extra Deck
     and publicly removes the entire other pile. All exits must be in

@@ -5,7 +5,7 @@ import itertools
 
 from . import engine as d
 from . import pending as queued
-from . import piles, eligibility, payments, coin, continuation
+from . import piles, eligibility, payments, coin, continuation, extra
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, FIRST, GRAVE, HAND, OUT, RITUAL_MONSTERS, SYNCHROS, SYSTEM, TUNERS
 from .ledger import place, returned_top
 
@@ -3092,6 +3092,18 @@ class Rules:
                    and not self.e("DuelGetCardFace", self.him, EXTRA, pile.index(u)) & 255]
         if len(unknown) >= len(group):
             return unknown[:len(group)]
+        # A previous inspection proves membership, not which cards the
+        # opponent took face-down. Keep every remembered name. Only
+        # unbound instances of a completely inspected pile may fill
+        # the hidden slots of an independently proven paired batch.
+        if (len(pile) == len(cards) and not self.public.shown[EXTRA][self.him]
+                and all(u in pile and self.shown.get(u) == self.card(u) == name and name in EXTRA_MONSTERS and not self.real(u)
+                        and all((k,u) not in self.excluded for k in range(self.cursor,self.cursor+len(group)))
+                        and u not in self.held and self.stay.get(u, -1) < self.cursor
+                        and not self.e("DuelGetCardFace", self.him, EXTRA, pile.index(u)) & 255
+                        for name,u,_ in cards)
+                and extra.paired_exits(self, len(group))):
+            return list(range(len(group)))
         return None
 
     def blind_placement(self, count):

@@ -157,6 +157,7 @@ class HiddenGroup(unittest.TestCase):
         s.public.said["text"] = 70
         self.piles[base.EXTRA] = [3, 5, 7, 9]
         s.held, s.stay = {5}, {}
+        s.shown = {}
         s.free = lambda uid: True
         rows = [["CardMove", 0, 29, 35 | (i+2) << 6, 0] for i in range(3)]
         rows.append(["CardMove", 0, 28, 34 | 1 << 14, 7])

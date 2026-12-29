@@ -1666,6 +1666,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         else:
             if self.waiting and self.waiting[:3] == ("RunList", self.him, d.FUSION_DISPLAY):
                 extra.inspected(self)
+            if self.waiting and self.waiting[:2] == ("RunList", self.him):
+                extra.paired_selection(self, calls)
             if align_revival(self, calls):
                 self.stats["revival position bound by public departure"] += 1
             if self.waiting and self.waiting[:2] == ("RunList",self.me):
