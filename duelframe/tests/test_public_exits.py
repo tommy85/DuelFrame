@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock
 
 from duelframe.shadow import pending
-from duelframe.shadow.base import DECK, GRAVE, HAND, LOW
+from duelframe.shadow.base import DECK, GRAVE, HAND, LOW, MONSTER
 from duelframe.shadow.ledger import Ledger
 from duelframe.shadow.shadow import Shadow
 
@@ -89,6 +89,82 @@ class PublicExits(unittest.TestCase):
             hand[i],hand[j] = hand[j],hand[i]
         s.exchange = exchange
         return hand, facts
+
+    def mixed_visible_draw(self):
+        s = self.s
+        s.cursor,s.next = 3,0
+        s.want = [["CardMove",9<<16,1 | DECK<<1,1<<14 | 2<<6 | HAND<<1 | 1,0],
+                  ["ChainEnd",257,13,1,88],["HandShuffle",1,0,0,0]]
+        s.uids = [7,13,0]
+        facts = dict(hand=[[0,77]],chain=[],locked=[],activating=None,resolving=None)
+        s.asked = [dict(end=3,said=[dict(frame=dict(board=dict(my_player=0,counts=[[],[0]*HAND+[3]])),facts=facts)])]
+        s.public = SimpleNamespace(chain=[],resolving=None,activating=None,locked=[])
+        s.held,s.shown,s.excluded,s.stay = set(),{},{},{}
+        s.e.side_effect = lambda op,p,k: 3 if op=="DuelGetCardNum" else int(k==1)
+        s.uid = lambda p,z,i: [5,7,3][i]
+        book = s.book = Ledger(lambda *args:True)
+        a,b,c = book.new(None),book.new(None),book.new(0)
+        s.here = {1:3,2:5,3:7}
+        s.way = {3:1,5:2,7:3}.get
+        book.mix(2,[a,b,c],[77,0,0])
+        book.about = [c,0,0]
+        names = {3:77,5:MONSTER,7:MONSTER}
+        s.card,s.name = names.get,Mock(side_effect=names.__setitem__)
+        return names
+
+    def test_only_the_open_draw_keeps_the_disclosed_identity(self):
+        names = self.mixed_visible_draw()
+        s = self.s
+        want = [3,5,7]
+        for _ in range(2):
+            s.hand_disclosures(0,1,[5,7,3],want)
+        self.assertEqual(want,[7,5,3])
+        self.assertEqual(names,{7:77,5:MONSTER,3:MONSTER})
+        self.assertEqual(s.book.label(1),0)
+        self.assertEqual(s.book.label(3),77)
+        self.assertEqual(s.book.swaps,1)
+        self.assertEqual(s.stats["revealed draw bound by open hand instance"],1)
+
+    def test_draw_and_open_slot_must_supply_the_same_proof(self):
+        for issue in ("concealed","wrong draw","other draw","other owner","intervening","earlier name",
+                      "prior disclosure","reserved","missed","two open","closed","unknown","reordered",
+                      "stale slot","named draw","unresolved","conflict","different interval",
+                      "reserved draw","reserved prior","other pending","prior lock","empty slot"):
+            with self.subTest(issue=issue):
+                self.setUp()
+                names = self.mixed_visible_draw()
+                s,want = self.s,[3,5,7]
+                if issue == "concealed":s.want[0][3] ^= 1 << 14
+                if issue == "wrong draw":s.uids[0] = 3
+                if issue == "other draw":s.want[0][1] = 11<<16
+                if issue == "other owner":s.want[0][2] ^= 1
+                if issue == "intervening":s.want[1][0] = "DeckShuffle"
+                if issue == "earlier name":s.book.name[1] = 77
+                if issue == "prior disclosure":s.shown[3] = 77
+                if issue == "reserved":s.held.add(7)
+                if issue == "reserved draw":s.stay[7] = 3
+                if issue == "reserved prior":s.stay[3] = 4
+                if issue == "other pending":s.public.activating = dict(uid=13)
+                if issue == "prior lock":s.public.locked = [dict(uid=7)]
+                if issue == "empty slot":
+                    s.uid = lambda p,z,i:[0,7,3][i]
+                    blank = [3,0,7]
+                    s.hand_disclosures(0,1,[0,7,3],blank)
+                    self.assertEqual(blank,[3,0,7])
+                if issue == "missed":s.excluded[2,3] = {77}
+                if issue == "two open":s.e.side_effect = lambda op,p,k: int(k!=2)
+                if issue == "closed":s.e.side_effect = lambda *args:0
+                if issue == "unknown":s.asked[0]["said"][0]["facts"]["hand"] = [[0,0]]
+                if issue == "reordered":s.book.about[0] = 2
+                if issue == "stale slot":s.uid = lambda *args:3
+                if issue == "named draw":names[7] = 42
+                if issue == "unresolved":s.public.resolving = 2
+                if issue == "conflict":s.asked[0]["said"][0]["facts"]["chain"] = [{}]
+                if issue == "different interval":s.asked[0]["end"] += 1
+                s.hand_disclosures(0,1,[5,7,3],want)
+                self.assertEqual(want,[3,5,7])
+                self.assertEqual(s.book.swaps,0)
+                s.name.assert_not_called()
 
     def test_a_draw_revealed_after_shuffling_binds_the_new_copy_once(self):
         hand,_ = self.shuffled_draw()

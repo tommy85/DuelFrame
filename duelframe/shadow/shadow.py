@@ -431,12 +431,61 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         if not seen:
             return
         exposed = {u for i, u in enumerate(have) if self.e("DuelGetHandCardOpen", p, i) & 255}
+        if len(seen) == len(exposed) == 1:
+            i,mid = next(iter(seen.items()))
+            opened, = exposed
+            if self.open_draw(m,p,have,want,i,mid,opened):
+                return
         for i, card in seen.items():
             if not 0 <= i < len(want) or want[i] in exposed or self.card(want[i]) != card:
                 continue
             matches = [j for j, u in enumerate(want) if j not in seen and u in exposed and self.card(u) == card]
             if len(matches) == 1 and self.hand_swap(m, stays, want, i, matches[0]):
                 self.stats["hand copies identified by open slot"] += 1
+
+    def open_draw(self,m,p,have,want,i,mid,opened):
+        """A face-up draw was mixed into an otherwise concealed hand.
+        Bind the only public name to the instance still exposed by the
+        simulator. Neither history may lose a previously known identity."""
+        if (not 0 <= i < len(want) or not mid or not opened or opened not in want
+                or self.card(opened) != MONSTER or opened == want[i] or not self.free(opened)):
+            return False
+        book = self.book
+        row,stays = book.shuffles[m]
+        question = self.asked[self.next]
+        if (p != self.him or row < 2 or row+1 != self.cursor or question["end"] != row+1
+                or self.next and self.asked[self.next-1]["end"] > row-2
+                or self.want[row] != ["HandShuffle",p,0,0,0] or self.want[row-1][0] != "ChainEnd"
+                or self.want[row-1][3] != 1 or self.public.chain or self.public.resolving
+                or self.public.activating or self.public.locked
+                or self.want[row-2] != ["CardMove",9<<16,p | DECK<<1,1<<14 | (len(have)-1)<<6 | HAND<<1 | p,0]
+                or self.uids[row-2] != opened or not book.about[row-2]):
+            return False
+        packet = question["said"][0]
+        board, facts = packet["frame"]["board"],packet["facts"]
+        if (facts.get("hand") != [[i,mid]] or facts.get("chain") != [] or facts.get("locked") != []
+                or facts.get("activating") is not None or facts.get("resolving") is not None
+                or board["my_player"] != self.me or board["counts"][p][HAND] != len(have)
+                or not all(have) or len(have) != self.e("DuelGetCardNum",p,HAND) or len(have) != len(set(have))
+                or any(self.uid(p,HAND,k) != u for k,u in enumerate(have))
+                or len(stays) != len(set(stays)) or not all(stays)):
+            return False
+        old, j = want[i], want.index(opened)
+        x,y = book.of[stays[i]],book.of[stays[j]]
+        if (not x or not y or x == y or book.of[book.about[row-2]] != y
+                or self.card(old) != mid or old in self.shown or book.name[stays[i]] != mid
+                or any(u in self.held or self.stay.get(u,-1) >= self.cursor or u & 1 != p
+                       or self.owner(w) != u or self.way(u) != w
+                       or book.mixed[t] != m or (row,u) in self.excluded or book.must(w)
+                       or any(book.never.get(v) or v != stays[i] and book.name[v] for v in book.ways[w])
+                       for u,w,t in ((old,x,stays[i]),(opened,y,stays[j])))):
+            return False
+        if not self.hand_swap(m,stays,want,i,j):
+            return False
+        self.name(old,MONSTER)
+        self.name(opened,mid)
+        self.stats["revealed draw bound by open hand instance"] += 1
+        return True
 
     def own_hand_commands(self, q):
         """A newly added copy can trigger while the older copy cannot.
