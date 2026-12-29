@@ -170,7 +170,9 @@ class BasicVal(C.Structure):
 
 
 class Engine:
-    def __init__(self, root, deck1, deck2, seed, first):
+    def __init__(self, root, deck1, deck2, seed, first, *, no_shuffle=False):
+        if type(no_shuffle) is not bool:
+            raise ValueError("expected a boolean for the initial shuffle")
         path = root / "masterduel_Data/Plugins/x86_64/duel.dll"
         if path.stat().st_size != DLL_SIZE or hashlib.sha256(path.read_bytes()).hexdigest() != DLL_SHA256:
             raise ValueError("unsupported duel.dll build; the engine layout must be verified first")
@@ -208,7 +210,7 @@ class Engine:
             self.d.DLL_DuelSetCpuParam(seat, C.c_uint(100))
         self.d.DLL_DuelSetFirstPlayer(0 if first else 1)
         self.d.DLL_DuelSetDuelLimitedType(0)
-        self.d.DLL_DuelSysInitCustom(0, 0, 8000, 8000, 5, 5, 0)
+        self.d.DLL_DuelSysInitCustom(0, 0, 8000, 8000, 5, 5, int(no_shuffle))
 
     def on_event(self, kind, a, b, c):
         at = lambda offset: C.c_int.from_buffer(self.work, offset).value

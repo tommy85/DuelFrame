@@ -4,6 +4,7 @@ would send for it. Runs under Wine's Windows Python (standard library only), wit
     mf_runtime_md_engine.py <game dir> <deck 1 json> <deck 2 json> <engine seed> <answer seed> <True|False: deck 1 first> <out.jsonl.gz>
         [port of a service on this machine that is asked for the answers, as the plugin asks its own (duelframe/md/server.py), - for none]
         [room: each seat is told what a private room's client is told, and what else it has to know a follower finds out (duelframe/shadow)]
+        [fixed deal file, for the offline server only. See tools/fixed_openings.md.]
 
 The engine is driven as the release's two-player server drives it: both seats human, the seat asked read from work memory.
 Every row of the output is one request of the Solo plugin's schema (md-steam/solo-plugin/Bridge.cs) for one seat, with
@@ -239,14 +240,23 @@ class Room:
         return result
 
 
-def play(root, deck1, deck2, seed, choices, first, out, ask=None, patience=None, room=False):
+def play(root, deck1, deck2, seed, choices, first, out, ask=None, patience=None, room=False, *, fixed=None):
+    if fixed is not None and not room:
+        raise ValueError("a fixed deal requires an offline room")
     with ExitStack() as stack:
         followers = [stack.enter_context(Process(root, strict=False)) for _ in range(2)] if room else []
-        return _play(root, deck1, deck2, seed, choices, first, out, ask, patience, followers)
+        return _play(root, deck1, deck2, seed, choices, first, out, ask, patience, followers, fixed)
 
 
-def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, followers):
-    e, rng, start = Engine(root, deck1, deck2, seed, first), random.Random(choices), time.monotonic()
+def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, followers, fixed=None):
+    if fixed is None:
+        e = Engine(root, deck1, deck2, seed, first)
+    else:
+        from duelframe.opening import server_decks, trace
+        ordered = server_decks(fixed, (deck1, deck2), seed, first)
+        e = Engine(root, *ordered, seed, first, no_shuffle=True)
+    exchanges = [hashlib.sha256(), hashlib.sha256()] if fixed is not None and ask else []
+    rng, start = random.Random(choices), time.monotonic()
     public, n, asked, over = Public(e), 0, {}, False
     seats = [Seat(e, public, s, hashlib.sha256(b"%d %d" % (seed, s)).hexdigest()[:32]) for s in (0, 1)]
     rooms = [Room(s, follower, deck, first) for s, follower, deck in zip(seats, followers, (deck1, deck2))]
@@ -262,7 +272,13 @@ def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, follower
 
     def query(seat, said):
         said = service_frame(said)
-        return ask and ask(dict(said, deck_key=keys[seat.me]) if rooms else said)
+        if not ask:
+            return None
+        request = dict(said, deck_key=keys[seat.me]) if rooms else said
+        reply = ask(request)
+        if exchanges:
+            trace(exchanges[seat.me], request, reply)
+        return reply
 
     def send(seat, said, **more):
         write(seat=seat.me, **more, **said)
@@ -298,6 +314,9 @@ def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, follower
         n += 1
         again = asked[waiting] = asked.get(waiting, -1) + 1
         if not any(s.seq for s in seats):  # the opening hands, before anything is drawn
+            if fixed is not None:
+                from duelframe.opening import check_deal
+                check_deal(e, ordered)
             for seat in seats:
                 tell(seat)
         if view == "RunDialog" and a in NOTICES:
@@ -382,16 +401,36 @@ def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, follower
         tell(seat)
     write(end=over, result=e("DuelGetDuelResult"), finish=e("DuelGetDuelFinish"), turn=e("DuelGetTurnNum"), prompts=n,
           lp=[e("DuelGetLP", 0), e("DuelGetLP", 1)], seconds=round(time.monotonic() - start, 2),
-          **(dict(rooms=[x.report(over) for x in rooms]) if rooms else {}))
+          **(dict(rooms=[x.report(over) for x in rooms]) if rooms else {}),
+          **(dict(exchanges=[h.hexdigest() for h in exchanges]) if exchanges else {}))
 
 
-def main(root, deck1, deck2, seed, choices, first, path, port=None, room=None):
+def main(root, deck1, deck2, seed, choices, first, path, port=None, room=None, fixture=None):
+    fixed = None
+    if fixture is not None:
+        if room != "room" or first not in ("True", "False"):
+            raise ValueError("expected an offline room and a first player")
+        fixed = json.loads(Path(fixture).read_text("utf-8"))
+        if not isinstance(fixed, dict):
+            raise ValueError("expected a private fixed-deal object")
+        from duelframe.opening import fingerprint
     with gzip.open(path, "wt", encoding="utf8", compresslevel=3) as f:
         decks = [Path(x).stem for x in (deck1, deck2)]
-        ask, active = (service(int(port)) if port and port != "-" else None), {}
+        if fixed is not None and port and port != "-":
+            ports = [int(p) for p in port.split(",")]
+            if len(set(ports)) != 2 or len(ports) != 2 or not all(0 < p <= 65535 for p in ports):
+                raise ValueError("expected one local service per seat")
+            endpoints = [service(p) for p in ports]
+
+            def ask(said):
+                return endpoints[said["frame"]["board"]["my_player"]](said)
+        else:
+            ask = service(int(port)) if port and port != "-" else None
+        active = {}
         f.write(json.dumps(dict(decks=decks, seed=int(seed), choices=int(choices), first=first == "True",
                                 facts=FACTS, laws=list(LAWS), served=ask is not None,
-                                **(dict(room=True) if room else {}))) + "\n")
+                                **(dict(room=True) if room else {}),
+                                **(dict(fixed=fingerprint(fixed)) if fixed is not None else {}))) + "\n")
 
         def post(said):
             if any(event["name"] == "Detached" for event in said["events"]):
@@ -402,7 +441,7 @@ def main(root, deck1, deck2, seed, choices, first, path, port=None, room=None):
 
         try:
             play(Path(root), *[json.loads(Path(x).read_text()) for x in (deck1, deck2)], int(seed), int(choices), first == "True", f, room=bool(room),
-                 ask=post if ask else None)
+                 ask=post if ask else None, fixed=fixed)
         finally:
             # A failed isolated simulation releases its own seats. Otherwise
             # the next independent game can wait on the unfinished match.

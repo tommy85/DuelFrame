@@ -193,12 +193,12 @@ def validate_answer(row):
                 raise ValueError("automatic answer was not uniquely offered")
 
 
-def result_of(path, case, *, generated=False):
+def result_of(path, case, *, generated=False, first=True, fixed=None):
     """The original shadow may have failed. It is not the replay verdict."""
     with gzip.open(path, "rb") as stream:
         header = json.loads(next(stream))
-        if (header.get("seed") != case["seed"] or header.get("decks") != case["decks"]
-                or header.get("first") is not True or header.get("room") is not True
+        if (header.get("fixed") != fixed or header.get("seed") != case["seed"] or header.get("decks") != case["decks"]
+                or type(first) is not bool or header.get("first") is not first or header.get("room") is not True
                 or header.get("choices") != case["seed"] + CHOICE_OFFSET):
             raise ValueError("recording does not match the selected game")
         last = None
