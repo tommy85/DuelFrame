@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from functools import lru_cache
 from http.client import HTTPConnection
 from urllib.parse import urlsplit
@@ -480,12 +480,36 @@ def run(args, source, selected):
         report.parent.mkdir(parents=True,exist_ok=True)
     failed = 0
     inputs = input_digest(source)
-    with report.open("x",encoding="utf-8") as stream, ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        futures = {pool.submit(measure,args,case):case for case in selected}
+    # SDK conversion runs in Python. Give it independent interpreters
+    # when requested. The native driver already runs in a subprocess.
+    workers = min(args.jobs, len(selected))
+    sdk = not generate and args.check in ("sdk","both")
+    executor = ProcessPoolExecutor if sdk and workers > 1 else ThreadPoolExecutor
+    if executor is ProcessPoolExecutor:
+        # A large --seed list has already been applied by select().
+        # Do not send the entire filter to each worker for every duel.
+        args = argparse.Namespace(**{k:v for k,v in vars(args).items()
+                                    if k in ("action","folder","check","game","python","wine")})
+    with report.open("x",encoding="utf-8") as stream, executor(max_workers=workers) as pool:
+        futures = {}
+        for case in selected:
+            try:
+                task = pool.submit(measure,args,case)
+            except Exception as error:
+                # A dead worker can also prevent later submissions.
+                task = Future()
+                task.set_exception(error)
+            futures[task] = case
         for done, future in enumerate(as_completed(futures),1):
-            result = future.result()
-            result["inputs"] = inputs
             case = futures[future]
+            try:
+                result = future.result()
+            except Exception as error:
+                # Serialization errors and a broken process pool occur
+                # outside measure(). Preserve every seed for --failed.
+                result = dict(seed=case["seed"],decks=case["decks"],ok=False,
+                              failure=f"worker {type(error).__name__}: {error}"[:800])
+            result["inputs"] = inputs
             if generate:
                 case["original_pass"] = result["ok"]
             print(json.dumps(result,separators=(",",":")),file=stream,flush=True)

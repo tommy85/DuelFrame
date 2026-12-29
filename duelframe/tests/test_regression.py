@@ -1,5 +1,7 @@
 """Local datasets are generated on demand. No archived games are needed here."""
+from contextlib import redirect_stderr, redirect_stdout
 import gzip
+from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -188,6 +190,41 @@ class LocalFixtures(unittest.TestCase):
             write()
             with self.assertRaises(ValueError):
                 m.result_of(path,self.case)
+
+    def test_sdk_parallel_report_keeps_every_failure_and_schedule_digest(self):
+        selected = self.manifest["cases"][:3]
+        reports = []
+        self.args.check = "sdk"
+        self.args.seeds = [c["seed"] for c in selected]
+        for jobs in (1,2):
+            self.args.jobs = jobs
+            self.args.out = self.base/f"run-{jobs}.jsonl"
+            with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                self.assertEqual(m.run(self.args,self.manifest,selected),1)
+            report = list(map(json.loads,self.args.out.read_bytes().splitlines()))
+            self.assertEqual(len(report),len(selected))
+            self.assertTrue(all(not c["ok"] and "missing" in c["failure"] for c in report))
+            self.assertEqual([c["seed"] for c in m.select(self.manifest,SimpleNamespace(
+                seeds=None,failed=self.args.out))],self.args.seeds)
+            reports.append(sorted(report,key=lambda c:c["seed"]))
+        self.assertEqual(*reports)
+
+    def test_worker_death_and_refused_submissions_preserve_the_failed_seeds(self):
+        self.args.check,self.args.jobs,self.args.out = "sdk",2,self.base/"aborted.jsonl"
+        selected = self.manifest["cases"][:3]
+        finished,crashed = m.Future(),m.Future()
+        finished.set_result(dict(selected[0],ok=True))
+        crashed.set_exception(RuntimeError("lost worker"))
+        with patch.object(m,"ProcessPoolExecutor") as pool, redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            pool.return_value.__enter__.return_value.submit.side_effect = [
+                finished,crashed,RuntimeError("pool stopped")]
+            self.assertEqual(m.run(self.args,self.manifest,selected),1)
+        report = list(map(json.loads,self.args.out.read_bytes().splitlines()))
+        self.assertEqual(len(report),3)
+        self.assertEqual(sorted(r["failure"] for r in report if not r["ok"]),
+                         ["worker RuntimeError: lost worker","worker RuntimeError: pool stopped"])
+        self.args.failed = self.args.out
+        self.assertEqual(m.select(self.manifest,self.args),selected[1:])
 
     def test_files_check_pins_both_journals_to_the_same_duel_and_seat(self):
         path,rows,write = self.recording()

@@ -45,6 +45,8 @@ python -m duelframe.regression replay out/sample --check both \
 
 所有选择器都可用于 `list`、`generate` 和 `replay`。不指定时运行全部，`--jobs 4` 可并行跑 4 局。每次都使用新输出路径。生成命令写入新目录，回放命令写入 JSONL 文件。每局一行，失败返回非零退出码。
 
+使用 `--check sdk` 或 `--check both` 时，多局并行会为每个工作进程加载一份卡表。按可用 CPU 核心数和内存设置 `--jobs`，默认值为 1。不同并发数下报告行的先后次序可能不同，用种子和配对比对结果。
+
 | 选择器 | 范围 |
 | --- | --- |
 | `--smoke` | 第一组，每副牌各先后攻一次 |
