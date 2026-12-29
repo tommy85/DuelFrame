@@ -9,6 +9,7 @@ follower: start(me, first, counts), question(request), reply(request, wanted) fo
 
 from collections import deque
 import json
+from secrets import randbelow
 import time
 
 from ..shadow import engine as d, needs
@@ -257,6 +258,13 @@ class Player:
                     k = receipt[1]["res"]
                     self.quiet(said,True,row=k)
                     return self.done(ask,rows,[rows[k]],sends(view,kind,rows[k]),received=receipt)
+                if d.blind_count(said["frame"]):
+                    # The HUD asks for a blind pick. Sample once, before
+                    # either output path starts. Never sample on a repaint.
+                    k = randbelow(n)
+                    self.say("local blind selection",dict(count=n,index=k))
+                    self.quiet(said,True,row=k)
+                    return self.done(ask,rows,[rows[k]],sends(view,kind,rows[k]),local_blind=True)
             if first and view == "RunDialog" and a == 4 and hasattr(self.hand, "automatic"):
                 answer = self.hand.automatic()
                 if answer is not None:
@@ -451,7 +459,7 @@ class Player:
         self.hand.counts["answered unseen"] += 1
         return True
 
-    def done(self, ask, rows, plan, want, said=None, *, received=None):
+    def done(self, ask, rows, plan, want, said=None, *, received=None, local_blind=False):
         """Has it done, and tells the follower what came of it."""
         self.hand.zone = lambda zones: self.place(
             self.t.seat.subject(plan[0]["args"]) if plan and plan[0]["api"] == "command" else ask[2], zones
@@ -475,6 +483,11 @@ class Player:
             got = self.hand.do(ask, rows, plan, want)
             if self.placed_early(ask, plan, want, got):
                 got = ()
+        if local_blind and (not isinstance(got,tuple) or len(got) != 2 or got[0] != LIST
+                            or not isinstance(got[1],dict) or got[1].keys() != {"multi","res"}
+                            or got[1]["multi"] is not False or type(got[1]["res"]) is not int
+                            or not 0 <= got[1]["res"] < len(rows)):
+            raise OutOfSync("no confirmed response for the local blind selection")
         status = ("advanced" if got == () else "automatic" if want is None else
                   "matched" if got and fits(want, got) else "different")
         self.say("receipt", dict(seq=seq, frames=submitted, status=status, ms=round((time.monotonic() - start) * 1000),

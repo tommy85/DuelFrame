@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack, suppress
+from secrets import randbelow
 from types import SimpleNamespace
 import time
 
@@ -179,6 +180,7 @@ def exchange(link, hand, service, journal, output, say, shadow=None, on_result=N
     seq = mouse = draw = 1
     duel, last = None, None
     pending = None
+    local_blind = None
     try:
         while True:
             hand.net.check()
@@ -212,16 +214,24 @@ def exchange(link, hand, service, journal, output, say, shadow=None, on_result=N
             if said["duel"] != duel or said["seq"] != seq or said["frame"]["board"]["my_player"] != hand.room.me:
                 raise OutOfSync("out-of-order Solo frame")
             events = said["events"]
+            forwarded = []
             if any(e["name"] in ("Gap", "SubmitError", "Stalled", "ManualInput") for e in events):
                 raise OutOfSync(f"Solo input failed at {seq}")
             for event in events:
                 if event["name"] in ("Submitted", "Picked"):
-                    if pending != (event.get("request"), event.get("choice")):
+                    if (type(event.get("request")) is not int or type(event.get("choice")) is not int
+                            or pending != (event["request"],event["choice"])):
                         raise OutOfSync("the Solo client applied a different decision")
+                    if local_blind is not None and (event["name"] != "Submitted" or pending != local_blind):
+                        raise OutOfSync("unexpected blind selection receipt")
                     if shadow is not None:
                         shadow.confirm(*pending)
                     say("receipt", dict(seq=pending[0], status="picked" if event["name"] == "Picked" else "submitted"))
                     pending = None
+                    if local_blind is not None:
+                        local_blind = None
+                        continue
+                forwarded.append(event)
             if pending and said["armed"]:
                 raise OutOfSync("a Solo decision has no receipt")
             local = said.pop("local", None)
@@ -245,7 +255,19 @@ def exchange(link, hand, service, journal, output, say, shadow=None, on_result=N
             last = said
             if shadow is None:
                 journal(request=said)
-            index = remote(engine.service_frame(said))
+            visible = dict(said,events=forwarded)
+            count = engine.blind_count(said["frame"]) if said["armed"] else 0
+            if count:
+                # Keep the public observations in order, but the SDK
+                # receives no question and no synthetic submission.
+                snapshot = dict(visible,armed=False,frame=dict(visible["frame"],choices=[],selection=None))
+                if remote(engine.service_frame(snapshot)) is not None:
+                    raise OutOfSync("unexpected decision for a blind observation")
+                index = randbelow(count)
+                local_blind = seq,index
+                say("local blind selection",dict(count=count,index=index))
+            else:
+                index = remote(engine.service_frame(visible))
             if index is not None:
                 if timing:
                     api = said["frame"]["choices"][index]["api"]

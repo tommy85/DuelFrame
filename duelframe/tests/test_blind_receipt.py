@@ -2,13 +2,16 @@
 from collections import Counter, deque
 from types import SimpleNamespace as Obj
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from duelframe.live.clicks import Clicks, list_binding
 from duelframe.live.direct import Direct
 from duelframe.live.events import ROOM
 from duelframe.live.packets import LIST, RESULT
 from duelframe.live.player import Frames, Player
+from duelframe.live.solo import exchange
+from duelframe.shadow.engine import blind_count
+from duelframe.regression import validate_answer
 from duelframe.shadow.client import OutOfSync
 from duelframe.windows import blind
 from duelframe.windows.actuator import MasterDuelActuator
@@ -84,6 +87,111 @@ class BlindReceipt(unittest.TestCase):
             self.assertEqual(received["facts"]["log"], self.shown)
             self.assertEqual(received["facts"]["log_at"],3)
             self.assertEqual(received["events"],self.said["events"])
+
+    def test_one_local_pick_per_compulsory_blind_question_on_both_outputs(self):
+        for direct in (False,True):
+            self.setUp()
+            h = self.h
+            h.net.shown = True
+            adapter = h
+            if direct:
+                adapter = Direct.__new__(Direct)
+                adapter.hand,adapter.tend,adapter.seq = h,Mock(),12
+                self.player.hand = adapter
+            adapter.do = Mock(return_value=self.answer[1:])
+            with patch("duelframe.live.player.randbelow",return_value=1) as rng:
+                self.player.question(*self.ask)
+            rng.assert_called_once_with(2)
+            self.policy.assert_not_called()
+            adapter.do.assert_called_once()
+            self.assertEqual(adapter.do.call_args.args[2][0]["args"],[1])
+            self.follower.answer.assert_called_once_with(self.said,row=1)
+            self.assertFalse(self.player.changed)
+            self.assertEqual(self.player.frames.log,self.shown)
+
+    def test_an_issued_blind_command_still_requires_the_matching_receipt(self):
+        self.h.net.shown = True
+        self.h.do = Mock(return_value=self.answer[1:])
+        with patch("duelframe.live.player.randbelow",return_value=0) as rng:
+            self.player.question(*self.ask)
+        rng.assert_called_once_with(2)
+        self.assertEqual(self.player.changed,1)
+        self.follower.answer.assert_called_once_with(self.said,row=1)
+        self.policy.assert_not_called()
+
+    def test_only_anonymous_mandatory_ordinals_are_local(self):
+        frame = self.said["frame"]
+        self.assertEqual(blind_count(frame),2)
+        for changed in (dict(min=0),dict(max=2),dict(picked=[0]),dict(multi=True),dict(count=1)):
+            self.assertEqual(blind_count(dict(frame,selection=dict(frame["selection"],**changed))),0)
+        for changed in (dict(api="list"),dict(card_id=15),dict(candidate_slot=[0,15,0]),
+                        dict(text_id=123),dict(args=[True]),dict(args=[0]),dict(own_deck_candidate=True)):
+            first,second = frame["choices"]
+            self.assertEqual(blind_count(dict(frame,choices=[first,dict(second,**changed)])),0)
+        self.assertEqual(blind_count(dict(frame,subtype=39)),0)
+
+    def test_failed_or_unseen_ordinal_never_reaches_the_shadow_as_an_answer(self):
+        for invalid in (None,(),(RESULT,[1]),(LIST,dict(multi=False,res=True)),
+                        (LIST,dict(multi=False,res=2)),(LIST,dict(multi=True,res=[0]))):
+            self.setUp()
+            self.h.net.shown = True
+            self.h.do = Mock(return_value=invalid)
+            with self.assertRaises(OutOfSync):
+                self.player.question(*self.ask)
+            self.follower.answer.assert_not_called()
+            self.policy.assert_not_called()
+
+    def test_only_unarmed_in_range_blind_receipts_can_be_replayed(self):
+        row = dict(self.said,seat=1,armed=False,copies=["blind",[1]])
+        row["frame"]["board"] = dict(my_player=1)
+        validate_answer(row)
+        only = dict(row["frame"],choices=row["frame"]["choices"][:1],
+                    selection=dict(row["frame"]["selection"],count=1))
+        validate_answer(dict(row,frame=only,copies=["blind",[0]]))
+        only["choices"] = [dict(only["choices"][0],card_id=42)]
+        with self.assertRaises(ValueError):
+            validate_answer(dict(row,frame=only,copies=["blind",[0]]))
+        for change in (dict(armed=True),dict(copies=["blind",[True]]),dict(copies=["blind",[2]]),
+                       dict(copies=["blind",[]]),dict(facts=dict(ask=["RunList",0,138,0]))):
+            with self.assertRaises(ValueError):
+                validate_answer(dict(row,**change))
+
+    def test_a_malformed_solo_receipt_cannot_confirm_the_local_answer(self):
+        for change in (dict(name="Picked"),dict(choice=True),dict(request=True),dict(choice=0)):
+            frame = dict(self.said["frame"],board=dict(my_player=1))
+            event = dict(dict(name="Submitted",request=1,choice=1),**change)
+            link, hand, shadow = Mock(), Mock(), Mock()
+            hand.room.me = 1
+            shadow.observe.side_effect = lambda s,local:s
+            link.read.side_effect = [dict(self.said,duel="D",seq=1,armed=True,frame=frame),
+                                     dict(duel="D",seq=2,armed=False,frame=frame,events=[event])]
+            with patch("duelframe.live.solo.Remote") as service, patch("duelframe.live.solo.randbelow",return_value=1):
+                service.return_value.return_value = None
+                with self.assertRaises(OutOfSync):
+                    exchange(link,hand,Mock(),Mock(),"engine",Mock(),shadow)
+            shadow.confirm.assert_not_called()
+
+    def test_solo_forwards_the_display_without_requesting_a_decision(self):
+        frame = dict(self.said["frame"],board=dict(my_player=1))
+        first = dict(self.said,duel="D",seq=1,armed=True,frame=frame)
+        final = dict(duel="D",seq=2,armed=False,frame=dict(board=frame["board"],choices=[]),
+                     events=[dict(name="Submitted",request=1,choice=1),dict(name="Outcome",result="Win",finish=1),
+                             dict(name="Detached")])
+        link, h = Mock(),Mock()
+        h.room.me = 1
+        h.counts = Counter()
+        link.read.side_effect = [first,final]
+        with patch("duelframe.live.solo.Remote") as service, patch("duelframe.live.solo.randbelow",return_value=1) as rng:
+            remote = service.return_value
+            remote.return_value = None
+            exchange(link,h,Mock(),Mock(),"engine",Mock())
+        rng.assert_called_once_with(2)
+        self.assertEqual(link.send.call_args_list[0].args[1]["index"],1)
+        visible,end = [call.args[0] for call in remote.call_args_list]
+        self.assertFalse(visible["armed"])
+        self.assertFalse(visible["frame"]["choices"])
+        self.assertEqual(visible["facts"]["log"],self.shown)
+        self.assertEqual([x["name"] for x in end["events"]],["Outcome","Detached"])
 
     def test_an_interactive_list_stays_interactive_until_a_receipt_arrives(self):
         self.h.net.shown = True

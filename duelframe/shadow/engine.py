@@ -100,6 +100,28 @@ def display_list(kind, items=None):
     return True
 
 
+def blind_count(frame):
+    """Only a compulsory single pick among anonymous ordinals has no
+    policy decision. Optional selections and named rows are different."""
+    if frame.get("window") != "RunList" or frame.get("subtype") != 138:
+        return 0
+    menu, rows = frame.get("selection") or {}, frame.get("choices") or ()
+    if not isinstance(menu,dict) or not isinstance(rows,(list,tuple)):
+        return 0
+    n = len(rows)
+    if (not n or menu.get("multi") is not False or menu.get("picked") != []
+            or any(type(menu.get(k)) is not int for k in ("min","max","count"))
+            or (menu["min"],menu["max"],menu["count"]) != (1,1,n)):
+        return 0
+    for i,row in enumerate(rows):
+        if (not isinstance(row,dict) or row.get("api") != "blind"
+                or row.get("args") != [i] or type(row["args"][0]) is not int
+                or row.get("card_id") or row.get("text_id") or row.get("candidate_slot") is not None
+                or row.get("candidate_pile") is not None or row.get("own_deck_candidate")):
+            return 0
+    return n
+
+
 def declaration_menu(kind):
     """Validate the same predicate for either seat before binding a name."""
     menu = declarations()[0].get(kind)

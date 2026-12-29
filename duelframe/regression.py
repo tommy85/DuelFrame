@@ -175,6 +175,14 @@ def validate_answer(row):
     else:
         api,indices = row["copies"]
         menu = row["frame"].get("selection")
+        if api == "blind":
+            from .shadow.engine import blind_count
+            count = blind_count(row["frame"])
+            if (row.get("armed") is not False or not count or not isinstance(indices,list)
+                    or len(indices) != 1 or type(indices[0]) is not int or not 0 <= indices[0] < count
+                    or row["facts"].get("ask") != ["RunList",seat,138,0]):
+                raise ValueError("invalid automatic blind selection")
+            return
         if (row["frame"]["window"] != "RunList" or not isinstance(menu,dict)
                 or menu.get("picked") != [] or type(menu.get("multi")) is not bool
                 or any(type(menu.get(k)) is not int for k in ("count","min","max"))

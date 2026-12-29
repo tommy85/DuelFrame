@@ -27,7 +27,7 @@ from duelframe.traits import WHOLE as RITUAL_LEVEL  # noqa: E402
 from duelframe.shadow import AHEAD, alike, needs  # noqa: E402
 from duelframe.shadow.client import Process  # noqa: E402
 from duelframe.shadow.engine import (ASKING, AUTO, COUNTED, DECK, EXTRA, FACTS, HAND, NOTICES, PILES, RESULTS, SCALES, TARGET, VIEWS,  # noqa: E402
-                                     Engine, Public, Seat, acknowledge, auto_copy, closing_interval, service_frame, submit, unoffered)
+                                     Engine, Public, Seat, acknowledge, auto_copy, blind_count, closing_interval, service_frame, submit, unoffered)
 
 
 def fused(facts):
@@ -358,6 +358,10 @@ def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, follower
                             rooms[who].answered(said, unoffered=[view, a, b, c], calls=calls)
                     break
                 copies = seat.copies if view == "RunList" and kind < 138 else None
+                if rooms and alone is None and (count := blind_count(said["frame"])):
+                    # Model a client-side random pick with the reproducible
+                    # answer stream. Only the private replay needs its index.
+                    copies = ["blind", [rng.randrange(count)]]
                 if copies:
                     calls = submit(e, view, kind, dict(api=copies[0], args=copies[1]))
                     send(seat, dict(said, armed=False), copies=copies, again=again)
