@@ -229,7 +229,10 @@ class Question:
             # A previous reveal pins the card to an SDK sequence. MD may
             # put the same card at the end of the next display without a
             # MOVE. Keep its SDK identity and use each copy only once.
-            card = field.hidden_extra(player, code, under)
+            group = self.tell.confirmed_extra(player) if hasattr(self.tell,"confirmed_extra") else ()
+            card = next((x for x in group if x.code == code and x not in under), None)
+            if card is None:
+                card = field.hidden_extra(player, code, under)
             if card:
                 under.append(card)
                 return field.place(card)
@@ -493,7 +496,19 @@ class Question:
         low, high = max(1, low), min(high, len(rows))
         self.say(wire.SELECT_CARD, bytes([self.me, (2 if attack else 1) * (ends is not None), low, high, len(rows)]) + self.shown(cards),
                  DISCARD if convert.limit else self.hint())
-        return lambda r: (ends, ()) if whole(r) == -1 and ends is not None else self.several([rows[i] for i in self.picked(r, low, high, len(rows))], known)
+        def reply(r):
+            self.extra_request = None
+            if whole(r) == -1 and ends is not None:
+                return ends, ()
+            chosen = self.picked(r,low,high,len(rows))
+            if len(chosen) == 1 and high == 1 and hasattr(self.tell,"confirmed_extra"):
+                cid,p,zone,i,_ = cards[chosen[0]]
+                if zone == wire.EXTRA and p != self.me:
+                    for obj in self.tell.confirmed_extra(1-self.tell.me):
+                        if obj.code == cid and self.tell.field.place(obj)[:3] == (p,zone,i):
+                            self.extra_request = self.tell.extra_group,obj
+            return self.several([rows[i] for i in chosen], known)
+        return reply
 
     @staticmethod
     def picked(response, low, high, n):
@@ -509,6 +524,11 @@ class Question:
         cards = [x for x in cards if x[0] and x[1] != self.me and x[2] in (wire.DECK, wire.EXTRA, wire.REMOVED) and x[4] & wire.OPEN != x[4]]
         if cards:
             extra = {x[3]: x[0] for x in cards if x[2] == wire.EXTRA}
+            if len(extra) == len(cards) and hasattr(self.tell,"confirmed_extra"):
+                group = self.tell.confirmed_extra(1-self.tell.me)
+                published = {(x.code,*self.tell.field.place(x)[:3]) for x in group}
+                if published and all(x[:4] in published for x in cards):
+                    return
             display = getattr(self.tell, "extra_display", None)
             if display and len(extra) == len(cards):
                 link, player, codes = display

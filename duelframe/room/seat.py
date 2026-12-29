@@ -318,6 +318,7 @@ class Seat(md.Seat):
 
     def __init__(self, cards, main, extra=()):
         self.teller = Teller(cards, extra)
+        self.extra_request = None
         self.waiting = []  # messages for the player
         self.asked = None  # the open question
         self.replies, self.again = [], []  # questions and their responses: since the client took an answer; those it did not take
@@ -440,6 +441,7 @@ class Seat(md.Seat):
         answer = self.given
         given = self.given and self.open
         super().settle(events)
+        self.confirm_extra(answer, events, given is not None and self.standing is given)
         for event in events:
             if event["name"] == "MissedEffect":
                 self.standing.missed(event)
@@ -456,6 +458,25 @@ class Seat(md.Seat):
             if pick is not None:
                 self.standing.covered_pick = pick
             self.again, self.replies = [] if self.standing is given else self.replies, []
+
+    def confirm_extra(self, answer, events, accepted):
+        """Promote an intended identity only after this exact list row was submitted."""
+        pending, self.extra_request = self.extra_request, None
+        t = self.teller
+        if not pending and not t.extra_choice:
+            return
+        controls = [e for e in events if e["name"] in (*md.TAKEN,*md.OTHER,"Gap","Stalled")]
+        if not answer and not pending and not controls:
+            return
+        if (not accepted or not answer or len(controls) != 1 or controls[0]["name"] != "Submitted"
+                or any(type(controls[0].get(k)) is not int for k in ("request","choice"))
+                or (controls[0]["request"],controls[0]["choice"]) != answer):
+            t.extra_choice = None
+            return
+        if pending:
+            expected, group, obj = pending
+            t.extra_choice = (obj if expected == answer and t.extra_group is group
+                              and obj in t.confirmed_extra(1-t.me) else None)
 
     def ask(self):
         reader, convert = self.open.reader, self.open.convert
@@ -520,7 +541,12 @@ class Seat(md.Seat):
         if answer is None:
             return question
         self.asked, (k, self.open.plan) = None, answer
-        return self.take(k)
+        result = self.take(k)
+        extra = getattr(question,"extra_request",None)
+        if (extra and type(result) is int and self.given == (self.said["seq"], result)
+                and self.said["frame"]["choices"][result]["api"] == "list"):
+            self.extra_request = self.given,*extra
+        return result
 
     def take(self, k):
         self.open.convert.answered(self.now.semantic[k])

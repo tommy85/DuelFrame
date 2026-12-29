@@ -65,6 +65,7 @@ class Teller:
         self.chain_cards, self.negated, self.disabled = {}, set(), set()
         self.pending_link = self.running_link = self.applied_link = None
         self.extra_display = None
+        self.extra_group = self.extra_choice = None
         self.extra_placing = None
         self.pending_shuffle = None
 
@@ -112,6 +113,8 @@ class Teller:
             if tell := getattr(self, view, None):
                 tell(k, a, b, c, card)
         self.close()
+        if self.extra_choice and facts.get("ask",[])[:2] not in (["WaitInput",7],["RunDialog",10]):
+            self.extra_choice = None
         if not final:
             self.early(attachments, facts.get("placing") or {})
             self.refresh()
@@ -124,6 +127,7 @@ class Teller:
         """Send a full inspection before any optional action. Do not
         treat the displayed order as the order of a hidden deck."""
         link = mark >> 8
+        self.extra_group = self.extra_choice = None
         rows = self.run(k, lambda r: r[1:3] == [owner, zone] and r[3] >> 8 == link)
         viewer = 1-owner if zone == EXTRA_DECK else owner
         if (zone not in (EXTRA_DECK, DECK) or zone == DECK and owner != self.me
@@ -211,6 +215,8 @@ class Teller:
         """YGOPro sends the size of the full pile. Only its owner gets
         the names. The face-up tail never joins the shuffled portion."""
         self.extra_placing = None
+        self.extra_group = self.extra_choice = None
+        self.field.extra_shown[owner].clear()
         pile = self.field.pile(owner, EXTRA_DECK)
         if not pile:
             return
@@ -292,6 +298,7 @@ class Teller:
         self.arriving.clear()
         self.summon_source.clear()
         self.extra_placing = None
+        self.extra_group = self.extra_choice = None
         self.summoned, self.fight, self.resolving = 0, (), 0
 
     def concealed_exit(self, p, index, options):
@@ -442,6 +449,10 @@ class Teller:
         if self.empty_relocation(k, a, b, c, card):
             return
         self.move_card(k, a, b, c, card)
+        self.extra_group = self.extra_choice = None
+        for player,zone,_ in (place(b),place(c)):
+            if zone == EXTRA_DECK:
+                self.field.extra_shown[player].clear()
         if EXTRA_DECK in (place(b)[1], place(c)[1]):
             self.extra_placing = None
         # Keep the pre-move order until the departing object has been
@@ -481,6 +492,19 @@ class Teller:
         x = self.leaving(b, code, getattr(row,"entry",0), getattr(row,"back",0),
                          getattr(row,"extra_entry",0),
                          summon=why == SPECIAL and mine and new[1] < 7 and not new[2]) or Card(code)
+        if (old[1] == EXTRA_DECK and old[0] != new[0] and new[1] < 7 and not new[2]
+                and why == SPECIAL and not b >> 14 & 1 and not getattr(row,"extra_entry",0)):
+            matches = [obj for obj in self.confirmed_extra(old[0]) if obj.code == code]
+            if self.extra_choice in matches:
+                x = self.extra_choice
+            elif len(matches) == 1:
+                x = matches[0]
+            elif matches:
+                # Only the choosing seat can know which reply was sent.
+                # The owner still knows it came from this public group.
+                if (mine or len({(m.status,m.extra_stay,m.pile_name,m.position) for m in matches}) > 1):
+                    raise ValueError("unconfirmed same-printing Extra Deck choice")
+                x = matches[0]
         if self.declaring and self.declaring[2] is x:
             self.declaring = None
         if self.declared:
@@ -814,6 +838,7 @@ class Teller:
         self.say(wire.CHAINED, "B", c)
 
     def ChainRun(self, k, a, b, c, card):
+        self.extra_group = self.extra_choice = None
         self.extra_placing = None
         self.extra_display = None
         self.pending_shuffle = None
@@ -864,6 +889,7 @@ class Teller:
         self.over = c
 
     def ChainEnd(self, k, a, b, c, card):
+        self.extra_group = self.extra_choice = None
         self.extra_placing = None
         self.extra_display = None
         self.declared.pop(c, None)
@@ -1051,9 +1077,25 @@ class Teller:
                     x for x in order if x not in raised] + raised
         return result
 
+    def confirmed_extra(self, owner):
+        """Only this resolving link's still-valid partial display."""
+        if not self.extra_group:
+            return ()
+        link, p, rows = self.extra_group
+        if (owner != p or not link or link != self.resolving or link != self.applied_link
+                or link in self.disabled or link in self.negated or not self.running_link
+                or self.running_link[0] != 1-owner):
+            return ()
+        pile = self.field.pile(owner,EXTRA_DECK)
+        if any(i >= len(pile) or pile[i] is not obj or obj.code != code or obj.position & OPEN
+               or self.field.extra_shown[owner].get(order) is not obj for order,i,obj,code in rows):
+            return ()
+        return tuple(obj for _,_,obj,_ in rows)
+
     def CardLockon(self, k, a, b, c, card):
         """c: 0 a card that is aimed at, or chosen by an effect, 2 one both players are shown."""
         display = getattr(self.rows[k],"blind_display",None)
+        self.extra_group = self.extra_choice = None
         rows = self.run(k, lambda row: row[3] == c and (c != 2 or row[1] == a)
                         and getattr(row,"blind_display",None) == display)
         if display:
@@ -1091,6 +1133,18 @@ class Teller:
                         and self.leaving(old, code) is self.field.find(owner, EXTRA_DECK, b >> 8, code)):
                     return
         bound = self.repeated_targets(k, rows) if c == 0 and len(rows) > 1 else {}
+        if (c == 2 and b & 255 == EXTRA_DECK and not self.inspection(a & 1)
+                and all(p == a and place_id & 255 == EXTRA_DECK and self.code(mid) for _,p,place_id,_,mid in rows)):
+            owner = a & 1
+            members = [(slot >> 8,self.code(mid)) for _,_,slot,_,mid in rows]
+            objects = self.field.confirm_extra(owner,members)
+            bound = dict(enumerate(objects))
+            pile = self.field.pile(owner,EXTRA_DECK)
+            if (self.resolving and self.applied_link == self.resolving and self.running_link
+                    and self.running_link[0] == 1-owner and self.resolving not in self.disabled
+                    and self.resolving not in self.negated):
+                self.extra_group = self.resolving,owner,tuple((order,pile.index(obj),obj,code)
+                                                               for obj,(order,code) in zip(objects,members))
         cards, used, promoted = [], set(), {}
         for n, (_, p, slot, _, mid) in enumerate(rows):
             p, z, code = p & 1, slot & 255, self.code(mid)

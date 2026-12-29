@@ -3,6 +3,7 @@
 import struct
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from duelframe import Cards
 from duelframe.md.view import EXTRA_DECK
@@ -10,6 +11,7 @@ from duelframe.room import wire
 from duelframe.room.ask import Question
 from duelframe.room.field import Card, Field
 from duelframe.room.tell import Teller
+from duelframe.room.seat import Seat
 from duelframe.traits import INSPECT_EXTRA
 
 
@@ -125,6 +127,157 @@ class Inspections(unittest.TestCase):
                 q.confirm([(c, 1, wire.EXTRA, i, 8) for i, c in enumerate(group)])
             t.ChainEnd(0, 0, 8, 2, 18196)
             self.assertFalse(any(msg[0] == wire.SHUFFLE_EXTRA for msg in t.out))
+
+    def test_partial_extra_displays_reuse_ordinals_not_the_first_copy(self):
+        for owner_view in (0,1):
+            for first in (0,1):
+                t,group = self.link(owner_view,mode=None,first=first)
+                pile = t.field.pile(1,EXTRA_DECK)
+                a,b = group[0],group[2]
+                pile[:] = [Card(c if owner_view else 0,8) for c in (b,a,a)]
+                def display(pairs):
+                    t.rows = [["CardLockon",1,EXTRA_DECK | i<<8,2,mid] for i,mid in pairs]
+                    t.CardLockon(0,*t.rows[0][1:])
+                    self.assertEqual(t.out[-1][:4],bytes([31,first,0,len(pairs)]))
+                    values = list(struct.iter_unpack("<I3B",t.out[-1][4:]))
+                    self.assertEqual(len(set(x[-1] for x in values)),len(values))
+                    for code,p,z,i in values:
+                        self.assertEqual((p,z,pile[i].code),(1-first,wire.EXTRA,code))
+                    return values
+                one,two = display([(0,4386),(1,4386)])
+                self.assertEqual(display([(1,4386),(0,4386)]),[two,one])
+                reused,fresh = display([(1,4386),(2,11263)])
+                self.assertEqual(reused,two)
+                self.assertEqual(fresh[0],b)
+                self.assertEqual(len({one[-1],two[-1],fresh[-1]}),3)
+                if not owner_view:
+                    q = Question.__new__(Question)
+                    q.tell,q.me,q.messages=t,first,[]
+                    held=[]
+                    calls = [q.unplaced(dict(candidate_pile=[1,14]),code,n,held)
+                             for n,code in enumerate([a,b])]
+                    self.assertEqual([x[2] for x in calls],[two[-1],fresh[-1]])
+                    q.confirm([(a,*calls[0]),(b,*calls[1])])
+                    self.assertFalse(q.messages)
+                    q.confirm([(a,*calls[0])])
+                    self.assertFalse(q.messages)
+                    q.confirm([(*one,8)])
+                    self.assertEqual(q.messages[0][0],wire.CONFIRM_CARDS)
+                # A special summon from the exposed pair must use the second copy.
+                move=["CardMove",3<<16,29,16388,4386]
+                t.rows=[move]
+                t.CardMove(0,*move[1:])
+                last=next(m for m in reversed(t.out) if m[0]==wire.MOVE)
+                self.assertEqual((last[5],last[6],last[7]),(1-first,wire.EXTRA,two[-1]))
+                self.assertFalse(t.field.extra_shown[1])
+                self.assertFalse(t.confirmed_extra(1))
+
+    def test_no_previous_group_across_a_different_link_or_shuffle(self):
+        t,group = self.link(0,mode=None)
+        t.rows = [["CardLockon",1,14,2,4386],["CardLockon",1,270,2,4386]]
+        t.CardLockon(0,*t.rows[0][1:])
+        pile=t.field.pile(1,14)
+        self.assertEqual(t.confirmed_extra(1),tuple(pile[:2]))
+        self.assertFalse(t.confirmed_extra(0))
+        pile.reverse()
+        self.assertFalse(t.confirmed_extra(1))
+        pile.reverse()
+        with patch.object(t,"resolving",3):
+            self.assertFalse(t.confirmed_extra(1))
+        with patch.object(t,"disabled",{2}):
+            self.assertFalse(t.confirmed_extra(1))
+        t.ChainEnd(2,0,8,2,18196)
+        self.assertFalse(t.confirmed_extra(1))
+        self.assertEqual(len(t.field.extra_shown[1]),2)
+        t.shuffle_extra(1)
+        self.assertFalse(t.field.extra_shown[1])
+        self.assertTrue(all(not c.code for c in pile))
+
+    def test_extra_ordinal_conflicts_cannot_partly_reveal_a_group(self):
+        f=Field(0)
+        pile=f.pile(1,14)
+        pile.extend((Card(7),Card(),Card(9,wire.OPEN)))
+        for pairs in ([(0,7),(0,7)],[(0,7),(1,7),(2,7)],[(3,7)],[(0,0)]):
+            with self.assertRaises(ValueError):
+                f.confirm_extra(1,pairs)
+            self.assertFalse(f.extra_shown[1])
+            self.assertEqual([c.code for c in pile],[7,0,9])
+
+    def test_an_open_extra_monster_cannot_supply_a_name_for_an_unknown_back(self):
+        field = Field(0)
+        pile = field.pile(0,EXTRA_DECK)
+        pile.extend((Card(0,8),Card(31,wire.OPEN)))
+        with self.assertRaisesRegex(ValueError,"face"):
+            field.confirm_extra(0,[(0,31)])
+        self.assertEqual([x.code for x in pile],[0,31])
+        self.assertFalse(field.extra_shown[0])
+        self.assertEqual(field.confirm_extra(0,[(0,32),(1,31)]),pile)
+        field=Field(0)
+        pile=field.pile(0,EXTRA_DECK)
+        pile.extend((Card(0,8),Card(31,wire.OPEN)))
+        self.assertEqual(field.confirm_extra(0,[(0,31),(1,32)]),pile[::-1])
+        self.assertEqual([c.code for c in pile],[32,31])
+
+    def test_owner_activation_cost_assigns_two_different_copies(self):
+        t,group = self.link(1,mode=None)
+        t.resolving = t.applied_link = t.running_link = None
+        pile=t.field.pile(1,EXTRA_DECK)
+        pile[2].code=group[0]
+        t.rows = [["CardLockon",1,14,2,4386],["CardLockon",1,270,2,4386]]
+        t.CardLockon(0,*t.rows[0][1:])
+        rows=list(struct.iter_unpack("<I3B",t.out[-1][4:]))
+        self.assertEqual([x[-1] for x in rows],[0,2])
+        self.assertFalse(t.confirmed_extra(1))
+
+    def test_a_duplicate_choice_binds_only_on_its_actual_submission(self):
+        for how in ("sent","wrong","manual","missing","different link","picked","cancel"):
+            with self.subTest(how=how):
+                t,group = self.link(0,mode=None)
+                pile=t.field.pile(1,EXTRA_DECK)
+                for x in pile:x.code=group[0]
+                t.field.extra_shown[1][0]=pile[0]  # not one of the two candidates
+                t.rows = [["CardLockon",1,270,2,4386],["CardLockon",1,526,2,4386]]
+                t.CardLockon(0,*t.rows[0][1:])
+                second=pile[2]
+                q=Question.__new__(Question)
+                q.tell,q.me,q.messages,q.places=t,0,[],{}
+                q.frame=dict(context=[0],aux=[0]*256,msg=15)
+                q.ops,q.finish,q.leave=[0,1,2],None,2
+                q.convert=SimpleNamespace(going=False,limit=False)
+                q.now=SimpleNamespace(pendulum=False,data=dict(selection=dict(min=1,max=1)),
+                                      semantic=[(15,0,group[0],None,None,"list",(i,)) for i in range(2)])
+                q.listing=lambda rows:[(group[0],1,wire.EXTRA,i,8) for i in (1,2)]
+                q.ordered=lambda rows,cards:(rows,cards)
+                q.hint=lambda:0
+                q.read=q.cards()
+                seat=Seat(self.cards,[])
+                seat.teller=t
+                seat.open=seat.stand()
+                seat.said=dict(seq=18,frame=dict(choices=[dict(api="list")]*2+[dict(api="pass")]))
+                seat.asked=q
+                def take(k):
+                    seat.given=18,k
+                    return k
+                seat.take=take
+                index=seat.answered(bytes([1,1]) if how!="cancel" else b"\xff"*4)
+                self.assertIsNone(t.extra_choice)
+                self.assertEqual(index,2 if how=="cancel" else 1)
+                ack=dict(name="Picked" if how=="picked" else "Submitted",request=18,
+                         choice=0 if how=="wrong" else index)
+                if how=="different link":t.ChainEnd(2,0,8,2,18196)
+                seat.seq=19
+                events=[] if how=="missing" else [dict(name="ManualInput")] if how=="manual" else [ack]
+                seat.settle(events)
+                self.assertIsNone(seat.extra_request)
+                if how=="sent":
+                    self.assertIs(t.extra_choice,second)
+                    move=["CardMove",3<<16,29,16388,4386]
+                    t.rows=[move]
+                    t.CardMove(0,*move[1:])
+                    self.assertIs(t.field.on(0,2),second)
+                    self.assertNotIn(second,pile)
+                else:
+                    self.assertIsNone(t.extra_choice)
 
     def test_script_uses_the_same_group_and_a_reachable_shuffle(self):
         from tools.mf_runtime_md_traits import extra_inspections

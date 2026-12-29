@@ -7,6 +7,7 @@ index, and gives YGOPro's: player, location, sequence, position; a material's po
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 
 from .wire import CLOSED, DECK, EXTRA, GRAVE, HAND, MZONE, OPEN, OVERLAY, REMOVED, SZONE
@@ -41,6 +42,7 @@ class Field:
         self.zones, self.piles = {}, {(p, location): [] for p in (0, 1) for location in PILES.values()}
         self.left = {}  # the monster that left a zone last: its materials go after it, each on its own
         self.promoted = {}  # public pile order when MD has raised one of several same-print cards
+        self.extra_shown = ({}, {})  # MD disclosure ordinal -> card, never a hidden deck index
 
     def pile(self, player, zone):
         return self.piles[player ^ self.first, PILES[zone]]
@@ -102,6 +104,8 @@ class Field:
             del host.under[index]
         elif pile is not None:
             del pile[sequence]
+            if location == EXTRA:
+                self.extra_shown[player ^ self.first].clear()
             order = self.promoted.get((player, location))
             if order is not None and card in order:
                 order.remove(card)
@@ -123,6 +127,8 @@ class Field:
             at = 0 if bottom else len(pile)
             if location == EXTRA and position != OPEN:
                 at -= sum(x.position == OPEN for x in pile)
+            if location == EXTRA:
+                self.extra_shown[player ^ self.first].clear()
             pile.insert(at, card)
             order = self.promoted.get((player, location))
             if order is not None:
@@ -196,11 +202,56 @@ class Field:
         return out
 
     def hidden_extra(self, player, code, used):
-        """A display index in a hidden Extra Deck lasts only for that
-        display. Preserve an earlier public identity in its SDK slot.
+        """Preserve an earlier public identity in its SDK slot.
         Different rows of one display require different objects."""
         return next((x for name in (code, 0) for x in self.pile(player, 14)
                      if x.code == name and x not in used and not x.position & OPEN), None)
+
+    def confirm_extra(self, player, members):
+        """Assign one SDK object per display ordinal until the pile changes.
+        The owner's list can have an independent order, including duplicates.
+        Plan the entire group before changing a single visible binding.
+        """
+        pile = self.pile(player,14)
+        shown = self.extra_shown[player].copy()
+        used = set(shown.values())
+        if len(used) != len(shown) or any(x not in pile for x in used):
+            raise ValueError("stale Extra Deck disclosure")
+        if len({ordinal for ordinal,_ in members}) != len(members):
+            raise ValueError("duplicate Extra Deck disclosure")
+        # Count the whole group before assigning an ordinal. A different
+        # name can require the only anonymous back, regardless of display order.
+        free = [x for x in pile if x not in used]
+        unknown = sum(not x.code and not x.position & OPEN for x in free)
+        required = Counter(code for i,code in members if i not in shown)
+        named = Counter(x.code for x in free if x.code)
+        mandatory = sum((required - named).values())
+        if mandatory > unknown:
+            raise ValueError("insufficient Extra Deck copies")
+        chosen = []
+        for ordinal,code in members:
+            if not code or not 0 <= ordinal < len(pile):
+                raise ValueError("invalid Extra Deck disclosure")
+            obj = shown.get(ordinal)
+            if obj is None:
+                face = [x for x in free if x.code == code and x.position & OPEN]
+                if face:
+                    # A reveal ordinal is not evidence of a second hidden
+                    # copy of an already public Pendulum monster.
+                    if named[code] != 1 or required[code] != 1 or mandatory < unknown:
+                        raise ValueError("ambiguous Extra Deck face")
+                    obj = face[0]
+                else:
+                    obj = self.hidden_extra(player,code,used)
+                shown[ordinal] = obj
+                used.add(obj)
+            if obj is None or obj.code not in (0,code) or obj in chosen:
+                raise ValueError("conflicting Extra Deck disclosure")
+            chosen.append(obj)
+        self.extra_shown[player].update(shown)
+        for obj,(_,code) in zip(chosen,members):
+            obj.code = code
+        return chosen
 
     def reveal_extra(self, player, shown):
         """Use the same synthetic sequences for CONFIRM_CARDS and the
