@@ -99,6 +99,8 @@ static class Traced
     public static int ListGetItemFrom(int i) => T("DuelListGetItemFrom", i);
     public static int GetThisCardTurnCounter(int p, int z) => T("DuelGetThisCardTurnCounter", p, z);
     public static int GetThisCardDirectFlag(int p, int z) => T("DuelGetThisCardDirectFlag", p, z);
+    public static int GetThisCardEffectFlags(int p, int z) => T("DuelGetThisCardEffectFlags", p, z);
+    public static int GetThisCardParameter(int p, int z) => T("DuelGetThisCardParameter", p, z);
     public static int GetThisCardCounter(int p, int z, Counter counter) => T("DuelGetThisCardCounter", p, z, (int)counter);
     public static int IsThisEquipCard(int p, int z) => T("DuelIsThisEquipCard", p, z);
     public static int IsThisContinuousCard(int p, int z) => T("DuelIsThisContinuousCard", p, z);

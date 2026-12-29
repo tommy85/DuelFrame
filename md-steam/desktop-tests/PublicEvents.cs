@@ -232,6 +232,100 @@ internal static class PublicEvents
         Require(Traced.Missed.Count == 0);
     }
 
+    static void CoinStatus()
+    {
+        foreach (string kind in new[] { "heads", "tails", "delayed", "replaced", "stale", "empty",
+                                        "different", "hidden", "unconfirmed", "other",
+                                        "splitStart", "splitPending", "splitEnd", "atStart",
+                                        "tossBefore", "tossAfter", "diceBefore", "diceAfter", "earlierRoll" })
+        {
+            Traced.Calls.Clear();
+            var t = new Told(new Game(typeof(Traced)), 1);
+            Set(71, "DuelGetCardIDByUniqueID2", 902);
+            Set(72, "DuelGetCardIDByUniqueID2", 904);
+            Set(2, "DuelGetCurrentPhase");
+            Set(3, "DuelGetTurnNum");
+            At(3, 0, 902, true);
+            At(12, 0, 904, true);
+            void Status(int flags, int param)
+            {
+                Set(flags, "DuelGetThisCardEffectFlags", 0, 3);
+                Set(param, "DuelGetThisCardParameter", 0, 3);
+            }
+            // Nonzero starting flags rule out a replacement on their own.
+            if (kind == "stale") Set(255, "DuelGetThisCardEffectFlags", 0, 3);
+            else Status(0, 0);
+            t.Event("ChainSet", 0, 3, 902 << 16 | 1, null);
+            t.Event("ChainRun", 0, 3, 902 << 16 | 1, null);
+            if (kind == "earlierRoll") t.Event("RunCoin", 0, 0, 1, null);
+            t.Event("ChainStep", 0, 3, 71, null);
+            if (kind == "tossBefore") t.Event("RunCoin", 0, 0, 1, null);
+            if (kind == "diceBefore") t.Event("RunDice", 0, 0, 1, null);
+            t.Event("CardHappen", 24, 72, 904, null);
+            if (kind == "tossAfter") t.Event("RunCoin", 0, 0, 1, null);
+            if (kind == "diceAfter") t.Event("RunDice", 0, 0, 1, null);
+            if (kind == "atStart") t.Heard(2);
+            if (kind == "splitStart") t.Heard(3);
+            if (kind == "other") t.Event("CardSet", 0, 0, 0, null);
+            if (kind == "replaced") At(12, 0, 906, true);
+            if (kind == "empty") Set(0, "DuelGetCardNum", 0, 3);
+            if (kind == "hidden") At(3, 0, 902, false);
+            if (kind == "different") At(3, 0, 908, true);
+            if (kind == "tails") Status(2, 1);
+            else if (kind == "unconfirmed") Status(1, 0);
+            else if (kind is not ("delayed" or "splitPending")) Status(1, 2);
+            t.Event("ChainEnd", 0, 3, 902 << 16 | 1, null);
+            if (kind == "splitEnd") t.Heard(4);
+            if (kind is "delayed" or "splitPending")
+            {
+                Require(!Tail(t).TryGetProperty("coin_marks", out _));
+                if (kind == "splitPending") t.Heard(3);
+                Status(1, 2);
+                t.Event("CardUpdate", 0, 0, 0, null);
+            }
+            if (kind is "heads" or "tails" or "delayed" or "atStart" or "earlierRoll")
+            {
+                var marks = Tail(t).GetProperty("coin_marks");
+                Require(marks.GetRawText() == (kind == "tails" ? "[[4,0,3,1,71,2,1]]" : "[[4,0,3,1,71,1,2]]"));
+                Require(JsonSerializer.SerializeToElement(t.Tail(2)).GetProperty("coin_marks").GetRawText() == marks.GetRawText());
+                Require(!JsonSerializer.SerializeToElement(t.Tail(3)).TryGetProperty("coin_marks", out _));
+                Require(!JsonSerializer.SerializeToElement(t.Tail(4)).TryGetProperty("coin_marks", out _));
+                t.Heard(3);
+                Require(!Tail(t).TryGetProperty("coin_marks", out _));
+                t.Heard(5);
+            }
+            Require(!Tail(t).TryGetProperty("coin_marks", out _));
+            Require(Traced.Missed.Count == 0);
+        }
+    }
+
+    static void LevelChanges()
+    {
+        foreach (string variant in new[] { "same", "replaced", "shuffle", "gone", "hidden", "other", "earlier" })
+        {
+            var t = new Told(new Game(typeof(Traced)), 1);
+            Set(71, "DuelGetCardIDByUniqueID2", 902);
+            var card = new Game.Card(0, 3, 0, true, 71, level: 8, rank: 0);
+            t.Seen(new() { [902] = card }, new());
+            if (variant == "earlier") t.Event("TurnChange", 1, 0, 0, null);
+            t.Event("ChainEnd", 0, 3, 902 << 16 | 1, null);
+            if (variant == "shuffle") t.Event("HandShuffle", 0, 0, 0, null);
+            if (variant == "other") t.Event("ChainStep", 0, 3, 71, null);
+            var now = new Dictionary<int, Game.Card>();
+            if (variant != "gone")
+                now[variant == "replaced" ? 904 : 902] = card with { face_up = variant != "hidden", level = 4 };
+            t.Seen(now, new());
+            t.Seen(now, new());
+            if (variant is "same" or "shuffle")
+            {
+                Require(Tail(t).GetProperty("level_changes").GetRawText() == "[[0,0,3,1,71,8,4]]");
+                t.Heard(1);
+            }
+            Require(!Tail(t).TryGetProperty("level_changes", out _));
+            Require(Traced.Missed.Count == 0);
+        }
+    }
+
     internal static void Run()
     {
         Traced.Strict = true;
@@ -243,6 +337,8 @@ internal static class PublicEvents
         MissingPosition();
         foreach (string result in new[] { "matching", "seq", "duel", "failure", "missing" }) PendingClose(result);
         Inspections();
+        CoinStatus();
+        LevelChanges();
         Console.WriteLine($"Passed {checks} public event checks");
     }
 }

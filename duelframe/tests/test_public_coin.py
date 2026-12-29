@@ -90,6 +90,24 @@ class CoinStatus(unittest.TestCase):
                 self.status.update(effect=1,param=2)
                 self.assertNotIn("coin_marks",self.seat.request(True)["facts"])
 
+    def test_roll_in_either_gap_of_the_resolution_precludes_a_replacement(self):
+        for view in ("RunCoin","RunDice"):
+            for at in (11,12,13):
+                with self.subTest(view=view,at=at):
+                    self.setUp()
+                    if at == 11:
+                        self.seat.throws.append([at,view,1])
+                    if at == 12:
+                        self.seat.event(view,0,0,1,None)
+                    self.begin()
+                    if at == 13:
+                        self.seat.event(view,0,0,1,None)
+                    self.status.update(effect=1,param=2)
+                    self.end()
+                    self.assertEqual(self.seat.throws,[[at,view,1]])
+                    self.assertEqual(self.seat.coin_marks,[self.mark] if at == 11 else [])
+                    self.assertIsNone(self.seat.awaiting_coin)
+
     def test_marks_are_in_order_unique_and_in_this_interval(self):
         self.begin()
         self.end()

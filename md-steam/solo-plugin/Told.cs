@@ -107,6 +107,7 @@ internal sealed partial class Told
 #if DUELFRAME_DESKTOP
         Departure = null;
         Display = null;
+        ReadPendingCoin();
 #endif
         Tell(view, a, b, c);
         Hear(view, a, b, c);
@@ -332,12 +333,17 @@ internal sealed partial class Told
         log.Add(new object[] { view, args[0], args[1], args[2], mid });
 #if DUELFRAME_DESKTOP
         ObservePile(view, a, b, c, uid, mid);
+        ObserveStatus(view, a, b, c, uid, mid);
 #endif
     }
 
     // The cards of the board just read: what the seat sees now.
     internal void Seen(Dictionary<int, Game.Card> visible, Dictionary<int, int> under)
     {
+#if DUELFRAME_DESKTOP
+        ReadPendingCoin();
+        ReadPendingLevel(visible);
+#endif
         this.visible = visible;
         this.under = under;
         if (Asked is { Name: "WaitInput", A: >= 1 and <= 6 }) met.Clear();

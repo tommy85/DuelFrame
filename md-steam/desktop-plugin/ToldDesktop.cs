@@ -8,6 +8,12 @@ internal sealed partial class Told
     readonly Dictionary<int, Stay> stays = new();
     readonly Dictionary<int, (long number, int owner)> backs = new();
     readonly List<long[]> pileRefs = new(), backRefs = new();
+    readonly List<long[]> coinMarks = new(), levelChanges = new();
+    readonly record struct Marker(long at, int player, int zone, int number, int uid, int card, int fieldUid, int fieldCard);
+    readonly record struct Level(long at, int player, int zone, int number, int uid, int card, int before);
+    Marker? startingCoin, pendingCoin;
+    Level? pendingLevel;
+    long? levelSnapshot;
     readonly List<object[]> inspections = new();
     int sentInspections;
     internal (int zone, int link, int[] cards, long at)? Display { get; private set; }
@@ -93,6 +99,101 @@ internal sealed partial class Told
             inspections.Add(new object[] { seen.at, owner, seen.link, seen.cards.ToArray() });
     }
 
+    static int VisibleLevel(Dictionary<int, Game.Card> cards, int uid, int p, int z, int mid) =>
+        cards.TryGetValue(uid, out var x) && x.face_up && x.card_id == mid && x.index == 0
+        && x.player == p && x.locate == z && x.rank is null or 0 && x.level is > 0 and <= 255
+            ? x.level.Value : 0;
+
+    void ReadPendingLevel(Dictionary<int, Game.Card> now)
+    {
+        levelSnapshot = logAt + log.Count;
+        var previous = pendingLevel;
+        pendingLevel = null;
+        if (previous is not { } old || old.at < logAt || old.at >= levelSnapshot.Value
+            || log.Skip((int)(old.at - logAt + 1)).Any(row => row[0] is not ("HandShuffle" or "DeckShuffle"))) return;
+        int level = VisibleLevel(now, old.uid, old.player, old.zone, old.card);
+        if (level != 0 && level != old.before)
+            levelChanges.Add(new long[] { old.at, old.player, old.zone, old.number, old.card, old.before, level });
+    }
+
+    bool SameFace(int p, int z, int uid, int card)
+    {
+        int count = game.Number("GetCardNum", p, z);
+        return count > 0 && (z != 12 || count == 1) && uid > 0 && card > 0
+            && Uid(p, z, 0) == uid && game.Flag("GetCardFace", p, z, 0) && game.CardOf(uid) == card;
+    }
+
+    (int flags, int param)? CoinStatus(Marker m, bool initial = false)
+    {
+        if (m.uid == m.fieldUid || !SameFace(m.player, m.zone, m.uid, m.card)
+            || !SameFace(m.player, 12, m.fieldUid, m.fieldCard)) return null;
+        try
+        {
+            int flags = game.Number("GetThisCardEffectFlags", m.player, m.zone) & 255;
+            if (initial && flags != 0) return null;
+            return (flags, game.Number("GetThisCardParameter", m.player, m.zone));
+        }
+        catch (MissingMethodException)
+        {
+            // Older managed clients may not expose these two fields.
+            // No status evidence is emitted for such a client.
+            return null;
+        }
+    }
+
+    void ReadPendingCoin()
+    {
+        if (pendingCoin is not { } m) return;
+        if (m.at != logAt + log.Count - 1 || CoinStatus(m) is not { } state)
+        {
+            pendingCoin = null;
+            return;
+        }
+        if (state is (1, 2) or (2, 1))
+        {
+            coinMarks.Add(new long[] { m.at, m.player, m.zone, m.number, m.card, state.flags, state.param });
+            pendingCoin = null;
+        }
+    }
+
+    void ObserveStatus(string view, int a, int b, int c, int uid, int mid)
+    {
+        if (view is not ("DeckShuffle" or "HandShuffle")) pendingLevel = null;
+        int p = 1 - Me;
+        long at = logAt + log.Count - 1;
+        if (view == "CardHappen")
+        {
+            startingCoin = null;
+            if (log.Count < 2 || a != (p | 12 << 1) || mid == 0 || mid != b || c >> 16 != 0
+                || resolving is not int k || k < 1 || k > chain.Count) return;
+            Link active = chain[k - 1];
+            if (active.state != 1 || active.player != p || active.number != k || active.zone is < 0 or >= 7
+                || !log[^2].SequenceEqual(new object[] { "ChainStep", p * 257, active.zone, 0, active.card })) return;
+            var marker = new Marker(at + 1, p, active.zone, k, active.uid, active.card, uid, mid);
+            if (CoinStatus(marker, initial: true) is (0, 0)) startingCoin = marker;
+        }
+        else if (view == "ChainEnd")
+        {
+            var before = startingCoin;
+            startingCoin = null;
+            int number = c & 0xffff;
+            if (uid <= 0 || mid <= 0 || a != p * 257 || b is < 0 or >= 7 || number == 0) return;
+            if (levelSnapshot == at)
+            {
+                int level = VisibleLevel(visible, uid, p, b, mid);
+                if (level > 0) pendingLevel = new Level(at, p, b, number, uid, mid, level);
+            }
+            // A real toss or dice roll is reported between log entries.
+            // Either gap in this triple disqualifies a replacement.
+            if (before is { } m && m.at == at && m.zone == b && m.number == number && m.uid == uid && m.card == mid
+                && (rolls.Count == 0 || (long)rolls[^1][0] < at - 1))
+            {
+                pendingCoin = m;
+                ReadPendingCoin();
+            }
+        }
+    }
+
     void AddPublicRows(Dictionary<string, object?> facts, long start, int acceptedDisplays = 0)
     {
         if (pileRefs.Count != 0 && pileRefs[^1][0] >= start)
@@ -101,12 +202,23 @@ internal sealed partial class Told
             facts["back_refs"] = backRefs.Where(row => row[0] >= start).ToArray();
         if (inspections.Count > acceptedDisplays)
             facts["inspections"] = inspections.Skip(acceptedDisplays).ToArray();
+        // A coin mark needs ChainStep, CardHappen and ChainEnd in the same
+        // interval. A delayed receipt can split them after observation.
+        if (coinMarks.Count != 0 && coinMarks[^1][0] - 2 >= start)
+            facts["coin_marks"] = coinMarks.Where(row => row[0] - 2 >= start).ToArray();
+        if (levelChanges.Count != 0 && levelChanges[^1][0] >= start)
+            facts["level_changes"] = levelChanges.Where(row => row[0] >= start).ToArray();
     }
 
     void AcknowledgePublicRows(long end)
     {
         pileRefs.RemoveAll(row => row[0] < end);
         backRefs.RemoveAll(row => row[0] < end);
+        levelChanges.RemoveAll(row => row[0] < end);
+        coinMarks.RemoveAll(row => row[0] - 2 < end);
+        if (pendingLevel?.at < end) pendingLevel = null;
+        if (pendingCoin?.at - 2 < end) pendingCoin = null;
+        if (startingCoin?.at - 2 < end) startingCoin = null;
         // A display occurs between log rows. Two consecutive displays
         // can have the same log offset on opposite sides of a receipt.
         if (end >= logAt && sentInspections != 0)

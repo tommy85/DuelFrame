@@ -71,7 +71,11 @@ def observe(seat):
 def ended(seat,uid):
     source,seat.coin_source = seat.coin_source,None
     info = resolution(seat.log,len(seat.log)-1,1-seat.me)
-    if uid and info and source and source[:6] == (seat.told+len(seat.log)-1,uid,*info):
+    at = seat.told+len(seat.log)-1
+    # Actual tosses and rolls live between consecutive log rows.
+    if seat.throws and seat.throws[-1][0] >= at-1:
+        return
+    if uid and info and source and source[:6] == (at,uid,*info):
         seat.awaiting_coin = source
         observe(seat)
 
