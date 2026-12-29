@@ -349,6 +349,51 @@ class PublicPiles(unittest.TestCase):
         s.arrivals.by_row[2] = stays[13]
         self.assertIsNone(selection(s,menu,1,3,True,[]))
 
+    def test_end_phase_return_uses_one_arrival_before_the_turn_changes(self):
+        rows = [["PhaseChange",0,5,0,0],["CardHappen",36,201,0,201],
+                ["CardLockon",0,272,1,0],["CardMove",0,slot(GRAVE)+64,slot(DECK,False),101],
+                ["DeckShuffle",0,0,0,0],["TurnChange",1,0,0,0],["PhaseChange",1,0,0,0]]
+        stays = {u:(u,0,GRAVE,101) for u in (4,6)}
+        counts = [[0]*18,[0]*18]
+        counts[0][GRAVE],counts[0][DECK] = 1,21
+        survivor = dict(player=0,locate=GRAVE,index=0,face_up=True,card_id=101)
+        board = dict(my_player=1,turn_player=1,turn=3,phase=0,cards=[survivor],counts=counts)
+        ask = ["WaitInput",1,0,-1]
+        facts = dict(ask=ask,happened=[],chain=[],locked=[],resolving=None,activating=None,
+                     pile_refs=[[3,4]],pile_names=[[0,GRAVE,0,101,102,16]])
+        packet = dict(frame=dict(board=board,window="WaitInput",subtype=1),facts=facts)
+        previous = SimpleNamespace(waiting=("RunDialog",2,1,8,0),cursor=2,next=0,n=1,
+                                   ways=[[("DuelDlgSetResult",1)]])
+        event = dict(turn=2,player=0,zone=18,card=201,effect=0,uid=8)
+        s = SimpleNamespace(him=0,me=1,cursor=2,next=0,asked=[dict(end=7,ask=ask,said=[packet])],
+                want=rows,seat=SimpleNamespace(stays=stays,pile_entry={6:16}),waiting=("RunList",0,7,0,0),
+                arrivals=SimpleNamespace(by_row={3:stays[4]},movement={6:16}),arrival_board=Rules.arrival_board,
+                stack=[previous],uids=[0,8],pile=lambda p,z:[4,6],card=lambda u:201 if u==8 else 101,
+                e=lambda fn,*args:{"DuelGetCardNum":20,"DuelGetCurrentPhase":5,
+                                   "DuelGetTurnNum":2,"DuelWhichTurnNow":0}[fn],
+                public=SimpleNamespace(chain=[],activating=None,resolving=None,locked=[],
+                                       said=dict(text=78,mix=[]),happened=[event]))
+        menu = [(101,u,GRAVE) for u in (6,4)]
+        with patch("duelframe.shadow.piles.CARD_TYPES",{101:1}):
+            self.assertEqual(selection(s,menu,1,1,True,[]),[1])
+            for i,j in ((0,2),(1,4),(2,2),(3,3),(4,1),(5,1),(6,2)):
+                rows[i][j] ^= 1
+                self.assertIsNone(selection(s,menu,1,1,True,[]),(i,j))
+                rows[i][j] ^= 1
+            for obj,key,val in ((facts,"pile_refs",[[3,6]]),(board,"turn",2),(board,"phase",5),
+                                (event,"uid",6),(survivor,"face_up",False),(s.asked[0],"end",6)):
+                with patch.dict(obj,{key:val}):
+                    self.assertIsNone(selection(s,menu,1,1,True,[]))
+            s.stack.insert(0,previous)
+            self.assertIsNone(selection(s,menu,1,1,True,[]))
+            s.stack[0] = SimpleNamespace(cursor=2,next=0,waiting=previous.waiting,n=1,
+                                         ways=[[("DuelDlgSetResult",0)]])
+            self.assertIsNone(selection(s,menu,1,1,True,[]))
+            s.stack[0].cursor = 1
+            self.assertEqual(selection(s,menu,1,1,True,[]),[1])
+            previous.waiting = ("RunDialog",2,1,8,1)
+            self.assertIsNone(selection(s,menu,1,1,True,[]))
+
     def test_interleaved_single_lists_before_a_draw_preserve_each_arrival(self):
         stays = {u:(u,0,GRAVE,101) for u in (4,6,8)}
         rows = [["ChainRun",0,GRAVE,1,150],["ChainStep",0,GRAVE,0,150],

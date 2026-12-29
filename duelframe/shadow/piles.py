@@ -1185,6 +1185,52 @@ def align_revival(shadow, calls):
     return True
 
 
+def end_phase_return(s, start, stop, target):
+    """A delayed effect returns one public grave card and ends the
+    turn. The next draw prompt confirms the complete surviving pile."""
+    p = s.him
+    if (start < 2 or stop != start+5 or s.next and s.asked[s.next-1]["end"] > start-2
+            or getattr(s,"waiting",None) != ("RunList",p,7,0,p)
+            or s.want[start-2] != ["PhaseChange",p,5,0,0] or not s.stack
+            or s.public.chain or s.public.locked or s.public.activating or s.public.resolving
+            or s.public.said != dict(text=78,mix=[]) or not s.public.happened):
+        return False
+    event = s.want[start-1]
+    mid, uid = event[4],s.uids[start-1]
+    turn = s.e("DuelGetTurnNum")
+    last = s.stack[-1]
+    if (not uid or uid & 1 != p or not mid or s.card(uid) != mid
+            or event != ["CardHappen",2*d.NOWHERE+p,mid,0,mid]
+            or s.public.happened[-1] != dict(turn=turn,player=p,zone=d.NOWHERE,card=mid,effect=0,uid=uid)
+            or s.e("DuelGetCurrentPhase") != 5 or s.e("DuelWhichTurnNow") != p
+            or last.cursor != start or last.next != s.next or not 1 <= last.n <= len(last.ways)
+            or len(s.stack) > 1 and (s.stack[-2].cursor,s.stack[-2].next) == (start,s.next)
+            or last.waiting != ("RunDialog",2,1,p<<16|uid,0)
+            or last.ways[last.n-1] != [("DuelDlgSetResult",1)]):
+        return False
+    q = s.asked[s.next]
+    grave = s.pile(p,GRAVE)
+    if (not q.get("said") or q["ask"] != ["WaitInput",1,0,-1]
+            or s.want[start] != ["CardLockon",p,(len(grave)-1)<<8 | GRAVE,1,0]
+            or target not in grave or target & 1 != p or len(set(grave)) != len(grave)
+            or s.want[start+1][3] != p | DECK << 1
+            or s.want[start+2:stop] != [["DeckShuffle",p,0,0,0],["TurnChange",s.me,0,0,0],
+                                       ["PhaseChange",s.me,0,0,0]]):
+        return False
+    packet = q["said"][0]
+    frame, facts = packet["frame"],packet["facts"]
+    board = frame["board"]
+    return (frame.get("window") == "WaitInput" and frame.get("subtype") == 1
+            and facts.get("ask") == q["ask"] and facts.get("happened") == []
+            and facts.get("chain") == [] and facts.get("locked") == []
+            and facts.get("activating") is None and facts.get("resolving") is None
+            and [r for r in facts.get("pile_refs",()) if start <= r[0] < stop] ==
+                [[start+1,s.arrivals.by_row[start+1][0]]]
+            and board["turn"] == turn+1 and board["turn_player"] == s.me and board["phase"] == 0
+            and board["counts"][p][DECK] == s.e("DuelGetCardNum",p,DECK)+1
+            and visible_order(s,packet,p,GRAVE,[u for u in grave if u != target]))
+
+
 def highlighted_returns(shadow, cards, low, high):
     """Match highlighted cards returned to either of the owner's decks.
     A cost has an additional envelope from activation to chain creation."""
@@ -1260,5 +1306,8 @@ def highlighted_returns(shadow, cards, low, high):
                 or shadow.want[at] != ["DeckShuffle", p, 0, 0, 0]
                 or shadow.want[at+1] != ["ChainSet", p*257, zone, len(shadow.public.chain)+1, source[4]]):
             return None
+    if (not cost and len(picks) == low == high == 1 and zone == GRAVE and p == shadow.him
+            and end_phase_return(shadow,start,stop,uid)):
+        return picks
     if len(picks) >= (1 if cost else 2) and low <= len(picks) <= high:
         return picks
