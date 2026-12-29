@@ -133,8 +133,9 @@ class Player:
         # The final interval may include client-only acknowledgements.
         # Send exactly the same public rows the shadow consumes, without
         # exposing any of the local engine's objects or private commands.
-        said["closing"] = dict(log_at=self.frames.at if self.frames.at is not None else closing["log_at"],
-                               log=self.frames.log + closing["log"])
+        said["closing"] = d.closing_interval(
+            closing["log_at"], closing["log"], closing.get("pile_refs", ()),
+            prefix_at=self.frames.at, prefix=self.frames.log, prefix_refs=self.frames.pile_refs)
         self.frames.post(said)
 
     # One question of the server's, which may be several of the converter's ---------------------------------------------------

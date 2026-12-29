@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ..cards import Cards
 from ..live.session import load_deck
-from ..shadow.engine import RESULTS
+from ..shadow.engine import RESULTS, closing_interval
 from .record import check, lines, parts
 
 
@@ -29,6 +29,8 @@ class Observations:
         self.log = []
         self.pile_refs = {}
         self.terminal = None
+        self.require_tail_refs = False
+        self.tail_refs_verified = None
         self.previous = None
         self.matched = self.early = self.predicted = 0
 
@@ -41,6 +43,33 @@ class Observations:
                     "invalid journal pile reference")
             self.pile_refs[at], previous = serial, at
         self.questions.append((len(self.log), x))
+
+    def finish(self, request, strict, sdk_complete):
+        if strict or self.require_tail_refs:
+            require("closing" in request and self.terminal is not None and sdk_complete,
+                    "terminal observations were not verified on both sides")
+        if self.terminal is not None:
+            require(request["frame"]["board"] == self.terminal["board"], "wrong terminal board")
+            if "closing" in request:
+                self.compare_tail(request["closing"])
+
+    def compare_tail(self, tail):
+        """Old clients only sent the final events. New logs also
+        pledge the references from any buffered automatic prompts."""
+        start = tail.get("log_at")
+        require(type(start) is int and 0 <= start <= len(self.log), "wrong terminal offset")
+        refs = [[i,serial] for i,serial in self.pile_refs.items() if i >= start]
+        expected = closing_interval(self.terminal["log_at"], self.terminal["log"],
+                                    self.terminal.get("pile_refs",()),prefix_at=start,
+                                    prefix=self.log[start:],prefix_refs=refs)
+        require(tail.get("log") and tail["log"] == expected["log"], "wrong terminal interval")
+        if "pile_refs" in tail:
+            require(isinstance(tail["pile_refs"],list), "invalid terminal references")
+            closing_interval(start,tail["log"],tail["pile_refs"])
+        if self.require_tail_refs or "pile_refs" in tail:
+            require(tail.get("pile_refs",[]) == expected.get("pile_refs",[]),
+                    "wrong terminal public pile references")
+            self.tail_refs_verified = True
 
     def preselected(self, q, row, previous, end):
         """The HUD selects a zone before sending a hand command. An
@@ -132,6 +161,10 @@ def journal(path, cards, observations=None):
     with gzip.open(path, "rt", encoding="utf-8") as stream:
         head = json.loads(next(stream))
         decks = head["decks"]
+        if observations is not None and "terminal_pile_refs" in head:
+            require(type(head["terminal_pile_refs"]) is int and head["terminal_pile_refs"] == 1,
+                    "unknown terminal reference version")
+            observations.require_tail_refs = True
         require(len(decks) == 2 and decks.count(None) == 1 and head["room"], "expected only our own deck")
         me = 1 - decks.index(None)
         key = cards.md_key(decks[me])
@@ -162,6 +195,8 @@ def journal(path, cards, observations=None):
                 terminal = x["terminal"]
                 require(terminal["board"]["my_player"] == me, "terminal board belongs to another seat")
                 require(terminal["log_at"] == counts["rows"], "missing or duplicate terminal log row")
+                require(isinstance(terminal.get("pile_refs",[]),list), "invalid terminal references")
+                closing_interval(terminal["log_at"],terminal["log"],terminal.get("pile_refs",()))
                 require(terminal["log"] and terminal["log"][-1][:3] == ["DuelEnd", terminal["result"], terminal["finish"]],
                         "inconsistent terminal event")
                 counts["rows"] += len(terminal["log"])
@@ -238,16 +273,7 @@ def verify(client, server, deck=None, cards=None, *, step_log=None):
         for event in q["events"]:
             if event["name"] == "Outcome":
                 require(not done and (event["result"], event["finish"]) == (RESULTS[result], finish), "wrong outcome")
-                if strict:
-                    require("closing" in q and observations.terminal is not None and count.get("sdk_through_end"),
-                            "terminal observations were not verified on both sides")
-                if observations.terminal is not None:
-                    require(q["frame"]["board"] == observations.terminal["board"], "wrong terminal board")
-                    if "closing" in q:
-                        tail = q["closing"]
-                        full = observations.log + observations.terminal["log"]
-                        require(tail["log"] and 0 <= tail["log_at"] <= len(observations.log)
-                                and tail["log"] == full[tail["log_at"]:], "wrong terminal interval")
+                observations.finish(q,strict,count.get("sdk_through_end"))
                 done = True
     require(done and closed and not posted, "missing result or unconfirmed decisions")
     details = {}
@@ -274,6 +300,7 @@ def verify(client, server, deck=None, cards=None, *, step_log=None):
            for k in ("decision_points", "branched_points", "alternate_responses")},
         through_end=observations.terminal is not None,
         sdk_through_end=bool(count.get("sdk_through_end")),
+        terminal_pile_refs_verified=observations.tail_refs_verified,
         terminal_rows=len(observations.terminal["log"]) if observations.terminal else 0,
         observed=end["client"].get("answered", 0),
         advanced=end["client"].get("answered unseen", 0),

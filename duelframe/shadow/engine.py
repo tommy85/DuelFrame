@@ -107,6 +107,28 @@ def declaration_menu(kind):
     return menu
 
 
+def closing_interval(at, rows, refs=(), *, prefix_at=None, prefix=(), prefix_refs=()):
+    """Only the public interval and its public arrival references go
+    to the room. Hidden simulator facts stay in the local journal."""
+    start = at if prefix_at is None else prefix_at
+    if type(start) is not int or type(at) is not int or start < 0 or start + len(prefix) != at:
+        raise ValueError("non-contiguous public ending")
+    result = dict(log_at=start,log=[*prefix,*rows])
+    joined = []
+    for begin,end,batch in ((start,at,prefix_refs),(at,at+len(rows),refs)):
+        previous = begin-1
+        for pair in batch:
+            if (not isinstance(pair,(tuple,list)) or len(pair) != 2
+                    or any(type(v) is not int for v in pair)
+                    or not previous < pair[0] < end or pair[1] <= 0):
+                raise ValueError("invalid public reference at ending")
+            joined.append(list(pair))
+            previous = pair[0]
+    if joined:
+        result["pile_refs"] = joined
+    return result
+
+
 def service_frame(said):
     """Timing evidence for the follower stays in its private journal.
     Keep the source request intact for answer acknowledgement and replay."""

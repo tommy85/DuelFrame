@@ -313,7 +313,7 @@ class Follower:
         decks = [None, None]
         decks[me] = self.deck
         self.journal(decks=decks, counts={me: counts}, first=first, room=self.room, facts=engine.FACTS, reference=False,
-                     receipts=self.room, through_end=True, duel=self.duel)
+                     receipts=self.room, through_end=True, terminal_pile_refs=1, duel=self.duel)
         self.process.start(self.deck, me, first, counts, room=self.room)
         self.opening = None
         self.say("shadow ready", dict(first=first == (me == 0)))

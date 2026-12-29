@@ -236,9 +236,13 @@ class Seat(md.Seat):
         self.settle(said["events"])
         state = self.standing
         if (said["armed"] or said["frame"]["choices"] or raw["my_player"] != teller.me
-                or not isinstance(closing, dict) or closing.keys() != {"log", "log_at"}
+                or not isinstance(closing, dict) or closing.keys()-{"pile_refs"} != {"log", "log_at"}
                 or type(closing["log_at"]) is not int or closing["log_at"] != (state.heard or 0)):
             raise ValueError("invalid final public interval")
+        refs = closing.get("pile_refs",[])
+        if (not isinstance(refs,list) or refs and state.arrivals is None
+                or any(not isinstance(r,list) or len(r) != 2 or any(type(n) is not int for n in r) for r in refs)):
+            raise ValueError("invalid final public references")
         log = closing["log"]
         if (not isinstance(log, list) or not log or any(
                 not isinstance(r, list) or len(r) != 5 or not isinstance(r[0], str)

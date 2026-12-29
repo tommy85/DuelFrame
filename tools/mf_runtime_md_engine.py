@@ -26,7 +26,7 @@ from duelframe.traits import WHOLE as RITUAL_LEVEL  # noqa: E402
 from duelframe.shadow import AHEAD, alike, needs  # noqa: E402
 from duelframe.shadow.client import Process  # noqa: E402
 from duelframe.shadow.engine import (ASKING, AUTO, COUNTED, DECK, EXTRA, FACTS, HAND, NOTICES, PILES, RESULTS, SCALES, TARGET, VIEWS,  # noqa: E402
-                                     Engine, Public, Seat, acknowledge, auto_copy, service_frame, submit, unoffered)
+                                     Engine, Public, Seat, acknowledge, auto_copy, closing_interval, service_frame, submit, unoffered)
 
 
 def fused(facts):
@@ -130,8 +130,9 @@ class Room:
         if any(event["name"] == "Outcome" for event in events):
             # Include the same final public interval as the Windows player.
             # The reference engine's answers and random choices stay local.
-            said = dict(said, closing=dict(log_at=self.at if self.at is not None else self.seat.told,
-                                           log=self.log + self.seat.log))
+            said = dict(said, closing=closing_interval(
+                self.seat.told,self.seat.log,self.seat.pile_refs,
+                prefix_at=self.at,prefix=self.log,prefix_refs=self.pile_refs))
         return dict(said, seq=self.sent, events=events)
 
     def alone(self, said):

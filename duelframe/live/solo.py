@@ -235,7 +235,8 @@ def exchange(link, hand, service, journal, output, say, shadow=None, on_result=N
                 frame = said["frame"]
                 said = dict(said, frame=dict(frame, choices=public_choices(frame)))
             if terminal is not None and not terminal.get("lost") and terminal.get("log"):
-                said = dict(said, closing={k: terminal[k] for k in ("log", "log_at")})
+                said = dict(said, closing=engine.closing_interval(
+                    terminal["log_at"],terminal["log"],terminal.get("pile_refs",())))
             for row in (said.get("facts") or said.get("closing") or {}).get("log", ()):
                 remote.public(row, hand.room.me)
             last = said
