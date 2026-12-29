@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..cards import NAME_SEARCHES
+from . import blind
 from .carddb import CardDB
 from .notices import ACKNOWLEDGEMENTS, PROMPT_PANELS, blocked
 from .constants import (
@@ -1724,8 +1725,23 @@ class MasterDuelReader:
         count_mode: Any = None
         opts: List[PromptOption] = []
 
+        lt = lst_data.try_get("listType") if isinstance(lst_data,OwnedRef) else None
+        csl_lt = csl.try_get("m_ListType") if isinstance(csl,OwnedRef) else None
+        if lt in (14,blind.BLIND) or csl_lt in (14,blind.BLIND):
+            # Neither side of a transitioning blind list may fall through
+            # to the ID arrays, even for a label or prompt signature.
+            source = blind.slots(csl,lst_data)
+            if source:
+                opts = [PromptOption(i,"select",tr("prompt.item",number=i+1),
+                                     meta=dict(ui_idx=ui,eng_idx=eng))
+                        for i,(ui,eng) in enumerate(source[3])]
+                sel_min,sel_max = source[4]
+            return PendingPrompt(
+                signature=f"BLIND:{source}",kind="SELECT_LIST",act_type=act,act_type_name=act_name,
+                summary=tr("prompt.choose_from_list",lt_name="BlindSelect"),list_type="BlindSelect",
+                min_select=sel_min,max_select=sel_max,cancelable=bool(source and source[5]),
+                options=opts,raw_data=dict(blind_source=source,list_type_id=lt,total_items=len(opts)))
         if isinstance(lst_data, OwnedRef):
-            lt = lst_data.try_get("listType", 0)
             if isinstance(lt, int):
                 list_type_i = lt
             smin = lst_data.try_get("selMin", 1)
@@ -1736,7 +1752,6 @@ class MasterDuelReader:
                 sel_max = smax
 
         if isinstance(csl, OwnedRef):
-            csl_lt = csl.try_get("m_ListType")
             if isinstance(csl_lt, int) and csl_lt > 0:
                 list_type_i = csl_lt
             c_min = csl.try_get("m_SelectMinNum")

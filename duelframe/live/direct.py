@@ -112,6 +112,9 @@ class Direct:
     def automatic(self):
         return self.hand.automatic(tend=self.tend) if not self.seq else None
 
+    def blind_reply(self, count, bounds=(1,1)):
+        return self.hand.blind_reply(count, bounds, tend=self.tend)
+
     def do(self, ask, rows, plan, want):
         self.delivered_row = None
         view, a, b, c = ask
@@ -165,12 +168,16 @@ class Direct:
                 if self.simulation and self.simulation.wait(self.hand):
                     continue
                 self.hand.ours()
+                blind = view == "RunList" and b == 138
+                if blind and self.hand.blind_control(self.hand.prompt(),ask,action) is None:
+                    self.net.pump(0.01)
+                    continue
                 extra = confirmation(self.hand, ask, action)
                 if extra is None:
                     self.net.pump(0.01)
                     continue
                 order = command(self.room, self.seq, ask, action)
-                if extra and self.hand.advanced():
+                if (extra or blind) and self.hand.advanced():
                     # Re-reading the visible question can overlap the
                     # receipt. Consume it before publishing any command.
                     continue

@@ -239,6 +239,24 @@ class Player:
                 self.hears(said, first)
                 self.frames.keep(said)
                 return self.done(ask, [], [], None, said)
+            if (first and view == "RunList" and (a,b,c) == (me,138,0) and kind == 138
+                    and not self.planned and not self.submitting and hasattr(self.hand,"blind_reply")):
+                sel = said["frame"]["selection"]
+                n,low,high = sel["count"],sel["min"],sel["max"]
+                if (any(type(v) is not int for v in (n,low,high)) or n < 1 or high < 1
+                        or not 0 <= low <= min(n,high) or sel["multi"] is not False or sel["picked"]
+                        or len(rows) != n + int(low == 0)
+                        or low == 0 and (rows[-1]["api"] != "pass" or rows[-1]["args"])
+                        or any(r["api"] != "blind" or r["args"] != [i] or r.get("card_id")
+                               or r.get("candidate_slot") is not None for i,r in enumerate(rows[:n]))):
+                    raise OutOfSync("unexpected blind list")
+                receipt = self.hand.blind_reply(n,(low,high))
+                if receipt is not None:
+                    # Preserve all preceding public displays. Do not ask
+                    # the policy to answer a selection already submitted.
+                    k = receipt[1]["res"]
+                    self.quiet(said,True,row=k)
+                    return self.done(ask,rows,[rows[k]],sends(view,kind,rows[k]),received=receipt)
             if first and view == "RunDialog" and a == 4 and hasattr(self.hand, "automatic"):
                 answer = self.hand.automatic()
                 if answer is not None:
@@ -433,7 +451,7 @@ class Player:
         self.hand.counts["answered unseen"] += 1
         return True
 
-    def done(self, ask, rows, plan, want, said=None):
+    def done(self, ask, rows, plan, want, said=None, *, received=None):
         """Has it done, and tells the follower what came of it."""
         self.hand.zone = lambda zones: self.place(
             self.t.seat.subject(plan[0]["args"]) if plan and plan[0]["api"] == "command" else ask[2], zones
@@ -444,7 +462,11 @@ class Player:
         seq = submitted[-1] if submitted else 0
         self.say("dispatch", dict(frames=submitted))
         start = time.monotonic()
-        if self.zone_receipt and ask[:2] == ("WaitInput", 7):
+        if received is not None:
+            if submitted or not fits(want,received):
+                raise OutOfSync("the received answer is not this automatic selection")
+            got = received
+        elif self.zone_receipt and ask[:2] == ("WaitInput", 7):
             uid, frame, got = self.zone_receipt
             if uid != ask[2] or submitted != [frame] or not want or not fits(want, got):
                 raise OutOfSync("the early placement is for a different card, frame or zone")

@@ -252,6 +252,8 @@ namespace DuelFrame
                 }
                 else if (body.StartsWith("client already answered timing "))
                     Write(T("游戏已自动回答开局时点。", "Game answered the opening window automatically."), true);
+                else if (body.StartsWith("client already answered blind list "))
+                    Write(T("游戏已完成盲选，已记录回执。", "The game completed a blind selection. Receipt recorded."), true);
                 else if (body.StartsWith("notice issued "))
                     Write(T("已点击提示框的确认按钮，等待窗口关闭。", "Clicked the notice button. Waiting for dismissal."), true);
                 else if (body.StartsWith("notice pending "))

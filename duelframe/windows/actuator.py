@@ -29,6 +29,7 @@ from .constants import (
 )
 from .i18n import available_languages, load_catalog, tr
 from .notices import ACKNOWLEDGEMENTS
+from . import blind
 from .il2cpp import OwnedContext, OwnedRef
 from .reader import MasterDuelReader, selection_button as _extract_selection_button
 from .state import DuelSnapshot, PendingPrompt, PromptOption
@@ -1525,6 +1526,27 @@ class MasterDuelActuator:
                         or not button.try_get("_interactable", False) or not self.reader._component_is_active(button)):
                     raise RuntimeError(tr("act.prompt_changed"))
             return guard
+
+        if getattr(prompt,"list_type",None) == "BlindSelect" and (cancel or not chosen_indices):
+            count = len(prompt.options)
+            bounds = prompt.min_select,prompt.max_select
+            if (prompt.min_select or bool(cancel) != prompt.cancelable or chosen_indices
+                    or not prompt.raw_data.get("blind_source") or prompt.raw_data["blind_source"][0] != csl.a
+                    or not blind.ready(self,prompt,count,bounds)):
+                return False,tr("act.prompt_changed")
+            button = blind.empty_button(self.reader,csl,prompt.cancelable)
+            if button is None:
+                return False,tr("act.prompt_changed")
+            def bound_empty():
+                if not blind.ready(self,prompt,count,bounds):
+                    raise RuntimeError(tr("act.prompt_changed"))
+                _,_,hud,_ = self._get_live_roots()
+                current = hud.try_get("cardSelectionList")
+                control = blind.empty_button(self.reader,current,prompt.cancelable)
+                if not current or current.a != csl.a or not control or control.a != button.a:
+                    raise RuntimeError(tr("act.prompt_changed"))
+            return self._click_button(hwnd,button,"ListClose" if cancel else "ListDecide(0)",
+                                      steps,post_wait=0.1,check=bound_empty)
 
         if cancel:
             close_btn = csl.try_get("m_CloseButton")

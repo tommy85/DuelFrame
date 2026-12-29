@@ -252,6 +252,7 @@ class Clicks:
     simulation = None
     idle_box = None
     issued_notice = None
+    blind_source = None
     notice_number = 0
     latest_notice = None
 
@@ -273,7 +274,7 @@ class Clicks:
                 self.list_source = address(csl), address(lst_data)
                 self.list_size = len(p.options) if p else 0
                 bind_list(p, csl)
-                if source := display_source(csl, lst_data):
+                if p.list_type != "BlindSelect" and (source := display_source(csl, lst_data)):
                     p.raw_data["display_source"] = source
                     p.signature += str(source)
                 if hand.simulation or getattr(hand, "checking_list", False):
@@ -599,6 +600,59 @@ class Clicks:
         """Check for a receipt or the next event without consuming it."""
         self.net.pump()
         return bool(self.net.items)
+
+    def blind_reply(self, count, bounds=(1,1), *, tend=None):
+        """A blind list may have been answered by the client itself.
+        Wait for a real single selection or its actionable panel. Reading
+        an ordinal needs no list identities or hidden card information.
+        """
+        from .packets import LIST
+        from ..shadow.client import OutOfSync
+        from ..windows.blind import ready
+
+        self.blind_source = None
+        began = active_time(self)
+        while not self.advanced():
+            if not active(self):
+                self.net.pump(0.05)
+                continue
+            (tend or self.tend)()
+            if self.net.shown:
+                p = self.prompt()
+                if ready(self.a,p,count,bounds) and not self.advanced():
+                    self.blind_source = p.raw_data["blind_source"]
+                    return None
+            if active_time(self) - began > self.patience:
+                raise TimeoutError("no blind selection receipt or active list")
+            self.net.pump(0.025)
+        entry = self.net.items[0]
+        if (bounds != (1,1) or len(entry) != 3 or entry[:2] != ("answer",LIST) or not isinstance(entry[2],dict)
+                or entry[2].keys() != {"multi","res"} or entry[2]["multi"] is not False
+                or type(entry[2]["res"]) is not int or not 0 <= entry[2]["res"] < count):
+            raise OutOfSync("no matching receipt for the blind selection")
+        self.counts["automatic blind"] += 1
+        self.counts["answered"] += 1
+        self.say("client already answered blind list", dict(count=count, index=entry[2]["res"]))
+        return self.net.items.popleft()[1:]
+
+    def blind_control(self,p,ask,row):
+        """Revalidate the original ordinal group after inference and delays."""
+        from ..windows.blind import BLIND, ready
+        if (not p or p.kind != "SELECT_LIST" or p.list_type != "BlindSelect"
+                or tuple(ask) != ("RunList",self.room.me,BLIND,0)):
+            return None
+        source = p.raw_data.get("blind_source")
+        args = row["args"]
+        if (not source or self.mode != SOLO and self.blind_source != source
+                or not ready(self.a,p,len(p.options),(p.min_select,p.max_select))
+                or self.mode != SOLO and self.advanced()):
+            return None
+        if row["api"] == "pass":
+            return 0 if not args and not p.min_select else None
+        if (row["api"] != "blind" or len(args) != 1 or type(args[0]) is not int
+                or not 0 <= args[0] < len(p.options)):
+            return None
+        return next((o.index for o in p.options if o.meta["eng_idx"] == args[0]), None)
 
     def automatic(self, *, tend=None):
         """The first timing packet arrives during the opening animation,
@@ -1118,6 +1172,13 @@ class Clicks:
         answers = [r for r in plan if r["api"] != "pick"]
         row = answers[-1] if view == "RunDialog" else answers[0]
         api, args = row["api"], list(row["args"])
+        if api == "blind" or view == "RunList" and b == 138:
+            index = self.blind_control(p,ask,row)
+            if index is None:
+                return None
+            if api == "pass":
+                return dict(cancel=True) if p.cancelable else dict(indices=[])
+            return dict(indices=[index])
         if kind == "SELECT_PLACE":
             source = None
             if api == "command" and args[1] == d.HAND and self.mode in QUEUES.values():
@@ -1161,17 +1222,9 @@ class Clicks:
                         or not source or source[2] != b or a != me):
                     return None
                 return dict(declare_cid=row["card_id"])
-            if api in ("list", "multi", "blind"):
+            if api in ("list", "multi"):
                 at = [next((x.index for x in o if x.meta.get("eng_idx") == i), None) for i in args]
                 if None in at:
-                    if api == "blind":
-                        # A face-down choice has no identity to match.
-                        # Only the displayed ordinal may be used.
-                        return (
-                            dict(indices=[o[args[0]].index])
-                            if p.list_type == "BlindSelect" and len(args) == 1 and 0 <= args[0] < len(o)
-                            else None
-                        )
                     if self.mode == SOLO:
                         return None
                     uids = self.room.names["itemUids"]
