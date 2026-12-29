@@ -2,7 +2,7 @@
 import unittest
 from types import SimpleNamespace
 
-from duelframe.shadow import eligibility
+from duelframe.shadow import eligibility, piles
 from duelframe.shadow.base import HAND, GRAVE, OUT
 from duelframe.shadow.shadow import Shadow
 
@@ -52,6 +52,49 @@ class HandPayment(unittest.TestCase):
         self.assertEqual(self.names[19], 0)
         s.excluded.add((2,17))
         self.assertFalse(eligibility.disclosed_hand_cost(s,2))
+
+    def test_marked_cost_arrives_after_its_slot_is_checked(self):
+        s = self.s
+        s.arrivals = piles.Arrivals()
+        s.arrivals.read(0, s.want, [])
+        s.seat = SimpleNamespace(pile_serial=1, stays={}, pile_entry={})
+        labels = self.packet["facts"]["pile_names"] = [[1, GRAVE, 1, 22, 99, 2]]
+        self.assertEqual(eligibility.disclosed_hand_cost(s,2), 17)
+        self.assertEqual(s.seat.stays, {})
+        self.assertEqual(s.seat.pile_entry, {})
+        self.assertEqual(s.seat.pile_serial, 1)
+        self.assertEqual(self.piles[GRAVE], [13])
+        for i, value in ((2,0), (3,23), (5,1), (5,3)):
+            before = labels[0][i]
+            labels[0][i] = value
+            self.assertFalse(eligibility.disclosed_hand_cost(s,2), (i, value))
+            labels[0][i] = before
+        s.arrivals.entered[2] = 4
+        self.assertFalse(eligibility.disclosed_hand_cost(s,2))
+        s.arrivals.entered[2] = 3
+        s.seat.pile_serial = 0
+        self.assertFalse(eligibility.disclosed_hand_cost(s,2))
+        s.seat.pile_serial = 1
+        s.uid = lambda p,z,i: 15 if z == HAND else self.piles[z][i]
+        self.assertFalse(eligibility.disclosed_hand_cost(s,2))
+
+    def test_pending_payment_does_not_validate_an_older_copy_or_a_later_link(self):
+        s = self.s
+        s.arrivals = piles.Arrivals()
+        # A face-up flip advances only the exposed-stay serial.
+        s.arrivals.read(0, [["CardFlipTurn",slot(OUT),1,0,42],
+                            ["CardMove",0,slot(HAND),slot(GRAVE),22]], [])
+        s.arrivals.read(2, s.want[2:], [])
+        s.seat = SimpleNamespace(pile_serial=1, stays={13:(2,1,GRAVE,22)}, pile_entry={13:1})
+        labels = self.packet["facts"]["pile_names"] = [[1, GRAVE, 0, 22, 99, 1], [1, GRAVE, 1, 22, 99, 2]]
+        self.assertEqual(eligibility.disclosed_hand_cost(s,2), 17)
+        labels[0][5], labels[1][5] = 2, 1
+        self.assertFalse(eligibility.disclosed_hand_cost(s,2))
+        labels[0][5], labels[1][5] = 1, 2
+        s.seat.pile_entry.pop(13)
+        self.assertFalse(eligibility.disclosed_hand_cost(s,2))
+        s.asked[0]["end"] = 2
+        self.assertFalse(piles.arriving_payment(s,2,17,(1,GRAVE,1),22,2))
 
     def test_check_requires_a_matching_visible_link_and_public_cost(self):
         s = self.s

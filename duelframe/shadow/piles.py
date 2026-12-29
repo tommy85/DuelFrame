@@ -1439,7 +1439,34 @@ def activation_receipt(s):
     return uid, mid, z, n
 
 
-def visible_order(s, packet, p, z, after):
+def arriving_payment(s, at, uid, destination, name, mark):
+    """Check the movement number before the simulator pays this cost.
+
+    The public board already includes the transfer. The local card is
+    still in its source slot, so its previous stay cannot prove arrival.
+    Count only the observed CardMove entries, never flips or promotions.
+    """
+    if (s.next >= len(s.asked) or not s.cursor <= at < s.asked[s.next]["end"] <= len(s.want)
+            or not getattr(s, "arrivals", None)):
+        return False
+    view, flags, src, dst, mid = s.want[at]
+    if (view != "CardMove" or not flags >> 24 & 1 or place(dst) != destination
+            or not exposed(dst) or not name or mid != name or not uid
+            or place(src)[0] != destination[0]):
+        return False
+    origin = current(s, at) if exposed(src) else s.uid(*place(src))
+    if origin != uid:
+        return False
+    # The stored arrival count includes flips. Its movement number,
+    # used in pile_names, increments only on a move to an exposed pile.
+    if not any(row == at+1 and s.arrivals.movement.get(number) == mark
+               for number, row in s.arrivals.entered.items()):
+        return False
+    return mark == s.seat.pile_serial + sum(
+        row[0] == "CardMove" and bool(exposed(row[3])) for row in s.want[s.cursor:at+1])
+
+
+def visible_order(s, packet, p, z, after, *, payments=None):
     """Check a whole pile after public promotions. An older packet can
     omit movement labels. Every supplied label must match the same
     physical card by both the local and the observed arrival history."""
@@ -1456,6 +1483,10 @@ def visible_order(s, packet, p, z, after):
         if names[i] != s.card(u):
             return False
         if i in marks:
+            if payments and u in payments and payments[u] >= s.cursor:
+                if not arriving_payment(s, payments[u], u, (p,z,i), names[i], marks[i]):
+                    return False
+                continue
             stay = s.seat.stays.get(u)
             if (not stay or stay[1:] != (p,z,names[i])
                     or getattr(s.arrivals,"movement",{}).get(stay[0]) != marks[i]

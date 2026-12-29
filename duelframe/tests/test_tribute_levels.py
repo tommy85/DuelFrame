@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from duelframe.shadow import eligibility as checks
+from duelframe.shadow.piles import Arrivals
 from duelframe.shadow.base import DECK, GRAVE, MONSTER
 from duelframe.shadow.shadow import Shadow
 
@@ -56,6 +57,19 @@ class Levels(unittest.TestCase):
         self.assertFalse(checks.constraints(s))
         s.uids[0] = 4
         self.assertFalse(checks.tribute_level(s,1,4))
+
+    def test_each_tribute_has_its_own_movement_number_before_payment(self):
+        s = self.s
+        s.arrivals = Arrivals()
+        s.arrivals.read(0, s.want, [])
+        s.seat = SimpleNamespace(pile_serial=0, stays={}, pile_entry={})
+        marks = self.facts["pile_names"] = [[0,GRAVE,1,72,99,1], [0,GRAVE,2,71,99,2]]
+        self.assertEqual(checks.tribute_level(s,0,4),(4,5))
+        marks[0][-1],marks[1][-1] = 2,1
+        self.assertIsNone(checks.tribute_level(s,0,4))
+        marks[0][-1],marks[1][-1] = 1,2
+        self.assertEqual(checks.tribute_level(s,0,4),(4,5))
+        self.assertEqual(s.seat.pile_serial,0)
 
     def test_anonymous_slots_cannot_overlap_the_field_or_grave(self):
         s = self.s

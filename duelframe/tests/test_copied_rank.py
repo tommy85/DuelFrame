@@ -85,6 +85,35 @@ class CopiedRank(unittest.TestCase):
         self.assertFalse(checks.copied_xyz(s,6,10))
         self.assertFalse(checks.copied_xyz(s,7,10))
 
+    def test_each_mark_is_checked_against_its_own_payment_before_the_move(self):
+        s = self.s
+        # Activation promotes the second copy before its departure.
+        # Its stored arrival proves which one, even at cursor zero.
+        s.seat.pile_serial = 5
+        s.seat.pile_entry = {1:3,9:4,11:5}
+        s.arrivals.entered = {6:2,7:3}
+        s.arrivals.movement = {6:6,7:7}
+        s.uid = lambda p,z,i:self.zones[z][i]
+        marks = self.facts["pile_names"] = [[1,OUT,1,31,101,6],[1,GRAVE,1,32,102,7]]
+        self.assertEqual(checks.copied_xyz(s,0,10),{7:62})
+        marks[0][-1] = 3
+        self.assertFalse(checks.copied_xyz(s,0,10))
+        marks[0][-1] = 6
+        marks[1][-1] = 4
+        self.assertFalse(checks.copied_xyz(s,0,10))
+        self.assertEqual(self.zones[GRAVE],[1,9])
+        marks[1][-1] = 7
+        s.cursor = 2
+        s.public.activating = self.active
+        self.zones[GRAVE].remove(1)
+        self.zones[OUT].append(1)
+        s.seat.stays[1] = (6,1,OUT,31)
+        s.seat.pile_serial = s.seat.pile_entry[1] = 6
+        self.assertEqual(checks.copied_xyz(s,2,10),{7:62})
+        # The established source still needs its own local receipt.
+        s.seat.pile_entry[1] = 3
+        self.assertFalse(checks.copied_xyz(s,2,10))
+
     def test_all_printed_series_rank_and_traits_must_agree_on_one_class(self):
         s = self.s
         self.assertEqual(checks.next_rank(s,61),62)

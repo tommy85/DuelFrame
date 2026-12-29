@@ -368,7 +368,7 @@ def disclosed_hand_cost(s, at):
     uid = hand[i]
     if (not uid or uid & 1 != p or uid == active["uid"] or s.card(uid) != mid
             or s.whose(at) != uid or (at,uid) in s.excluded
-            or not piles.visible_order(s,packet,p,GRAVE,[*grave,uid])):
+            or not piles.visible_order(s,packet,p,GRAVE,[*grave,uid],payments={uid:at})):
         return 0
     return uid
 
@@ -1412,7 +1412,8 @@ def tribute_level(s, at, end):
             or any(board["counts"][p][j] for j in zones)
             or any(c["player"] == p and c["locate"] in zones for c in board["cards"])
             or len(deck) != board["counts"][p][DECK]
-            or not piles.visible_order(s,packet,p,GRAVE,pile+paid)):
+            or not piles.visible_order(s,packet,p,GRAVE,pile+paid,
+                                       payments={u: start+1+i for i,u in enumerate(paid)})):
         return None
     return race,total
 
@@ -1515,8 +1516,10 @@ def copied_xyz(s,at,end):
             or offset == 1 and (not grave or grave[-1] != caller)
             or offset >= 2 and (not out or out[-1] != caller or s.uids[start+1] != caller)
             or offset >= 3 and (not grave or grave[-1] != paid)
-            or not piles.visible_order(s,packet,p,GRAVE,[u for u in grave if u not in (caller,paid)]+[paid])
-            or not piles.visible_order(s,packet,p,OUT,[u for u in out if u != caller]+[caller])):
+            or not piles.visible_order(s,packet,p,GRAVE,[u for u in grave if u not in (caller,paid)]+[paid],
+                                       payments={paid:start+2})
+            or not piles.visible_order(s,packet,p,OUT,[u for u in out if u != caller]+[caller],
+                                       payments={caller:start+1})):
         return {}
     active = dict(player=p,zone=GRAVE,uid=caller,card=source,effect=effect)
     expected = [dict(active,number=1,state=int(offset>=5),targets=[])] if offset >= 4 else []
