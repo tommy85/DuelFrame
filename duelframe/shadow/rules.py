@@ -2131,6 +2131,9 @@ class Rules:
             names = [self.card(u) for u in pile]
             if len(same) < 2:
                 continue
+            if len(out) == 1 and (index := piles.departing_copy(self, p, z, card, pile, xs, same)) is not None:
+                self.stats["copy bound to its public departure"] += 1
+                return [index]
             identified = self.entry_copy(p, z, card, pile) if len(picks) == 1 else None
             if batch and z == GRAVE and place(batch[0][n][2])[0] == p:
                 identified = self.marked_exit(p, card, pile, *batch, serials)

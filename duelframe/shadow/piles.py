@@ -1156,6 +1156,56 @@ def material(shadow, cards, taken):
             return indices[0]
 
 
+def departing_copy(s, p, zone, name, pile, options, same):
+    """Resolve one already identified printing among legal copies.
+
+    A move can show its old position only after MD has raised the
+    departing card to the top. The public stay is stronger evidence
+    than any later pile ordering. A header is never a card.
+    """
+    if (zone not in (GRAVE, OUT) or not name or not getattr(s, "arrivals", None)
+            or s.next >= len(s.asked) or len(pile) < 2):
+        return None
+    at, end = s.cursor, s.asked[s.next]["end"]
+    start = s.asked[s.next-1]["end"] if s.next else 0
+    if not 0 <= start <= at < end <= len(s.want):
+        return None
+    view, _, old, dest, card = s.want[at]
+    if (view != "CardMove" or card != name or not exposed(old)
+            or place(old) != (p, zone, len(pile)-1) or place(dest)[:2] == (p, zone)
+            or len(set(pile)) != len(pile) or not all(pile)
+            or not (uid := current(s, at)) or uid not in pile or uid & 1 != p
+            or s.arrivals.by_row[at][1:] != (p, zone, name)
+            or len(pile) != s.e("DuelGetCardNum", p, zone) or s.uid(p, zone, pile.index(uid)) != uid):
+        return None
+    # A group may have selected an earlier copy already. Do not let
+    # its first payment identify a later, different member.
+    for point in reversed(getattr(s, "stack", ())):
+        if point.cursor != at:
+            break
+        if not point.n:
+            continue
+        for call in point.ways[point.n-1] or ():
+            if (call[0] == "DuelComDoCommand" and call[-1] == 12
+                    and call[1:4] == (p, zone, pile.index(uid)+1)):
+                return None
+            if (call[0] == "DuelListSetCardExData" and call[2] > 0 and point.offer
+                    and 0 <= call[1] < len(point.offer) and point.offer[call[1]] == uid):
+                return None
+    for event in s.want[at+1:end]:
+        if event[0] in ("ChainSet", "ChainRun", "ChainEnd", "PhaseChange", "TurnChange"):
+            break
+        if event[0] == "CardMove" and event[4] == name and place(event[2])[:2] == (p, zone):
+            return None
+    hits = [i for i in same if tuple(options[i][:3]) == (name, uid, zone)]
+    if len(hits) != 1 or sum(row[1] == uid for row in options) != 1:
+        return None
+    chosen = options[hits[0]]
+    if len(chosen) > 3 and chosen[3] != (p, zone, pile.index(uid)):
+        return None
+    return hits[0]
+
+
 def selected_departure(shadow, cards, start, stop, multi):
     """A revival identifies the selected public stay directly. Some
     costs first remove the activating card, which is not a choice."""
