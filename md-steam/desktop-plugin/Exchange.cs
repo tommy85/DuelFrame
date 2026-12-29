@@ -14,7 +14,7 @@ internal sealed record Lease(int pid, string session, string mode, string output
 // connections, method names or arbitrary paths.
 internal sealed class Exchange
 {
-    internal sealed record Command(int seq, string view, int a, int b, int c, Game.Choice row);
+    internal sealed record Command(int seq, string view, int a, int b, int c, Game.Choice row, int hand_uid = 0);
     static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "DuelFrame", "links");
     static readonly string Control = Path.Combine(Root, Environment.ProcessId + ".json");

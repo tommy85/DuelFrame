@@ -237,6 +237,44 @@ internal sealed partial class Game
     }
 
 #if DUELFRAME_DESKTOP
+    // The local Solo DLL cannot describe the remote player's current hand.
+    // Require the live display callback as well as the same visible instance
+    // in the local room reader. Nothing is transmitted to the SDK here.
+    int openHandPlayer = -1;
+    Exchange.Command? currentOrder;
+    internal bool HasOpenHand => openHandPlayer >= 0;
+    internal void ResetHand() => openHandPlayer = -1;
+
+    internal void ObserveHand(string view, int a, int b, int c, int me)
+    {
+        if (view == "HandOpen")
+            openHandPlayer = (a & 1) == 1 - me && b > 0 && c == 0 ? 1 - me : -1;
+        else if (view is "DuelStart" or "DuelEnd" or "TurnChange" or "PhaseChange" or "ChainEnd" or "HandShuffle"
+                 || view == "CardMove" && ((b >> 1 & 31) == 13 || (c >> 1 & 31) == 13))
+            ResetHand();
+    }
+
+    internal Sample? CaptureOrder(object worker, Prompt prompt, Exchange.Command order)
+    {
+        if (order.hand_uid != 0 && !CurrentHandOrder(order, prompt)) return null;
+        currentOrder = order;
+        try { return Capture(worker, prompt); }
+        finally { currentOrder = null; }
+    }
+
+    internal bool CurrentHandOrder(Exchange.Command order, Prompt prompt)
+    {
+        if (!DesktopOnline || !HasOpenHand || order is not { hand_uid: > 0, view: "WaitInput", a: 8 }
+                || prompt is not { Name: "WaitInput", A: 8, Real: null }
+                || prompt.B != order.b || prompt.C != order.c
+                || order.row is not { api: "target", card_id: > 0 } row || row.args is not { Length: 4 }
+                || row.args[0] != openHandPlayer || row.args[1] != 13 || row.args[2] < 0 || row.args[3] != 12)
+            return false;
+        int p = row.args[0], i = row.args[2];
+        return p == 1 - Seat() && i < Number("GetCardNum", p, 13)
+            && Number("GetCardUniqueID", p, 13, i) == order.hand_uid && Offers(row.args, 12);
+    }
+
     public Board FinalBoard()
     {
         if (!Allowed) throw new InvalidOperationException("inactive capture mode");
@@ -288,6 +326,12 @@ internal sealed partial class Game
         // stood still (real client, t15 g432: the other side's Extra Deck listed to banish 1 to 3 of its cards).
         bool shown = prompt != null && (view == (prompt.Real ?? prompt).Name
             || prompt is { Name: "RunList", Real: null } && prompt.B != 5 && view == "CardUpdate" && listOpen);
+#if DUELFRAME_DESKTOP
+        if (DesktopOnline && currentOrder is { hand_uid: > 0 } && HasOpenHand
+                && prompt is { Name: "WaitInput", A: 8, Real: null } && view == "CardUpdate" && listOpen
+                && Int(Read(worker, "currentActType")) == 8 && CurrentHandOrder(currentOrder, prompt))
+            shown = true;
+#endif
         if (prompt != null && shown && CanReadPrompt(mine, rival, ready))
         {
             frame = Menu(worker, prompt, board, keys, visible, materials, input, told) with { gate = gate };

@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using MelonLoader;
 using MirrorForce.MD;
 
-[assembly: MelonInfo(typeof(DesktopPlugin), "DuelFrame Desktop", "1.1.0", "DuelFrame")]
+[assembly: MelonInfo(typeof(DesktopPlugin), "DuelFrame Desktop", "1.1.1", "DuelFrame")]
 [assembly: MelonGame("Konami Digital Entertainment Co., Ltd.", "masterduel")]
 
 namespace MirrorForce.MD;
@@ -18,7 +18,8 @@ public sealed class DesktopPlugin : MelonMod
     object? hud, host;
     MethodInfo? find, remove;
     Game.Prompt? prompt;
-    int consumed;
+    int consumed, reported;
+    string? lastGate;
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
@@ -70,7 +71,9 @@ public sealed class DesktopPlugin : MelonMod
         if (link != null) ended = link.Config.session;
         if (game != null) game.Pointer = null;
         prompt = null;
-        consumed = 0;
+        consumed = reported = 0;
+        lastGate = null;
+        game?.ResetHand();
         pausedAt = pausedDuration = 0;
         hud = host = solo = null;
         link = null;
@@ -100,6 +103,7 @@ public sealed class DesktopPlugin : MelonMod
             if (!Enum.TryParse(viewType, name, out var view)) continue;
             Action<int, int, int> handler = (a, b, c) =>
             {
+                if (solo == null) game.ObserveHand(name, a, b, c, me);
                 if (solo != null) solo.Effect(name, a, b, c);
                 else if (name is "RunDialog" or "WaitInput" || name == "RunList" && a == me)
                     prompt = new Game.Prompt(name, name == "RunDialog" ? game.DialogKind(a) : a, b, c);
@@ -115,10 +119,28 @@ public sealed class DesktopPlugin : MelonMod
 
     void Room(object worker)
     {
-        if (prompt == null || link!.Pending() is not { } command || command.seq <= consumed) return;
-        var sample = game!.Capture(worker, prompt);
-        if (!sample.Ready || Exchange.Match(command, prompt, sample.Frame) is not Game.Choice answer) return;
+        if (link!.Pending() is not { } command || command.seq <= consumed) return;
+        var sample = prompt == null ? null : game!.CaptureOrder(worker, prompt, command);
+        if (prompt == null || sample == null || !sample.Ready ||
+                Exchange.Match(command, prompt, sample.Frame) is not Game.Choice answer)
+        {
+            // No card names, hidden slots or game object handles in diagnostics.
+            var state = new { command.seq, prompt = prompt?.Name, kind = prompt?.A,
+                view = sample?.Frame.window, type = sample?.Frame.subtype,
+                count = sample?.Frame.choices.Count, ready = sample?.Ready ?? false,
+                disclosed = game!.HasOpenHand };
+            if (reported != command.seq)
+            {
+                link.Post("waiting-" + command.seq, state);
+                reported = command.seq;
+            }
+            string gate = $"{state} {game.Read(worker, "currentViewType")} {game.Read(worker, "currentActType")}";
+            if (lastGate != gate) LoggerInstance.Msg("DuelFrame waiting " + gate);
+            lastGate = gate;
+            return;
+        }
         if (Exchange.Current() != link.Config || !game.DesktopOnline || !game.Allowed || !InForeground()) return;
+        if (command.hand_uid != 0 && !game.CurrentHandOrder(command, prompt)) return;
         consumed = command.seq;
         prompt = null;
         game.Submit(answer, worker, sample.Frame.window, sample.Frame.subtype);

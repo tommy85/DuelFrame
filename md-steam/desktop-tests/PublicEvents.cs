@@ -326,6 +326,101 @@ internal static class PublicEvents
         }
     }
 
+    sealed class DisplayedHand
+    {
+        public DisplayedHand duelHUD => this;
+        public DisplayedHand cardSelectionList => this;
+        public string currentViewType => "CardUpdate";
+        public int currentActType { get; set; } = 8;
+        public bool inputAvailable => true;
+        public bool isInputViewType => false;
+        public bool IsActive { get; set; } = true;
+    }
+
+    static void OpenHand()
+    {
+        // Leave the Solo hand flag unavailable. Online input needs
+        // the observed reveal and the same public, currently legal UID.
+        var previous = Traced.Room;
+        var seat = Traced.Me;
+        Traced.Room = true;
+        Traced.Me = 0;
+        Traced.Calls.Clear();
+        Traced.Missed.Clear();
+        Traced.Done.Clear();
+        var game = new Game(typeof(Traced)) { DesktopMode = "room" };
+        var prompt = new Game.Prompt("WaitInput", 8, 6, 0);
+        var ui = new Bench();
+        ui.Show(prompt);
+        var row = new Game.Choice("target", new[] { 1, 13, 2, 12 }, 310);
+        var order = new Exchange.Command(7, "WaitInput", 8, 6, 0, row, 73);
+        for (int p = 0; p < 2; ++p)
+        {
+            Set(8000, "DuelGetLP", p);
+            for (int z = 0; z < 18; ++z)
+            {
+                Set(p == 1 && z == 13 ? 3 : 0, "DuelGetCardNum", p, z);
+                if (z < 13) Set(0, "DuelComGetCommandMask", p, z, 0);
+            }
+        }
+        Set(2, "DuelGetTurnNum");
+        Set(0, "DuelWhichTurnNow");
+        Set(2, "DuelGetCurrentPhase");
+        Game.Choice? Match(Exchange.Command command)
+        {
+            var sample = game.CaptureOrder(ui, prompt, command);
+            return sample is { Ready: true } ? Exchange.Match(command, prompt, sample.Frame) : null;
+        }
+        Require(Match(order) == null);
+        game.ObserveHand("HandOpen", 1, 1, 0, 0);
+        Require(Match(order with { hand_uid = 0 }) == null);
+        ui.currentViewType = "CardUpdate";
+        Require(game.CaptureOrder(ui, prompt, order with { b = 12 }) == null);
+        Require(game.CaptureOrder(ui, prompt, order with { c = 5 }) == null);
+        Require(game.CaptureOrder(ui, prompt, order with { row = row with { args = new[] { 1, 16, 2, 12 } } }) == null);
+        Require(game.CaptureOrder(ui, prompt, order with { row = row with { args = new[] { 0, 13, 2, 12 } } }) == null);
+        ui.Show(prompt);
+        Set(77, "DuelGetCardUniqueID", 1, 13, 2);
+        Require(Match(order) == null);
+        Set(73, "DuelGetCardUniqueID", 1, 13, 2);
+        Set(0, "DuelComGetCommandMask", 1, 13, 2);
+        Require(Match(order) == null);
+        Set(1 << 12, "DuelComGetCommandMask", 1, 13, 2);
+        Set(310, "DuelGetCardIDByUniqueID2", 73);
+        var panel = new DisplayedHand();
+        var visible = game.CaptureOrder(panel, prompt, order);
+        Require(visible is { Ready: true } && Exchange.Match(order, prompt, visible.Frame) != null);
+        panel.IsActive = false;
+        Require(game.CaptureOrder(panel, prompt, order) is { Ready: false });
+        panel.IsActive = true;
+        panel.currentActType = 9;
+        Require(game.CaptureOrder(panel, prompt, order) is { Ready: false });
+        Require(Match(order with { row = row with { card_id = 311 } }) == null);
+        var allowed = Match(order);
+        Require(allowed?.args.SequenceEqual(row.args) == true && allowed.card_id == row.card_id);
+        Set(75, "DuelGetCardUniqueID", 1, 13, 2);
+        Require(!game.CurrentHandOrder(order, prompt) && Match(order) == null);
+        Set(73, "DuelGetCardUniqueID", 1, 13, 2);
+        Set(0, "DuelComGetCommandMask", 1, 13, 2);
+        Require(!game.CurrentHandOrder(order, prompt));
+        Set(1 << 12, "DuelComGetCommandMask", 1, 13, 2);
+        Require(game.CurrentHandOrder(order, prompt));
+        Require(Traced.Done.Count == 0);
+        game.Submit(allowed!, ui, "WaitInput", 8);
+        Require(Traced.Done.Count == 1 && Traced.Done[0].Skip(1).SequenceEqual(row.args.Cast<object>()));
+        foreach (string change in new[] { "ChainEnd", "HandOpen", "HandShuffle", "CardMove", "TurnChange" })
+        {
+            game.ObserveHand("HandOpen", 1, 1, 0, 0);
+            game.ObserveHand(change, 1, change == "CardMove" ? 27 : 0, 0, 0);
+            Require(Match(order) == null);
+        }
+        Require(Traced.Missed.Count == 0);
+        Traced.Done.Clear();
+        Traced.Calls.Clear();
+        Traced.Room = previous;
+        Traced.Me = seat;
+    }
+
     internal static void Run()
     {
         Traced.Strict = true;
@@ -339,6 +434,7 @@ internal static class PublicEvents
         Inspections();
         CoinStatus();
         LevelChanges();
+        OpenHand();
         Console.WriteLine($"Passed {checks} public event checks");
     }
 }

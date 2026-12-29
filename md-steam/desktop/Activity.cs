@@ -260,6 +260,8 @@ namespace DuelFrame
                     Write(T("已启用仿真输出。", "Simulated output enabled."));
                 else if (body.StartsWith("response delay "))
                     Write(T("仿真输出等待 ", "Simulated output delay ") + body.Substring("response delay ".Length) + T(" 毫秒。", " ms."), true);
+                else if (body.StartsWith("engine waiting "))
+                    Write(frameTag + T("插件正在核对当前窗口与可选项。", "The plugin is checking the current prompt and options."), true);
                 else if (body.StartsWith("engine accepted "))
                     Write(T("桌面插件已接收指令，等待游戏回执。", "Plugin accepted the command. Waiting for game receipt."), true);
                 else if (body.StartsWith("each chance to respond "))

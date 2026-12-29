@@ -165,8 +165,21 @@ internal sealed partial class Game
             // its cards; the facts name them ("hand", Told.Facts). One of them to choose is asked as YGOPro asks
             // it once the hand is confirmed. Up to 0.1.16 no row was offered and the prompt stood still.
             for (int i = 0; i < board.counts[1 - me][13]; i++)
+            {
+#if DUELFRAME_DESKTOP
+                // An offline trace still obtains its visibility from the local DLL.
+                if (DesktopOnline && currentOrder != null)
+                {
+                    if (type == 8 && currentOrder.hand_uid > 0 && currentOrder.row.args[2] == i
+                            && openHandPlayer == 1 - me && Available(Mask(1 - me, 13, i), 12)
+                            && Number("GetCardUniqueID", 1 - me, 13, i) == currentOrder.hand_uid)
+                        options.Add(new Choice("target", new[] { 1 - me, 13, i, 12 }, CardOf(currentOrder.hand_uid)));
+                    continue;
+                }
+#endif
                 if (HandOpen(1 - me, i) && Available(Mask(1 - me, 13, i), 12))
                     options.Add(new Choice("target", new[] { 1 - me, 13, i, 12 }, CardOf(Number("GetCardUniqueID", 1 - me, 13, i))));
+            }
         }
         if (type >= 7)
         {

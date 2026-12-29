@@ -9,6 +9,27 @@ from .focus import active, now
 from .link import Link
 from .simulation import simulation
 from ..shadow.client import OutOfSync
+from ..shadow.engine import HAND, TARGET
+
+
+def command(room, seq, ask, row):
+    """Bind a revealed hand selection only in this local plugin exchange."""
+    view, a, b, c = ask
+    order = dict(seq=seq, view=view, a=a, b=b, c=c, row=row)
+    args = row.get("args") or []
+    if (row.get("api") != "target" or len(args) != 4
+            or args[1] != HAND or args[0] == room.me):
+        return order
+    p, _, i, op = args
+    if (view != "WaitInput" or a != 8 or not all(type(x) is int for x in args)
+            or p != 1-room.me or op != 12 or not 0 <= i < room("DuelGetCardNum", p, HAND)
+            or not room("DuelGetHandCardOpen", p, i)
+            or not room("DuelComGetCommandMask", p, HAND, i) & TARGET
+            or not (uid := room.at(p, HAND, i)) or not row.get("card_id")
+            or room.card(uid) != row["card_id"]):
+        raise OutOfSync("opponent hand selection is no longer visible or available")
+    order["hand_uid"] = uid
+    return order
 
 
 class Direct:
@@ -98,6 +119,9 @@ class Direct:
             if now(self.hand) - start > self.hand.patience:
                 raise TimeoutError(f"the client did not complete {ask}")
             if issued and not accepted:
+                detail = self.link.read(f"waiting-{self.seq}")
+                if detail and detail.get("seq") == self.seq:
+                    self.say("engine waiting", detail)
                 ack = self.link.read(f"accepted-{self.seq}")
                 if ack is not None:
                     if ack.get("seq") != self.seq:
@@ -116,7 +140,7 @@ class Direct:
                 if self.simulation and self.simulation.wait(self.hand):
                     continue
                 self.hand.ours()
-                self.link.send("command", dict(seq=self.seq, view=view, a=a, b=b, c=c, row=action))
+                self.link.send("command", command(self.room, self.seq, ask, action))
                 self.say("engine issued", self.seq)
                 issued = True
             self.net.pump(0.01)
