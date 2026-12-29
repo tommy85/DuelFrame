@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from duelframe.shadow import payments
+from duelframe.shadow import payments, piles
 from duelframe.shadow.base import EXTRA,GRAVE,HAND,OUT
 
 
@@ -130,6 +130,57 @@ class PaymentGroup(unittest.TestCase):
         self.assertIsNone(payments.ritual(s,choices,[]))
         self.zones[2] = [40]
         self.assertIsNone(payments.ritual(s,choices,[first]))
+
+    @patch.dict(piles.CARD_TYPES,{101:1,102:1},clear=True)
+    @patch.object(piles,"RITUAL_MONSTERS",frozenset({103}))
+    def test_ritual_in_the_grave_is_separate_from_its_banished_materials(self):
+        s = self.prepare()
+        # The monster summoned and the one left behind share a name.
+        names = {10:101,12:103,14:102,16:103,18:102,26:201}
+        s.card = names.get
+        s.public.chain[0].update(uid=26,targets=[])
+        s.want.insert(2,["CardLockon",0,GRAVE | 3<<8,1,0])
+        s.want[5][2] = slot(GRAVE,1)
+        s.uids = [26,0,16] + [0]*6
+        s.seat.stays.update({12:(2,0,GRAVE,103),16:(4,0,GRAVE,103)})
+        s.arrivals.by_row = {3:s.seat.stays[10],4:s.seat.stays[14],5:s.seat.stays[16]}
+        s.arrivals.raised = {}
+        s.asked[0]["end"] = len(s.want)
+        s.waiting,s.public.said = ("WaitInput",8,48,0,0),dict(text=285,mix=[])
+        picks = [(0,GRAVE,1),(0,GRAVE,3)]
+        self.assertEqual(piles.revival_command(s,picks),picks[1])
+        self.assertIsNone(piles.revival_command(s,picks[:1]))
+        s.waiting = ("RunList",0,39,0,0)
+        menu = [(103,12,GRAVE),(103,16,GRAVE)]
+        self.assertEqual(piles.selection(s,menu,1,1,False,[]),[1])
+        self.assertIsNone(piles.selection(s,menu*2,1,1,False,[]))
+        s.arrivals.raised[2] = s.seat.stays[12]
+        self.assertIsNone(piles.selection(s,menu,1,1,False,[]))
+        s.arrivals.raised[2] = s.seat.stays[16]
+        s.cursor,s.waiting,s.public.said = 3,("WaitInput",8,201,2,0),None
+        available = {(0,GRAVE,i):(0,GRAVE,i+1) for i in (0,1,2)}
+        one,two = (0,GRAVE,1),(0,GRAVE,3)
+        self.assertEqual(payments.ritual(s,available,[]),one)
+        self.assertEqual(payments.ritual(s,available,[one]),two)
+        self.assertIsNone(payments.ritual(s,available,[two]))
+        self.assertIsNone(payments.ritual(s,available,[two,one]))
+        for i,j in ((0,4),(1,1),(2,2),(3,2),(3,3),(4,4),(5,2),(6,1),(7,3),(8,4)):
+            s.want[i][j] ^= 1
+            self.assertIsNone(payments.ritual(s,available,[]),(i,j))
+            s.want[i][j] ^= 1
+        for k in (0,2):
+            s.uids[k] ^= 2
+            self.assertIsNone(payments.ritual(s,available,[]))
+            s.uids[k] ^= 2
+        s.arrivals.by_row[5] = s.seat.stays[12]
+        self.assertIsNone(payments.ritual(s,available,[]))
+        s.arrivals.by_row[5] = s.seat.stays[16]
+        s.asked[0]["end"] -= 1
+        self.assertIsNone(payments.ritual(s,available,[]))
+        s.want = s.want[:s.cursor]
+        s.asked[0]["end"] = s.cursor
+        self.assertIsNone(payments.ritual(s,available,[]))
+        self.assertEqual(self.zones[GRAVE],[10,12,14,16])
 
     def test_reverse_transfer_only_uses_the_exposed_materials_in_the_current_link(self):
         s = self.prepare(OUT)

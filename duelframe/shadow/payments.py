@@ -1,7 +1,7 @@
 """Bind a whole public group paid for a summon between two exposed piles."""
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, OUT, PRINTED, RITUAL_MONSTERS
 from .ledger import place
-from .piles import current, resolving_link
+from .piles import current, promoted_transfers, resolving_link, revival_evidence
 
 
 def transfer(s, origin, target):
@@ -17,20 +17,11 @@ def transfer(s, origin, target):
             or place(s.want[start][3])[:2] != (p,target)):
         return None
     initial, final = s.pile(p,origin), s.pile(p,target)
-    if not all(initial+final) or len(set(initial+final)) != len(initial)+len(final):
+    group = promoted_transfers(s,start,stop,origin,target,initial,final)
+    if not group or len(group) < 2 or any(s.card(u) not in CARD_TYPES for u in group):
         return None
-    at,group = start,[]
-    while at < stop and s.want[at][:2] == ["CardMove",0]:
-        _,_,old,new,mid = s.want[at]
-        if (mid not in CARD_TYPES or not old & new & (1<<14)
-                or place(old) != (p,origin,len(initial)-1-len(group))
-                or place(new) != (p,target,len(final)+len(group))
-                or not (uid := current(s,at)) or uid in group or uid & 1 != p
-                or s.arrivals.by_row[at][1:] != (p,origin,mid)):
-            return None
-        group.append(uid)
-        at += 1
-    if len(group) < 2 or at+3 > stop:
+    at = start+len(group)
+    if at+3 > stop:
         return None
     move,summon,success = s.want[at:at+3]
     _,_,src,dst,card = move
@@ -77,10 +68,21 @@ def transfer(s, origin, target):
 
 def ritual(s, there, taken):
     """The target mask uses the current grave position plus one."""
-    group = transfer(s,GRAVE,OUT)
+    p, at = s.him, s.cursor
+    if s.next >= len(s.asked) or not 0 <= at < s.asked[s.next]["end"] <= len(s.want):
+        return None
+    if at and s.want[at-1][0] == "CardLockon" and s.want[at][:2] == ["CardMove",0]:
+        if (not (link := resolving_link(s.public,p)) or s.waiting != ("WaitInput",8,link[3],2,p)
+                or s.public.said is not None or not getattr(s,"arrivals",None)
+                or not (proof := revival_evidence(s,at-1,s.asked[s.next]["end"]))):
+            return None
+        uid, _, group = proof
+        if s.uids[at-1] != uid or s.pile(p,GRAVE)[-1] != uid:
+            return None
+    else:
+        group = transfer(s,GRAVE,OUT)
     if not group or len(taken) >= len(group):
         return None
-    p = s.him
     for (player,z,i),u in zip(reversed(taken),group):
         if (player,z) != (p,GRAVE) or i <= 0 or s.uid(p,z,i-1) != u:
             return None

@@ -1,7 +1,7 @@
 """Public arrival numbers for the lifetime of an exposed pile card."""
 
 from . import engine as d
-from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, LEVEL_CLASSES, MONSTER, OUT, PRINTED, SERIES
+from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, LEVEL_CLASSES, MONSTER, OUT, PRINTED, RITUAL_MONSTERS, SERIES
 from .ledger import place
 
 
@@ -658,6 +658,26 @@ def resolving_link(public, player):
         return [player*257,link["zone"],number,link["card"]]
 
 
+def promoted_transfers(s, start, stop, origin, target, initial, final):
+    """Public moves remove the promoted top, not the pre-selection
+    occupant of that slot. Bind the whole group by arrival in exit order."""
+    p = s.him
+    if not all(initial+final) or len(set(initial+final)) != len(initial)+len(final):
+        return None
+    at, group = start, []
+    while at < stop and s.want[at][:2] == ["CardMove",0]:
+        _,_,old,new,mid = s.want[at]
+        if (not mid or not old & new & (1<<14)
+                or place(old) != (p,origin,len(initial)-1-len(group))
+                or place(new) != (p,target,len(final)+len(group))
+                or not (uid := current(s,at)) or uid in group or uid & 1 != p
+                or s.arrivals.by_row[at][1:] != (p,origin,mid)):
+            return None
+        group.append(uid)
+        at += 1
+    return group
+
+
 def revival_evidence(s, start, stop):
     """Bind the highlighted grave copy before Tributes enter either
     public pile. A replacement may banish a Tribute instead."""
@@ -711,14 +731,31 @@ def revival_evidence(s, start, stop):
             return None
         paid.add(uid)
         at += 1
+    # Some Ritual Summons choose the monster in the same pile as
+    # the material. The highlight precedes the first banishment.
+    banished = 0
+    if not paid and s.want[at][:2] == ["CardMove",0]:
+        chain = s.public.chain[link[2]-1]
+        caller = chain.get("uid")
+        if (not caller or caller != s.uids[start-2] or s.card(caller) != link[3]
+                or chain.get("targets") != [] or caller in grave):
+            return None
+        paid = promoted_transfers(s,at,stop,GRAVE,OUT,grave,s.pile(p,OUT))
+        if not paid or any(CARD_TYPES.get(s.card(u)) != 1 for u in paid):
+            return None
+        banished = len(paid)
+        at += banished
     if not paid or at+4 > stop:
         return None
     move, summon, success, end = s.want[at:at+4]
     after = place(move[3])
     target = current(s,at)
-    if (not target or target not in grave or target & 1 != p
+    raised = getattr(s.arrivals, "raised", {}).get(start)
+    if (not target or target not in grave or target & 1 != p or target in paid
+            or raised and raised != s.arrivals.by_row.get(at)
+            or banished and move[4] not in RITUAL_MONSTERS
             or end != ["ChainEnd",*link] or move[:2] != ["CardMove",3 << 16]
-            or place(move[2]) != (p,GRAVE,len(grave)-1) or not move[2] & move[3] & (1 << 14)
+            or place(move[2]) != (p,GRAVE,len(grave)-1-banished) or not move[2] & move[3] & (1 << 14)
             or after[0] != p or after[1] >= 7 or after[2]
             or after[1] not in vacated and s.e("DuelGetCardNum",p,after[1])
             or s.arrivals.by_row[at][1:] != (p,GRAVE,move[4])
