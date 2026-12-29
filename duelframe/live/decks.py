@@ -54,7 +54,7 @@ def wording(text):
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
 
 
-def editor_choice(ui, action):
+def editor_choice(ui, action, *, template=False):
     """Only a single positive button on a recognizable deck dialog."""
     if not ui.connected or len(ui.dialog_stack) != 1 or ui.in_duel:
         return None
@@ -65,6 +65,14 @@ def editor_choice(ui, action):
     if re.search(r"[\u3040-\u30ff\u3400-\u9fff]", text):
         text = text.replace(" ", "")
     prefix = r"(?:do you want to |would you like to |are you sure you want to )?"
+    if (action == "save" and template is True
+            and text == "save deck this deck cannot be used for duels because it contains cards you do not own"):
+        # The only additional operation allowed for a template is Save.
+        # Never accept a generation, shop or dismantle dialog.
+        if sorted(wording(b.match_label) for b in ui.buttons) != ["cancel", "save"]:
+            return None
+        save = next(b for b in ui.buttons if wording(b.match_label) == "save")
+        return save if save.btn_ptr else None
     if action == "reset_deck":
         pattern = (prefix + r"(?:(?:remove|clear|delete|reset) all (?:the )?cards (?:in|from) (?:this|the|your) deck"
                    r"|(?:clear|reset) (?:this|the|your) deck)"
@@ -90,8 +98,8 @@ def editor_choice(ui, action):
     return matches[0] if len(matches) == 1 and matches[0].btn_ptr else None
 
 
-def confirm_button(ui, action, pointer):
-    selected = editor_choice(ui, action)
+def confirm_button(ui, action, pointer, *, template=False):
+    selected = editor_choice(ui, action, template=template)
     return bool(selected and selected.btn_ptr == pointer)
 
 
@@ -106,7 +114,7 @@ def confirmed_notice(ui):
 def accept_dialog(manager, hwnd, ui, action, sent, steps):
     """One verified press per operation. A slow unchanged dialog waits
     for its receipt. No unknown button or click failure counts as success."""
-    button = editor_choice(ui, action)
+    button = editor_choice(ui, action, template=getattr(manager,"template",False))
     if not button or button.btn_ref is None:
         raise EditorChanged("unrecognized or ambiguous deck confirmation")
     kind = "saved" if action == "save" and confirmed_notice(ui) else action
@@ -206,6 +214,43 @@ def print_counts(deck, owned):
         if need:
             goal[mid, 1] += need
     return goal
+
+
+def template_cells(goal, owned):
+    """Only a missing basic copy may lack a cell of its own. If every
+    owned copy is glossy or royal, MD accepts the same artwork's last
+    owned cell and inserts a basic placeholder after those copies."""
+    result = {}
+    for (card, premium), count in goal.items():
+        if premium != 1 or not count:
+            continue
+        row = owned.get(card, {})
+        if (row.get("tn", 0) > 0 and not row.get("n") and not row.get("p_n")
+                and row["tn"] == goal.get((card, 2), 0) + goal.get((card, 3), 0)):
+            result[card] = 2 if goal.get((card, 2)) else 3
+    return result
+
+
+def next_print(goal, have, cells, card):
+    """Return the expected draft finish and the cell to press."""
+    for premium in (3, 2, 1):
+        remaining = goal[card, premium] - have[card, premium]
+        if remaining < 0:
+            raise EditorChanged("an unexpected printing is in the draft")
+        if remaining:
+            return premium, cells.get(card, 1) if premium == 1 else premium
+    raise EditorChanged("the requested printing is already complete")
+
+
+def verify_added(before, current, pending):
+    """Only one new copy with the planned finish acknowledges this click."""
+    if before is None or not pending:
+        raise EditorChanged("no checked printing before the click")
+    card, expected, _ = pending
+    after = before.copy()
+    after[card, expected] += 1
+    if after != current:
+        raise EditorChanged("the editor added a different printing or quantity")
 
 
 def saved_prints(deck):
@@ -419,7 +464,10 @@ def deck_manager(reader, actuator, stopped, report):
         button = None
         confirming = False
         goal = None
+        template = False
+        cells = None
         pending_print = None
+        before_add = None
         adding = False
         saving = False
         save_slot = None
@@ -457,7 +505,7 @@ def deck_manager(reader, actuator, stopped, report):
             if size != 0 or self.confirming:
                 ui = self.actuator.read_ui()
                 if (not self.confirming or size != 1 or ui.pid != self.bound.pid
-                        or not confirm_button(ui, self.bound.action, self.button)):
+                        or not confirm_button(ui, self.bound.action, self.button, template=self.template)):
                     raise EditorChanged("unexpected dialog in the editor")
             return vc
 
@@ -483,13 +531,18 @@ def deck_manager(reader, actuator, stopped, report):
         def _click_selection_btn(self, hwnd, btn, label, *args, **kwargs):
             check_stop()
             self.button = btn.a
+            self.before_add = None
             self.adding = label.startswith(("AddCard(", "SelectForAdd("))
             self.saving = label == "SaveDeck" or label.startswith("SaveDialog(")
             self.confirming = label.startswith(("ConfirmReset(", "SaveDialog("))
             try:
                 self.check_selected()
-                return super()._click_selection_btn(hwnd, btn, label, *args, **kwargs)
+                result = super()._click_selection_btn(hwnd, btn, label, *args, **kwargs)
+                if result[0] and label.startswith("AddCard(") and self.goal is not None:
+                    verify_added(self.before_add, self.active_prints(self.batch), self.pending_print)
+                return result
             finally:
+                self.before_add = None
                 if self.adding:
                     self.active_search = None
                     self.scrolling = False
@@ -529,14 +582,17 @@ def deck_manager(reader, actuator, stopped, report):
             if not vc or vc.try_get("m_DeckID") != self.batch or not self.pending_print:
                 raise EditorChanged("the editor changed before adding a card")
             self.verify_search(vc)
-            card, premium = self.pending_print
+            card, expected, premium = self.pending_print
             if self.scroll_target is not None:
                 self.scroll_target.check(vc,card,premium)
             btn = super()._find_collection_card_button(ctx, vc, card, premium)
+            have = self.read_prints(vc)
             ctx.require_addresses()
             if (not btn or btn.a != self.button or self.actuator._get_pointed_addr() != self.button
-                    or self.read_prints(vc)[card, premium] >= self.goal[card, premium]):
+                    or next_print(self.goal, have, self.cells if self.template else {}, card)
+                    != (expected, premium)):
                 raise EditorChanged("the selected card or finish changed")
+            self.before_add = have
 
         def _act_add_card(self, *args, **kwargs):
             self.active_search = self.pending_search = None
@@ -575,10 +631,8 @@ def deck_manager(reader, actuator, stopped, report):
             if self.batch is None or self.goal is None:
                 return super()._find_collection_card_button(ctx, vc, target_cid)
             have = self.read_prints(vc)
-            premium = next((n for n in (3, 2, 1) if have[target_cid,n] < self.goal[target_cid,n]), None)
-            if premium is None:
-                raise EditorChanged("the requested printing is already complete")
-            self.pending_print = target_cid, premium
+            expected, premium = next_print(self.goal, have, self.cells if self.template else {}, target_cid)
+            self.pending_print = target_cid, expected, premium
             remaining = None
             # A failed UI read must never authorize a wheel or a click.
             # End an unresponsive observation at the editor's search deadline.
@@ -750,6 +804,7 @@ class Editor:
             raise RuntimeError("the collection is not available")
         deck, missing = artwork(original, owned, self.cards)
         self.goal = self.m.goal = print_counts(deck, details)
+        self.m.cells = template_cells(self.goal, details)
         if self.cards.md_key(deck) != self.cards.md_key(original):
             raise ValueError("the chosen artwork changed the deck")
         self.report(
@@ -813,6 +868,7 @@ class Editor:
         if (current and replace is not None) or (not current and expected is not None):
             raise ValueError("choose one import target")
         deck, missing = self.plan(path)
+        self.m.template = bool(missing and allow_missing)
         if missing and not allow_missing:
             raise ValueError("missing copies, enable templates to save unowned cards")
         if not name.strip() or len(name) > 30 or any(ord(c) < 32 for c in name):

@@ -14,6 +14,26 @@ def dialog(prompt, yes, cancel):
 
 
 class LocalizedDecks(unittest.TestCase):
+    def test_unowned_save_warning_requires_a_template_and_exact_controls(self):
+        prompt = "This Deck cannot be used for Duels because it contains Cards you do not own."
+        ui = dialog(prompt,"SAVE","CANCEL")
+        ui.dialog_texts.insert(0,"Save Deck")
+        self.assertIsNone(editor_choice(ui,"save"))
+        self.assertIsNone(editor_choice(ui,"reset_deck",template=True))
+        self.assertTrue(confirm_button(ui,"save",1,template=True))
+        self.assertFalse(confirm_button(ui,"save",2,template=True))
+        manager = Mock(template=True)
+        manager._click_selection_btn.return_value = True,""
+        sent = {}
+        for _ in range(2):
+            accept_dialog(manager,1,ui,"save",sent,[])
+        manager._click_selection_btn.assert_called_once()
+        ui.dialog_texts.append("Generate missing cards?")
+        self.assertIsNone(editor_choice(ui,"save",template=True))
+        ui.dialog_texts.pop()
+        ui.buttons[1].match_label = "Generate"
+        self.assertIsNone(editor_choice(ui,"save",template=True))
+
     def test_no_dialog_requires_a_new_saved_version(self):
         target = {(7, 2): 1}
         before = {1: ("mine", 50, target)}

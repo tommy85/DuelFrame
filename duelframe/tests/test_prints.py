@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from duelframe.cards import Cards
 from duelframe.live.decks import (
     EditorChanged, artwork, collection_motion, encode, grid_offset, grid_owner, print_counts, saved_prints, search_visible,
-    CollectionTarget, scroll_observation,
+    CollectionTarget, scroll_observation, next_print, template_cells, verify_added,
 )
 from duelframe.windows.il2cpp import OwnedContext, SnapshotAddressError
 
@@ -35,6 +35,45 @@ class Prints(unittest.TestCase):
         for row in (dict(n=1,tn=2), dict(tn=1,n=-1,p1n=2), dict(tn=2,n=1,p2n=True)):
             with self.assertRaises(ValueError):
                 print_counts(encode([30],[]), {30:row})
+
+    def test_basic_placeholders_can_share_the_last_exhausted_foil_cell(self):
+        for fields, route in ((dict(p1n=1), [(2,2),(1,2),(1,2)]),
+                              (dict(p_p2n=1), [(3,3),(1,3),(1,3)]),
+                              (dict(p2n=1,p_p1n=1), [(3,3),(2,2),(1,2)]),
+                              (dict(p1n=1,p_n=1), [(2,2),(1,1),(1,1)]),
+                              (dict(), [(1,1)]*3)):
+            owned = {30:dict(tn=sum(fields.values()), **fields)}
+            goal = print_counts(encode([30]*3, []), owned)
+            cells = template_cells(goal, owned)
+            have = Counter()
+            for expected, source in route:
+                self.assertEqual(next_print(goal,have,cells,30), (expected,source))
+                self.assertEqual(next_print(goal,have,{},30), (expected,expected))
+                have[30,expected] += 1
+            self.assertEqual(have,goal)
+            with self.assertRaises(EditorChanged):
+                next_print(goal,have,cells,30)
+
+    def test_template_never_changes_artwork_or_accepts_an_unexpected_foil(self):
+        owned = {61:dict(tn=1,p1n=1)}
+        goal = print_counts(encode([61,30],[]), owned)
+        self.assertEqual(template_cells(goal,owned),{})
+        self.assertEqual(next_print(goal,Counter(),{},30),(1,1))
+        with self.assertRaises(EditorChanged):
+            next_print(goal,Counter({(61,3):1}),{},61)
+
+    def test_exact_receipt_for_each_copy_before_any_further_edit(self):
+        initial = Counter({(30,2):1, (77,3):1})
+        click = (30,1,2)
+        correct = initial + Counter({(30,1):1})
+        verify_added(initial,correct,click)
+        self.assertEqual(initial[(30,1)],0)
+        for wrong in (initial, initial + Counter({(30,2):1}), initial + Counter({(30,1):2}),
+                      initial + Counter({(61,1):1}), correct - Counter({(77,3):1})):
+            with self.assertRaises(EditorChanged):
+                verify_added(initial,wrong,click)
+        with self.assertRaises(EditorChanged):
+            verify_added(None,correct,click)
 
     def test_saved_r_array_has_the_same_shape_as_the_card_list(self):
         deck = dict(m=dict(ids=[30,61,30],r=[2,1,3]),e=dict(ids=[11],r=[3]))
