@@ -65,6 +65,7 @@ class Teller:
         self.chain_cards, self.negated, self.disabled = {}, set(), set()
         self.pending_link = self.running_link = self.applied_link = None
         self.extra_display = None
+        self.extra_placing = None
         self.pending_shuffle = None
 
     def code(self, card):
@@ -209,6 +210,7 @@ class Teller:
     def shuffle_extra(self, owner):
         """YGOPro sends the size of the full pile. Only its owner gets
         the names. The face-up tail never joins the shuffled portion."""
+        self.extra_placing = None
         pile = self.field.pile(owner, EXTRA_DECK)
         if not pile:
             return
@@ -289,6 +291,7 @@ class Teller:
         self.stop()
         self.arriving.clear()
         self.summon_source.clear()
+        self.extra_placing = None
         self.summoned, self.fight, self.resolving = 0, (), 0
 
     def concealed_exit(self, p, index, options):
@@ -362,7 +365,7 @@ class Teller:
             raise ValueError("conflicting face-up Extra Deck position")
         return obj
 
-    def leaving(self, source, code, entry=0, back=0, extra=0):
+    def leaving(self, source, code, entry=0, back=0, extra=0, *, summon=False):
         """Keep public arrivals that are still present in this exact pile."""
         p, z, i = place(source)
         if extra:
@@ -381,6 +384,12 @@ class Teller:
             if len(matches) != 1:
                 raise ValueError("unmatched public pile departure")
             return matches[0]
+        if summon and z == EXTRA_DECK and self.extra_placing and source >> 14 & 1:
+            owner, link, index, shown = self.extra_placing
+            if (link == self.resolving == self.applied_link and link not in self.disabled | self.negated
+                    and (p, i) == (owner, index) and shown.code == code and shown in self.field.pile(p, z)
+                    and not shown.position & OPEN):
+                return shown
         obj = self.field.find(p, z, i, code)
         if z not in (GRAVE, BANISHED) or not obj:
             return obj
@@ -433,6 +442,8 @@ class Teller:
         if self.empty_relocation(k, a, b, c, card):
             return
         self.move_card(k, a, b, c, card)
+        if EXTRA_DECK in (place(b)[1], place(c)[1]):
+            self.extra_placing = None
         # Keep the pre-move order until the departing object has been
         # identified. A returned copy starts another stay thereafter.
         for p, z, _ in (place(b), place(c)):
@@ -468,7 +479,8 @@ class Teller:
                 break
         row = self.rows[k]
         x = self.leaving(b, code, getattr(row,"entry",0), getattr(row,"back",0),
-                         getattr(row,"extra_entry",0)) or Card(code)
+                         getattr(row,"extra_entry",0),
+                         summon=why == SPECIAL and mine and new[1] < 7 and not new[2]) or Card(code)
         if self.declaring and self.declaring[2] is x:
             self.declaring = None
         if self.declared:
@@ -802,6 +814,7 @@ class Teller:
         self.say(wire.CHAINED, "B", c)
 
     def ChainRun(self, k, a, b, c, card):
+        self.extra_placing = None
         self.extra_display = None
         self.pending_shuffle = None
         self.resolving, self.acting = c, self.code(card)
@@ -851,6 +864,7 @@ class Teller:
         self.over = c
 
     def ChainEnd(self, k, a, b, c, card):
+        self.extra_placing = None
         self.extra_display = None
         self.declared.pop(c, None)
         if c == self.over:
@@ -1093,6 +1107,11 @@ class Teller:
         for x, code in cards:
             if x and code:
                 x.code = code
+        if c == 2 and b & 255 == EXTRA_DECK:
+            self.extra_placing = None
+            if (len(cards) == 1 and a & 1 != self.me and self.resolving
+                    and self.resolving == self.applied_link and cards[0][0] and cards[0][1]):
+                self.extra_placing = (a & 1, self.resolving, None, cards[0][0])
         places = [(code, *self.field.place(x)) for x, code in cards if x]
         if c == 0 and places:
             # YGOPro's SelectTarget emits one message per chosen card,
@@ -1245,11 +1264,47 @@ class Teller:
         cards = scripts()["counters"]
         return COUNTERS.get(kind) or cards.get(str(code), (0, 0))[0] or cards.get(str(self.acting), (0, 0))[1] or 1
 
+    def placing_slot(self, p, codes, down, places):
+        """A single disclosed card can appear face-up during placement.
+        Its MD display index can change between the confirmation and
+        the summon. Keep the same closed SDK object until the move.
+        """
+        owner, link, _, shown = self.extra_placing
+        self.extra_placing = None
+        pile = self.field.pile(p, EXTRA_DECK)
+        placing = self.facts.get("placing") or {}
+        if (p != owner or link != self.resolving or link != self.applied_link
+                or link in self.disabled | self.negated or shown not in pile or shown.position & OPEN or not shown.code
+                or self.code(placing.get("card", 0)) != shown.code
+                or sum(not x.position & OPEN for x in pile) != len(down)+1):
+            return
+        matches = [i for i,j in enumerate(places) if i not in down and codes[i] == shown.code
+                   and not pile[j].position & OPEN]
+        if len(matches) != 1:
+            return
+        i = matches[0]
+        at = placing.get("at")
+        if (placing.get("seen") is not (at is not None) or at is not None and
+                (not isinstance(at, (list, tuple)) or any(type(x) is not int for x in at)
+                 or tuple(at) != (p, EXTRA_DECK, i))):
+            return
+        old = places.index(pile.index(shown))
+        if i != old:
+            if old not in down or codes[old] or pile[places[i]].code not in (0, shown.code):
+                return
+            places[old], places[i] = places[i], places[old]
+        self.extra_placing = p, link, i, shown
+
     def lie(self, p, zone, codes, down=()):
         """A hand or pile in Master Duel order. Keep closed and public
         copies separate in both the Extra Deck and banished pile."""
         field, pile = self.field, self.field.pile(p, zone)
         places = field.slots(p, zone, codes, down=down if self.moved is not None or zone == EXTRA_DECK else None)
+        if zone == EXTRA_DECK and self.extra_placing and self.extra_placing[0] == p:
+            if places is None:
+                self.extra_placing = None
+            else:
+                self.placing_slot(p, codes, down, places)
         if places is None:
             self.amended.append(f"player {p}, zone {zone}: the cards are {codes}, not {[x.code for x in pile]}")
             old, pile[:] = list(pile), []
