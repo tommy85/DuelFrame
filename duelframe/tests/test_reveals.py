@@ -27,6 +27,48 @@ class Reveals(unittest.TestCase):
             self.assertEqual(self.s.before_blind_choice(self.entries[:1], [12]), 0)
             self.assertIsNone(self.s.before_blind_choice(self.entries, [10]))
 
+    def test_duplicate_main_deck_rows_before_a_blind_choice(self):
+        s = self.s
+        s.cursor = 2
+        s.want[:0] = [["ChainRun",0,9,1,21],["ChainStep",0,9,0,21]]
+        s.asked[0]["end"] = 4
+        s.public.chain = [dict(player=0,zone=9,card=21,number=1,state=1,effect=11)]
+        s.public.resolving = 1
+        self.frame["board"] = dict(my_player=1)
+        facts = dict(ask=s.asked[0]["ask"][:],resolving=1,chain=[dict(s.public.chain[0])],
+                     log_at=0,log=[row[:] for row in s.want])
+        s.asked[0]["said"][0]["facts"] = facts
+        s.waiting = ("RunList",0,6,0,0)
+        s.real = lambda u:0
+        s.seat = SimpleNamespace(stays={})
+        s.shown,s.held,s.stay,s.binds,s.excluded = {},{12,14},{},{},set()
+        self.frame["selection"].update(min=1,max=1,picked=[],multi=False)
+        cards = [*self.entries,(33,14,DECK)]
+        shown = [[*row,0,2052,0] for row in cards]
+        self.assertEqual(s.before_blind_choice(cards,[],shown),1)
+        self.assertEqual(s.before_blind_choice([cards[2],*cards[:2]],[],[shown[2],*shown[:2]]),2)
+        self.assertIsNone(s.before_blind_choice(cards,[]))
+        for key,bad in (("log_at",1),("log",facts["log"][1:]),("resolving",2),
+                        ("chain",[dict(s.public.chain[0],zone=10)]),("chain",[dict(s.public.chain[0],effect=12)]),
+                        ("chain",facts["chain"]+[dict(s.public.chain[0],number=3)])):
+            old,facts[key] = facts[key],bad
+            self.assertIsNone(s.before_blind_choice(cards,[],shown))
+            facts[key] = old
+        facts["log"][0][4] += 1
+        self.assertIsNone(s.before_blind_choice(cards,[],shown))
+        facts["log"][0][4] -= 1
+        self.frame["selection"]["min"] = 0
+        self.assertIsNone(s.before_blind_choice(cards,[],shown))
+        self.frame["selection"]["min"] = 1
+        self.choices[1]["candidate_slot"] = [0,DECK,1]
+        self.assertIsNone(s.before_blind_choice(cards,[],shown))
+        self.choices[1].pop("candidate_slot")
+        s.shown[12] = 33
+        self.assertIsNone(s.before_blind_choice(cards,[],shown))
+        s.shown.clear()
+        shown[-1][4] += 1
+        self.assertIsNone(s.before_blind_choice(cards,[],shown))
+
     def test_a_split_group_is_identified_by_the_exits_of_all_displayed_cards(self):
         s = self.s
         s.want.extend([

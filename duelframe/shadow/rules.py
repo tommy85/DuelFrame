@@ -3152,7 +3152,7 @@ class Rules:
                 and rows[3] == ["CardLockon", p, z, 2, name]):
             return name
 
-    def before_blind_choice(self, cards, taken):
+    def before_blind_choice(self, cards, taken, details=()):
         """Successive single selections are exposed last first before
         the other player's blind draw. Only the public ordering is known."""
         if self.next >= len(self.asked):
@@ -3169,7 +3169,7 @@ class Rules:
                 or (frame.get("selection") or {}).get("count") != len(rows)
                 or len(choices) != len(rows) or any(x["api"] != "blind" or x["card_id"] for x in choices)):
             return None
-        return self.disclosed_pick(cards, taken, rows)
+        return self.disclosed_pick(cards, taken, rows, blind=q["said"][0], details=details)
 
     def split_deck_group(self, cards, taken, details=()):
         """A group displayed together is selected in reverse display
@@ -3206,7 +3206,7 @@ class Rules:
                 return None
         return self.disclosed_pick(cards, taken, rows[:n], split=end, details=details)
 
-    def disclosed_pick(self, cards, taken, rows, *, split=None, details=()):
+    def disclosed_pick(self, cards, taken, rows, *, split=None, blind=None, details=()):
         if any(r[:4] != ["CardLockon", self.him, DECK | i << 8, 2] or not r[4] for i, r in enumerate(rows)):
             return None
         order = [r[4] for r in reversed(rows)]
@@ -3222,11 +3222,11 @@ class Rules:
         matches = [i for i, (name, uid, _) in enumerate(cards) if uid not in taken and name == order[len(taken)]]
         if len(matches) == 1:
             return matches[0]
-        # All names and destinations were confirmed and this pile was
-        # shuffled before the link ended. Identical anonymous slots in
-        # the local Main Deck can represent the same public disclosure.
-        # No instance is merged and no name moves between zones.
-        if (not split or not matches or self.cursor < 2 or len(details) != len(cards)
+        # Either all destinations have been published or this seat
+        # has reached a compulsory, anonymous choice. The reveal order
+        # binds the preceding picks. No ordinal identifies the blind
+        # result, and each revealed name consumes a distinct instance.
+        if (bool(split) == bool(blind) or not matches or self.cursor < 2 or len(details) != len(cards)
                 or any(len(d) != 6 or tuple(d[:3]) != tuple(row) for d,row in zip(details,cards))
                 or any(details[i][5] or details[i][3:] != details[matches[0]][3:] for i in matches)
                 or self.waiting != ("RunList",self.him,6,0,self.him)
@@ -3237,10 +3237,21 @@ class Rules:
             return None
         source = active[0]
         p,z,link,mid = self.him*257,source["zone"],self.public.resolving,source["card"]
-        if (not mid or source["number"] != link or source["player"] != self.him or source["state"] != 1
-                or split != ["ChainEnd",p,z,link,mid]
+        if (not link or not mid or source["number"] != link or source["player"] != self.him or source["state"] != 1
+                or (split and split != ["ChainEnd",p,z,link,mid])
                 or self.want[self.cursor-2:self.cursor] != [["ChainRun",p,z,link,mid],["ChainStep",p,z,0,mid]]):
             return None
+        if blind:
+            # Derive the same public group marker as the SDK. The
+            # answer may already be recorded. Only read the question.
+            facts = blind.get("facts") or {}
+            events = d.blind_observation(dict(frame=blind["frame"],facts=facts,events=[]))["events"]
+            active = [r for r in facts.get("chain",()) if r["state"] == 1 or r["number"] == link]
+            if (events != [dict(name="BlindDisplay",player=self.him,link=link,count=len(rows),log_at=self.cursor)]
+                    or len(active) != 1 or active[0]["zone"] != z or active[0]["card"] != mid
+                    or active[0].get("effect") != source.get("effect")
+                    or facts["log"][-len(rows)-2:] != self.want[self.cursor-2:self.cursor+len(rows)]):
+                return None
         uids = {cards[i][1] for i in matches}
         if (len({u in self.held for u in uids}) != 1
                 or any(u & 1 != self.him or not self.free(u) or self.binds.get(u)
@@ -4789,7 +4800,7 @@ class Rules:
                 self.stats["hand returned to the revealed top"] += 1
                 return [d.submit(e, view, b, dict(api="list", args=matches))]
         if not multi and b == 6 and low == high == 1 and rows and rows[0][0] == "CardLockon":
-            index = self.before_blind_choice(cards, taken)
+            index = self.before_blind_choice(cards, taken, xs)
             if index is not None:
                 self.stats["deck selections bound by the blind reveal"] += 1
                 return [d.submit(e, view, b, dict(api="list", args=[index]))]
