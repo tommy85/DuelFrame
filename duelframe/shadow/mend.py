@@ -346,8 +346,8 @@ class Mend:
         if getattr(point, "mind", None):
             mind = pickle.loads(point.mind)
             public, seat = mind
-            if any(u in seat.get("stays", {}) or u in seat.get("pile_entry", {}) for u in swap):
-                for name in ("stays", "pile_entry", "pile_prints", "visible", "under"):
+            if any(u in seat.get(k, {}) for k in ("stays", "pile_entry", "backs") for u in swap):
+                for name in ("stays", "pile_entry", "pile_prints", "backs", "visible", "under"):
                     if name in seat:
                         seat[name] = {swap.get(u, u): value for u, value in seat[name].items()}
                 if "met" in seat:

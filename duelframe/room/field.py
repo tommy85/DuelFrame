@@ -24,8 +24,9 @@ class Card:
     counters: dict = field(default_factory=dict)  # by Master Duel's kinds
     kinds: dict = field(default_factory=dict)  # by those the numbers they were told under
     now: tuple = (0, 0)  # attack and defense
-    arrival: int = 0  # public entrance into a graveyard or face-up banished pile
+    arrival: int = 0  # positive for a public move, negative for a flip to face-up banished
     pile_name: int = 0  # name in that pile only
+    back: int = 0  # one-based entrance row while banished face-down
 
 
 def spot(zone):
@@ -137,6 +138,12 @@ class Field:
         """The sequence of each of a pile's cards, given by their names in Master Duel's order, 0 for one without. None where they
         are not the cards that are there."""
         pile = self.pile(player, zone)
+        if zone == 17 and down:
+            order = self.promoted.get((player ^ self.first, REMOVED))
+            if (order and len(order) == len(pile) == len(codes) and set(order) == set(pile)
+                    and all(bool(x.position & OPEN) == (i not in down) and code in (0,x.code)
+                            for i,(x,code) in enumerate(zip(order,codes)))):
+                return [pile.index(x) for x in order]
         if zone == 17 and down and len(down) < len(codes):
             # Promoting a public card can move it past a concealed copy
             # of the same printing. Match each face before inferring flips.

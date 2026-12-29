@@ -147,7 +147,7 @@ class SoloShadow:
             raise OutOfSync("the Solo result differs from the final event")
         end = dict(board=board, result=result, finish=finish, log=terminal["log"],
                    log_at=terminal["log_at"], throws=terminal["throws"])
-        for key in ("damage_steps", "battle_steps", "pile_refs", "inspections"):
+        for key in ("damage_steps", "battle_steps", "pile_refs", "back_refs", "inspections"):
             if terminal.get(key):
                 end[key] = terminal[key]
         return self.seat.finish(end)
@@ -236,7 +236,7 @@ def exchange(link, hand, service, journal, output, say, shadow=None, on_result=N
                 said = dict(said, frame=dict(frame, choices=public_choices(frame)))
             if terminal is not None and not terminal.get("lost") and terminal.get("log"):
                 said = dict(said, closing=engine.closing_interval(
-                    terminal["log_at"],terminal["log"],terminal.get("pile_refs",())))
+                    terminal["log_at"],terminal["log"],terminal.get("pile_refs",()),back_refs=terminal.get("back_refs",())))
             for row in (said.get("facts") or said.get("closing") or {}).get("log", ()):
                 remote.public(row, hand.room.me)
             last = said

@@ -107,25 +107,28 @@ def declaration_menu(kind):
     return menu
 
 
-def closing_interval(at, rows, refs=(), *, prefix_at=None, prefix=(), prefix_refs=()):
+def closing_interval(at, rows, refs=(), *, prefix_at=None, prefix=(), prefix_refs=(),
+                     back_refs=(), prefix_backs=()):
     """Only the public interval and its public arrival references go
     to the room. Hidden simulator facts stay in the local journal."""
     start = at if prefix_at is None else prefix_at
     if type(start) is not int or type(at) is not int or start < 0 or start + len(prefix) != at:
         raise ValueError("non-contiguous public ending")
     result = dict(log_at=start,log=[*prefix,*rows])
-    joined = []
-    for begin,end,batch in ((start,at,prefix_refs),(at,at+len(rows),refs)):
-        previous = begin-1
-        for pair in batch:
-            if (not isinstance(pair,(tuple,list)) or len(pair) != 2
-                    or any(type(v) is not int for v in pair)
-                    or not previous < pair[0] < end or pair[1] <= 0):
-                raise ValueError("invalid public reference at ending")
-            joined.append(list(pair))
-            previous = pair[0]
-    if joined:
-        result["pile_refs"] = joined
+    for key,old,new in (("pile_refs",prefix_refs,refs), ("back_refs",prefix_backs,back_refs)):
+        joined = []
+        for begin,end,batch in ((start,at,old),(at,at+len(rows),new)):
+            previous = begin-1
+            for pair in batch:
+                if (not isinstance(pair,(tuple,list)) or len(pair) != 2
+                        or any(type(v) is not int for v in pair)
+                        or not previous < pair[0] < end or pair[1] <= 0
+                        or key == "back_refs" and pair[1] > pair[0]):
+                    raise ValueError("invalid public reference at ending")
+                joined.append(list(pair))
+                previous = pair[0]
+        if joined:
+            result[key] = joined
     return result
 
 
@@ -460,6 +463,9 @@ class Seat:
         # The converter counts movements only. The shadow also assigns a
         # fresh number when a banished card becomes visible without moving.
         self.stay_count, self.stays = 0, {}
+        # A back has only a public entrance row (one-based) and an owner.
+        # Keep the local object handle on this side of the connection.
+        self.backs, self.back_refs = {}, []
         self.met = set()  # the unique ids of cards this seat has seen or a list has named to it since its last free choice
         self.commanded = 0  # the unique id of the card it has just commanded to activate
         self.scales = False  # it has just commanded a Pendulum Summon
@@ -535,10 +541,16 @@ class Seat:
                 self.resolved_level = (self.told+len(self.log)-1,uid,1-me,z,number,mid,prior["level"])
         if view == "CardMove" and uid in self.pile_entry and self.log[-1][4]:
             self.pile_prints[uid] = (*at(c)[:2], self.log[-1][4])
-        if view == "CardMove" or view == "CardFlipTurn" and at(a)[1] == BANISHED:
+        if view == "CardMove" or view == "CardFlipTurn" and at(a)[1] == BANISHED and c != 4:
             source, dest = (b, c) if view == "CardMove" else (a, a)
             old = self.stays.pop(uid, None)
             event = self.told + len(self.log)-1
+            back = self.backs.pop(uid, None)
+            if back and at(source)[:2] == (back[1], BANISHED):
+                if view == "CardMove" and not seen(b) or view == "CardFlipTurn" and seen(a):
+                    self.back_refs.append([event, back[0]])
+            if uid and at(dest)[1] == BANISHED and not seen(dest):
+                self.backs[uid] = (event+1, dest & 1)
             if (old and old[1:3] == at(source)[:2]
                     and (view == "CardFlipTurn" and not seen(a)
                          or view == "CardMove" and seen(b) and old[3] == self.log[-1][4])):
@@ -574,6 +586,9 @@ class Seat:
                 if (stay and stay[1:3] == slot[:2]
                         and (slot[1] == GRAVE or self.e("DuelGetCardFace", *slot) & 255)):
                     self.pile_refs.append([self.told + len(self.log)-1, stay[0]])
+                elif (slot[1] == BANISHED and (back := self.backs.get(uid)) and back[1] == slot[0]
+                      and not self.e("DuelGetCardFace", *slot) & 255):
+                    self.back_refs.append([self.told + len(self.log)-1, back[0]])
         elif view == "CardHappen":
             uid, z = c & 0xffff, a >> 1 & 31
             stay = self.stays.get(uid)
@@ -1155,7 +1170,7 @@ class Seat:
                     and all(row[0] in ("HandShuffle","DeckShuffle") for row in self.log[at-self.told+1:])):
                 self.level_changes.append([at,p,z,number,mid,before,after])
 
-    def terminal(self, result, finish, *, log=(), at=None, throws=(), battle_steps=(), pile_refs=(), inspections=(),
+    def terminal(self, result, finish, *, log=(), at=None, throws=(), battle_steps=(), pile_refs=(), back_refs=(), inspections=(),
                  level_changes=()):
         """The last public events, including those with no subsequent question.
         Result and LP are in player order, not relative to the viewing seat."""
@@ -1166,6 +1181,8 @@ class Seat:
             end["battle_steps"] = [*battle_steps, *self.battle_steps]
         if pile_refs or self.pile_refs:
             end["pile_refs"] = [*pile_refs, *self.pile_refs]
+        if back_refs or self.back_refs:
+            end["back_refs"] = [*back_refs, *self.back_refs]
         if inspections or self.inspections:
             end["inspections"] = [*inspections, *self.inspections]
         if level_changes or self.level_changes:
@@ -1202,6 +1219,8 @@ class Seat:
                 out["facts"]["battle_steps"], self.battle_steps = self.battle_steps, []
             if self.pile_refs:
                 out["facts"]["pile_refs"], self.pile_refs = self.pile_refs, []
+            if self.back_refs:
+                out["facts"]["back_refs"], self.back_refs = self.back_refs, []
             if self.inspections:
                 out["facts"]["inspections"], self.inspections = self.inspections, []
             if self.level_changes:

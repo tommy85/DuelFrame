@@ -28,6 +28,7 @@ class Observations:
         self.questions = deque()
         self.log = []
         self.pile_refs = {}
+        self.back_refs = {}
         self.terminal = None
         self.require_tail_refs = False
         self.tail_refs_verified = None
@@ -37,11 +38,12 @@ class Observations:
     def observe(self, x):
         start = len(self.log)
         self.log.extend(x["facts"]["log"])
-        previous = start-1
-        for at, serial in x["facts"].get("pile_refs", ()):
-            require(type(at) is int and type(serial) is int and previous < at < len(self.log) and serial > 0,
-                    "invalid journal pile reference")
-            self.pile_refs[at], previous = serial, at
+        for key, dest in (("pile_refs",self.pile_refs),("back_refs",self.back_refs)):
+            previous = start-1
+            for at, serial in x["facts"].get(key, ()):
+                require(type(at) is int and type(serial) is int and previous < at < len(self.log)
+                        and serial > 0 and (key != "back_refs" or serial <= at), "invalid journal pile reference")
+                dest[at], previous = serial, at
         self.questions.append((len(self.log), x))
 
     def finish(self, request, strict, sdk_complete):
@@ -59,13 +61,16 @@ class Observations:
         start = tail.get("log_at")
         require(type(start) is int and 0 <= start <= len(self.log), "wrong terminal offset")
         refs = [[i,serial] for i,serial in self.pile_refs.items() if i >= start]
+        backs = [[i,serial] for i,serial in self.back_refs.items() if i >= start]
         expected = closing_interval(self.terminal["log_at"], self.terminal["log"],
                                     self.terminal.get("pile_refs",()),prefix_at=start,
-                                    prefix=self.log[start:],prefix_refs=refs)
+                                    prefix=self.log[start:],prefix_refs=refs,prefix_backs=backs,
+                                    back_refs=self.terminal.get("back_refs",()))
         require(tail.get("log") and tail["log"] == expected["log"], "wrong terminal interval")
-        if "pile_refs" in tail:
-            require(isinstance(tail["pile_refs"],list), "invalid terminal references")
-            closing_interval(start,tail["log"],tail["pile_refs"])
+        if "pile_refs" in tail or "back_refs" in tail:
+            require(all(isinstance(tail.get(key,[]),list) for key in ("pile_refs","back_refs")), "invalid terminal references")
+            closing_interval(start,tail["log"],tail.get("pile_refs",()),back_refs=tail.get("back_refs",()))
+        require(tail.get("back_refs",[]) == expected.get("back_refs",[]), "wrong terminal back references")
         if self.require_tail_refs or "pile_refs" in tail:
             require(tail.get("pile_refs",[]) == expected.get("pile_refs",[]),
                     "wrong terminal public pile references")
@@ -89,7 +94,7 @@ class Observations:
             return False
         for key in (old["facts"].keys() | expected.keys()) - {
                 "log", "log_at", "ask", "texts", "placing", "opens", "forced", "pendulum", "throws",
-                "damage_steps", "battle_steps", "pile_refs", "inspections", "level_changes"}:
+                "damage_steps", "battle_steps", "pile_refs", "back_refs", "inspections", "level_changes"}:
             require(old["facts"].get(key) == expected.get(key), f"wrong facts before placement at {q['seq']}")
         for pos, x in self.questions:
             if pos < end or x["facts"]["ask"] != expected["ask"]:
@@ -115,10 +120,14 @@ class Observations:
         begin = expected["log_at"]
         end = begin + len(expected["log"])
         require(0 <= begin <= end <= len(self.log) and self.log[begin:end] == expected["log"], f"wrong public log at {seq}")
-        refs = [[i, self.pile_refs[i]] for i in range(begin, end) if i in self.pile_refs]
-        expected_refs = expected.get("pile_refs", [])
-        require(refs == expected_refs and all(type(x) is int for pair in expected_refs for x in pair),
-                f"wrong public pile references at {seq}")
+        interval = {}
+        for key, data in (("pile_refs",self.pile_refs),("back_refs",self.back_refs)):
+            refs = [[i, data[i]] for i in range(begin, end) if i in data]
+            expected_refs = expected.get(key, [])
+            require(refs == expected_refs and all(type(x) is int for pair in expected_refs for x in pair),
+                    f"wrong public pile references at {seq}")
+            if refs:
+                interval[key] = refs
         previous, self.previous = self.previous, (q, row)
         if self.preselected(q, row, previous, end):
             return
@@ -143,8 +152,8 @@ class Observations:
                 self.early += 1
             observed.update(log=expected["log"], log_at=begin)
             observed.pop("pile_refs", None)
-            if refs:
-                observed["pile_refs"] = refs
+            observed.pop("back_refs", None)
+            observed.update(interval)
             require(observed == expected, f"wrong facts or prediction at {seq}")
             require(all(x.get(k) == q.get(k) for k in ("armed", "gy_command", "ed_command", "attack_targets")),
                     f"wrong commands at {seq}")
@@ -195,8 +204,10 @@ def journal(path, cards, observations=None):
                 terminal = x["terminal"]
                 require(terminal["board"]["my_player"] == me, "terminal board belongs to another seat")
                 require(terminal["log_at"] == counts["rows"], "missing or duplicate terminal log row")
-                require(isinstance(terminal.get("pile_refs",[]),list), "invalid terminal references")
-                closing_interval(terminal["log_at"],terminal["log"],terminal.get("pile_refs",()))
+                require(all(isinstance(terminal.get(key,[]),list) for key in ("pile_refs","back_refs")),
+                        "invalid terminal references")
+                closing_interval(terminal["log_at"],terminal["log"],terminal.get("pile_refs",()),
+                                 back_refs=terminal.get("back_refs",()))
                 require(terminal["log"] and terminal["log"][-1][:3] == ["DuelEnd", terminal["result"], terminal["finish"]],
                         "inconsistent terminal event")
                 counts["rows"] += len(terminal["log"])

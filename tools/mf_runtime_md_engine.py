@@ -115,6 +115,7 @@ class Room:
         self.throws = []
         self.battle_steps = []
         self.pile_refs = []
+        self.back_refs = []
         self.inspections = []
         self.level_changes = []
         self.sent, self.events = 0, []
@@ -132,6 +133,7 @@ class Room:
             # The reference engine's answers and random choices stay local.
             said = dict(said, closing=closing_interval(
                 self.seat.told,self.seat.log,self.seat.pile_refs,
+                back_refs=self.seat.back_refs,prefix_backs=self.back_refs,
                 prefix_at=self.at,prefix=self.log,prefix_refs=self.pile_refs))
         return dict(said, seq=self.sent, events=events)
 
@@ -168,6 +170,9 @@ class Room:
         if self.pile_refs or "pile_refs" in facts:
             facts["pile_refs"] = self.pile_refs + facts.get("pile_refs", [])
             self.pile_refs = facts["pile_refs"] if row is not None else []
+        if self.back_refs or "back_refs" in facts:
+            facts["back_refs"] = self.back_refs + facts.get("back_refs", [])
+            self.back_refs = facts["back_refs"] if row is not None else []
         if self.inspections or "inspections" in facts:
             facts["inspections"] = self.inspections + facts.get("inspections", [])
             self.inspections = facts["inspections"] if row is not None else []
@@ -222,7 +227,7 @@ class Room:
             e = self.seat.e
             result["terminal"] = self.seat.terminal(e("DuelGetDuelResult"), e("DuelGetDuelFinish"),
                                                    log=self.log, at=self.at, throws=self.throws, battle_steps=self.battle_steps,
-                                                   pile_refs=self.pile_refs, inspections=self.inspections,
+                                                   pile_refs=self.pile_refs, back_refs=self.back_refs, inspections=self.inspections,
                                                    level_changes=self.level_changes)
             result["tail"] = self.follower.finish(result["terminal"])
         except Exception as err:

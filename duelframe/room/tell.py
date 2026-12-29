@@ -322,9 +322,32 @@ class Teller:
             if x in options and before[:i] + before[i+1:] == after:
                 return x
 
-    def leaving(self, source, code, entry=0):
+    def banished_back(self, p, index, stamp, code=0):
+        """Bind one public card back before it is raised to the top.
+        Its original SDK address remains unchanged until it leaves."""
+        order = self.observed_order(p, BANISHED)
+        pile = self.field.pile(p, BANISHED)
+        matches = [x for x in pile if x.back == stamp]
+        if (not stamp or len(matches) != 1 or not 0 <= index < len(pile)
+                or len(order) != len(pile) or set(order) != set(pile)):
+            raise ValueError("unmatched banished back")
+        obj = matches[0]
+        if (obj.position != CLOSED or obj.arrival or obj.pile_name
+                or code and obj.code not in (0,code)):
+            raise ValueError("conflicting banished back")
+        if index == len(order)-1:
+            self.field.promoted[self.player(p), wire.REMOVED] = [x for x in order if x is not obj] + [obj]
+        elif order[index] is not obj:
+            raise ValueError("conflicting banished back position")
+        return obj
+
+    def leaving(self, source, code, entry=0, back=0):
         """Keep public arrivals that are still present in this exact pile."""
         p, z, i = place(source)
+        if back:
+            if entry or z != BANISHED or source >> 14 & 1:
+                raise ValueError("expected a concealed banished departure")
+            return self.banished_back(p,i,back,code)
         if entry:
             if z != GRAVE and not (z == BANISHED and source >> 14 & 1):
                 raise ValueError("non-public pile departure")
@@ -418,7 +441,7 @@ class Teller:
                 up, side, code = at >> 14 & 1, at >> 15 & 1, code or self.code(shown)
             elif view != "CardMove":
                 break
-        x = self.leaving(b, code, getattr(self.rows[k], "entry", 0)) or Card(code)
+        x = self.leaving(b, code, getattr(self.rows[k], "entry", 0), getattr(self.rows[k], "back", 0)) or Card(code)
         if self.declaring and self.declaring[2] is x:
             self.declaring = None
         if self.declared:
@@ -435,6 +458,7 @@ class Teller:
         self.say(wire.MOVE, "I4B4BI", x.code * named, *was, *now, reason)
         x.reason = reason
         x.arrival = x.pile_name = 0
+        x.back = getattr(self.rows[k], "back_arrival", 0)
         if new[1] == GRAVE or new[1] == BANISHED and up:
             self.pile_serial += 1
             x.arrival = self.pile_serial
@@ -525,13 +549,20 @@ class Teller:
         if host:
             from .covered import attached
             selected = attached(self,getattr(self.rows[k],"covered_pick",None),k,source,new,code,host)
-            self.under(selected or self.leaving(source, code, getattr(self.rows[k], "entry", 0)) or Card(code), host, code)
+            back = getattr(self.rows[k], "back", 0)
+            if back or not selected:
+                actual = self.leaving(source, code, getattr(self.rows[k], "entry", 0), back)
+                if selected and selected is not actual:
+                    raise ValueError("blind attachment differs from the selected back")
+                selected = actual
+            self.under(selected or Card(code), host, code)
 
     def under(self, x, host, code=0):
         for y in list(x.under):  # what was under it goes along
             self.under(y, host)
         x.code = code or x.code
         was, now = self.field.attach(x, host)
+        x.back = x.arrival = x.pile_name = 0
         x.reason, x.position = UNDER, OPEN
         self.say(wire.MOVE, "I4B4BI", x.code, *(was or (now[0], 0, 0, 0)), *now, UNDER)
 
@@ -581,18 +612,31 @@ class Teller:
 
     def CardFlipTurn(self, k, a, b, c, card):
         """c: 1 by an attack, 3 as it is summoned, which its move or its summon tells, 4 only to be shown."""
-        at, x = place(a), self.field.find(*place(a), self.code(card))
-        if c in (3, 4) or not x:
+        if c in (3, 4):
+            return
+        at = place(a)
+        if at[1] == BANISHED and (back := getattr(self.rows[k],"back",0)):
+            x = self.banished_back(at[0], at[2], back, self.code(card))
+        elif at[1] == BANISHED and (entry := getattr(self.rows[k],"entry",0)):
+            x = self.leaving(a | 1<<14, self.code(self.rows[k].prior_card), entry)
+        else:
+            x = self.field.find(*at, self.code(card))
+        if not x:
             return
         if c == 1 and self.fight:
             self.strike()
         x.code, was, now = self.code(card) or x.code, x.position, self.lies(at[1], a >> 14 & 1, a >> 15 & 1, x.code)
+        if at[1] == BANISHED:
+            x.arrival = getattr(self.rows[k], "arrival", 0)
+            x.pile_name = 0
+            x.back = getattr(self.rows[k], "back_arrival", 0)
         if was != now:
             x.position = now
             if not now & OPEN:
                 self.arriving.pop(x, None)
                 self.summon_source.pop(x, None)
-            self.say(wire.POS_CHANGE, "I5B", x.code, *self.field.place(x)[:3], was, now)
+            visible = at[1] != BANISHED or at[0] == self.me or now & OPEN
+            self.say(wire.POS_CHANGE, "I5B", x.code if visible else 0, *self.field.place(x)[:3], was, now)
 
     def RunSummon(self, k, a, b, c, card):
         """c: 1 a Flip Summon."""
@@ -832,7 +876,7 @@ class Teller:
     def public_promotion(self, p, z, index, code, entry):
         """One named stay was promoted before the next selection.
         Preserve its MD order without changing the SDK zone addresses."""
-        if z not in (GRAVE, BANISHED) or type(entry) is not int or entry <= 0:
+        if z not in (GRAVE, BANISHED) or type(entry) is not int or not entry or z == GRAVE and entry < 0:
             raise ValueError("invalid public promotion")
         pile = self.field.pile(p,z)
         matches = [x for x in pile if x.arrival == entry]
@@ -894,6 +938,12 @@ class Teller:
         for n, (_, player, slot, _, _) in enumerate(rows):
             if slot & 255 in (GRAVE, BANISHED):
                 groups.setdefault((player & 1, slot), []).append(n)
+        for key, ns in list(groups.items()):
+            if any(getattr(rows[n], "back", 0) or getattr(rows[n], "target_entry", 0) < 0 for n in ns):
+                if any(not (getattr(rows[n],"back",0) or getattr(rows[n],"target_entry",0)) for n in ns):
+                    raise ValueError("missing reference in mixed banished targets")
+                # Replay the exact promotions in callback order.
+                del groups[key]
         if all(len(ns) == 1 for ns in groups.values()):
             return {}
         from ..shadow.ledger import aims, target_links
@@ -977,6 +1027,10 @@ class Teller:
             p, z, code = p & 1, slot & 255, self.code(mid)
             if n in bound:
                 obj = bound[n]
+            elif c == 0 and (back := getattr(rows[n], "back", 0)):
+                if z != BANISHED or mid or getattr(rows[n],"target_entry",0):
+                    raise ValueError("invalid banished back target")
+                obj = self.banished_back(p, slot >> 8, back)
             elif c == 0 and (entry := getattr(rows[n], "target_entry", 0)):
                 obj = self.public_promotion(p, z, slot >> 8, code, entry)
             elif c == 2 and p != self.me and z == EXTRA_DECK and code:
@@ -1226,7 +1280,8 @@ class Teller:
             groups.setdefault((key[:2], self.code(mid)), []).append(key)
         current = {}
         previous, self.field.promoted = self.field.promoted, {}
-        mapped = set()
+        mapped = {(p, z) for (p, z, i), at in self.slots.items()
+                  if z == BANISHED and at[3] == CLOSED and at[2] != i}
         for ((p, z), code), keys in groups.items():
             pile = self.field.pile(p, z)
             slots = {k: self.slots[k] for k in keys}

@@ -10,6 +10,30 @@ def exposed(slot):
     return zone == GRAVE or zone == OUT and slot >> 14 & 1
 
 
+def back_entrance(row):
+    """The only public description of a new banished back is its owner."""
+    view, a, _, c, _ = row
+    if view == "CardMove" or view == "CardFlipTurn" and c != 4:
+        at = c if view == "CardMove" else a
+        if place(at)[1] == OUT and not exposed(at):
+            return at & 1
+
+
+def references(start, count, pairs):
+    refs, previous = {}, start-1
+    if not isinstance(pairs, (list, tuple)):
+        raise ValueError("invalid public pile references")
+    for item in pairs:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise ValueError("expected an event and an arrival")
+        n, entry = item
+        if (type(n) is not int or type(entry) is not int or entry <= 0
+                or not previous < n < start+count):
+            raise ValueError("inconsistent public pile reference")
+        refs[n], previous = entry, n
+    return refs
+
+
 class Arrivals:
     def __init__(self):
         self.count = 0
@@ -17,6 +41,7 @@ class Arrivals:
         self.movement = {}
         self.visible = {}
         self.by_row = {}
+        self.backs, self.back_by_row = {}, {}
 
     def copy(self):
         """Recorded values are immutable. Stage the next interval
@@ -25,26 +50,50 @@ class Arrivals:
         result.count, result.moves = self.count, self.moves
         result.movement, result.visible = self.movement.copy(), self.visible.copy()
         result.by_row = self.by_row.copy()
+        result.backs, result.back_by_row = self.backs.copy(), self.back_by_row.copy()
         return result
 
     def __deepcopy__(self, memo):
         return self.copy()
 
-    def read(self, start, rows, pairs):
+    def read(self, start, rows, pairs, back_pairs=()):
         """Validate absolute offsets against this interval and its history.
         Older recordings contain no references. Count their arrivals too."""
-        refs, previous = {}, start-1
-        for item in pairs:
-            if not isinstance(item, (list, tuple)) or len(item) != 2:
-                raise ValueError("expected an event and an arrival")
-            n, entry = item
-            if (type(n) is not int or type(entry) is not int or entry <= 0
-                    or not previous < n < start+len(rows)):
-                raise ValueError("invalid public pile reference")
-            refs[n], previous = entry, n
+        refs = references(start,len(rows),pairs)
+        backs = references(start,len(rows),back_pairs)
+        if refs.keys() & backs.keys():
+            raise ValueError("both an open and a concealed origin")
         incoming, concealed = {}, {}
         for n, row in enumerate(rows, start):
             view, a, b, c, name = row
+            # An address survives a promotion, not an exit or reveal.
+            # A temporary display is not a change of position.
+            if view == "CardFlipTurn" and c == 4 and place(a)[1] == OUT:
+                if n in refs or n in backs:
+                    raise ValueError("a temporary display cannot change a banished stay")
+                continue
+            leaving = (view == "CardMove" and place(b)[1] == OUT and not exposed(b)
+                       or view == "CardFlipTurn" and place(a)[1] == OUT and exposed(a))
+            if n in backs:
+                stamp = backs[n]
+                if leaving:
+                    p = (b if view == "CardMove" else a) & 1
+                elif view == "CardLockon" and b & 255 == OUT and c == 0 and not name:
+                    p = a & 1
+                else:
+                    raise ValueError("not a banished back action")
+                if stamp > n or self.backs.get(stamp) != p:
+                    raise ValueError("invalid banished back origin")
+                self.back_by_row[n] = stamp, p
+                if leaving:
+                    del self.backs[stamp]
+            elif leaving:
+                # An older source may omit the reference. No later
+                # assertion can then prove which of its backs survived.
+                p = (b if view == "CardMove" else a) & 1
+                self.backs = {i:q for i,q in self.backs.items() if q != p}
+            if (owner := back_entrance(row)) is not None:
+                self.backs[n+1] = owner
             if n in refs:
                 entry = refs[n]
                 if view == "CardLockon" and c == 0:
@@ -75,6 +124,11 @@ class Arrivals:
                     self.moves += 1
                     self.movement[self.count] = self.moves
                     incoming[n] = self.moves
+                else:
+                    # The movement counter used by pile_names never
+                    # counts a flip. Give those stays a disjoint local
+                    # key while leaving both serials on the wire intact.
+                    incoming[n] = -self.count
                 if name:
                     self.visible[self.count] = (*place(c if view == "CardMove" else a)[:2], name)
         return incoming, concealed
@@ -92,6 +146,33 @@ def current(shadow, n):
                 and (z == GRAVE or shadow.up(p, i))]
     if len(possible) == 1:
         return possible[0]
+
+
+def back_index(shadow, cards, n):
+    """A promoted back is selectable by its entrance alone. Never
+    consult a hidden name, even if the local simulator has assigned one."""
+    proof = getattr(shadow.arrivals, "back_by_row", {}).get(n)
+    if not proof or not 0 <= n < len(shadow.want):
+        return None
+    _, p = proof
+    view,a,b,c,mid = shadow.want[n]
+    if view == "CardLockon" and a & 1 == p and b & 255 == OUT and c == mid == 0:
+        index = b >> 8
+    elif view == "CardMove" and place(b)[:2] == (p,OUT) and not exposed(b):
+        index = place(b)[2]
+    else:
+        return None
+    pile = shadow.pile(p,OUT)
+    if not 0 <= index < len(pile) or not all(pile) or len(set(pile)) != len(pile):
+        return None
+    choices = [u for i,u in enumerate(pile)
+               if shadow.seat.backs.get(u) == proof and not shadow.up(p,i)]
+    if len(choices) == 1:
+        if index != len(pile)-1 and pile[index] != choices[0]:
+            return None
+        matches = [i for i,x in enumerate(cards) if x[1] == choices[0]]
+        if len(matches) == 1 and cards[matches[0]][2] == OUT:
+            return matches[0]
 
 
 def selection(shadow, cards, low, high, multi, taken):
@@ -117,6 +198,8 @@ def selection(shadow, cards, low, high, multi, taken):
     if multi and shadow.want[start][:2] == ["CardMove",1 << 24] and high > 1:
         return grave_costs(shadow,cards,start,stop,low,high)
     if shadow.want[start][0] == "CardMove" and low == high == 1:
+        if (index := back_index(shadow, cards, start)) is not None:
+            return [index]
         return selected_departure(shadow, cards, start, stop, multi)
     if shadow.want[start][0] != "CardLockon":
         return None
@@ -132,6 +215,13 @@ def selection(shadow, cards, low, high, multi, taken):
     for n in range(start, stop):
         if shadow.want[n][0] != "CardLockon" or shadow.want[n][3]:
             break
+        if (index := back_index(shadow, cards, n)) is not None:
+            if index in result:
+                return None
+            result.append(index)
+            if not multi or len(result) == high:
+                break
+            continue
         uid = current(shadow, n)
         if not uid:
             return None

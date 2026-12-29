@@ -133,7 +133,7 @@ class Table:
                 or len(log) != 4 or self.seat.told != chosen.at or not public.happened
                 or public.resolving or public.activating or public.locked
                 or any("log_at" in event for event in self.seat.events)
-                or self.seat.battle_steps or self.seat.throws or self.seat.pile_refs or self.seat.inspections):
+                or self.seat.battle_steps or self.seat.throws or self.seat.pile_refs or self.seat.back_refs or self.seat.inspections):
             return
         p,z = chosen.player,chosen.zone
         rival = 1-p

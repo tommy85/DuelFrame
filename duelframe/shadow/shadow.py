@@ -938,6 +938,10 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 and (proof := history.by_row.get(self.cursor))):
             if not self.seat.pile_refs or self.seat.pile_refs[-1] != [self.cursor, proof[0]]:
                 raise Lost(f"different public pile arrival at {self.cursor}")
+        if (row == want and (history := getattr(self, "arrivals", None))
+                and (back := getattr(history, "back_by_row", {}).get(self.cursor))):
+            if not self.seat.back_refs or self.seat.back_refs[-1] != [self.cursor, back[0]]:
+                raise Lost(f"different banished back at {self.cursor}")
         if (row[0] == "CardHappen" and row == want and self.cursor in self.battle_steps
                 and d.battle_step(self.e) != self.battle_steps[self.cursor]):
             raise Lost(f"activation outside the public battle timing at {self.cursor}")

@@ -36,6 +36,13 @@ class PublicMove(list):
     prior_card = 0
     source_entry = 0
     covered_pick = None
+    back = 0
+    back_arrival = 0
+
+    def __init__(self, row):
+        super().__init__(row)
+        if isinstance(row, PublicMove):
+            vars(self).update(vars(row))
 
 
 class Standing(md.Standing):
@@ -55,6 +62,7 @@ class Standing(md.Standing):
     def hear(self, facts):
         """Bind visible target callbacks before the converter can
         defer their rows until a later request or insert idle notices."""
+        from ..shadow.piles import back_entrance, references
         start = facts.get("log_at", self.heard or 0)
         if type(start) is not int or start < 0:
             raise ValueError("invalid public log offset")
@@ -64,39 +72,46 @@ class Standing(md.Standing):
             rows = facts["log"]
             if not start <= first <= start + len(rows):
                 raise ValueError("public log cannot move backwards")
-            refs, previous = {}, start-1
-            for at, entry in facts.get("pile_refs", ()):
-                if (type(at) is not int or type(entry) is not int or entry <= 0
-                        or not previous < at < start+len(rows)):
-                    raise ValueError("inconsistent public pile reference")
-                refs[at], previous = entry, at
+            refs = references(start,len(rows),facts.get("pile_refs", ()))
+            backs = references(start,len(rows),facts.get("back_refs", ()))
             for at in range(start, first):
                 if (tuple(rows[at-start]) != self.public_log[at] or
-                        history.by_row.get(at, (None,))[0] != refs.get(at)):
+                        history.by_row.get(at, (None,))[0] != refs.get(at) or
+                        history.back_by_row.get(at, (None,))[0] != backs.get(at)):
                     raise ValueError("inconsistent public log retransmission")
             fresh = rows[first-start:]
             if fresh:
                 history = history.copy()
                 new = [(at, stamp) for at, stamp in refs.items() if at >= first]
-                incoming, concealed = history.read(first, fresh, new)
+                new_backs = [(at, stamp) for at, stamp in backs.items() if at >= first]
+                incoming, concealed = history.read(first, fresh, new, new_backs)
                 rows = list(rows)
+                for at, original in enumerate(fresh, first):
+                    if back_entrance(original) is not None or at in backs:
+                        row = PublicMove(original)
+                        row.back = backs.get(at, 0)
+                        if back_entrance(original) is not None:
+                            row.back_arrival = at + 1
+                        rows[at-start] = row
                 for at, movement in incoming.items():
                     row = PublicMove(rows[at-start])
                     row.arrival = movement
                     rows[at-start] = row
                 for at, stamp in new:
-                    kind, move = rows[at-start][0], history.movement.get(stamp)
+                    kind, move = rows[at-start][0], history.movement.get(stamp, -stamp)
                     if kind == "CardMove" and at in self.received_departures and self.received_departures[at] != move:
                         raise ValueError("inconsistent public departure")
-                    if kind in ("CardLockon","CardHappen","CardFlipTurn"):
+                    if kind in ("CardLockon","CardHappen","CardFlipTurn","CardMove"):
                         row = PublicMove(rows[at-start])
                         if kind == "CardLockon":
-                            row.target_entry = move or 0
+                            row.target_entry = move
                             row.prior_card = history.by_row[at][-1]
                         elif kind == "CardHappen":
-                            row.source_entry = move or 0
+                            row.source_entry = move
+                        elif kind == "CardMove":
+                            row.entry = move
                         else:
-                            row.prior_card, row.entry = concealed[at], move or 0
+                            row.prior_card, row.entry = concealed[at], move
                         rows[at-start] = row
                 facts = dict(facts, log=rows)
         result = super().hear(facts)
@@ -236,13 +251,14 @@ class Seat(md.Seat):
         self.settle(said["events"])
         state = self.standing
         if (said["armed"] or said["frame"]["choices"] or raw["my_player"] != teller.me
-                or not isinstance(closing, dict) or closing.keys()-{"pile_refs"} != {"log", "log_at"}
+                or not isinstance(closing, dict) or closing.keys()-{"pile_refs","back_refs"} != {"log", "log_at"}
                 or type(closing["log_at"]) is not int or closing["log_at"] != (state.heard or 0)):
             raise ValueError("invalid final public interval")
-        refs = closing.get("pile_refs",[])
-        if (not isinstance(refs,list) or refs and state.arrivals is None
-                or any(not isinstance(r,list) or len(r) != 2 or any(type(n) is not int for n in r) for r in refs)):
-            raise ValueError("invalid final public references")
+        for key in ("pile_refs", "back_refs"):
+            refs = closing.get(key,[])
+            if (not isinstance(refs,list) or refs and state.arrivals is None
+                    or any(not isinstance(r,list) or len(r) != 2 or any(type(n) is not int for n in r) for r in refs)):
+                raise ValueError("invalid final public references")
         log = closing["log"]
         if (not isinstance(log, list) or not log or any(
                 not isinstance(r, list) or len(r) != 5 or not isinstance(r[0], str)

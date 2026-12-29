@@ -63,6 +63,7 @@ class Frames:
     def __init__(self, ask):
         self.ask, self.seq, self.log, self.at, self.events = ask, 0, [], None, []
         self.pile_refs = []
+        self.back_refs = []
 
     def keep(self, said):
         """A question the converter is not asked: what was told with it comes with the next one."""
@@ -70,6 +71,7 @@ class Frames:
         self.at = facts["log_at"] if self.at is None else self.at
         self.log += facts["log"]
         self.pile_refs.extend(facts.get("pile_refs", ()))
+        self.back_refs.extend(facts.get("back_refs", ()))
         self.events += said["events"]
 
     def post(self, said, ahead=None):
@@ -79,6 +81,9 @@ class Frames:
             if self.pile_refs:
                 facts = dict(facts, pile_refs=self.pile_refs + facts.get("pile_refs", []))
                 self.pile_refs = []
+            if self.back_refs:
+                facts = dict(facts, back_refs=self.back_refs + facts.get("back_refs", []))
+                self.back_refs = []
             facts, self.log, self.at = (
                 dict(facts, **(ahead or {}), log=self.log + facts["log"], log_at=facts["log_at"] if self.at is None else self.at),
                 [],
@@ -135,6 +140,7 @@ class Player:
         # exposing any of the local engine's objects or private commands.
         said["closing"] = d.closing_interval(
             closing["log_at"], closing["log"], closing.get("pile_refs", ()),
+            back_refs=closing.get("back_refs", ()), prefix_backs=self.frames.back_refs,
             prefix_at=self.frames.at, prefix=self.frames.log, prefix_refs=self.frames.pile_refs)
         self.frames.post(said)
 
