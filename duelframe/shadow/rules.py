@@ -5,7 +5,7 @@ import itertools
 
 from . import engine as d
 from . import pending as queued
-from . import piles, eligibility, payments, coin
+from . import piles, eligibility, payments, coin, continuation
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, FIRST, GRAVE, HAND, OUT, RITUAL_MONSTERS, SYNCHROS, SYSTEM, TUNERS
 from .ledger import place, returned_top
 
@@ -4164,6 +4164,10 @@ class Rules:
                 # instead can change the following response window.
                 return [say(1)]
             if a == 3:
+                if (b == 1 and 0 < c < 65536 and rows and rows[0][0] in ("CardMove", "CardLockon")
+                        and continuation.confirmed(self, c, e.dialog()["mix"])):
+                    self.stats["continuation confirmed by public resolution"] += 1
+                    return [say(1)]
                 if (b == 351 and not c and self.waiting[-1] == him and rows and rows[0][0] == "CardLockon"
                         and (shown := eligibility.shown_cost(self))
                         and e.dialog()["mix"] == [[1,595],[5,shown[2]]]):
