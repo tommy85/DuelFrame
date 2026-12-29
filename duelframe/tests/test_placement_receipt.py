@@ -226,6 +226,11 @@ class IdleNotice(unittest.TestCase):
         h.a._get_live_roots.return_value = (None,h.worker,None,None)
         h.a.read_ui.side_effect = ui
         h.prompt = Mock(return_value=None)
+        h.box = None
+        h.a.execute.return_value = Obj(ok=True)
+        self.ok = Obj(kind="DIALOG", dialog_type="Ok", signature="one", summary="ok",
+                      raw_data=dict(dialog_source="okDialog", notice_identity=(201,4)),
+                      options=[Obj(index=0, action_type="dialog")])
 
         def press(hwnd, button, label, steps, check):
             check()
@@ -240,6 +245,90 @@ class IdleNotice(unittest.TestCase):
             self.assertTrue(h.acknowledge_idle(8, None))
         h.a._click_button.assert_called_once()
         self.assertEqual(h.counts["boxes clicked away"], 1)
+
+    def test_reader_and_idle_route_share_a_single_confirmation(self):
+        for idle_first in (True,False):
+            self.setUp()
+            h = self.hand
+            if idle_first:
+                h.acknowledge_idle(8,None)
+                h.acknowledge_idle(8,None)
+            with patch("duelframe.live.clicks.time.monotonic",side_effect=range(0,100,5)):
+                for _ in range(4):
+                    self.assertTrue(h.agree(self.ok))
+            for _ in range(3):
+                self.assertTrue(h.acknowledge_idle(8,None))
+            self.assertEqual((h.a._click_button.call_count,h.a.execute.call_count),
+                             (int(idle_first),int(not idle_first)))
+            self.assertEqual([c.args[0] for c in h.say.call_args_list], ["notice issued"])
+            # Missing visibility is not proof of closure.
+            h.panel.try_get = {}.get
+            self.assertFalse(h.agree(None))
+            self.assertIsNotNone(h.issued_notice)
+            h.panel.try_get = {"isShowing":False}.get
+            self.assertFalse(h.agree(None))
+            self.assertIsNone(h.issued_notice)
+            self.assertEqual(h.say.call_args.args,("notice closed",dict(source="okDialog")))
+            h.panel.try_get = {"isShowing":True,"selector":None}.get
+            h.acknowledge_idle(8,None)
+            h.acknowledge_idle(8,None)
+            self.assertEqual(h.counts["boxes clicked away"],2)
+
+    def test_typed_notice_waits_for_uncontested_button(self):
+        h = self.hand
+        with patch("duelframe.live.clicks.time.monotonic",side_effect=range(0,100,5)):
+            h.agree(self.ok)
+            h.net.items.append(("receipt",))
+            with self.assertRaises(Suspended):
+                h.agree(self.ok)
+            h.a.execute.assert_not_called()
+            h.net.items.clear()
+            h.agree(self.ok)
+            self.ok.options[0].index = 1
+            self.assertFalse(h.agree(self.ok))
+            h.a.execute.assert_not_called()
+
+    def test_replacing_a_button_alone_cannot_reissue_the_same_notice(self):
+        h = self.hand
+        with patch("duelframe.live.clicks.time.monotonic",side_effect=range(0,100,5)):
+            h.agree(self.ok)
+            h.agree(self.ok)
+            self.ok.raw_data["notice_identity"] = (201,5)
+            h.agree(self.ok)
+            h.agree(self.ok)
+            h.a.execute.assert_called_once()
+
+    def test_a_new_confirmed_message_reusing_the_panel_can_be_acknowledged(self):
+        for source in ("text_id", "callback"):
+            self.setUp()
+            h = self.hand
+            self.ok.raw_data.update(text_id=11,ui_msg="First message")
+            with patch("duelframe.live.clicks.time.monotonic",side_effect=range(0,100,5)):
+                h.agree(self.ok)
+                h.agree(self.ok)
+                self.ok.summary = self.ok.raw_data["ui_msg"] = "Second message"
+                self.assertTrue(h.agree(self.ok))
+                h.a.execute.assert_called_once()
+                if source == "callback":
+                    h.notice("RunDialog",0)
+                else:
+                    self.ok.raw_data["text_id"] = 12
+                h.agree(self.ok)
+                h.agree(self.ok)
+                self.assertEqual(h.a.execute.call_count,2)
+                self.assertEqual([c.args[0] for c in h.say.call_args_list],
+                                 ["notice issued","notice closed","notice issued"])
+                self.assertNotIn("message",str(h.say.call_args_list))
+
+    def test_a_failed_press_never_reports_closure(self):
+        h = self.hand
+        h.a.execute.return_value = Obj(ok=False)
+        with patch("duelframe.live.clicks.time.monotonic",side_effect=range(0,100,5)):
+            h.agree(self.ok)
+            h.agree(self.ok)
+        self.assertIsNone(h.issued_notice)
+        self.assertEqual(h.counts["boxes clicked away"],0)
+        self.assertEqual(h.say.call_args.args,("notice pending",dict(source="okDialog")))
 
     def test_another_overlay_during_hover_blocks_a_lingering_ok(self):
         h = self.hand

@@ -251,6 +251,9 @@ class CheckedInput:
 class Clicks:
     simulation = None
     idle_box = None
+    issued_notice = None
+    notice_number = 0
+    latest_notice = None
 
     def __init__(self, net, say, patience=40.0, mode=ROOM, simulate=False):
         from ..windows.actuator import MasterDuelActuator
@@ -294,6 +297,14 @@ class Clicks:
                 hand.ours()
                 if hand.responding and hand.advanced():
                     return False, "the client has already advanced"
+                if label in ACKNOWLEDGEMENTS.values():
+                    original = kwargs.get("check")
+                    if not callable(original):
+                        raise Suspended("unbound acknowledgement")
+                    def still_pending():
+                        original()
+                        hand.notice_guard()
+                    kwargs["check"] = still_pending
                 if hand.responding and label == "ListDecide" and getattr(hand,"checking_list",False):
                     if not callable(kwargs.get("check")):
                         raise Suspended("unbound list confirmation")
@@ -433,6 +444,62 @@ class Clicks:
             self.counts["moved"] += 1
             self.say("pointer moved", self.counts["moved"])
 
+    def notice_guard(self):
+        """A decision or a new packet during hover invalidates the press."""
+        self.ours()
+        if self.responding or self.mode != SOLO and self.advanced():
+            self.idle_box = self.box = None
+            raise Suspended()
+
+    @staticmethod
+    def notice_text(p):
+        # A controller may pool its buttons. Keep only the caller's
+        # visible question in memory, never in a diagnostic event.
+        if p is not None:
+            text = " ".join(str(p.raw_data.get("ui_msg", p.summary) or "").split())
+            if text:
+                return p.raw_data.get("text_id"), text
+
+    def notice_delivery(self, source, identity, sent, prompt=None):
+        # The reader and the HUD can see the same button on successive
+        # frames. One successful press owns both views until dismissal.
+        if sent:
+            self.issued_notice = source, identity[0], self.notice_number, self.notice_text(prompt)
+            self.counts["boxes clicked away"] += 1
+        self.say("notice issued" if sent else "notice pending", dict(source=source))
+
+    def notice_closed(self):
+        source = self.issued_notice[0]
+        self.issued_notice = self.idle_box = self.box = None
+        self.say("notice closed", dict(source=source))
+
+    def retire_notice(self):
+        if self.issued_notice is None:
+            return
+        from ..windows.il2cpp import OwnedRef
+        source, address, _, _ = self.issued_notice
+        panel = self.a._get_live_roots()[1].try_get(source, object())
+        if panel is None or isinstance(panel,OwnedRef) and (panel.a != address or panel.try_get("isShowing") is False):
+            self.notice_closed()
+
+    def already_issued(self, source, identity, prompt):
+        if self.issued_notice is None:
+            return False
+        old_source, address, number, previous = self.issued_notice
+        if old_source != source or address != identity[0]:
+            return True  # wait until the previous panel is confirmed gone
+        current = self.notice_text(prompt)
+        if current and not previous:
+            # The HUD became a typed prompt. This alone is not a new box.
+            self.issued_notice = old_source, address, number, current
+        if not previous or not current or previous[1] == current[1]:
+            return True
+        changed_id = all(type(n) is int and n > 0 for n in (previous[0],current[0])) and previous[0] != current[0]
+        if not changed_id and not (number < self.notice_number and self.latest_notice == source):
+            return True
+        self.notice_closed()
+        return False
+
     def acknowledge_idle(self, hwnd, prompt):
         """Confirm only an active OK overlay. No engine decision or response is created."""
         if self.responding or getattr(self.net, "items", ()) or not passive_notice(prompt):
@@ -453,35 +520,31 @@ class Clicks:
             self.idle_box = None
             return False
         key, button = observed
-        if not self.idle_box or key != self.idle_box[0]:
-            self.idle_box = key, False
+        identity = key[0],key[2]
+        if self.already_issued("okDialog",identity,prompt):
             return True
-        if self.idle_box[1]:
+        if self.idle_box != key:
+            self.idle_box = key
             return True
 
         def current():
-            self.ours()
             live = observe()
             if (not live or live[0] != key or self.responding
-                    or not passive_notice(self.prompt())
-                    or self.mode != SOLO and self.advanced()):
+                    or not passive_notice(self.prompt())):
                 self.idle_box = None
                 raise Suspended()
+            self.notice_guard()
 
         with mouse_operation(self):
             current()
-            ok, why = self.a._click_button(hwnd, button, "DuelOkDialog", [], check=current)
-        if ok:
-            self.idle_box = key, True
-            self.counts["boxes clicked away"] += 1
-            self.say("notice closed", dict(source="DuelOkDialog"))
-        else:
-            self.say("notice pending", str(why)[:120])
+            ok, _ = self.a._click_button(hwnd, button, "DuelOkDialog", [], check=current)
+        self.notice_delivery("okDialog",identity,ok,prompt)
         return True
 
     def agree(self, p):
         """A box that only tells something ("There is no applicable card for the effect.") and stays until it is clicked away: true if it was there."""
         source = ACKNOWLEDGEMENTS
+        self.retire_notice()
         if (p is None or p.kind != "DIALOG" or p.dialog_type not in source or len(p.options) != 1
                 or p.raw_data.get("dialog_source") != source[p.dialog_type]
                 or not p.raw_data.get("notice_identity") or p.options[0].action_type != "dialog"
@@ -489,21 +552,24 @@ class Clicks:
             self.box = None
             return False
         key = p.signature, p.summary, p.raw_data["notice_identity"]
+        panel = source[p.dialog_type]
+        if self.already_issued(panel,key[2],p):
+            return True
         if self.box is None or self.box[0] != key:
             self.box = key, time.monotonic()  # most of them go by themselves
         elif time.monotonic() - self.box[1] > 1.2:
-            self.ours()
+            self.notice_guard()
             def same(snap):
                 now = snap.prompt
                 if (not now or now.kind != "DIALOG" or now.dialog_type != p.dialog_type
                         or now.raw_data.get("dialog_source") != source[p.dialog_type]
+                        or len(now.options) != 1 or now.options[0].action_type != "dialog" or now.options[0].index != 0
                         or (now.signature,now.summary,now.raw_data.get("notice_identity")) != key):
                     return "notice changed"
                 return ""
-            r = self.a.execute(index=0, wait_next=False, expect_signature=p.signature, sequence_check=same)
-            if r.ok:
-                self.counts["boxes clicked away"] += 1
-            self.say("clicked away", p.summary, r.ok, r.message[:120])
+            with mouse_operation(self):
+                r = self.a.execute(index=0, wait_next=False, expect_signature=p.signature, sequence_check=same)
+            self.notice_delivery(panel,key[2],r.ok,p)
             self.box = None
         return True
 
@@ -517,6 +583,9 @@ class Clicks:
 
     # What the client has sent ----------------------------------------------------------------------------------------------
     def notice(self, view, kind):
+        if view == "RunDialog" and kind in (0,1):
+            self.notice_number += 1
+            self.latest_notice = ("okDialog","infoDialog")[kind]
         self.counts["notices"] += 1  # its answer goes with the next message of the server's: Live.next()
 
     def answer(self):

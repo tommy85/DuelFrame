@@ -68,7 +68,7 @@ class Steps:
                       "solo click", "draw", "engine draw", "client already answered timing",
                       "on the screen is something else", "shadow ready", "match screen", "对局操作", "toss",
                       "simulation enabled", "response delay", "pointer moved", "input state", "reader state",
-                      "early placement receipt", "notice closed"):
+                      "early placement receipt", "notice issued", "notice pending", "notice closed"):
             # Only describe the transport here. The actual choices and
             # visible names are recorded once on the input row.
             if name == "click":
