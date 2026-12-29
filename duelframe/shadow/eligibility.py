@@ -12,7 +12,7 @@ from . import engine as d, piles
 from .base import (
     CARD_TYPES, DECK, DISTINCT_MONSTER, EXTRA, FUSION_LEVELS, GRAVE, HAND, LARGE, LOW, MONSTER,
     EXTRA_MONSTERS, FUSION_GROUPS, OUT, PRINTED, SERIES, SYNCHROS, TRAP, TUNERS,
-    MONSTER_TRAITS, NORMAL_TRAITS, REFERENCED_FUSIONS, XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS,
+    MONSTER_TRAITS, NORMAL_TRAITS, REFERENCED_FUSIONS, REFERENCED_MONSTERS, XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS,
 )
 from .ledger import place
 
@@ -806,7 +806,7 @@ def later_links(rows, chain):
             and active == [(x["player"], x["zone"], x["number"], x["card"]) for x in chain])
 
 
-def published_target(s, start, marker, end):
+def published_target(s, start, marker, end, *, materials=0):
     """Check a field activation and its target against the received
     public snapshot, including a first link immediately negated."""
     if start < 0 or marker+2 > end or s.want[start][0] != "CardHappen":
@@ -852,7 +852,7 @@ def published_target(s, start, marker, end):
                 if moved or not b >> 14 & 1 or mid != card:
                     return None
                 moved = True
-    if (len(field) != int(not moved) or counts is not None and counts[player][zone] != len(field)
+    if (len(field) != int(not moved) or counts is not None and counts[player][zone] != len(field)+materials
             or field and (field[0]["index"] or not field[0]["face_up"] or field[0]["card_id"] != card)):
         return None
     return card, target[1], zone
@@ -901,6 +901,65 @@ def xyz_target(s, at, end):
     if not options or any(s.first(s.card(u)) in options for u in s.pile(player, EXTRA)):
         return None
     return min(options)
+
+
+def referenced_target(s, at, end):
+    """An Xyz summon opens a link on a particular face-up pile card.
+    Its single printed reference, in the same series and at the host's
+    Rank, can supply the required class only for this targeting check."""
+    start = end-3
+    if (start < 3 or at not in (start,start+1) or s.want[start][0] != "CardHappen"
+            or s.want[start-1][0] != "CutinSuccess" or s.want[start+1][0] != "CardLockon"
+            or getattr(s.public,"locked",None) != []
+            or s.next and s.asked[s.next-1]["end"] > start-3
+            or not s.asked[s.next].get("said") or not getattr(s,"arrivals",None)):
+        return {}
+    p = s.him
+    summon,call,success,act,lock,link = s.want[start-3:end]
+    src = act[4]
+    owner,z,i = place(act[1])
+    if (src not in XYZ_RANKS or owner != p or z >= 7 or i
+            or summon != ["CardMove",3<<16,p | EXTRA << 1,act[1],src]
+            or call != ["RunSpSummon",act[1],0,0,src] or success != ["CutinSuccess",p,0,0x805,src]
+            or act[0] != "CardHappen" or lock[0] != "CardLockon" or lock[2] & 255 not in (OUT,GRAVE)
+            or link != ["ChainSet",p*257,z,1,src] or not (target := piles.current(s,start+1))):
+        return {}
+    uid = s.uid(p,z,0)
+    mid = s.card(target)
+    named = REFERENCED_MONSTERS.get(mid)
+    if (not named or mid not in MONSTER_TRAITS or mid == named
+            or not SERIES.get(src,set()).intersection(SERIES.get(mid,()),SERIES.get(named,()))
+            or MONSTER_TRAITS[named][2] != XYZ_RANKS[src] or s.e.basic(p,z,0)[10] != XYZ_RANKS[src]
+            or not uid or uid == target or uid & 1 != p or target & 1 != p
+            or s.uids[start-3:at] != [uid]*(at-start+3)):
+        return {}
+    packet = s.asked[s.next]["said"][0]
+    board, facts = packet["frame"]["board"], packet["facts"]
+    active = dict(player=p,zone=z,uid=uid,card=src,effect=act[3] >> 16)
+    if (s.public.activating != (active if at > start else None)
+            or not visible_source(s,board,(p,z,0),uid,src)
+            or facts.get("pile_refs",[]).count([start+1,s.arrivals.by_row[start+1][0]]) != 1):
+        return {}
+    host, = [c for c in board["cards"] if (c["player"],c["locate"],c["index"]) == (p,z,0)]
+    n = host.get("overlay")
+    if (type(n) is not int or n <= 0 or s.e("DuelGetThisCardOverlayNum",p,z) != n
+            or host.get("rank") != XYZ_RANKS[src]
+            or board["counts"][p][z] != n+1 or board["counts"][p][DECK] != s.e("DuelGetCardNum",p,DECK)
+            or published_target(s,start,start+1,end,materials=n) != (src,mid,z)):
+        return {}
+    under = [s.uid(p,z,j+1) for j in range(n)]
+    lists = [x.get("under") for x in facts.get("field",()) if x.get("at") == [p,z]]
+    if (not all(under) or len(set([uid,target,*under])) != n+2
+            or len(lists) != 1 or not isinstance(lists[0],list) or len(lists[0]) != n
+            or any(type(c) is not int or c <= 0 for c in lists[0])
+            or any(not s.e("DuelGetCardFace",p,z,j+1) & 255 for j in range(n))
+            or lists[0] != [s.card(u) for u in under]):
+        return {}
+    slots = available(s,DECK,MONSTER)
+    if (not slots or any(s.first(s.card(u)) == named for u in s.pile(p,DECK))
+            or any(s.up(p,i) and s.first(s.card(u)) == named for i,u in enumerate(s.pile(p,OUT)))):
+        return {}
+    return {slots[0]:named}
 
 
 def grave_tuner(s, at, end):
@@ -1706,6 +1765,8 @@ def constraints(s):
         return {slots[0]: product}
     if (product := xyz_target(s, at, end)) and (slots := anonymous(EXTRA, LARGE)):
         return {slots[0]: product}
+    if role := referenced_target(s,at,end):
+        return role
     if (product := grave_tuner(s, at, end)) and (slots := anonymous(EXTRA, LARGE)):
         return {slots[0]: product}
     if proof := summoned_payment(s, at, end):

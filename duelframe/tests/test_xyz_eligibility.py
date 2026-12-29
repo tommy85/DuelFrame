@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from duelframe.cards import Cards
 from duelframe.shadow import eligibility as checks
-from duelframe.shadow.base import EXTRA, GRAVE, LARGE, OUT, xyz_classes
+from duelframe.shadow.base import DECK, EXTRA, GRAVE, LARGE, MONSTER, OUT, xyz_classes
 from duelframe.shadow.shadow import Shadow
 
 
@@ -224,8 +224,81 @@ class TargetGate(unittest.TestCase):
         checks.SERIES[41] = {23}
         self.assertFalse(checks.xyz_options(self.s,41,55,9))
 
+    def test_reference_of_the_actual_public_target_can_enable_the_complete_list(self):
+        s = self.s
+        s.public.locked = []
+        s.public.shown[DECK] = [{},{}]
+        s.pile = lambda p,z: {OUT:[5,9],GRAVE:[],DECK:[13],EXTRA:[7]}[z]
+        s.uid = lambda p,z,i: (3,15,17)[i] if (p,z)==(1,3) else 0
+        s.card = {3:41,5:55,7:LARGE,9:56,13:MONSTER,15:72,17:73}.get
+        s.loose = lambda u:u==13
+        self.visible[2].update(rank=7,overlay=2)
+        for cell in self.visible[:2]:
+            cell["locate"] = OUT
+        self.chain["targets"] = [[1,OUT,1]]
+        counts = [[0]*18 for _ in (0,1)]
+        counts[1][3],counts[1][DECK],counts[1][OUT] = 3,1,2
+        self.packet["frame"]["board"]["counts"] = counts
+        self.packet["facts"].update(field=[dict(at=[1,3],under=[72,73])],pile_refs=[[4,8]])
+        s.seat = SimpleNamespace(stays={5:(8,1,OUT,55),9:(3,1,OUT,56)})
+        s.arrivals = SimpleNamespace(by_row={4:s.seat.stays[5]})
+        s.want[1][2] = 1 << 8 | OUT
+        s.want[:0] = [["CardMove",3<<16,29,16391,41],["RunSpSummon",16391,0,0,41],
+                      ["CutinSuccess",1,0,0x805,41]]
+        s.cursor,s.uids,s.asked[0]["end"] = 3,[3]*4,6
+        def values(op,p,z,*args):
+            if op == "DuelGetCardNum":
+                return counts[p][z]
+            return 2 if op=="DuelGetThisCardOverlayNum" else 1
+        s.e.side_effect = values
+        s.e.basic.return_value = [0]*10+[7]
+        s.e.basic.side_effect = None
+        checks.CARD_TYPES[55] = 1
+        checks.XYZ_RANKS[41] = 7
+        traits = {55:(3,4,4,100,200),81:(3,4,7,200,300)}
+        with (patch.dict(checks.REFERENCED_MONSTERS,{55:81},clear=True),
+              patch.dict(checks.MONSTER_TRAITS,traits,clear=True),
+              patch.dict(checks.SERIES,{81:{91}})):
+            self.assertEqual(checks.constraints(s),{13:81})
+            s.cursor = 4
+            s.public.activating = dict(player=1,zone=3,uid=3,card=41,effect=14)
+            self.assertEqual(checks.constraints(s),{13:81})
+            self.assertEqual(s.card(13),MONSTER)
+            def guarded(u):
+                self.assertNotEqual(u,15,"unavailable material")
+                return card(u)
+            card = s.card
+            s.card = guarded
+            for key in (("DuelGetThisCardOverlayNum",1,3),("DuelGetCardFace",1,3,1)):
+                s.e.side_effect = lambda *args: 0 if args == key else values(*args)
+                self.assertFalse(checks.constraints(s))
+            s.e.side_effect = values
+            with patch.dict(self.packet["facts"],field=[dict(at=[1,3],under=[0,73])]):
+                self.assertFalse(checks.constraints(s))
+            s.card = card
+            for obj,change in (
+                    (s.seat.stays,{5:(9,1,OUT,55)}), (self.visible[2],dict(rank=6)),
+                    (self.visible[2],dict(overlay=1)),(self.visible[1],dict(face_up=False)),
+                    (s.public.activating,dict(uid=9)),(s.public.shown[DECK][1],{13:0}),
+                    (checks.SERIES,{55:{90}}),(checks.REFERENCED_MONSTERS,{55:0}),
+                    (checks.MONSTER_TRAITS,{81:(3,4,6,200,300)}),
+                    (self.packet["facts"],dict(field=[dict(at=[1,3],under=[73,72])])),
+                    (self.packet["facts"],dict(pile_refs=[[4,3]])), (self.chain,dict(number=2))):
+                with patch.dict(obj,change):
+                    self.assertFalse(checks.constraints(s),change)
+            s.uids[1] = 17
+            self.assertFalse(checks.constraints(s))
+
 
 class Catalogue(unittest.TestCase):
+    def test_single_reference_uses_the_original_illustration(self):
+        from duelframe.shadow.base import referenced_monsters
+        cards = SimpleNamespace(md={1:20,2:21,3:30,4:40,5:50,6:60,7:70},
+                                art={21:20,31:30,41:40},
+                                references={20:{31},30:{30},40:{41},50:{20,30},60:{70}})
+        by_code = {code:mid for mid,code in cards.md.items()}
+        self.assertEqual(referenced_monsters(cards,by_code,{1,2,3,4,5,6}),{1:3,2:3})
+
     def test_only_printed_properties_and_literal_references(self):
         from tools.mf_runtime_card_relations import references
         self.assertEqual(references("""function s.initial_effect(c)

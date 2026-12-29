@@ -125,7 +125,23 @@ def referenced_fusions(cards, uses):
     return out
 
 
+def referenced_monsters(cards, by_code, monsters):
+    """Index only unambiguous references to a different Main Deck monster."""
+    out = {}
+    for mid,code in cards.md.items():
+        original = cards.art.get(code,code)
+        refs = cards.references.get(original,())
+        if len(refs) != 1:
+            continue
+        name, = refs
+        name = cards.art.get(name,name)
+        if name != original and by_code.get(name) in monsters:
+            out[mid] = by_code[name]
+    return out
+
+
 REFERENCED_FUSIONS = referenced_fusions(_catalogue, _uses)
+REFERENCED_MONSTERS = referenced_monsters(_catalogue, _by_code, MONSTER_TRAITS)
 _names = {(code, z): name for code, name, *zones in _catalogue.material_names for z in zones}
 MATERIAL_ZONES = {(mid, z): tuple(sorted(_uses[name])) for mid, code in _catalogue.md.items() for z in range(17)
                   if (name := _names.get((_catalogue.art.get(code, code), z))) in _uses}
