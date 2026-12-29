@@ -55,6 +55,69 @@ class PaymentGroup(unittest.TestCase):
         self.menu = [(101,12,origin),(102,14,origin),(101,10,origin)]
         return self.s
 
+    def test_field_and_grave_fusion_preserves_the_order_of_two_identical_materials(self):
+        s = self.prepare()
+        s.waiting = ("RunList",0,39,0,0)
+        s.public.chain[0].update(uid=26,targets=[])
+        s.public.said = dict(text=1,mix=[[1,12],[8,3]])
+        self.zones[4] = [24]
+        names = {10:101,12:101,14:102,16:105,18:102,22:104,24:102,26:201}
+        s.card = names.get
+        s.e = lambda fn,p,z,*args: len(self.zones.get(z,())) if fn=="DuelGetCardNum" else int(z==4)
+        s.uids = [26,0]
+        s.want[2:] = [["CardMove",0,slot(4),slot(OUT,1),102],
+                      ["CardMove",0,slot(GRAVE,3),slot(OUT,2),101],
+                      ["CardMove",0,slot(GRAVE,2),slot(OUT,3),101],
+                      ["CardMove",3<<16,slot(EXTRA,face=False),slot(4),104],
+                      ["RunSpSummon",slot(4),0,0,104],["CutinSuccess",0,0,0x805,104],["ChainEnd",0,8,1,201]]
+        s.asked[0]["end"] = len(s.want)
+        s.arrivals.by_row = {3:s.seat.stays[12],4:s.seat.stays[10]}
+        a,b,c = (102,24,4),(101,12,GRAVE),(101,10,GRAVE)
+        pick = lambda menu,prior=():payments.menu(s,menu,prior,1,1,False)
+        def receipt(kind,offer,i):
+            calls = [("DuelDlgSetResult",1)] if kind == 39 else []
+            calls += [("DuelListSetCardExData",i,1),("DuelListSetIndex",i)]
+            return SimpleNamespace(cursor=2,next=0,waiting=("RunList",0,kind,0,0),why=f"RunList 0 {kind}",
+                                   offer=offer,n=1,ways=[calls])
+        s.stack = []
+        self.assertIsNone(pick([a,c,b]))
+        self.zones[EXTRA].append(28)
+        names[28] = 105
+        s.stack.append(receipt(6,[22,28],1))
+        self.assertIsNone(pick([a,c,b]))
+        s.stack[0] = receipt(6,[22,28],0)
+        s.stack[0].next = 1
+        self.assertIsNone(pick([a,c,b]))
+        s.stack[0].next = 0
+        self.assertEqual(pick([a,c,b]),[0])
+        self.assertIsNone(pick([a,b,a,c]))
+        s.stack.append(receipt(39,[24,10,12],0))
+        self.assertEqual(pick([c,b],[24]),[1])
+        for calls in ([("DuelListSetCardExData",0,1),("DuelListSetIndex",0)],
+                      [("DuelDlgSetResult",0),("DuelListSetCardExData",0,1),("DuelListSetIndex",0)],
+                      [("DuelDlgSetResult",1),("DuelListSetCardExData",0,1),("DuelListSetIndex",1)]):
+            with patch.object(s.stack[1],"ways",[calls]):
+                self.assertIsNone(pick([c,b],[24]))
+        self.assertIsNone(pick([a,b,c],[24]))
+        s.stack.append(receipt(39,[10,12],1))
+        self.assertEqual(pick([c],[24,12]),[0])
+        self.assertIsNone(pick([b],[24,10]))
+        del s.stack[1:]
+        for i,j in ((0,4),(1,2),(2,1),(2,3),(3,3),(4,2),(5,3),(6,4),(7,3),(8,4)):
+            s.want[i][j] ^= 1
+            self.assertIsNone(pick([a,c,b]),(i,j))
+            s.want[i][j] ^= 1
+        s.asked[0]["end"] -= 1
+        self.assertIsNone(pick([a,c,b]))
+        s.asked[0]["end"] += 1
+        s.waiting = ("RunList",0,6,0,0)
+        s.public.said = dict(text=91,mix=[])
+        self.assertIsNone(pick([(104,22,EXTRA)]))
+        s.stack.clear()
+        self.assertEqual(pick([(104,22,EXTRA)]),[0])
+        names[28] = 104
+        self.assertIsNone(pick([(104,22,EXTRA),(104,28,EXTRA)]))
+
     def test_ritual_uses_the_original_command_slot_then_the_remaining_entry(self):
         s = self.prepare()
         choices = {(0,GRAVE,i):(0,GRAVE,i+1) for i in range(3)}

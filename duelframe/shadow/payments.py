@@ -90,6 +90,108 @@ def ritual(s, there, taken):
         return there[hits[0]]
 
 
+def fusion_receipts(s, products, taken):
+    """Verify the product and all earlier material confirmations from
+    this exact question. A list index alone is not a card identity."""
+    history = []
+    for point in reversed(s.stack):
+        if point.cursor != s.cursor or point.next != s.next:
+            break
+        history.append(point)
+    if len(history) != len(taken)+1:
+        return False
+    for k, point in enumerate(reversed(history)):
+        kind = 39 if k else 6
+        if (point.waiting != ("RunList",s.him,kind,0,s.him) or point.why != f"RunList {s.him} {kind}"
+                or not 1 <= point.n <= len(point.ways) or not point.offer):
+            return False
+        calls = point.ways[point.n-1]
+        if not calls or len(calls[-1]) != 2:
+            return False
+        i = calls[-1][1]
+        prefix = [("DuelDlgSetResult",1)] if k else []
+        if (type(i) is not int or not 0 <= i < len(point.offer)
+                or calls != prefix+[("DuelListSetCardExData",i,1),("DuelListSetIndex",i)]
+                or not point.offer[i] or point.offer.count(point.offer[i]) != 1
+                or point.offer[i] not in (products if not k else (taken[k-1],))):
+            return False
+    return True
+
+
+def mixed_fusion(s, cards, taken):
+    """A field monster vacates the Fusion Monster's zone, followed
+    by a series of graveyard materials. Each material is banished in
+    public order. Repeated lists omit the previously selected cards."""
+    p, start = s.him, s.cursor
+    product = s.waiting == ("RunList",p,6,0,p)
+    if (s.next >= len(s.asked) or start < 2 or s.next and s.asked[s.next-1]["end"] > start-2
+            or (not product and s.waiting != ("RunList",p,39,0,p)) or not s.public.resolving
+            or s.public.activating or s.public.locked):
+        return None
+    stop = s.asked[s.next]["end"]
+    if (not start+6 <= stop <= len(s.want) or s.want[start][:2] != ["CardMove",0]
+            or place(s.want[start][2])[1] >= 7 or not (link := resolving_link(s.public,p))
+            or s.want[start-2:start] != [["ChainRun",*link],["ChainStep",link[0],link[1],0,link[3]]]):
+        return None
+    chain = s.public.chain[link[2]-1]
+    if (not chain.get("uid") or chain.get("targets") != [] or chain["uid"] != s.uids[start-2]
+            or s.card(chain["uid"]) != link[3]):
+        return None
+    grave, out, extra = (s.pile(p,z) for z in (GRAVE,OUT,EXTRA))
+    piles = grave+out+extra
+    if not all(piles) or len(set(piles)) != len(piles):
+        return None
+    group = []
+    at = start
+    while at < stop and s.want[at][:2] == ["CardMove",0]:
+        _,_,src,dst,card = s.want[at]
+        owner,zone,index = place(src)
+        if (owner != p or not src >> 14 & 1 or CARD_TYPES.get(card) != 1
+                or dst != (p | OUT<<1 | (len(out)+len(group))<<6 | 1<<14)):
+            return None
+        if not group:
+            uid = s.uid(p,zone,0)
+            if (index or not uid or uid in piles or s.e("DuelGetCardNum",p,zone) != 1
+                    or not s.e("DuelGetCardFace",p,zone,0) & 255):
+                return None
+        else:
+            uid = current(s,at)
+            if (zone != GRAVE or index != len(grave)-len(group) or uid not in grave
+                    or s.arrivals.by_row[at][1:] != (p,GRAVE,card)):
+                return None
+        if uid & 1 != p or uid == chain["uid"] or s.card(uid) != card or (uid,zone) in group:
+            return None
+        group.append((uid,zone))
+        at += 1
+    hint = dict(text=91,mix=[]) if product else dict(text=1,mix=[[1,12],[8,len(group)]])
+    if (len(group) < 2 or at+4 > stop or len(taken) >= len(group) or product and taken
+            or s.public.said != hint
+            or list(taken) != [u for u,z in group[:len(taken)]] or any(x[1] in taken for x in cards)):
+        return None
+    move, summon, success, end = s.want[at:at+4]
+    dst, card = move[3:]
+    if (move[:3] != ["CardMove",3<<16,p | EXTRA<<1] or not dst >> 14 & 1
+            or place(dst) != (p,group[0][1],0) or PRINTED.get(card,(0,))[0] & 0x41 != 0x41
+            or summon != ["RunSpSummon",dst,0,0,card] or success != ["CutinSuccess",p,0,0x805,card]
+            or end != ["ChainEnd",*link]):
+        return None
+    matches = [u for i,u in enumerate(extra) if u & 1 == p and s.card(u) == card
+               and not s.e("DuelGetCardFace",p,EXTRA,i) & 255]
+    if not matches:
+        return None
+    if product:
+        if (len(matches) != 1 or s.stack and s.stack[-1].cursor == s.cursor and s.stack[-1].next == s.next):
+            return None
+        uid,zone = matches[0],EXTRA
+    else:
+        if not fusion_receipts(s,matches,taken):
+            return None
+        uid,zone = group[len(taken)]
+    hits = [k for k,item in enumerate(cards) if item[1] == uid]
+    if len(hits) == 1 and tuple(cards[hits[0]][:3]) == (s.card(uid),uid,zone):
+        return hits
+
+
 def menu(s, cards, taken, low, high, multi):
     if low != high or not low or not getattr(s,"arrivals",None):
         return None
@@ -98,7 +200,11 @@ def menu(s, cards, taken, low, high, multi):
         selected = transfer(s,z,OUT)
         if not selected or len(selected) != low:
             return None
-    elif not multi and low == 1 and s.waiting[2] == 39:
+    elif not multi and low == 1 and s.waiting[2] in (6,39):
+        if s.public.resolving and (mixed := mixed_fusion(s,cards,taken)) is not None:
+            return mixed
+        if s.waiting[2] == 6:
+            return None
         z = OUT if s.public.resolving else GRAVE
         group = transfer(s,z,GRAVE if z==OUT else OUT)
         if not group or len(taken) >= len(group) or list(taken) != group[:len(taken)]:

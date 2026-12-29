@@ -4503,7 +4503,7 @@ class Rules:
                 p.offer[call[1]] for call in p.ways[p.n - 1] if call[0] == "DuelListSetCardExData" and call[2] == 1 and call[1] < len(p.offer)
             ] + taken
         cards = [x[:3] for x in xs]
-        if (b in (39,42) and rows and rows[0][:2] == ["CardMove",0]
+        if (b in (6,39,42) and rows and rows[0][:2] == ["CardMove",0]
                 and (indices := payments.menu(self,cards,taken,low,high,multi)) is not None):
             self.stats["pile materials bound by public transfer"] += 1
             return [d.submit(e,view,b,dict(api="multi" if multi else "list",args=indices))]
