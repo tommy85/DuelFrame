@@ -172,6 +172,48 @@ def current(shadow, n):
         return possible[0]
 
 
+def moving_instances(shadow):
+    """Resolve the current batch of departures before interpreting menu slots.
+
+    A movement index is the index *after* promotions and earlier exits.
+    A public arrival identifies the original object in the pre-selection
+    pile. Only use moves already reported to this seat before its prompt.
+    """
+    history = getattr(shadow, "arrivals", None)
+    if not history or shadow.next >= len(shadow.asked):
+        return {}
+    start, stop = shadow.cursor, shadow.asked[shadow.next]["end"]
+    result = {}
+    for at in range(start, stop):
+        view, _, src, dst, name = shadow.want[at]
+        if view != "CardMove":
+            break
+        proof = history.by_row.get(at)
+        if not proof or not name or not exposed(src):
+            continue
+        player, zone, slot = place(src)
+        if proof[1:] != (player, zone, name) or place(dst)[:2] == (player, zone):
+            continue
+        uid = current(shadow, at)
+        pile = shadow.pile(player, zone)
+        if (uid and uid & 1 == player and slot < len(pile) and len(pile) == len(set(pile)) and all(pile)
+                and len(pile) == shadow.e("DuelGetCardNum", player, zone)
+                and shadow.uid(player, zone, pile.index(uid)) == uid):
+            result[at-start] = uid
+    return result
+
+
+def menu_instance(options, candidates, name, uid, p, zone, pile):
+    """A menu option must refer to one physical slot, never a pile header."""
+    hits = [i for i in candidates if tuple(options[i][:3]) == (name, uid, zone)]
+    if len(hits) != 1 or sum(row[1] == uid for row in options) != 1:
+        return None
+    chosen = options[hits[0]]
+    if len(chosen) > 3 and chosen[3] != (p, zone, pile.index(uid)):
+        return None
+    return hits[0]
+
+
 def extra_receipt(s, n):
     history = getattr(s,"arrivals",None)
     receipt = history and history.by_row.get(n)
@@ -1210,13 +1252,7 @@ def departing_copy(s, p, zone, name, pile, options, same):
             break
         if event[0] == "CardMove" and event[4] == name and place(event[2])[:2] == (p, zone):
             return None
-    hits = [i for i in same if tuple(options[i][:3]) == (name, uid, zone)]
-    if len(hits) != 1 or sum(row[1] == uid for row in options) != 1:
-        return None
-    chosen = options[hits[0]]
-    if len(chosen) > 3 and chosen[3] != (p, zone, pile.index(uid)):
-        return None
-    return hits[0]
+    return menu_instance(options, same, name, uid, p, zone, pile)
 
 
 def selected_departure(shadow, cards, start, stop, multi):

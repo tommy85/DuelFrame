@@ -2103,6 +2103,7 @@ class Rules:
         """Of several copies of a card in a pile those are picked whose going leaves the others where the rows after that find them: the log names the
         place of the one that goes only after it has been put on the pile's end."""
         out = list(picks)
+        bound = set(piles.moving_instances(self).values())
         serials = getattr(getattr(self, "seat", None), "pile_entry", {})
         batch = None
         if len(out) > 1 and serials and self.next < len(self.asked) and self.cursor < len(self.want):
@@ -2134,6 +2135,13 @@ class Rules:
             if len(out) == 1 and (index := piles.departing_copy(self, p, z, card, pile, xs, same)) is not None:
                 self.stats["copy bound to its public departure"] += 1
                 return [index]
+            # Only unidentified copies need the historical ordering rules.
+            # A later tie-break may never replace an identified instance.
+            if uid in bound:
+                continue
+            same = [k for k in same if xs[k][1] not in bound]
+            if len(same) < 2:
+                continue
             identified = self.entry_copy(p, z, card, pile) if len(picks) == 1 else None
             if batch and z == GRAVE and place(batch[0][n][2])[0] == p:
                 identified = self.marked_exit(p, card, pile, *batch, serials)
@@ -3664,11 +3672,20 @@ class Rules:
         why: the only reason of a move that counts. taken: the unique ids of those he has picked for the same question already. through: also what
         comes after other things; 2: and whatever is said of them."""
         out, kind, gone, took = [], None, list(taken), False
+        bound = piles.moving_instances(self)
+        # Reserve every confirmed instance up front. Earlier anonymous
+        # moves can refer to the same printing, including when lists are
+        # answered one member at a time before any movement is reported.
+        reserved = set(bound.values())
+        candidates = [(i,x) for i,x in enumerate(xs) if x[1] not in reserved]
         own = next(
             (self.uids[n] for n in range(self.cursor - 1, -1, -1) if self.want[n][0] == "CardHappen"), 0
         )  # the card whose effect it is aims at another copy of itself
         for n, (r, u) in enumerate(zip(rows, about)):
             view = r[0]
+            exact = bound.get(n) if n in bound and self.want[self.cursor+n] == r else None
+            if exact:
+                u = exact
             if view == "CardHappen" and not r[1] >> 14 & 1 and not r[3] >> 16 and n + 1 < len(rows) and rows[n + 1][0] == "CardMove":
                 # A material used from the hand can announce itself before
                 # all materials move. Follow the moves for the full set.
@@ -3701,7 +3718,8 @@ class Rules:
             k = (view, r[1] >> 16 & 255) if view == "CardMove" else (view, r[3]) if view == "CardLockon" else (view,)
             if why is not None and k != ("CardMove", why):
                 continue
-            if v := next((v for v in gone if v == u or not u and card and self.card(v) == card), 0):
+            if v := next((v for v in gone if (v == exact or v not in reserved)
+                          and (v == u or not u and card and self.card(v) == card)), 0):
                 gone.remove(v)
                 took = True
                 continue
@@ -3728,16 +3746,24 @@ class Rules:
                 ):
                     continue  # an effect by which it may be one of them
                 break
+            if exact:
+                match = piles.menu_instance(xs, range(len(xs)), card, exact, *spot[:2], self.pile(*spot[:2]))
+                if match is not None and match not in out:
+                    out.append(match)
+                    kind = None if through == 2 else k
+                # A card outside this menu can belong to the next selector.
+                # No other copy may be substituted for that departure.
+                continue
             field = spot is not None and spot[1] < HAND and not spot[2]
             m = next(
-                (m for m, x in enumerate(xs) if field and m not in out and len(x) > 3 and x[3] == spot and (not card or x[0] == card)), None
+                (m for m, x in candidates if field and m not in out and len(x) > 3 and x[3] == spot and (not card or x[0] == card)), None
             )  # what stands on the field is known by its place, whichever of its copies it is taken for
             if (m is None and n == 0 and view == "CardMove" and field and spot[0] == self.me
                     and not r[2] & (1 << 14) and u and u == self.uid(*spot) and r[4] and r[4] == self.card(u)):
                 # My face-down card appears as a back in the other
                 # player's list. Bind the immediate move by my public
                 # zone and the exact local instance, without naming it.
-                backs = [i for i, x in enumerate(xs) if not x[0] and x[1] == u and x[2] == spot[1]]
+                backs = [i for i, x in candidates if not x[0] and x[1] == u and x[2] == spot[1]]
                 if len(backs) == 1:
                     m = backs[0]
             if view == "CardLockon" and r[3] == 2 and spot[1] in self.public.shown:
@@ -3745,19 +3771,19 @@ class Rules:
                 # enters or leaves that pile. A later reveal can name the
                 # same item after other copies have acquired its name.
                 shown = self.public.shown[spot[1]][spot[0]]
-                m = next((i for i, x in enumerate(xs) if i not in out and x[2] == spot[1] and x[0] == card
+                m = next((i for i, x in candidates if i not in out and x[2] == spot[1] and x[0] == card
                           and shown.get(x[1]) == spot[2]), None)
                 if m is None and spot[1] == EXTRA and spot[2] not in shown.values():
-                    m = next((i for i, x in enumerate(xs) if i not in out and x[2] == EXTRA and x[0] == card
+                    m = next((i for i, x in candidates if i not in out and x[2] == EXTRA and x[0] == card
                               and x[1] not in shown), None)
             if m is None and view == "CardLockon" and card and spot[1] in (GRAVE, OUT) and self.paired(self.cursor + n):
                 # Another copy can arrive between targeting and resolution.
                 # Match the name and source among the actual candidates.
-                m = next((i for i, x in enumerate(xs) if i not in out and x[2] == spot[1] and x[0] == card and x[1] == u), None)
+                m = next((i for i, x in candidates if i not in out and x[2] == spot[1] and x[0] == card and x[1] == u), None)
                 if m is None:
-                    m = next((i for i, x in enumerate(xs) if i not in out and x[2] == spot[1] and x[0] == card), None)
+                    m = next((i for i, x in candidates if i not in out and x[2] == spot[1] and x[0] == card), None)
             if m is None and view == "CardMove" and spot[1] == HAND and (v := self.uid(*self.was(spot, n))) and (not card or self.card(v) == card):
-                m = next((m for m, x in enumerate(xs) if x[1] == v and m not in out), None)
+                m = next((m for m, x in candidates if x[1] == v and m not in out), None)
             if (
                 m is None
                 and view == "CardMove"
@@ -3767,7 +3793,7 @@ class Rules:
             ):
                 v = self.uid(*at)
                 m = next(
-                    (m for m, x in enumerate(xs) if v and x[1] == v and x[0] == card and m not in out), None
+                    (m for m, x in candidates if v and x[1] == v and x[0] == card and m not in out), None
                 )  # it is not the last one of its pile, where one goes first that was aimed at: its place says which
             if (m is None and view == "CardMove" and n == 0 and r[4] and spot[1] == GRAVE
                     and place(r[3])[:2] == (spot[0], HAND)
@@ -3776,7 +3802,7 @@ class Rules:
                 # instead of its twin. A later row cannot reserve the
                 # only remaining matching candidate for itself.
                 pile = self.pile(*spot[:2])
-                matches = [j for j, x in enumerate(xs) if x[0] == card and x[2] == spot[1]
+                matches = [j for j, x in candidates if x[0] == card and x[2] == spot[1]
                            and x[1] in pile and x[1] not in taken]
                 if (u not in pile and len(matches) == 1 and spot[2] == len(pile) - 1
                         and xs[matches[0]][1] == pile[-1] and self.card(pile[-1]) == card):
@@ -3785,7 +3811,7 @@ class Rules:
                 m = next(
                     (
                         m
-                        for m, x in enumerate(xs)
+                        for m, x in candidates
                         if u
                         and x[1] == u
                         and m not in out
@@ -3803,7 +3829,7 @@ class Rules:
                 )
             if m is None and card and (not u or u & 1 == self.him or self.card(u) != card):
                 m = (
-                    next((m for m, x in enumerate(xs) if x[0] == card and m not in out and x[1] == self.uid(*self.was(spot, n))), None)
+                    next((m for m, x in candidates if x[0] == card and m not in out and x[1] == self.uid(*self.was(spot, n))), None)
                     if spot and spot[1] == EXTRA
                     else None
                 )
@@ -3811,7 +3837,7 @@ class Rules:
                 m = next(
                     (
                         m
-                        for m, x in sorted(enumerate(xs), key=lambda x: not (x[1][2] == DECK and x[1][0] == card and self.real(x[1][1]) == card))
+                        for m, x in sorted(candidates, key=lambda x: not (x[1][2] == DECK and x[1][0] == card and self.real(x[1][1]) == card))
                         if x[0] == card
                         and m not in out
                         and (spot is None or x[2] == spot[1])
