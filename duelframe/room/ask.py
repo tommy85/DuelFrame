@@ -21,7 +21,7 @@ from ..strings import FIRST, SYSTEM
 from ..traits import GROUP_HINT, TYPED
 from . import wire
 from .field import PILES, spot
-from .selection import deck_sequences, ordered as selection_order
+from .selection import TopMenu, deck_sequences, ordered as selection_order
 from .scripts import scripts
 
 LAY, TURN, SUMMON, SET = 1, 2, 4, 5  # a menu row's action, with SPECIAL and those of view.py: Set a spell, change a position ...
@@ -520,8 +520,15 @@ class Question:
             self.places.clear()
         if now.pendulum and not now.chosen and (now.pendulum == "hand" or "pendulum" in self.facts):
             return self.together(rows)
-        cards, known = self.listing(rows), bool(bounds or convert.limit)
-        if not convert.going:
+        top = None if convert.going else TopMenu.read(self,rows,bounds)
+        if top:
+            self.tell.top_menu = top
+            self.top_request = top
+            cards = [(x.code,*self.tell.field.place(x)) for x in top.items]
+        else:
+            cards = self.listing(rows)
+        known = bool(bounds or convert.limit)
+        if not convert.going and not top:
             self.confirm(cards)
         if group := now.data.get("typed_group"):
             # The native script uses SelectUnselect for every member,

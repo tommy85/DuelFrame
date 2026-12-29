@@ -17,6 +17,7 @@ from ..md.view import BANISHED, DECK, EXTRA_DECK, GRAVE, HAND, PENDULUM, TOKEN, 
 from . import wire
 from .field import Card, Field, spot
 from .scripts import scripts
+from .selection import TopMenu
 from .wire import CLOSED, OPEN
 
 GONE = 18  # the zone of what leaves the duel, as a Token does
@@ -68,6 +69,8 @@ class Teller:
         self.extra_group = self.extra_choice = None
         self.extra_placing = None
         self.hand_order = {}
+        self.top_menu = self.top_choice = self.repeated_top = None
+        self.top_closed = False
         self.pending_shuffle = None
 
     def code(self, card):
@@ -102,6 +105,8 @@ class Teller:
         new = done[max(0, self.told - at):]
         self.told = max(self.told, at + len(done))
         self.rows, self.made = [row for row, _ in new], [made for _, made in new]
+        self.repeated_top = (self.top_menu if self.top_choice is None and not self.top_closed
+                             and all(row[0] == "Idle" for row in self.rows) else None)
         if self.field is None:
             self.begin()
         self.skip = 0
@@ -109,11 +114,15 @@ class Teller:
             if k < self.skip:
                 continue
             self.skip = k + 1
+            if view not in ("Idle","CardLockon"):
+                self.top_menu = self.top_choice = None
             if self.closing and view != "HandShuffle" and not (view == "CardMove" and a >> 16 == RESOLVED):
                 self.close()
             if tell := getattr(self, view, None):
                 tell(k, a, b, c, card)
         self.close()
+        self.top_menu = self.top_choice = None  # only the interval immediately after the list
+        self.top_closed = False
         if self.extra_choice and facts.get("ask",[])[:2] not in (["WaitInput",7],["RunDialog",10]):
             self.extra_choice = None
         if not final:
@@ -446,10 +455,10 @@ class Teller:
                 and not any(self.field.on(p, z) for z in zones)
                 and not any(x["player"] == p and x["locate"] in zones for x in self.board["cards"]))
 
-    def CardMove(self, k, a, b, c, card):
+    def CardMove(self, k, a, b, c, card, *, top=None):
         if self.empty_relocation(k, a, b, c, card):
             return
-        self.move_card(k, a, b, c, card)
+        self.move_card(k, a, b, c, card, top=top)
         self.extra_group = self.extra_choice = None
         for player,zone,_ in (place(b),place(c)):
             if zone == EXTRA_DECK:
@@ -464,7 +473,7 @@ class Teller:
             if z in (GRAVE, BANISHED):
                 self.last_piles.pop((self.player(p), spot(z)[0]), None)
 
-    def move_card(self, k, a, b, c, card):
+    def move_card(self, k, a, b, c, card, *, top=None):
         why, old, new, code = a >> 16, place(b), place(c), self.code(card)
         if old[1] == EXTRA_DECK and new[:2] != old[:2]:
             self.extra_departure(old[0])
@@ -492,9 +501,9 @@ class Teller:
             elif view != "CardMove":
                 break
         row = self.rows[k]
-        x = self.leaving(b, code, getattr(row,"entry",0), getattr(row,"back",0),
-                         getattr(row,"extra_entry",0),
-                         summon=why == SPECIAL and mine and new[1] < 7 and not new[2]) or Card(code)
+        x = top or self.leaving(b, code, getattr(row,"entry",0), getattr(row,"back",0),
+                                getattr(row,"extra_entry",0),
+                                summon=why == SPECIAL and mine and new[1] < 7 and not new[2]) or Card(code)
         if (old[1] == EXTRA_DECK and old[0] != new[0] and new[1] < 7 and not new[2]
                 and why == SPECIAL and not b >> 14 & 1 and not getattr(row,"extra_entry",0)):
             matches = [obj for obj in self.confirmed_extra(old[0]) if obj.code == code]
@@ -1200,6 +1209,9 @@ class Teller:
         rows = self.run(k, lambda row: row[3] == c and (c != 2 or row[1] == a)
                         and getattr(row,"blind_display",None) == display
                         and getattr(row,"selected_display",None) == selected)
+        if (c != 2 or b & 255 != DECK or selected or display
+                or self.top_menu is not None and self.top_menu.owner != a):
+            self.top_menu = self.top_choice = None
         if selected:
             if display:
                 raise ValueError("overlapping public disclosures")
@@ -1224,6 +1236,11 @@ class Teller:
             body = [v for i,code in enumerate(codes) for v in (code,self.player(owner),wire.DECK,i)]
             self.say(wire.CONFIRM_CARDS,"3B"+"I3B"*n,self.player(self.me),0,n,*body)
             return
+        if c == 2 and b & 255 == DECK and (top := TopMenu.departure(self,k,rows)):
+            move = self.skip
+            self.skip += 1
+            self.top_menu = self.top_choice = None
+            return self.CardMove(move,*self.rows[move][1:],top=top)
         bound = self.repeated_targets(k, rows) if c == 0 and len(rows) > 1 else {}
         if c == 2 and any(slot & 255 == EXTRA_DECK for _,_,slot,_,_ in rows):
             self.extra_placing = None

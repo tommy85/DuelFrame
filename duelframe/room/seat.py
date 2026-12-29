@@ -350,6 +350,7 @@ class Seat(md.Seat):
     def __init__(self, cards, main, extra=()):
         self.teller = Teller(cards, extra)
         self.extra_request = None
+        self.top_request = None
         self.waiting = []  # messages for the player
         self.asked = None  # the open question
         self.replies, self.again = [], []  # questions and their responses: since the client took an answer; those it did not take
@@ -472,7 +473,7 @@ class Seat(md.Seat):
         answer = self.given
         given = self.given and self.open
         super().settle(events)
-        self.confirm_extra(answer, events, given is not None and self.standing is given)
+        self.confirm_selection(answer, events, given is not None and self.standing is given)
         for event in events:
             if event["name"] == "MissedEffect":
                 self.standing.missed(event)
@@ -492,20 +493,27 @@ class Seat(md.Seat):
                 self.standing.covered_pick = pick
             self.again, self.replies = [] if self.standing is given else self.replies, []
 
-    def confirm_extra(self, answer, events, accepted):
+    def confirm_selection(self, answer, events, accepted):
         """Promote an intended identity only after this exact list row was submitted."""
         pending, self.extra_request = self.extra_request, None
+        top, self.top_request = self.top_request, None
         t = self.teller
-        if not pending and not t.extra_choice:
+        if not pending and not top and getattr(t,"top_menu",None) is None and not t.extra_choice:
             return
         controls = [e for e in events if e["name"] in (*md.TAKEN,*md.OTHER,"Gap","Stalled")]
-        if not answer and not pending and not controls:
+        if getattr(t,"top_menu",None) is not None and controls:
+            t.top_closed = True
+        if not answer and not pending and not top and not controls:
             return
         if (not accepted or not answer or len(controls) != 1 or controls[0]["name"] != "Submitted"
                 or any(type(controls[0].get(k)) is not int for k in ("request","choice"))
                 or (controls[0]["request"],controls[0]["choice"]) != answer):
             t.extra_choice = None
+            t.top_choice = None
             return
+        if top:
+            expected, menu = top
+            t.top_choice = answer[1] if answer == expected and menu is t.top_menu and menu.current(t) else None
         if pending:
             expected, group, obj = pending
             t.extra_choice = (obj if expected == answer and t.extra_group is group
@@ -575,6 +583,11 @@ class Seat(md.Seat):
             return question
         self.asked, (k, self.open.plan) = None, answer
         result = self.take(k)
+        top = getattr(question,"top_request",None)
+        if (top and type(result) is int and k == result and self.given == (self.said["seq"], result)
+                and self.said["frame"]["choices"][result]["api"] == "list"
+                and self.said["frame"]["choices"][result]["args"] == [result]):
+            self.top_request = self.given,top
         extra = getattr(question,"extra_request",None)
         if (extra and type(result) is int and self.given == (self.said["seq"], result)
                 and self.said["frame"]["choices"][result]["api"] == "list"):
