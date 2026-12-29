@@ -982,13 +982,50 @@ def available(s, zone, default):
             and (zone == DECK or not s.e("DuelGetCardFace", p, zone, i) & 255)]
 
 
+def delayed_command(s, at, board):
+    """An end-phase trigger can also be ordered after other effects,
+    on either turn. Match the public timing boundary and the simulator's
+    pending-effect command immediately preceding its confirmation."""
+    if not s.next or len(s.stack) < 2:
+        return False
+    prior = s.asked[s.next-1]
+    if (prior["end"] != at-1 or prior.get("ask") != ["WaitInput",4,0,2]
+            or not prior.get("said")):
+        return False
+    packet = prior["said"][0]
+    frame, facts = packet["frame"], packet["facts"]
+    previous = frame["board"]
+    if (frame.get("window") != "WaitInput" or frame.get("subtype") != 4
+            or facts.get("ask") != prior["ask"] or facts.get("chain") != []
+            or facts.get("locked") != [] or facts.get("activating") is not None
+            or facts.get("resolving") is not None
+            or any(previous.get(k) != board[k] for k in ("my_player","turn","turn_player","phase","counts"))):
+        return False
+    command = s.stack[-2]
+    if (command.cursor != at-1 or command.next != s.next
+            or command.waiting != ("WaitInput",4,0,2,s.him)
+            or not 1 <= command.n <= len(command.ways)):
+        return False
+    calls = command.ways[command.n-1]
+    offered = command.offer
+    if (len(calls) != 1 or len(calls[0]) != 5 or not offered
+            or calls[0][:3] != ("DuelComDoCommand", s.him, d.NOWHERE)
+            or calls[0][4] != 3 or type(calls[0][3]) is not int or not 0 <= calls[0][3] < len(offered)):
+        return False
+    item = offered[calls[0][3]]
+    # Delayed actions can carry a name without an instance. The
+    # following confirmation supplies the instance in that case.
+    return (len(item) == 6 and all(type(n) is int for n in item)
+            and item[0] == s.want[at-1][4] and item[1] in (0,s.uids[at-1])
+            and item[2:] == (d.NOWHERE,0,0,0))
+
+
 def empty_phase_transfer(s, at):
     """The next timing question follows a delayed end-phase effect
     with no intervening move, reveal or shuffle. A deck made entirely
     of placeholder monsters must not create an unobserved search."""
     p = s.him
-    if (at < 2 or at > len(s.want) or s.want[at-2] != ["PhaseChange",p,5,0,0]
-            or s.next and s.asked[s.next-1]["end"] > at-2 or s.public.chain
+    if (not 1 <= at <= len(s.want) or s.public.chain
             or s.public.activating or s.public.resolving or s.public.locked or not s.stack):
         return {}
     mid = s.want[at-1][4]
@@ -1008,14 +1045,17 @@ def empty_phase_transfer(s, at):
     packet = q["said"][0]
     board = packet["frame"]["board"]
     facts = packet["facts"]
+    entered = (at >= 2 and s.want[at-2] == ["PhaseChange",p,5,0,0] and board["turn_player"] == p
+               and (not s.next or s.asked[s.next-1]["end"] <= at-2))
     if (packet["frame"].get("window") != "RunDialog" or packet["frame"].get("subtype") != 4
             or facts.get("ask") != q["ask"] or facts.get("locked") != []
             or facts.get("activating") is not None or facts.get("resolving") is not None
             or not facts.get("happened") or facts["happened"][-1] !=
                dict(turn=board["turn"],player=p,zone=d.NOWHERE,card=mid,effect=0)
-            or board["my_player"] != s.me or board["turn_player"] != p or board["phase"] != 5
-            or s.e("DuelWhichTurnNow") != p or s.e("DuelGetCurrentPhase") != 5
+            or board["my_player"] != s.me or board["turn_player"] not in (s.me,p) or board["phase"] != 5
+            or s.e("DuelWhichTurnNow") != board["turn_player"] or s.e("DuelGetCurrentPhase") != 5
             or s.e("DuelGetTurnNum") != board["turn"] or facts.get("chain") != []
+            or not entered and not delayed_command(s,at,board)
             or any(board["counts"][p][z] != s.e("DuelGetCardNum",p,z) for z in (DECK,HAND,GRAVE,OUT))):
         return {}
     slots = available(s,DECK,MONSTER)

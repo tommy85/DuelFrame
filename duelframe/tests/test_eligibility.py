@@ -321,6 +321,60 @@ class Conditions(unittest.TestCase):
         ack.ways = [[("DuelDlgSetResult",0)]]
         self.assertFalse(checks.constraints(s))
 
+    def test_delayed_end_phase_action_after_a_resolved_chain_on_either_turn(self):
+        s = self.s
+        s.public.locked = []
+        s.next,s.cursor,s.uids = 1,3,[0,0,17]
+        self.trace(["ChainEnd",0,GRAVE,1,82],["HandShuffle",0,0,0,0],["CardHappen",37,451,0,451])
+        counts = [[0]*18 for _ in range(2)]
+        counts[1][DECK] = 3
+        board = dict(my_player=0,turn_player=0,phase=5,turn=0,counts=counts)
+        prior = dict(board)
+        log = dict(turn=0,player=1,zone=18,card=451,effect=0)
+        def observation(ask,end,seen,last):
+            packet = dict(frame=dict(board=seen,window=ask[0],subtype=ask[1]),
+                          facts=dict(ask=ask,chain=[],locked=[],activating=None,resolving=None,happened=last))
+            return dict(end=end,ask=ask,said=[packet])
+        s.asked = [observation(["WaitInput",4,0,2],2,prior,[]),
+                   observation(["RunDialog",4,1,1],3,board,[log])]
+        command = SimpleNamespace(waiting=("WaitInput",4,0,2,1),n=1,cursor=2,next=1,
+                                  offer=((451,0,18,0,0,0),),ways=[[("DuelComDoCommand",1,18,0,3)]])
+        ack = SimpleNamespace(waiting=("RunDialog",2,1,65553,0),n=1,cursor=3,next=1,
+                              ways=[[("DuelDlgSetResult",1)]])
+        s.stack = [command,ack]
+        s.loose = lambda u:u in (3,5,7)
+        def scalar(op,*args):
+            if op == "DuelGetCardNum":
+                return 3 if args==(1,DECK) else 0
+            return {"DuelWhichTurnNow":board["turn_player"],"DuelGetCurrentPhase":5,"DuelGetTurnNum":0}[op]
+        s.e.side_effect = scalar
+        for turn in (0,1):
+            board["turn_player"] = prior["turn_player"] = turn
+            self.assertEqual(checks.constraints(s),{3:TRAP,5:TRAP,7:TRAP})
+        with patch.dict(vars(command),offer=((452,0,18,0,0,0),(451,17,18,0,0,0)),
+                        ways=[[("DuelComDoCommand",1,18,1,3)]]):
+            self.assertEqual(checks.constraints(s),{3:TRAP,5:TRAP,7:TRAP})
+        for item in ((451,0,18),(452,0,18,0,0,0),(451,19,18,0,0,0),
+                     (451,0,13,0,0,0),(451,0,18,1,0,0),(451,False,18,0,0,0)):
+            with patch.dict(vars(command),offer=(item,)):
+                self.assertFalse(checks.constraints(s),item)
+        for obj,changes in (
+                (prior,dict(phase=4)), (prior,dict(turn=1)), (prior,dict(turn_player=0)),
+                (prior,dict(counts=[[0]*18 for _ in range(2)])),
+                (s.asked[0],dict(end=1)), (s.asked[0],dict(ask=["WaitInput",5,0,2])),
+                (s.asked[0]["said"][0]["facts"],dict(chain=[{}])),
+                (vars(command),dict(waiting=("WaitInput",4,0,2,0))),
+                (vars(command),dict(ways=[[("DuelComDoCommand",1,HAND,0,3)]])),
+                (vars(command),dict(ways=[[("DuelComDoCommand",1,18,999,3)]])),
+                (vars(command),dict(offer=())),
+                (vars(command),dict(ways=[[("DuelComCancelCommand2",0)]])),
+                (vars(command),dict(cursor=1)), (vars(command),dict(next=0)),
+                (vars(ack),dict(ways=[[("DuelDlgSetResult",0)]])), (log,dict(card=452))):
+            with patch.dict(obj,changes):
+                self.assertFalse(checks.constraints(s),changes)
+        s.public.shown[DECK][1][5] = 3
+        self.assertFalse(checks.constraints(s))
+
     def test_public_banish_selects_the_paid_instance_after_a_summon(self):
         s = self.s
         face = slot(1,1,face=True)
