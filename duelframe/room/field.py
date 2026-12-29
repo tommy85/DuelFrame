@@ -207,7 +207,15 @@ class Field:
         return next((x for name in (code, 0) for x in self.pile(player, 14)
                      if x.code == name and x not in used and not x.position & OPEN), None)
 
-    def confirm_extra(self, player, members, *, face_only=()):
+    def disclosed_face(self, player, code, entry):
+        """One continuous public stay. A display cannot promote a back."""
+        faces = [x for x in self.pile(player,14) if x.code == code and x.position & OPEN
+                 and (not entry or x.extra_stay == entry)]
+        if type(entry) is not int or entry < 0 or not code or len(faces) != 1:
+            raise ValueError("ambiguous face-up Extra Deck highlight")
+        return faces[0]
+
+    def confirm_extra(self, player, members, *, face_only=(), origins=None):
         """Assign one SDK object per display ordinal until the pile changes.
         The owner's list can have an independent order, including duplicates.
         Plan the entire group before changing a single visible binding.
@@ -219,6 +227,18 @@ class Field:
             raise ValueError("stale Extra Deck disclosure")
         if len({ordinal for ordinal,_ in members}) != len(members):
             raise ValueError("duplicate Extra Deck disclosure")
+        if origins:
+            if not origins.keys() <= dict(members).keys():
+                raise ValueError("unexpected Extra Deck arrival")
+            for ordinal, code in members:
+                if ordinal in origins:
+                    entry = origins[ordinal]
+                    obj = self.disclosed_face(player,code,entry)
+                    if (not entry or ordinal in shown and shown[ordinal] is not obj
+                            or ordinal not in shown and obj in used):
+                        raise ValueError("conflicting Extra Deck arrival")
+                    shown[ordinal] = obj
+                    used.add(obj)
         # Count the whole group before assigning an ordinal. A different
         # name can require the only anonymous back, regardless of display order.
         free = [x for x in pile if x not in used]

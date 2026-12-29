@@ -1092,6 +1092,44 @@ class Teller:
             return ()
         return tuple(obj for _,_,obj,_ in rows)
 
+    def bind_extra_display(self, owner, rows):
+        # Main Deck Pendulums in this pile are already face-up. A
+        # Fusion, Synchro or Xyz Pendulum can also be in the closed part.
+        extra = {i: (slot >> 8, self.code(mid)) for i,(_,_,slot,_,mid) in enumerate(rows)
+                 if slot & 255 == EXTRA_DECK and self.code(mid)}
+        if not extra:
+            return {}
+        members = list(extra.values())
+        face_only = {code for _,code in members if self.kind(code) & PENDULUM
+                     and not self.kind(code) & EXTRA_MONSTER_TYPES}
+        origins = {order: stamp for i,(order,_) in extra.items()
+                   if (stamp := getattr(rows[i],"extra_entry",0))}
+        objects = self.field.confirm_extra(owner,members,face_only=face_only,origins=origins)
+        if (len(extra) == len(rows) and self.resolving and self.applied_link == self.resolving
+                and self.running_link and self.running_link[0] == 1-owner and not self.inspection(owner)
+                and self.resolving not in self.disabled and self.resolving not in self.negated):
+            pile = self.field.pile(owner,EXTRA_DECK)
+            self.extra_group = self.resolving,owner,tuple((order,pile.index(obj),obj,code)
+                                                           for obj,(order,code) in zip(objects,members))
+        return dict(zip(extra,objects))
+
+    def inspected_exit(self, owner, obj, highlight, following):
+        """Suppress only a verified repeat of the complete inspection."""
+        v, _, old, new, moved = following
+        if (v != "CardMove" or place(old)[:2] != (owner,EXTRA_DECK)
+                or place(new)[:2] == place(old)[:2] or self.code(moved) != obj.code):
+            return False
+        shown, leaving = (getattr(row,"extra_entry",0) for row in (highlight,following))
+        pile = self.field.pile(owner,EXTRA_DECK)
+        if (shown != leaving or bool(obj.position & OPEN) != bool(old >> 14 & 1)
+                or not shown and sum(x.code == obj.code for x in pile) != 1):
+            return False
+        # The owner's conditional group is known only when its selection
+        # actually leaves. Check the entire display, including the owner.
+        self.extra_departure(owner)
+        return (self.extra_display == (self.resolving,self.player(owner),tuple(x.code for x in pile))
+                and self.pending_shuffle == (self.resolving,owner))
+
     def CardLockon(self, k, a, b, c, card):
         """c: 0 a card that is aimed at, or chosen by an effect, 2 one both players are shown."""
         display = getattr(self.rows[k],"blind_display",None)
@@ -1118,52 +1156,14 @@ class Teller:
             body = [v for i,code in enumerate(codes) for v in (code,self.player(owner),wire.DECK,i)]
             self.say(wire.CONFIRM_CARDS,"3B"+"I3B"*n,self.player(self.me),0,n,*body)
             return
-        if (c == 2 and len(rows) == 1 and b & 255 == EXTRA_DECK and card and k+1 < len(self.rows)
-                and self.inspection(a & 1)):
-            v, _, old, new, moved = self.rows[k+1]
-            owner, code = a & 1, self.code(card)
-            if (v == "CardMove" and place(old)[:2] == (owner, EXTRA_DECK)
-                    and place(new)[:2] != place(old)[:2] and code and self.code(moved) == code):
-                # An owner's conditional group is known only when its
-                # selection actually leaves. Bind it before the highlight.
-                self.extra_departure(owner)
-                display = self.extra_display
-                if (display and display[:2] == (self.resolving, self.player(owner))
-                        and self.pending_shuffle == (self.resolving, owner) and code in display[2]
-                        and self.leaving(old, code) is self.field.find(owner, EXTRA_DECK, b >> 8, code)):
-                    return
         bound = self.repeated_targets(k, rows) if c == 0 and len(rows) > 1 else {}
-        if c == 2:
-            owner = a & 1
-            if any(slot & 255 == EXTRA_DECK for _,_,slot,_,_ in rows):
-                self.extra_placing = None
-            extra = {i: (slot >> 8, self.code(mid)) for i,(_,_,slot,_,mid) in enumerate(rows)
-                     if slot & 255 == EXTRA_DECK and self.code(mid)}
-            # Main Deck Pendulums in this pile are already face-up. A
-            # Fusion, Synchro or Xyz Pendulum can also be in the closed part.
-            face_only = {code for _,code in extra.values() if self.kind(code) & PENDULUM
-                         and not self.kind(code) & EXTRA_MONSTER_TYPES}
-            if extra and self.inspection(owner):
-                # An inspection already has its own disclosure numbering.
-                # A highlight can also include a public Pendulum Monster.
-                for i,(_,code) in extra.items():
-                    if code in face_only:
-                        faces = [x for x in self.field.pile(owner,EXTRA_DECK)
-                                 if x.position & OPEN and x.code == code]
-                        if len(faces) != 1 or faces[0] in bound.values():
-                            raise ValueError("ambiguous face-up Extra Deck highlight")
-                        bound[i] = faces[0]
-            elif extra:
-                members = list(extra.values())
-                objects = self.field.confirm_extra(owner,members,face_only=face_only)
-                bound = dict(zip(extra,objects))
-                if (len(extra) == len(rows) and self.resolving and self.applied_link == self.resolving
-                        and self.running_link and self.running_link[0] == 1-owner
-                        and self.resolving not in self.disabled and self.resolving not in self.negated):
-                    pile = self.field.pile(owner,EXTRA_DECK)
-                    self.extra_group = self.resolving,owner,tuple((order,pile.index(obj),obj,code)
-                                                                   for obj,(order,code) in zip(objects,members))
-        cards, used, promoted = [], set(), {}
+        if c == 2 and any(slot & 255 == EXTRA_DECK for _,_,slot,_,_ in rows):
+            self.extra_placing = None
+            bound = self.bind_extra_display(a & 1, rows)
+            if (len(rows) == 1 and bound and self.inspection(a & 1) and k+1 < len(self.rows)
+                    and self.inspected_exit(a & 1, bound[0], rows[0], self.rows[k+1])):
+                return
+        cards, promoted = [], {}
         for n, (_, p, slot, _, mid) in enumerate(rows):
             p, z, code = p & 1, slot & 255, self.code(mid)
             if n in bound:
@@ -1176,10 +1176,6 @@ class Teller:
                 obj = self.banished_back(p, slot >> 8, back)
             elif c == 0 and (entry := getattr(rows[n], "target_entry", 0)):
                 obj = self.public_promotion(p, z, slot >> 8, code, entry)
-            elif c == 2 and p != self.me and z == EXTRA_DECK and code:
-                obj = self.field.hidden_extra(p, code, used)
-                if obj:
-                    used.add(obj)
             else:
                 obj = self.field.find(p, z, slot >> 8, code)
                 if (c == 0 and obj and obj.position & OPEN and z in (GRAVE, BANISHED)

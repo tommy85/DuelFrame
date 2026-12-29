@@ -643,6 +643,15 @@ class Seat:
         for row in self.public.told:
             if row[0] == "CardLockon" and row[3] == 2:
                 self.observe_deck_reveal(row)
+                # A reveal ordinal is not a position in the Extra Deck.
+                # Only a card already observed entering it face-up can
+                # be tied to a public arrival. Keep the handle local.
+                if view == "RunDialog" and a == 2 and row[2] & 255 == EXTRA and row[4]:
+                    uid, owner = c & 0xffff, row[1]
+                    stay = self.stays.get(uid)
+                    if (uid and owner in (0,1) and stay and stay[1:] == (owner,EXTRA,row[4])
+                            and self.public.shown[EXTRA][owner].get(uid) == row[2] >> 8):
+                        self.pile_refs.append([self.told+len(self.log),stay[0]])
             self.log.append(list(row))
         # A public stay ends here. The log strips game IDs, but the
         # sequential number of a visible arrival is already public.

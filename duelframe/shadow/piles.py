@@ -136,6 +136,9 @@ class Arrivals:
                 entry = refs[n]
                 if view == "CardLockon" and c == 0:
                     zone = a & 1, b & 255
+                elif (view == "CardLockon" and c == 2 and a in (0,1) and b & 255 == EXTRA
+                      and 0 <= b >> 8 < 255 and name > 0 and all(type(v) is int for v in row[1:])):
+                    zone = a, EXTRA
                 elif view == "CardFlipTurn" and place(a)[1] == OUT and not exposed(a):
                     zone = place(a)[:2]
                 elif (view in ("CardHappen", "CardMove") and name
@@ -427,6 +430,30 @@ def selection(shadow, cards, low, high, multi, taken):
                 return matches
         return selected_departure(shadow, cards, start, stop, multi)
     if shadow.want[start][0] != "CardLockon":
+        return None
+    if (shadow.want[start][3] == 2 and low == high == 1 and (proof := extra_receipt(shadow,start))
+            and getattr(shadow,"waiting",None) in (("RunList",shadow.him,6,0,shadow.him),
+                                                   ("RunList",shadow.him,11,0,shadow.him))):
+        # For c=2 the high bits are the observation ordinal. They
+        # cannot identify a slot, even if the index happens to fit.
+        _,p,slot,_,mid = shadow.want[start]
+        if (start+1 < stop and shadow.want[start+1][0] == "CardLockon"
+                and shadow.want[start+1][3] == 2):
+            return None
+        if (p != shadow.him or slot & 255 != EXTRA or (p,EXTRA,mid) != proof[1:]
+                or not 0 < proof[0] <= start or not (uid := current(shadow,start))):
+            return None
+        pile = shadow.pile(p,EXTRA)
+        if (not 0 <= slot >> 8 < len(pile) or len(pile) != len(set(pile)) or not all(pile)
+                or shadow.uid(p,EXTRA,pile.index(uid)) != uid):
+            return None
+        shown = shadow.public.shown[EXTRA][p]
+        if (not shown.keys() <= set(pile) or set(shown.values()) != set(range(len(shown)))
+                or shown.get(uid,len(shown)) != slot >> 8):
+            return None
+        matches = [i for i,row in enumerate(cards) if row[1] == uid]
+        if len(matches) == 1 and tuple(cards[matches[0]][:3]) == (mid,uid,EXTRA):
+            return matches
         return None
     if shadow.want[start][3] == 1:
         if multi:

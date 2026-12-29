@@ -6,10 +6,10 @@ import unittest
 from duelframe import Cards
 from duelframe.room import wire
 from duelframe.room.field import Card, Field
-from duelframe.room.seat import Standing
+from duelframe.room.seat import PublicMove, Standing
 from duelframe.room.tell import Teller
 from duelframe.shadow import piles
-from duelframe.shadow.engine import EXTRA, GRAVE, HAND, NOWHERE, Seat
+from duelframe.shadow.engine import EXTRA, GRAVE, HAND, NOWHERE, Public, Seat
 from duelframe.shadow.shadow import Shadow
 
 
@@ -18,6 +18,124 @@ def slot(z,i=0,up=True):
 
 
 class PublicCopies(unittest.TestCase):
+    def test_disclosure_names_the_public_arrival_without_disclosing_a_handle(self):
+        for chosen, stamp in ((51,1),(53,2),(55,None)):
+            e = Mock(return_value=3)
+            e.card.return_value = 77
+            public = Public(e)
+            seat = Seat(e,public,0,"test")
+            for uid,i in ((51,1),(53,2)):
+                seat.event("CardMove",uid,slot(i),slot(EXTRA,i),0)
+            public.tell("CardLockon",1,EXTRA,2)
+            public.tell("RunDialog",2,590,chosen|1<<16)
+            seat.event("RunDialog",2,590,chosen|1<<16,0)
+            self.assertEqual(seat.log[-1],["CardLockon",1,EXTRA,2,77])
+            self.assertEqual(seat.pile_refs,[[2,stamp]] if stamp else [])
+
+    def test_visible_reveal_ordinal_is_never_the_extra_slot(self):
+        data = SimpleNamespace(md={7:70},art={},stats={70:(0x1000021,1,1,4,500,400)})
+        lock = ["CardLockon",1,EXTRA,2,7]
+        rows = [["DuelStart",0,0,0,0],["CardMove",0,slot(0),slot(EXTRA,1),7],
+                ["CardMove",0,slot(1),slot(EXTRA,2),7],lock]
+        for stamp in (2,3):
+            state = Standing(Cards.load())
+            state.hear(dict(log=rows,log_at=0,pile_refs=[[3,stamp]]))
+            t = Teller(data)
+            t.me,t.field,t.out = 0,Field(0),[]
+            t.rows = state.convert.log
+            pile = t.field.pile(1,EXTRA)
+            pile.extend([Card(),Card(70,wire.OPEN,extra_stay=2),Card(70,wire.OPEN,extra_stay=3)])
+            t.CardLockon(3,*lock[1:])
+            self.assertIs(t.field.extra_shown[1][0],pile[stamp-1])
+            self.assertEqual(t.out,[wire.say(wire.CONFIRM_CARDS,"3BI3B",0,0,1,70,1,wire.EXTRA,stamp-1)])
+            self.assertEqual(pile[0].code,0)
+            self.assertEqual(state.arrivals.faceup_extra,{2:(1,EXTRA,7),3:(1,EXTRA,7)})
+            with self.assertRaises(ValueError):
+                t.field.confirm_extra(1,[(0,70)],origins={0:5-stamp})
+            with self.assertRaises(ValueError):
+                t.field.confirm_extra(1,[(1,70)],origins={1:stamp})
+            self.assertEqual(t.field.extra_shown[1],{0:pile[stamp-1]})
+        for bad in (["CardLockon",0,EXTRA,2,7],["CardLockon",1,GRAVE,2,7],
+                    ["CardLockon",1,EXTRA,2,0],["CardLockon",1,EXTRA,2,8]):
+            with self.assertRaises(ValueError):
+                piles.Arrivals().read(0,[*rows[:-1],bad],[[3,2]])
+        move = ["CardMove",0,slot(EXTRA,1),slot(HAND,up=False),7]
+        with self.assertRaises(ValueError):
+            piles.Arrivals().read(0,[*rows[:-1],move,lock],[[3,2],[4,2]])
+
+    def test_disclosed_extra_choice_needs_the_receipt_in_the_current_interval(self):
+        s = Shadow.__new__(Shadow)
+        s.me,s.him,s.next,s.cursor = 0,1,0,5
+        s.asked = [dict(end=6)]
+        s.want = [None]*5+[["CardLockon",1,EXTRA,2,77]]
+        s.public = SimpleNamespace(shown={EXTRA: ({},{})})
+        s.seat = SimpleNamespace(stays={11:(2,1,EXTRA,77),13:(3,1,EXTRA,77)})
+        s.e = lambda fn,p,z,i:int(i>0)
+        s.pile = lambda p,z:[9,11,13]
+        s.uid = lambda p,z,i:s.pile(p,z)[i]
+        s.card = lambda uid:77
+        choices = [[77,13,EXTRA],[77,11,EXTRA]]
+        for stamp,row in ((2,1),(3,0)):
+            s.arrivals = SimpleNamespace(by_row={5:(stamp,1,EXTRA,77)})
+            for kind in (6,11):
+                s.waiting = ("RunList",1,kind,0,1)
+                self.assertEqual(piles.selection(s,choices,1,1,False,[]),[row])
+                self.assertFalse(piles.selection(s,choices,0,1,False,[]))
+                self.assertFalse(piles.selection(s,choices+choices,1,1,False,[]))
+                self.assertFalse(piles.selection(s,choices,1,1,True,[0]))
+            s.waiting = ("RunList",1,39,0,1)
+            self.assertFalse(piles.selection(s,choices,1,1,False,[]))
+        s.waiting = ("RunList",1,6,0,1)
+        shown = s.public.shown[EXTRA][1]
+        shown[11] = 0
+        self.assertFalse(piles.selection(s,choices,1,1,False,[]))
+        shown[13] = 1
+        self.assertFalse(piles.selection(s,choices,1,1,False,[]))
+        s.want[5][2] = 1<<8 | EXTRA
+        self.assertEqual(piles.selection(s,choices,1,1,False,[]),[0])
+        del shown[13]
+        self.assertEqual(piles.selection(s,choices,1,1,False,[]),[0])
+        shown.clear()
+        self.assertFalse(piles.selection(s,choices,1,1,False,[]))
+        s.want[5][2] = EXTRA
+        s.asked[0]["end"] = 5
+        self.assertFalse(piles.selection(s,choices,1,1,False,[]))
+        s.asked[0]["end"] = 7
+        s.want.append(["CardLockon",1,EXTRA|1<<8,2,77])
+        s.arrivals.by_row[6] = (2,1,EXTRA,77)
+        self.assertFalse(piles.selection(s,choices,1,1,False,[]))
+
+    def test_whole_inspection_never_reinterprets_an_ordinal_as_a_physical_slot(self):
+        data = SimpleNamespace(md={7:70}, art={}, stats={70:(0x1000021,)})
+        for stamp in (2,3):
+            t = Teller(data)
+            t.me,t.field,t.out = 0,Field(0),[]
+            t.resolving = t.applied_link = 1
+            t.inspection = lambda p: "immediate"
+            t.extra_display = 1,1,(66,70,70)
+            t.pending_shuffle = 1,1
+            pile = t.field.pile(1,EXTRA)
+            pile.extend([Card(66),Card(70,wire.OPEN,extra_stay=2),Card(70,wire.OPEN,extra_stay=3)])
+            show = PublicMove(["CardLockon",1,EXTRA,2,7])
+            show.extra_entry = stamp
+            move = PublicMove(["CardMove",0,slot(EXTRA,stamp-1),slot(HAND,up=False),7])
+            move.extra_entry = stamp
+            t.rows = [show,move]
+            t.CardLockon(0,*show[1:])
+            self.assertFalse(t.out)
+            self.assertIs(t.field.extra_shown[1][0],pile[stamp-1])
+            move.extra_entry = 5-stamp
+            t.CardLockon(0,*show[1:])
+            self.assertEqual(t.out,[wire.say(wire.CONFIRM_CARDS,"3BI3B",0,0,1,70,1,wire.EXTRA,stamp-1)])
+            show.extra_entry = 5-stamp
+            with self.assertRaisesRegex(ValueError,"conflicting"):
+                t.CardLockon(0,*show[1:])
+            self.assertIs(t.field.extra_shown[1][0],pile[stamp-1])
+            show[2] = 3<<8|EXTRA
+            with self.assertRaisesRegex(ValueError,"invalid"):
+                t.CardLockon(0,*show[1:])
+            self.assertEqual(len(t.out),1)
+
     def test_only_a_public_entrance_can_bind_a_card_and_a_new_move_resets_it(self):
         public = SimpleNamespace(told=[],locked=[])
         e = Mock(return_value=1)
