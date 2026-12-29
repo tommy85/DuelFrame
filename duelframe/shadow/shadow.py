@@ -1609,6 +1609,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         elif (members := self.anonymous_materials(at)) is not None:
             self.force.unknown = frozenset(members)
             self.force.wild.value = bool(members)
+        elif (paid := eligibility.disclosed_hand_cost(self,at)) is not None:
+            self.force.unknown = frozenset((paid,)) if paid else frozenset()
+            self.force.wild.value = bool(paid)
         elif near:
             self.force.wild.value = 1
             taken = {self.whose(n) for n in range(at, min(len(self.want), at + 24)) if self.want[n][0] in ("CardLockon", "CardMove")}

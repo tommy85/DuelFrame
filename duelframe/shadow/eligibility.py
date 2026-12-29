@@ -304,6 +304,75 @@ def payment(s, at, end):
     return z, cost, effect[4] if effect[2] == effect[4] else None
 
 
+def disclosed_hand_cost(s, at):
+    """A publicly completed payment proves this particular slot qualified.
+
+    The simulator can reject a real cost when it checks a later operation
+    against anonymous cards. Use the paid instance for that one check only.
+    The next link and the whole resulting grave must already be observed.
+    Return None outside this payment form and zero on conflicting evidence.
+    A broader search must not turn a contradiction into a permission.
+    """
+    if (s.next >= len(s.asked) or not 0 < at < len(s.want)-1
+            or s.want[at][:2] != ["CardMove",1<<24]):
+        return None
+    q = s.asked[s.next]
+    p = s.him
+    cost, link = s.want[at:at+2]
+    if (q["end"] != at+2 or place(cost[2])[:2] != (p,HAND) or place(cost[3])[:2] != (p,GRAVE)
+            or link[0] != "ChainSet"):
+        return None
+    active = s.public.activating
+    if (not q.get("said") or not active or s.public.resolving is not None
+            or s.public.locked or s.public.chain or active["player"] != p or not active["effect"]):
+        return 0
+    i, mid = place(cost[2])[2], cost[4]
+    if (not mid or cost[2] != p | HAND << 1 | i << 6
+            or link != ["ChainSet",p*257,active["zone"],1,active["card"]]):
+        return 0
+    # Follow the visible source to the announced position. An unrelated
+    # cost, a gap or even a different copy breaks the proof.
+    start = s.asked[s.next-1]["end"] if s.next else 0
+    n = at-1
+    while n >= start and s.want[n][0] == "CardMove":
+        n -= 1
+    if n < start:
+        return 0
+    source, caller = active["card"], active["uid"]
+    position = s.want[n][1]
+    if (not caller or caller & 1 != p or s.uids[n] != caller or not source
+            or s.want[n] != ["CardHappen",position,source,active["effect"]<<16,source]
+            or place(position)[:2] != (p,active["zone"]) or not position >> 14 & 1):
+        return 0
+    for k in range(n+1,at):
+        move = s.want[k]
+        dest = move[3]
+        if (s.uids[k] != caller or move != ["CardMove",1<<24,position,dest,source]
+                or not dest >> 14 & 1 or dest & 1 != p or place(dest)[1] not in (GRAVE,OUT)):
+            return 0
+        position = dest
+    packet = q["said"][0]
+    facts = packet["facts"]
+    confirmed = s.arrival_link(packet,link)
+    board = packet["frame"]["board"]
+    if (not confirmed or confirmed.get("effect") != active["effect"]
+            or confirmed.get("targets") != [] or confirmed.get("now") != list(place(position))
+            or facts.get("locked") != [] or facts.get("activating") is not None
+            or facts.get("resolving") is not None
+            or not visible_source(s,board,confirmed["now"],caller,source)):
+        return 0
+    hand, grave = s.pile(p,HAND), s.pile(p,GRAVE)
+    if (len(hand) != board["counts"][p][HAND]+1 or len(set(hand)) != len(hand) or not 0 <= i < len(hand)
+            or cost[3] != p | GRAVE << 1 | len(grave) << 6 | 1 << 14):
+        return 0
+    uid = hand[i]
+    if (not uid or uid & 1 != p or uid == active["uid"] or s.card(uid) != mid
+            or s.whose(at) != uid or (at,uid) in s.excluded
+            or not piles.visible_order(s,packet,p,GRAVE,[*grave,uid])):
+        return 0
+    return uid
+
+
 def paid_link(paid, debit, link, player, zone, card, number=1):
     """Both halves of the same LP payment, followed by this link."""
     return (paid[0] == "LifeDamage" and paid[1] == player and paid[2] < 0 and paid[3:] == [513, 0]
