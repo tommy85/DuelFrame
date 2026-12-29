@@ -5,6 +5,7 @@ from collections import Counter
 
 from . import wire
 from .selection import ordered
+from .tell import PROPER
 from ..md.view import BANISHED as OUT, DECK, HAND, place
 
 
@@ -78,7 +79,10 @@ def addresses(tell, player, visible):
             return None
         if not mid and item.position != wire.CLOSED:
             return None
-        result.append((expected[2], item.back, item.arrival))
+        # Keep any previously public printing of a completed summon
+        # stable across both receipts. These checks never go on the wire.
+        known = item.code if item.status == PROPER else 0
+        result.append((expected[2], item.back, item.arrival, item.status, known))
     return tuple(result)
 
 
@@ -214,7 +218,13 @@ def attached(tell, pick, k, source, dest, code, host):
             or appearance(tell.board,p) != pick.before[:pick.index] + pick.before[pick.index+1:]):
         raise ValueError("blind attachment disagrees with visible pile")
     chosen = pile[pick.addresses[1][pick.index][0]]
+    # Properly summoned monsters retain that status in the graveyard
+    # and while banished. A closed card is still that exact instance
+    # when its public arrival and departure refer to the same back.
+    proper = (chosen.status == PROPER and chosen.code == code and chosen.back
+              and getattr(tell.rows[k], "back", 0) == chosen.back)
     if (chosen.code not in (0,code) or chosen.position != wire.CLOSED or chosen.pile_name
-            or chosen.arrival or chosen.under or chosen.counters or chosen.kinds or chosen.status or chosen.now != (0,0)):
+            or chosen.arrival or chosen.under or chosen.counters or chosen.kinds
+            or (chosen.status and not proper) or chosen.now != (0,0)):
         raise ValueError("blind attachment conflicts with a previous disclosure")
     return chosen

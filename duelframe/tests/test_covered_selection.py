@@ -4,8 +4,8 @@ import unittest
 
 from duelframe.room import covered, wire
 from duelframe.room.field import Card, Field
-from duelframe.room.seat import Standing
-from duelframe.room.tell import Teller
+from duelframe.room.seat import PublicMove, Standing
+from duelframe.room.tell import DISABLED, PROPER, Teller
 
 
 def snapshot(order, under=0):
@@ -93,6 +93,50 @@ class CoveredSelection(unittest.TestCase):
         self.assertEqual(self.t.field.pile(0,17),[self.a,self.open])
         self.assertEqual(self.a.code,0)
         self.assertEqual(self.t.out[0][5:9],bytes([0,wire.REMOVED,1,wire.CLOSED]))
+
+    def test_completed_summon_follows_the_acknowledged_back(self):
+        self.a.code = 80
+        self.a.status = PROPER
+        self.a.back, self.b.back = 3, 5
+        self.move = PublicMove(self.move)
+        for wrong in (0,5):
+            self.move.back = wrong
+            with self.assertRaisesRegex(ValueError, "previous disclosure"):
+                self.post()
+        self.move.back = 3
+        for wrong in (DISABLED,DISABLED | PROPER):
+            self.a.status = wrong
+            with self.assertRaisesRegex(ValueError, "previous disclosure"):
+                self.post()
+        self.a.status = PROPER
+        self.a.code = 0
+        with self.assertRaisesRegex(ValueError, "previous disclosure"):
+            self.post()
+        self.a.code = 80
+        self.assertFalse(self.t.out)
+        self.post()
+        self.assertEqual(self.host.under,[self.a])
+        self.assertEqual(self.a.status, PROPER)
+        self.assertEqual(self.a.back, 0)
+        self.assertEqual(self.b.back, 5)
+        self.assertEqual(self.t.out[0][5:9],bytes([0,wire.REMOVED,0,wire.CLOSED]))
+
+    def test_completed_summon_requires_the_same_printing_throughout(self):
+        self.a.status, self.a.back = PROPER, 3
+        self.move = PublicMove(self.move)
+        self.move.back = 3
+        for old, status in ((0,PROPER),(90,PROPER),(80,0)):
+            self.a.code, self.a.status = old, status
+            first = self.picked_row()
+            confirmed = self.confirmed()
+            self.assertIsNotNone(first)
+            self.assertIsNotNone(confirmed)
+            self.a.code, self.a.status = 80, PROPER
+            self.assertIsNone(covered.acknowledge(self.t,first,self.second,(57,0),self.events,[])[1])
+            self.t.rows = [self.move,self.end]
+            with self.assertRaisesRegex(ValueError,"visible pile"):
+                covered.attached(self.t,confirmed,0,self.move[2],(1,5,1),80,self.host)
+        self.assertFalse(self.host.under)
 
     def test_previously_promoted_back_uses_its_own_sdk_index(self):
         # Original SDK order A, B, open. MD moved A to the end.
