@@ -336,6 +336,26 @@ class Course:
         self.book.judge(self.fits, self.suits)
         self.back(p)
 
+    @contextmanager
+    def replay_from(self, point):
+        """Inspect an earlier command without changing the live bindings.
+
+        The caller can still hold references to the ledger and stack.
+        Use copies during playback and restore the original objects.
+        """
+        saved, _, mind, _ = self.aside()
+        live = vars(self).copy()
+        try:
+            self.__dict__.update(pickle.loads(mind))
+            self.book.judge(self.fits, self.suits)
+            self.names, self.tributed = list(self.names), []
+            self.stack = [self.twig(point)]
+            self.back(self.stack[0])
+            yield
+        finally:
+            self.__dict__.update(live)
+            self.back(saved)
+
     def follow(self, q, goal=None):
         """On to the question told last, q: the request there is self.said. If no way is found all stays as it was."""
         self.known += 1

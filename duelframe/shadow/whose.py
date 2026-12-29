@@ -3,7 +3,7 @@
 import collections
 import itertools
 
-from .base import DECK, ERRORS, EXTRA, EXTRA_MONSTERS, FILLER, FILLERS, GRAVE, HAND, OUT, Drawn
+from .base import DECK, EXTRA, EXTRA_MONSTERS, FILLER, FILLERS, GRAVE, HAND, OUT, Drawn, Lost, Off
 from .ledger import place
 from .piles import current
 
@@ -184,35 +184,109 @@ class Whose:
         self.tributed, self.cause = [], "bound otherwise"
         n = self.binding()
         if n is None:
-            [self.taken_down(k, uid) for k, uid in self.tributed]
+            for k, uid in tuple(self.tributed):
+                self.taken_down(k, uid)
         return n
+
+    def tribute_route(self, k, n):
+        """The recorded Set command and replies up to the public placement.
+
+        A saved material selector already contains the UID that initiated
+        the action. A later hand disclosure can change that UID. Always
+        begin at the hand command so the engine produces its own new prompt.
+        """
+        route = []
+        for point in reversed(self.stack):
+            if point.cursor > n:
+                continue
+            if point.cursor < k or not point.waiting or len(point.waiting) != 5 or not 1 <= point.n <= len(point.ways):
+                break
+            calls = point.ways[point.n - 1]
+            if not calls or point.waiting[-1] != self.him:
+                break
+            route.append((point, calls))
+            if point.waiting[:2] == ("WaitInput", 2):
+                if (point.cursor == k and len(calls) == 1 and len(calls[0]) == 5
+                        and calls[0][:3] == ("DuelComDoCommand", self.him, HAND)
+                        and calls[0][4] == 6 and calls[0][3] == place(self.want[n][2])[2]):
+                    return route[::-1]
+                break
+        return []
+
+    def tribute_count(self, route, n, uid):
+        move = self.want[n]
+        old, dest = place(move[2]), place(move[3])
+        if (not route or old[:2] != (self.him, HAND) or dest[0] != self.him or dest[1] >= 7
+                or dest[2] or move[1] >> 16 & 255 != 5):
+            return None
+        if self.uid(*old) != uid:
+            return None
+        # A selector keeps the same callback as each Tribute is picked.
+        # Require the current command bit AND the original paid instance.
+        first = route[0][0].cursor
+        released = {place(self.want[i][2]): self.uids[i] for i in range(first, n)
+                    if self.want[i][0] == "CardMove" and self.want[i][1] >> 16 & 255 == 8}
+        for point, calls in route:
+            if point.cursor != self.cursor or not self.waiting or len(calls) != 1:
+                return None
+            call = calls[0]
+            kind = point.waiting[:2]
+            if kind == ("WaitInput", 7):
+                if (self.waiting != ("WaitInput", 7, uid, point.waiting[3], self.him)
+                        or calls != [("DuelComDoCommand", *dest, 12)]):
+                    return None
+            elif self.waiting != point.waiting:
+                return None
+            elif kind == ("WaitInput", 8):
+                if len(call) != 5 or call[0] != "DuelComDoCommand" or call[4] != 12:
+                    return None
+                slot = call[1:4]
+                paid = released.pop(slot, 0)
+                if not paid or slot[1] >= 7 or slot[2] or self.uid(*slot) != paid:
+                    return None
+            elif kind == ("RunDialog", 3):
+                if call not in (("DuelDlgSetResult", 0), ("DuelDlgSetResult", 1)):
+                    return None
+            elif kind != ("WaitInput", 2):
+                return None
+            if kind[0] == "WaitInput" and not self.e("DuelComGetCommandMask", *call[1:4]) & (1 << call[4]):
+                return None
+            self.go(calls)
+            if self.cursor > n:
+                if self.uids[n] != uid or self.uid(*dest) != uid:
+                    return None
+                return self.word(self.zone(*dest[:2]) + 12).value
+        return None
 
     def taken_down(self, k, uid):
         """A monster of his that was Set with Tributes is known now: that step is done again aside, and how many of them are what it asks for, which
         is all its card takes down then, is written where it lies."""
         stack = self.stack
         n = next(n for n in range(self.cursor - 1, -1, -1) if self.uids[n] == uid and self.want[n][0] == "CardMove")
-        level = max((i for i, p in enumerate(stack) if p.cursor <= k and p.ways), default=None)
-        if level is None:
-            self.stats["Tributes not known any more"] += 1
-            return
-        kept, count = self.keep("aside"), 0
+        route, count = self.tribute_route(k, n), None
         try:
-            self.back(stack[level])
-            while self.cursor <= n:
-                self.go(stack[level].ways[max(0, stack[level].n - 1)])
-                level += 1
-            count = self.word(self.zone(self.him, place(self.want[n][3])[1]) + 12).value
-        except ERRORS + (Drawn, IndexError):
+            if route:
+                with self.replay_from(route[0][0]):
+                    count = self.tribute_count(route, n, uid)
+        except (Lost, Drawn, Off) as error:
+            if self.say:
+                self.say("Tribute Set no longer matches", str(error))
+        if count is None:
             self.stats["Tributes not known any more"] += 1
-        self.back(kept)
-        if not count:
             return
         self.stats["Tributes counted afterwards"] += 1
+        previous = None
         for p in stack:
             for at in [self.zone(self.him, z) for z in range(7)] if p.cursor > n else ():
                 if p.low[at + 3] == uid >> 1 and p.low[at + 2] & 1 == uid & 1 and p.low[at : at + 2] != bytes(2):
+                    # A later, independent counter change supersedes the
+                    # initial value, even if the count eventually returns.
+                    value = p.low[at + 12 : at + 14]
+                    if previous is not None and previous != value:
+                        return
+                    previous = value
                     p.low[at + 12 : at + 14] = count.to_bytes(2, "little")
+                    break
         self.back(stack[-1])
 
     def instead(self, n, uid, card):
