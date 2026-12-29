@@ -993,6 +993,101 @@ def summoned_payment(s, at, end):
             break
 
 
+def destroyed_target(s, at, end):
+    """A confirmed field trigger targets the specific monster just
+    destroyed. Test the lower-level class of the shared series while
+    opening that target menu. No hand name survives the check."""
+    start = end-3
+    if (start < 1 or at not in (start,start+1) or end > len(s.want)
+            or not s.asked[s.next].get("said") or not getattr(s,"arrivals",None)
+            or s.public.chain or s.public.resolving or getattr(s.public,"locked",None) != []):
+        return {}
+    action, lock, link = s.want[start:end]
+    p = s.him
+    zone = 12  # field zone
+    source, effect = action[4],action[3] >> 16
+    if (not effect or PRINTED.get(source,(0,))[0] & 0x80002 != 0x80002
+            or action != ["CardHappen",1<<14|zone<<1|p,source,effect<<16,source]
+            or link != ["ChainSet",257*p,zone,1,source] or lock[0] != "CardLockon"
+            or lock[2] & 255 != GRAVE):
+        return {}
+    q = s.asked[s.next]
+    packet = q["said"][0]
+    facts,frame = packet["facts"],packet["frame"]
+    board = frame["board"]
+    uid = s.uid(p,zone,0)
+    active = dict(player=p,zone=zone,uid=uid,card=source,effect=effect)
+    if (not uid or uid & 1 != p or s.public.activating != (active if at > start else None)
+            or at > start and s.uids[start] != uid or not visible_source(s,board,(p,zone,0),uid,source)
+            or q.get("ask") != ["RunDialog",4,1,3] or facts.get("ask") != q["ask"]
+            or frame.get("window") != "RunDialog" or frame.get("subtype") != 4
+            or facts.get("locked") != [] or facts.get("activating") is not None or facts.get("resolving") is not None
+            or not facts.get("happened") or facts["happened"][-1] !=
+               dict(player=p,zone=zone,turn=board["turn"],card=source,effect=effect)
+            or board.get("turn") != s.e("DuelGetTurnNum") or board.get("phase") != s.e("DuelGetCurrentPhase")
+            or board.get("turn_player") != s.e("DuelWhichTurnNow")
+            or board["phase"] not in (2,4)):
+        return {}
+    target = piles.current(s,start+1)
+    if (not target or target & 1 != p or not published_target(s,start,start+1,end)
+            or [r for r in facts.get("pile_refs",()) if start <= r[0] < end] !=
+               [[start+1,s.arrivals.by_row[start+1][0]]]):
+        return {}
+    mid = s.card(target)
+    kind,_,_,level = PRINTED.get(mid,(0,0,0,0))
+    groups = SERIES.get(source,frozenset()).intersection(SERIES.get(mid,()))
+    if (not kind & 1 or kind & (0x800000 | 0x4000000 | 0x4000)
+            or (level & 255) <= 1 or len(groups) != 1):
+        return {}
+    # Require this exact public entrance in the current observation,
+    # with no intervening return of the same printed copy.
+    lower = s.asked[s.next-1]["end"] if s.next else 0
+    grave = s.pile(p,GRAVE)
+    position = len(grave)
+    for i in range(start-1,lower-1,-1):
+        view,how,old,new,name = s.want[i]
+        if view not in ("CardMove","RunSpSummon","CutinSuccess","ChainEnd"):
+            return {}
+        if view != "CardMove":
+            continue
+        if place(old)[:2] == (p,GRAVE):
+            return {}
+        if place(new)[:2] != (p,GRAVE):
+            if s.uids[i] == target:
+                return {}
+            continue
+        position -= 1
+        if (position < 0 or new != (p | GRAVE<<1 | position<<6 | 1<<14)
+                or s.uids[i] != grave[position] or not name or name != s.card(grave[position])):
+            return {}
+        if grave[position] == target:
+            owner,z,index = place(old)
+            if how != 6<<16 or owner != p or z >= 7 or index or not old >> 14 & 1:
+                return {}
+            break
+    else:
+        return {}
+    hand = s.pile(p,HAND)
+    if (not hand or not all(hand) or len(set(hand)) != len(hand)
+            or uid in hand or uid in grave or set(hand).intersection(grave)
+            or board["counts"][p][HAND] != len(hand) or s.e("DuelGetCardNum",p,HAND) != len(hand)
+            or facts.get("hand") != [] or any(s.e("DuelGetHandCardOpen",p,i) & 255 for i in range(len(hand)))):
+        return {}
+    available_hand = []
+    for u in hand:
+        way = s.way(u)
+        if (u & 1 == p and s.loose(u) and s.card(u) == MONSTER and (at,u) not in s.excluded
+                and not (way and (s.book.must(way) or any(s.book.never.get(t) for t in s.book.ways[way])))):
+            available_hand.append(u)
+    if not available_hand:
+        return {}
+    options = {m for m,(_,_,lv,_,_) in MONSTER_TRAITS.items() if 0 < lv < (level & 255)
+               and PRINTED[m][0] in (0x11,0x21) and groups.intersection(SERIES.get(m,()))}
+    if options and not any(s.card(u) in options for u in hand+grave):
+        return {available_hand[0]: min(options)}
+    return {}
+
+
 def summon_classes(source, names):
     """Shared printed series can offer both Synchro and Xyz summons.
     Keep only products of the public Levels. Treat each alternative as
@@ -1300,6 +1395,8 @@ def constraints(s):
                     return {slots[0]: min(options)}
     if branches := grave_branches(s,at,end):
         return branches
+    if s.want[at][0] in ("CardHappen","CardLockon") and (roles := destroyed_target(s,at,end)):
+        return roles
     if tribute := tribute_level(s,at,end):
         sample = next((m for m,values in NORMAL_TRAITS.items() if values[1:3] == tribute),None)
         if sample and sample != MONSTER and (slots := anonymous(DECK, MONSTER)):
