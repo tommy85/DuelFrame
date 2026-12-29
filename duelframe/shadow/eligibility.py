@@ -1348,6 +1348,128 @@ def tribute_level(s, at, end):
     return race,total
 
 
+def next_rank(s, mid):
+    """Only a single printed class can witness the next Rank.
+    Attribute, race and every printed set must still apply. Require a
+    strict sub-series, not another unrelated monster of that Rank."""
+    groups = SERIES.get(mid)
+    rank = XYZ_RANKS.get(mid)
+    if not groups or not rank or mid not in PRINTED or not all(PRINTED[mid][1:3]):
+        return None
+    def covers(g,base):
+        return g & 0xfff == base & 0xfff and g & base == base
+    # A printed parent already implied by a more specific set is
+    # redundant. Retaining that child is not a further restriction.
+    specific = {b for b in groups if not any(g != b and covers(g,b) for g in groups)}
+    candidates = set()
+    for other, value in XYZ_RANKS.items():
+        if (value != rank+1 or other not in PRINTED
+                or PRINTED[other][1:3] != PRINTED[mid][1:3]):
+            continue
+        related = SERIES.get(other,())
+        if not all(any(covers(g,base) for g in related) for base in specific):
+            continue
+        if any(g != base and covers(g,base) for g in related for base in specific):
+            candidates.add(s.first(other))
+    if len(candidates) == 1:
+        return next(iter(candidates))
+
+
+def copied_xyz(s,at,end):
+    """A grave spell banishes itself and pays the exact disclosed
+    hand spell. The completed link has summoned one Xyz monster.
+    Reproduce its eligibility checks without binding a second product."""
+    start = end-10
+    if (start < 0 or not start <= at <= start+6 or end > len(s.want)
+            or s.next and start < s.asked[s.next-1]["end"]
+            or s.want[start][0] != "CardHappen" or s.want[start+1][:2] != ["CardMove",1<<24]
+            or not s.asked[s.next].get("said") or not getattr(s,"arrivals",None)):
+        return {}
+    p = s.him
+    action,banish,cost,link,run,step,move,summon,success,finish = s.want[start:end]
+    source,spell,product = action[4],cost[4],move[4]
+    owner,z,index = place(move[3])
+    effect = action[3] >> 16
+    if (not effect or CARD_TYPES.get(source) != 2 or CARD_TYPES.get(spell) != 2
+            or not SERIES.get(source,frozenset()).intersection(SERIES.get(spell,()))
+            or product not in XYZ_RANKS or owner != p or z >= 7 or index or move[3] >> 14 not in (1,3)
+            or action[2:4] != [source,effect<<16] or banish[2] != action[1] or banish[4] != source
+            or cost[:2] != ["CardMove",1<<24] or place(cost[2])[:2] != (p,HAND) or cost[2] >> 14
+            or cost[3] != action[1] or link != ["ChainSet",p*257,GRAVE,1,source]
+            or run != ["ChainRun",*link[1:]] or step != ["ChainStep",p*257,GRAVE,0,source]
+            or move[:3] != ["CardMove",3<<16,p|EXTRA<<1]
+            or summon != ["RunSpSummon",move[3],0,0,product]
+            or success != ["CutinSuccess",p,0,0x804,product] or finish != ["ChainEnd",*link[1:]]):
+        return {}
+    q = s.asked[s.next]
+    packet = q["said"][0]
+    facts,frame = packet["facts"],packet["frame"]
+    board = frame["board"]
+    counts = board["counts"][p]
+    proof = s.arrivals.by_row.get(start)
+    if (not proof or proof[1:] != (p,GRAVE,source) or s.arrivals.by_row.get(start+1) != proof
+            or [r for r in facts.get("pile_refs",()) if start <= r[0] < end] !=
+               [[start,proof[0]],[start+1,proof[0]]]
+            or board["my_player"] != s.me or board["turn_player"] != p or s.e("DuelWhichTurnNow") != p
+            or board["turn"] != s.e("DuelGetTurnNum") or board["phase"] != s.e("DuelGetCurrentPhase")
+            or board["phase"] not in (2,4) or counts[z] != 1 or s.e("DuelGetCardNum",p,z)
+            or q.get("ask") != ["RunDialog",4,1,3] or facts.get("ask") != q["ask"]
+            or frame.get("window") != "RunDialog" or frame.get("subtype") != 4
+            or facts.get("chain") != [] or facts.get("locked") != [] or facts.get("hand") != []
+            or facts.get("activating") is not None or facts.get("resolving") is not None
+            or not facts.get("happened") or facts["happened"][-1] !=
+               dict(player=p,zone=GRAVE,turn=board["turn"],card=source,effect=effect)
+            or [(c["index"],c["face_up"] is True,c["card_id"],c.get("rank"),c.get("overlay"))
+                for c in board["cards"] if (c["player"],c["locate"]) == (p,z)]
+               != [(0,True,product,XYZ_RANKS[product],0)]):
+        return {}
+    offset = at-start
+    hand,grave,out,extra = (s.pile(p,k) for k in (HAND,GRAVE,OUT,EXTRA))
+    together = hand+grave+out+extra
+    if (not all(together) or len(together) != len(set(together))
+            or any(len(cards) != s.e("DuelGetCardNum",p,k)
+                   for k,cards in ((HAND,hand),(GRAVE,grave),(OUT,out),(EXTRA,extra)))
+            or len(extra) != counts[EXTRA]+1 or len(hand) != counts[HAND]+int(offset <= 2)
+            or len(grave) != counts[GRAVE]-int(offset == 2) or len(out) != counts[OUT]-int(offset <= 1)
+            or not counts[GRAVE] or not counts[OUT] or not all(s.up(p,i) for i in range(len(out)))
+            or action[1] != (1<<14 | (counts[GRAVE]-1)<<6 | GRAVE<<1 | p)
+            or banish[3] != (1<<14 | (counts[OUT]-1)<<6 | OUT<<1 | p)):
+        return {}
+    caller = piles.current(s,start) if offset <= 1 else s.uids[start]
+    where = place(cost[2])[2]
+    if where > counts[HAND]:
+        return {}
+    paid = hand[where] if offset <= 2 else s.uids[start+2]
+    if (not caller or not paid or caller & 1 != p or paid & 1 != p
+            or s.card(caller) != source or s.card(paid) != spell
+            or offset and s.uids[start] != caller
+            or offset == 1 and (not grave or grave[-1] != caller)
+            or offset >= 2 and (not out or out[-1] != caller or s.uids[start+1] != caller)
+            or offset >= 3 and (not grave or grave[-1] != paid)
+            or not piles.visible_order(s,packet,p,GRAVE,[u for u in grave if u not in (caller,paid)]+[paid])
+            or not piles.visible_order(s,packet,p,OUT,[u for u in out if u != caller]+[caller])):
+        return {}
+    active = dict(player=p,zone=GRAVE,uid=caller,card=source,effect=effect)
+    expected = [dict(active,number=1,state=int(offset>=5),targets=[])] if offset >= 4 else []
+    if (s.public.activating != (active if 1 <= offset <= 3 else None)
+            or s.public.locked or s.public.chain != expected or s.public.resolving != (1 if offset >= 5 else None)
+            or offset >= 4 and s.uids[start+3] != caller or offset >= 5 and s.uids[start+4] != caller):
+        return {}
+    # The only named product has already been reserved by the public
+    # summon. No revealed or otherwise constrained slot can be a witness.
+    reserved = [u for u in extra if s.card(u) == product]
+    if (len(reserved) != 1 or reserved[0] not in s.held or reserved[0] & 1 != p
+            or not isinstance(facts.get("extra"),list)
+            or any(not isinstance(x,list) or len(x) != 3 or any(type(v) is not int for v in x)
+                   or x[0] != s.me for x in facts["extra"])
+            or any(s.e("DuelGetCardFace",p,EXTRA,i) & 255 for i in range(len(extra)))):
+        return {}
+    other = next_rank(s,product)
+    if other and not any(s.first(s.card(u)) == other for u in extra) and (free := available(s,EXTRA,LARGE)):
+        return {free[0]:other}
+    return {}
+
+
 def constraints(s):
     """Return local witness classes only for the current public event."""
     if s.next >= len(s.asked):
@@ -1361,6 +1483,9 @@ def constraints(s):
 
     def anonymous(zone, default):
         return available(s, zone, default)
+
+    if role := copied_xyz(s,at,end):
+        return role
 
     if s.want[at][0] == "CardLockon" and s.want[at][3] == 1:
         if (classes := piles.material_classes(s,at)):
