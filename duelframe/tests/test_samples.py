@@ -2,10 +2,11 @@
 import importlib.util
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from duelframe.room import wire
 from duelframe.room.record import Record
-from duelframe.room.samples import export
+from duelframe.room.samples import export, seat_history
 from duelframe.room.server import Duel, trace_batch
 
 
@@ -25,7 +26,10 @@ class Training(unittest.TestCase):
             end = end[:1]
         record(request=dict(seq=1, armed=True, events=[]))
         missed = "7800100005748fc102"
-        record(news=[start.hex(), *([missed] if change == "missed" else []), effect.hex()])
+        record(news=[start.hex(), *([missed] if change == "missed" else []), effect.hex(),
+                     *(["2000"] if change == "pending" else [])])
+        if change == "separate":
+            record(news=["2000"])
         if change != "answer":
             record(response="01000000")
         events = [dict(name=event)] if event else []
@@ -33,6 +37,8 @@ class Training(unittest.TestCase):
         record(request=dict(seq=2, armed=False, events=events))
         if change != "missing":
             record(news=([missed] if change == "missed" else []) + [end.hex()] * (2 if change == "twice" else 1))
+        if change == "trailing":
+            record(news=["2000"])
         record(over=result)
         return record.path
 
@@ -51,6 +57,38 @@ class Training(unittest.TestCase):
         trace_batch(activity, messages)
         self.assertEqual(activity["batches"][0]["messages"], [m.hex() for m in events])
 
+    def test_blind_group_training_labels_and_diagnostics_share_one_stream(self):
+        history = seat_history()
+        if history is None:
+            self.skipTest("streaming SDK required")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        record = Record(folder.name, 1, "test")
+        record(deck=dict(main=[1]*40,extra=[]))
+        record(request=dict(seq=1,armed=True,events=[]))
+        start = wire.say(wire.START,"2B2i4H",0,5,8000,8000,40,0,40,0)
+        group = wire.say(wire.CONFIRM_CARDS,"3BI3BI3B",0,0,2,9,1,1,7,5,1,1,8)
+        shown = wire.say(wire.CONFIRM_CARDS,"3BI3BI3B",0,0,2,5,1,1,0,9,1,1,1)
+        move = wire.say(wire.MOVE,"I8BI",0,1,1,5,8,1,2,3,10,0)
+        shuffle = wire.say(wire.SHUFFLE_DECK,"B",1)
+        ask = wire.say(wire.SELECT_YESNO,"BI",0,101)
+        end = wire.say(wire.WIN,"BB",0,0)
+        answer = bytes(4)
+        messages = [start,group,shuffle,move,shuffle,ask]
+        record(news=[m.hex() for m in messages])
+        record(response=answer.hex())
+        record(request=dict(seq=2,armed=False,events=[dict(name="Outcome",result="Win",finish=4)]))
+        record(news=[end.hex()])
+        record(over="Win")
+        game,labels = export(record.path)
+        activity = dict(batches=[])
+        trace_batch(activity,messages,answer,history=history)
+        trace_batch(activity,[end],history=history)
+        expected = [m.hex() for m in (start,shown,move,shuffle,ask,end)]
+        self.assertEqual(game["messages"],expected)
+        self.assertEqual(labels,[dict(message=4,response=answer.hex())])
+        self.assertEqual([m for batch in activity["batches"] for m in batch["messages"]],expected)
+
     def test_result_is_relative_to_the_seat_and_labels_are_separate(self):
         for first, winner, result in ((0, 0, "Win"), (1, 1, "Win"), (1, 0, "Lose"), (0, 2, "Draw")):
             game, labels = export(self.sample(seat=first, winner=winner, result=result))
@@ -59,11 +97,39 @@ class Training(unittest.TestCase):
             self.assertEqual(set(game), {"goes_first", "messages", "deck"})
             self.assertEqual(labels, [dict(message=1, response="01000000")])
 
+    def test_participant_contract_controls_what_can_be_logged(self):
+        d = Duel("stream",1,None,print)
+        shown = wire.say(wire.CONFIRM_CARDS,"3BI3BI3B",0,0,2,9,1,1,7,5,1,1,8)
+        ask = wire.say(wire.SELECT_YESNO,"BI",0,101)
+        packets = [shown,wire.say(wire.RANDOM_SELECTED,"6B",0,1,1,1,7,8),ask]
+        d.observer("1.9",None)
+        report = dict(batches=[])
+        d.trace(report,packets)
+        self.assertEqual(report["projection"],2)
+        self.assertEqual(report["batches"][0]["messages"],[shown.hex(),ask.hex()])
+        for version,header in ((None,None),("1.9.1",None),("1.9","3"),("1.9.1","4")):
+            report = dict(batches=[])
+            d.observer(version,header)
+            d.trace(report,packets)
+            self.assertEqual(report,{})
+        with patch("duelframe.room.server.seat_history",return_value=None):
+            d.observer("1.9.1","3")
+            report = dict(batches=[])
+            d.trace(report,packets)
+            self.assertEqual(report,{})
+        if seat_history() is not None:
+            d.observer("1.9.1","3")
+            report = dict(batches=[])
+            d.trace(report,packets)
+            self.assertEqual(report["projection"],3)
+            self.assertEqual(report["batches"][0]["messages"],
+                             [wire.say(wire.CONFIRM_CARDS,"3BI3BI3B",0,0,2,5,1,1,0,9,1,1,1).hex(),ask.hex()])
+
     def test_unconfirmed_actions_and_damaged_or_mismatched_results_are_rejected(self):
         for event in ("ManualInput", "SubmitError", "Gap", "Stalled"):
             with self.subTest(event=event), self.assertRaises(ValueError):
                 export(self.sample(event=event))
-        for change in ("start", "end", "missing", "twice", "answer", "other"):
+        for change in ("start", "end", "missing", "twice", "answer", "other", "pending", "separate", "trailing"):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 export(self.sample(change=change))
         for kw in (dict(winner=1), dict(seat=2), dict(seat=1), dict(reason=1), dict(result="Draw")):

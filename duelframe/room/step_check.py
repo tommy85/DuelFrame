@@ -11,7 +11,7 @@ from ..live.player import fits, sends
 from ..shadow.engine import RESULTS
 from . import wire
 from .record import lines, parts
-from .samples import public_packets
+from .samples import public_packets, seat_history
 
 
 def require(ok, message):
@@ -19,12 +19,13 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def batches(steps, *, original=False):
+def batches(steps, *, original=False, history=None):
     """The SDK wire format seen by the model, including the final message batch."""
     result = []
     for step in steps:
         if "news" in step:
-            packets = public_packets(bytes.fromhex(x) for x in step["news"])
+            packets = public_packets((bytes.fromhex(x) for x in step["news"]), history=history,
+                                     legacy=history is None)
             if original:
                 # Diagnostics from the first 1.9 build contained the
                 # original notice. Reconstruct it only for comparison.
@@ -97,6 +98,7 @@ def compare(entries, requests, receipts, end, cards):
     """Consume the three logs in order. No model or game process is involved."""
     counts, pending = Counter(payloads_checked=0), {}
     current, complete = None, False
+    projection, history = None, None
     for entry in entries:
         kind, seq = entry["event"], entry["seq"]
         if complete:
@@ -128,8 +130,17 @@ def compare(entries, requests, receipts, end, cards):
             if request["armed"]:
                 pending[seq] = request, row
             sdk = entry.get("sdk") or {}
-            require("projection" not in sdk or sdk["projection"] == 2, "unsupported SDK exchange projection")
-            expected = batches(current, original="projection" not in sdk)
+            version = sdk.get("projection", 1)
+            require(type(version) is int and (version in (2,3) or "projection" not in sdk),
+                    "unsupported SDK exchange projection")
+            if projection is None and any("news" in step for step in current):
+                projection = version
+                if version == 3:
+                    history = seat_history()
+                    require(history is not None, "SDK 1.9.1 history required for this trace")
+            require(not any("news" in step for step in current) or (version == 3) == (projection == 3),
+                    "SDK exchange projection changed during game")
+            expected = batches(current, original=version == 1, history=history)
             answers = sum(b["response"] is not None for b in expected)
             require(sdk.get("batches") == expected and sdk.get("answers") == answers,
                     f"SDK exchange mismatch at frame {seq}")
@@ -151,6 +162,7 @@ def compare(entries, requests, receipts, end, cards):
         else:
             require(kind == "control", "interrupted or unknown step")
     require(complete, "missing end of step log")
+    require(history is None or not history.finish(), "undelivered SDK messages")
     return dict(counts)
 
 

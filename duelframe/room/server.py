@@ -32,7 +32,7 @@ from ..seat import Unclear
 from . import SDK_CLIENTS, SDK_VERSIONS, wire
 from .ask import Question
 from .record import Record
-from .samples import model_packets, public_packets
+from .samples import model_packets, public_packets, seat_history
 from .seat import WON, Refused, Seat
 
 QUESTIONS = wire.QUESTIONS
@@ -58,18 +58,21 @@ class InvalidEnding(ValueError):
     """The public final interval could not be delivered to this seat."""
 
 
-def trace_batch(report, messages, response=None):
+def trace_batch(report, messages, response=None, *, history=None, legacy=False):
     """A diagnostic copy of SDK traffic for the requesting seat only."""
-    if report is None or "batches" not in report:
+    tracing = report is not None and "batches" in report
+    if not tracing and history is None:
         return
     try:
-        packets = public_packets(messages)
+        packets = public_packets(messages, history=history, legacy=legacy)
     except (ImportError, AttributeError, ValueError, IndexError, struct.error):
         # A standalone room can run without a local SDK installation.
         # Do not substitute unprojected messages in a client trace.
-        del report["batches"]
+        if tracing:
+            del report["batches"]
         return
-    report["batches"].append(dict(messages=packets, response=response.hex() if response is not None else None))
+    if tracing:
+        report["batches"].append(dict(messages=packets, response=response.hex() if response is not None else None))
 
 
 def deck_of(ydk):
@@ -96,12 +99,34 @@ class Duel:
         self.client_entry = None  # a custom deck is scoped to this duel and one SDK program
         self.opening = None
         self.require_closing = False
+        self.history = self.projection = None
         self.open = self.over = self.told = False  # it waits for a player to come; it has ended; nobody has a deck for it, and that was said
         self.slot, self.since = None, 0.0  # who was given it, and when
         self.stream, self.backlog, self.owed, self.responses = None, [], 0, deque()
         self.hang = None  # ends the player's connection
 
     # The player's side -----------------------------------------------------------------------------------------------
+    def observer(self, sdk, observation):
+        """The wait request identifies the participant that accepted the
+        match. The server's installed SDK alone cannot identify that seat."""
+        self.history = self.projection = None
+        if sdk == "1.9" and observation is None:
+            self.projection = 2
+        elif sdk == "1.9.1" and observation == "3":
+            self.history = seat_history()
+            if self.history is not None:
+                self.projection = 3
+
+    def trace(self, activity, messages, response=None):
+        if self.projection is None:
+            if activity is not None:
+                activity.pop("batches",None)
+                activity.pop("projection",None)
+            return
+        if activity is not None and "batches" in activity:
+            activity["projection"] = self.projection
+        trace_batch(activity, messages, response, history=self.history, legacy=self.projection == 2)
+
     def send(self, messages):
         if messages:
             self.record(news=[body.hex() for body in messages])
@@ -223,7 +248,7 @@ class Duel:
             if activity is not None:
                 activity["answers"] += 1
                 activity["wait_ms"] += round((time.monotonic() - started) * 1000)
-                trace_batch(activity, messages, response)
+            self.trace(activity, messages, response)
             self.record(response=response.hex())
             try:
                 out = seat.answer(response)
@@ -267,7 +292,7 @@ class Duel:
                         self.stream(GAME, message)
                     self.stream(ENDED)
                     self.record(news=[message.hex() for message in messages])
-                    trace_batch(activity, messages)
+                    self.trace(activity, messages)
                 except Exception as exc:
                     # A rejected final interval must not strand the SDK
                     # waiting forever for a result that will never arrive.
@@ -369,7 +394,7 @@ class Host:
             self.fit(duel, said)
         self.sweep()
         out, index = dict(duel=said["duel"], seq=said["seq"]), None
-        report = dict(answers=0, wait_ms=0, batches=[], projection=2) if trace else (
+        report = dict(answers=0, wait_ms=0, batches=[]) if trace else (
             dict(answers=0, wait_ms=0) if activity and said["armed"] else None)
         over = any(e["name"] == "Detached" for e in said["events"])
         try:
@@ -478,7 +503,7 @@ class Host:
         return sorted({x for x in (*deck["main"], *deck["extra"]) if self.cards.art.get(x, x) not in self.cards.stats})
 
     # The lobby ---------------------------------------------------------------------------------------------------------
-    def call(self, path, said, host):
+    def call(self, path, said, host, *, sdk=None, observation=None):
         """The reply to one of the ladder's calls (ladder_sdk/lobby.py)."""
         if path == "/v1/deck":
             self.client_recipe(said.get("deck_key"), said.get("own_deck"))
@@ -506,7 +531,7 @@ class Host:
             self.log(f"{said['agent']} {said['version']} waits for a duel with {', '.join(x['name'] for x in decks.values())}")
             return dict(entry=entry, season=0, decks=[dict(name=x["name"], digest=k) for k, x in decks.items()])
         if path == "/api/wait":
-            return self.wait(said, host)
+            return self.wait(said, host, sdk=sdk, observation=observation)
         if path == "/api/leave":
             with self.news:
                 gone = {self.slots.pop(slot, None) for slot in said.get("slots", ())} - {None}
@@ -516,7 +541,7 @@ class Host:
             return {}
         raise LookupError(path)
 
-    def wait(self, said, host):
+    def wait(self, said, host, *, sdk=None, observation=None):
         until, begun, slot, entry, duels = time.monotonic() + HOLD, time.monotonic(), said["slot"], said["entry"], []
         if entry not in self.entries:  # this server was started after the program
             raise ValueError("this entry is not known here: enter anew")
@@ -534,6 +559,7 @@ class Host:
                 with duel.change:
                     free = duel.slot in (None, slot) or time.monotonic() > duel.since + COME
                     if duel.open and not duel.over and free and self.eligible(duel, entry):
+                        duel.observer(sdk,observation)
                         duel.slot, duel.since = slot, time.monotonic()
                         tell = duel.seat.teller if duel.seat.teller.field else duel.opening[0]
                         first = not tell.player(tell.me)
@@ -643,7 +669,8 @@ def lobby(host, address="127.0.0.1", port=PORT):
                     out = host.frame(said, activity=self.headers.get("X-DuelFrame-Activity") == "1",
                                      trace=self.headers.get("X-DuelFrame-Trace") == "1")
                 else:
-                    out = host.call(self.path, said, (self.headers.get("Host") or address).rpartition(":")[0] or address)
+                    out = host.call(self.path, said, (self.headers.get("Host") or address).rpartition(":")[0] or address,
+                                    sdk=self.headers.get("X-Ladder-SDK"), observation=self.headers.get("X-Ladder-Observation"))
             except LookupError as err:
                 return self.refuse(404, f"no such thing: {err}")
             except (ValueError, TypeError) as err:

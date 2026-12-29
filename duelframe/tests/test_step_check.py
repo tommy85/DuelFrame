@@ -1,5 +1,6 @@
 """Each submitted frame, SDK batch and Windows receipt has one place in the trace."""
 import importlib.util
+import struct
 import unittest
 
 from duelframe.live.activity import decision
@@ -130,7 +131,7 @@ class Trace(unittest.TestCase):
             self.compare()
         messages.pop(0)
         self.compare()
-        sdk["projection"] = 3
+        sdk["projection"] = 4
         with self.assertRaisesRegex(ValueError, "unsupported SDK exchange"):
             self.compare()
 
@@ -141,6 +142,39 @@ class Trace(unittest.TestCase):
         self.entries[4]["frames"] = [2]
         self.entries[5]["data"]["status"] = "matched"
         with self.assertRaisesRegex(ValueError, "unconfirmed"):
+            self.compare()
+
+    def test_history_projection_preserves_the_recorded_contract_and_deck_positions(self):
+        from duelframe.room.samples import seat_history
+        if seat_history() is None:
+            self.skipTest("streaming SDK required")
+        group = "1f000002" + struct.pack("<I3BI3B",77,1,1,4,33,1,1,2).hex()
+        ordered = "1f000002" + struct.pack("<I3BI3B",33,1,1,0,77,1,1,1).hex()
+        top = "1e0101" + struct.pack("<I3B",99,1,1,6).hex()
+        moved = "32" + struct.pack("<I8BI",0,1,1,6,8,1,2,1,10,0).hex()
+        shuffle = "2001"
+        old = [group,top]
+        hand = [shuffle,moved,shuffle]
+        for i, prefix in enumerate((old,hand)):
+            self.questions[i][1][0]["news"][:0] = prefix
+            sdk = self.entries[2*i+1]["sdk"]
+            sdk["batches"][0]["messages"][:0] = prefix
+            sdk["projection"] = 2
+        self.compare()
+        first, second = (self.entries[n]["sdk"] for n in (1,3))
+        first["projection"] = second["projection"] = 3
+        with self.assertRaisesRegex(ValueError, "SDK exchange mismatch"):
+            self.compare()
+        first["batches"][0]["messages"][0] = ordered
+        self.assertEqual(self.compare()["messages"],7)
+        second["batches"][0]["messages"].pop(0)
+        with self.assertRaisesRegex(ValueError, "SDK exchange mismatch"):
+            self.compare()
+        self.questions[0][1][0]["news"].pop(1)
+        first["batches"][0]["messages"].pop(1)
+        self.assertEqual(self.compare()["messages"],5)
+        second["projection"] = 2
+        with self.assertRaisesRegex(ValueError,"projection changed"):
             self.compare()
 
     def test_corrupt_receipt_fields_must_match_the_journal_even_when_they_agree(self):
