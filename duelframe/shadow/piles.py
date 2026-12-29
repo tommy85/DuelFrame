@@ -1446,12 +1446,84 @@ def just_banished(s):
     return 0
 
 
+def resolved_pickup(s):
+    """A phase response can finish a link and reveal its own source in
+    hand before the next prompt. Bind it by its two matching receipts,
+    even after the hand is shuffled and the turn has changed."""
+    p,at = s.him,s.cursor
+    if (not getattr(s,"arrivals",None) or at not in s.arrivals.by_row
+            or s.next >= len(s.asked) or s.public.chain or s.public.activating
+            or s.public.resolving or s.public.locked):
+        return None
+    q = s.asked[s.next]
+    if (not q.get("said") or not 0 <= at <= q["end"]-8 or q["end"] > len(s.want)
+            or s.next and at < s.asked[s.next-1]["end"]):
+        return None
+    action,link,run,step,move,show,close,shuffle = s.want[at:at+8]
+    owner,z,top = place(action[1])
+    mid,effect = action[4],action[3]>>16
+    if (owner != p or z not in (GRAVE,OUT) or not mid or not effect
+            or action != ["CardHappen",1<<14 | top<<6 | z<<1 | p,mid,effect<<16,mid]
+            or link != ["ChainSet",p*257,z,1,mid] or run != ["ChainRun",*link[1:]]
+            or step != ["ChainStep",p*257,z,0,mid] or close != ["ChainEnd",*link[1:]]
+            or shuffle != ["HandShuffle",p,0,0,0]):
+        return None
+    proof = s.arrivals.by_row[at]
+    if (proof[1:] != (p,z,mid) or proof != s.arrivals.by_row.get(at+4)
+            or not (uid := current(s,at)) or uid & 1 != p):
+        return None
+    pile,hand = s.pile(p,z),s.pile(p,HAND)
+    size = len(hand)
+    if (len(pile)!=top+1 or uid not in pile or not all(pile+hand)
+            or len(set(pile+hand)) != len(pile)+size or size >= 255
+            or len(pile) != s.e("DuelGetCardNum",p,z) or size != s.e("DuelGetCardNum",p,HAND)
+            or z == OUT and not all(s.up(p,i) for i in range(len(pile)))
+            or move != ["CardMove",0,action[1],p | HAND<<1 | size<<6,mid]
+            or show != ["CardLockon",p,size<<8 | HAND,2,mid]):
+        return None
+    packet = q["said"][0]
+    facts,frame = packet["facts"],packet["frame"]
+    board = frame["board"]
+    if (facts.get("chain") != [] or facts.get("locked") != []
+            or facts.get("activating") is not None or facts.get("resolving") is not None
+            or [x for x in facts.get("pile_refs",()) if at <= x[0] < q["end"]] !=
+               [[at,proof[0]],[at+4,proof[0]]]
+            or not visible_order(s,packet,p,z,[u for u in pile if u != uid])):
+        return None
+    suffix = s.want[at+8:q["end"]]
+    deck = board["counts"][p][DECK]
+    if type(deck) is not int or deck < 0 or deck+int(bool(suffix)) != s.e("DuelGetCardNum",p,DECK):
+        return None
+    timing = getattr(s,"battle_steps",{}).get(at)
+    if s.e("DuelGetCurrentPhase") == 3:
+        if timing is None or timing != d.battle_step(s.e):
+            return None
+    elif timing is not None:
+        return None
+    if suffix:
+        if (suffix != [["TurnChange",p,0,0,0],["PhaseChange",p,0,0,0],
+                       ["CardMove",9<<16,p | DECK<<1,p | HAND<<1 | (size+1)<<6,0]]
+                or s.e("DuelWhichTurnNow") != s.me or s.e("DuelGetCurrentPhase") != 5
+                or board.get("turn") != s.e("DuelGetTurnNum")+1 or board.get("turn_player") != p
+                or board.get("phase") != 0 or facts.get("happened") != []):
+            return None
+    elif (board.get("turn") != s.e("DuelGetTurnNum") or board.get("turn_player") != s.e("DuelWhichTurnNow")
+          or board.get("phase") != s.e("DuelGetCurrentPhase") or not facts.get("happened")
+          or facts["happened"][-1] != dict(turn=board["turn"],player=p,zone=z,card=mid,effect=effect)):
+        return None
+    if (q.get("ask") != facts.get("ask") or not q.get("ask")
+            or q["ask"][:2] != [frame.get("window"),frame.get("subtype")]
+            or facts.get("hand") != [] or board["counts"][p][HAND] != size+1+int(bool(suffix))):
+        return None
+    return uid,mid,z,effect
+
+
 def phase_activation(s):
     """A phase menu can contain the same effect of two public copies.
     Require the just-announced source and its own completed link."""
     p = s.him
     if (s.waiting[:2] not in (("WaitInput",4),("WaitInput",5))
-            or s.waiting[-1] != p or not (proof := activation_receipt(s))):
+            or s.waiting[-1] != p or not (proof := activation_receipt(s) or resolved_pickup(s))):
         return None
     uid, mid, z, n = proof
     items = s.items()
