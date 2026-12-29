@@ -15,12 +15,59 @@ from copy import deepcopy
 
 from ..layout import MESSAGES
 from ..md import seat as md
+from ..md.request import LIST
+from ..md.view import BANISHED, GRAVE
 from . import covered, wire
 from .ask import Question, follow, typed_group
 from .tell import Teller
 
 WON = {"Win": 0, "Lose": 1, "Draw": 2}
 REASONS = {1: 1, 2: 2, 3: 3, 4: 0}  # LP, no deck, time-out, surrender
+
+
+def one_target(data, facts):
+    """A required single target is still a native SELECT_CARD.
+
+    The SDK can take a forced row without scoring it. Its raw reader
+    still receives the target address and sends the one legal reply.
+    Do not create a prompt from an animation or a follow-up click.
+    """
+    me = data.get("me")
+    actor = facts.get("activating")
+    if (type(me) is not int or me not in (0,1) or not actor or actor.get("player") != me
+            or facts.get("resolving") or facts.get("locked")
+            or facts.get("ask") != ["RunList", me, LIST, 0] or data.get("prompt") != "RunList"
+            or data.get("subtype") != LIST or "joined" in data or data.get("goes_on")
+            or data.get("selection") != dict(count=1, min=1, max=1, multi=False, picked=[])
+            or len(data["actions"]) != 1):
+        return False
+    row = data["actions"][0]
+    slot = row.get("candidate_slot")
+    if (row.get("api") != "list" or row.get("args") != [0] or row.get("text_id")
+            or row.get("own_deck_candidate") or not isinstance(slot, (list,tuple)) or len(slot) != 3
+            or any(type(x) is not int for x in slot) or slot[0] not in (0,1) or slot[1] not in (GRAVE, BANISHED)
+            or row.get("candidate_pile") not in (None, list(slot[:2]))):
+        return False
+    # A highlighted back has an address but no name. A public card
+    # must agree with the same physical slot on the current board.
+    player, zone, index = slot
+    count = data["counts"][player][zone]
+    pile = [c for c in data["cards"] if (c["player"],c["locate"]) == (player,zone)]
+    if (type(count) is not int or not 0 <= index < count or len(pile) != count
+            or any(type(c["index"]) is not int or type(c["face_up"]) is not bool
+                   or type(c["card_id"]) is not int or c["card_id"] < 0 for c in pile)
+            or {c["index"] for c in pile} != set(range(count))):
+        return False
+    card = next(c for c in pile if c["index"] == index)
+    if card["card_id"] != row.get("card_id"):
+        return False
+    if not row["card_id"]:
+        # The MD reader may have allocated this slot from an anonymous
+        # list. A singleton can only identify the unique visible back.
+        return (player != me and zone == BANISHED and not card["face_up"]
+                and row.get("candidate_pile") == [player,zone]
+                and all(x is card or x["face_up"] and x["card_id"] for x in pile))
+    return card["face_up"] or (player == me and zone == BANISHED)
 
 
 class Refused(ValueError):
@@ -351,7 +398,10 @@ class Seat(md.Seat):
         self.now = now = reader.read(dict(self.said, facts=self.facts), self.main)
         if now.rule is None and (group := typed_group(now.data, self.facts, self.cards)):
             now.data["typed_group"] = group
-        k = convert.settled(now.data, self.facts, MESSAGES[now.menu[0, 0]]) if now.rule is None else now.rule
+        msg = MESSAGES[now.menu[0, 0]]
+        k = now.rule
+        if k is None and not (msg == wire.SELECT_CARD and not self.open.plan and one_target(now.data, self.facts)):
+            k = convert.settled(now.data, self.facts, msg)
         if k is not None:
             return self.give(k, own=False)
         frame, done = convert.frame(self.facts, **now.parts()), convert.done
