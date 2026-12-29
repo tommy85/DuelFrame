@@ -398,6 +398,108 @@ def back_index(shadow, cards, n):
             return matches[0]
 
 
+def revealed_graves(s, cards=None):
+    """Follow sequential reveals of graveyard cards, including equal prints.
+
+    The repeated highlights publish each stay in selection order, even when
+    each card is promoted to the very same top position. Between picks the
+    engine asks whether to reveal another and removes the previous choice
+    from the next list. No selection or targeting event is inferred from a
+    graveyard promotion alone.
+    """
+    p = s.him
+    asking = cards is None
+    listing, dialog = ("RunList",p,6,0,p), ("RunDialog",3,93,0,p)
+    if (getattr(s,"waiting",None) != (dialog if asking else listing)
+            or not (history := getattr(s,"arrivals",None)) or s.cursor not in getattr(history,"raised",{})
+            or not s.public.resolving or (s.public.said or {}).get("text") != 754
+            or s.next >= len(s.asked)):
+        return None
+    at, stop = s.cursor, s.asked[s.next]["end"]
+    if not 2 <= at < stop <= len(s.want):
+        return None
+    active = [x for x in s.public.chain if x["state"] == 1 or x["number"] == s.public.resolving]
+    if len(active) != 1:
+        return None
+    source, = active
+    link, zone, name = s.public.resolving, source["zone"], source["card"]
+    if (source["state"] != 1 or source["number"] != link or source["player"] != p or not name
+            or s.want[at-2:at] != [["ChainRun",257*p,zone,link,name],["ChainStep",257*p,zone,0,name]]):
+        return None
+    pile = s.pile(p,GRAVE)
+    if not pile or not all(pile) or len(set(pile)) != len(pile):
+        return None
+    order = []
+    while at < stop:
+        row = s.want[at]
+        if row[0] != "CardLockon" or row[1] != p:
+            break
+        stamp = history.raised.get(at)
+        if (row != ["CardLockon",p,(len(pile)-1)<<8 | GRAVE,1,0]
+                or not stamp or stamp[1:3] != (p,GRAVE) or not stamp[3]):
+            return None
+        matches = [u for u in pile if s.seat.stays.get(u) == stamp and s.card(u) == stamp[3]]
+        if len(matches) != 1 or matches[0] in order or matches[0] & 1 != p:
+            return None
+        order.append(matches[0])
+        at += 1
+    if len(order) < 2 or at == stop:
+        return None
+    # A separate run of indications on the opposite field can follow.
+    # Observe this link through its end to exclude interleaved reveals.
+    end = next((i for i in range(at,stop) if s.want[i][0] in ("ChainRun","ChainStep","ChainEnd",
+                                                               "ChainSet","PhaseChange","TurnChange")),stop)
+    if (end == stop or s.want[end] != ["ChainEnd",257*p,zone,link,name]
+            or any(r[0] == "CardLockon" and r[1] & 1 == p for r in s.want[at:end])):
+        return None
+    # Check the complete prefix at the same log cursor. "Another?"
+    # separates the lists so the ordinary consecutive-list count resets.
+    previous = []
+    for step in reversed(s.stack):
+        if step.cursor != s.cursor:
+            break
+        previous.append(step)
+    previous.reverse()
+    if (asking and not previous) or len(previous) % 2 != int(asking):
+        return None
+    available = None
+    chosen = []
+    for i,step in enumerate(previous):
+        if (step.next != s.next or step.waiting != (dialog if i % 2 else listing)
+                or not 0 < step.n <= len(step.ways)):
+            return None
+        calls = step.ways[step.n-1]
+        if i % 2:
+            if step.why != "RunDialog 3 93" or calls != [("DuelDlgSetResult",1)]:
+                return None
+            continue
+        if (step.why != f"RunList {p} 6" or not step.offer
+                or len(set(step.offer)) != len(step.offer) or not set(step.offer) <= set(pile)
+                or available is not None and set(step.offer) != available):
+            return None
+        indices = [call[1] for call in calls if call[0]=="DuelListSetIndex"]
+        if (len(indices) != 1 or not 0 <= indices[0] < len(step.offer)
+                or calls != d.submit(None,"RunList",6,dict(api="list",args=indices))):
+            return None
+        uid = step.offer[indices[0]]
+        chosen.append(uid)
+        available = set(step.offer)-{uid}
+    n = len(chosen)
+    if n > len(order) or order[:n] != chosen:
+        return None
+    if asking:
+        return int(n < len(order)) if set(order[n:]) <= available else None
+    if n == len(order):
+        return None
+    offered = [u for name,u,z in cards if z == GRAVE and u in pile
+               and name and s.card(u) and s.first(name) == s.first(s.card(u))]
+    if (len(cards) != len(offered) or len(set(offered)) != len(offered)
+            or available is not None and set(offered) != available
+            or not set(order[n:]) <= set(offered)):
+        return None
+    return offered.index(order[n])
+
+
 def selection(shadow, cards, low, high, multi, taken):
     """Bind a selection only within the currently observed interval.
     Adjacent lists can share the same promoted slot. Stop at the first

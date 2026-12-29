@@ -4254,6 +4254,8 @@ class Rules:
                         and c & 0xffff == uid and c >> 24
                         and e.dialog()["mix"] == [[1,270],[5,self.card(uid)],[5,self.card(uid)]]):
                     return [say(1)]
+                if b == 93 and (more := piles.revealed_graves(self)) is not None:
+                    return [say(more)]
                 if b == 93 and rows and rows[0][0] == "CardLockon" and piles.reactivated_lock(self):
                     return [say(1)]
                 if b == 1 and (draw := self.shown_draw_slot()) and draw[1] == draw[2]:
@@ -4657,6 +4659,10 @@ class Rules:
                 p.offer[call[1]] for call in p.ways[p.n - 1] if call[0] == "DuelListSetCardExData" and call[2] == 1 and call[1] < len(p.offer)
             ] + taken
         cards = [x[:3] for x in xs]
+        if (b == 6 and not multi and low == high == 1
+                and (index := piles.revealed_graves(self,cards)) is not None):
+            self.stats["reveals bound by graveyard arrivals"] += 1
+            return [d.submit(e,view,b,dict(api="list",args=[index]))]
         if (b in (6,39,42) and rows and rows[0][:2] == ["CardMove",0]
                 and (indices := payments.menu(self,cards,taken,low,high,multi)) is not None):
             self.stats["pile materials bound by public transfer"] += 1

@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from duelframe.shadow.engine import BANISHED, DECK, GRAVE, Seat, service_frame
 from duelframe.shadow.ledger import Ledger
-from duelframe.shadow.piles import Arrivals, current
+from duelframe.shadow.piles import Arrivals, current, revealed_graves
 
 
 class Game:
@@ -22,6 +22,102 @@ class Game:
         if name == "DuelGetCardUniqueID" and args == (0, GRAVE, self.count-1):
             return self.top
         raise AssertionError((name, args))
+
+
+class SequentialReveals(unittest.TestCase):
+    """The two presentations of a card name need not share a picture."""
+
+    def setUp(self):
+        self.ask = ("RunDialog",3,93,0,1)
+        self.listing = ("RunList",1,6,0,1)
+        self.mark = ["CardLockon",1,2 << 8 | GRAVE,1,0]
+        self.s = SimpleNamespace(
+            him=1, cursor=5, next=0, waiting=self.listing, stack=[],
+            public=SimpleNamespace(resolving=1,said={"text":754,"mix":[]},
+                                   chain=[dict(number=1,state=1,player=1,zone=8,card=18)]),
+            want=[None]*3+[["ChainRun",257,8,1,18],["ChainStep",257,8,0,18],
+                           self.mark[:],self.mark[:],["CardLockon",0,7,1,0],["ChainEnd",257,8,1,18]],
+            asked=[dict(end=9)], pile=lambda p,z:[11,35,53], card=lambda u:91,
+            first=lambda m:90 if m==91 else m,
+            seat=SimpleNamespace(stays={11:(1,1,GRAVE,91),35:(2,1,GRAVE,91),53:(3,1,GRAVE,91)}),
+            arrivals=SimpleNamespace(raised={5:(3,1,GRAVE,91),6:(2,1,GRAVE,91)}))
+        self.cards = [[90,11,GRAVE],[90,35,GRAVE],[90,53,GRAVE]]
+
+    def step(self, kind, moves, offer=None):
+        self.s.stack.append(SimpleNamespace(why=kind,cursor=5,n=1,ways=[moves],offer=offer,next=0,
+                                            waiting=self.ask if kind.startswith("RunDialog") else self.listing))
+
+    def choose(self, choices, index):
+        self.step("RunList 1 6",[("DuelListSetCardExData",index,1),("DuelListSetIndex",index)],choices)
+
+    def test_match_original_stays_in_order_across_the_continue_question(self):
+        s = self.s
+        self.assertEqual(revealed_graves(s,self.cards),2)
+        self.choose([11,35,53],2)
+        s.waiting = self.ask
+        self.assertEqual(revealed_graves(s),1)
+        self.step("RunDialog 3 93",[("DuelDlgSetResult",1)])
+        s.waiting = self.listing
+        self.assertEqual(revealed_graves(s,self.cards[:2]),1)
+        self.assertEqual(revealed_graves(s,self.cards[1::-1]),0)
+        self.assertIsNone(revealed_graves(s,self.cards))
+        self.assertIsNone(revealed_graves(s,self.cards[1:]))
+        self.choose([35,11],0)
+        s.waiting = self.ask
+        self.assertEqual(revealed_graves(s),0)
+
+    def test_no_choice_from_unconfirmed_slots_or_unrelated_effects(self):
+        s = self.s
+        for value in (None,(3,1,GRAVE,91),(2,0,GRAVE,91),(2,1,GRAVE,90)):
+            with patch.dict(s.arrivals.raised,{6:value}):
+                self.assertIsNone(revealed_graves(s,self.cards))
+        with patch.dict(s.public.said,text=94):
+            self.assertIsNone(revealed_graves(s,self.cards))
+        with patch.object(s.public,"resolving",None):
+            self.assertIsNone(revealed_graves(s,self.cards))
+        with patch.dict(s.asked[0],end=7):
+            self.assertIsNone(revealed_graves(s,self.cards))
+        for k,v in ((1,0),(2,GRAVE),(3,0),(4,91)):
+            s.want[6][k]=v
+            self.assertIsNone(revealed_graves(s,self.cards))
+            s.want[6]=self.mark[:]
+        self.assertIsNone(revealed_graves(s,[self.cards[2],self.cards[2]]))
+        self.assertIsNone(revealed_graves(s,[[92,35,GRAVE],self.cards[2]]))
+
+    def test_prior_answer_and_offer_must_agree_with_the_public_prefix(self):
+        s = self.s
+        self.choose([11,35,53],1)
+        s.waiting = self.ask
+        self.assertIsNone(revealed_graves(s))
+        self.step("RunDialog 3 93",[("DuelDlgSetResult",1)])
+        s.waiting = self.listing
+        self.assertIsNone(revealed_graves(s,self.cards[:2]))
+        s.stack.clear()
+        self.choose([11,35,53],2)
+        self.step("RunDialog 3 93",[("DuelDlgSetResult",0)])
+        self.assertIsNone(revealed_graves(s,self.cards[:2]))
+
+    def test_only_the_current_link_and_an_uninterrupted_group_are_evidence(self):
+        s = self.s
+        for field,value in (("state",0),("number",2),("player",0),("card",19),("zone",7)):
+            with patch.dict(s.public.chain[0],{field:value}):
+                self.assertIsNone(revealed_graves(s,self.cards))
+        with patch.object(s.public,"chain",s.public.chain*2):
+            self.assertIsNone(revealed_graves(s,self.cards))
+        with patch.object(s,"want",s.want[:-1]+[self.mark,s.want[-1]]), patch.dict(s.asked[0],end=10):
+            with patch.dict(s.arrivals.raised,{8:(1,1,GRAVE,91)}):
+                self.assertIsNone(revealed_graves(s,self.cards))
+        with patch.dict(s.asked[0],end=8):
+            self.assertIsNone(revealed_graves(s,self.cards))
+        self.choose([11,35,53],2)
+        self.step("RunDialog 3 93",[("DuelDlgSetResult",1)])
+        for item in s.stack:
+            with patch.object(item,"next",1):
+                self.assertIsNone(revealed_graves(s,self.cards[:2]))
+            with patch.object(item,"waiting",(*item.waiting[:3],1,1)):
+                self.assertIsNone(revealed_graves(s,self.cards[:2]))
+            with patch.object(item,"waiting",(*item.waiting[:4],0)):
+                self.assertIsNone(revealed_graves(s,self.cards[:2]))
 
 
 class GraveMarks(unittest.TestCase):
