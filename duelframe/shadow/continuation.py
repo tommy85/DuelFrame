@@ -120,6 +120,85 @@ def hand_return(s, start, end, source, uid):
             and finish == ["ChainEnd", *source] and remaining_hand(s, end))
 
 
+def higher_links(s, start, stop, number):
+    """After a destruction, follow the existing chain down to number."""
+    chain = s.public.chain
+    expected, running, applied = None, False, False
+    for i in range(start, stop):
+        kind, owner, zone, n, mid = s.want[i]
+        if kind in ("TurnChange", "PhaseChange", "DuelStart", "DuelEnd"):
+            return False
+        if not kind.startswith("Chain"):
+            continue
+        if kind == "ChainStep":
+            if not running or applied or n:
+                return False
+            applied = True
+            n = expected
+        elif (kind not in ("ChainRun", "ChainEnd") or expected is None and kind != "ChainEnd"
+              or expected is not None and (n != expected or running != (kind == "ChainEnd"))):
+            return False
+        if not number < n <= len(chain):
+            return False
+        link = chain[n-1]
+        if (link.get("player") not in (0,1) or not mid or link.get("card") != mid
+                or link.get("zone") != zone or owner != link["player"]*257):
+            return False
+        if kind != "ChainStep":
+            if not s.uids[i] or link.get("uid") != s.uids[i]:
+                return False
+            running, applied = kind == "ChainRun", False
+            expected = n if running else n-1
+    return expected == number and not running
+
+
+def departed_source(s, start, source, uid):
+    """The link survives the departure of its original monster.
+
+    A new occupant, even an identical copy, is not its source. Verify
+    the public field exit and the entire visible stay in the graveyard.
+    """
+    _, zone, number, mid = source
+    p = s.him
+    if (not getattr(s, "arrivals", None) or uid & 1 != p
+            or len(s.public.chain) <= number):
+        return False
+    stay = s.seat.stays.get(uid)
+    if not stay or stay[1:] != (p, GRAVE, mid):
+        return False
+    entry = stay[0]
+    at = s.arrivals.entered.get(entry, 0) - 1
+    if (not start <= at < s.cursor-5 or not s.arrivals.movement.get(entry)
+            or s.arrivals.movement[entry] != s.seat.pile_entry.get(uid)
+            or s.uids[at] != uid or s.want[at][:3] != ["CardMove", 6<<16, p | zone<<1 | 1<<14]
+            or s.want[at][4] != mid or not s.want[at][3] >> 14 & 1
+            or place(s.want[at][3])[:2] != (p, GRAVE)):
+        return False
+    if not higher_links(s, at+1, s.cursor-5, number):
+        return False
+    grave = s.pile(p, GRAVE)
+    if grave.count(uid) != 1 or s.uid(p, GRAVE, grave.index(uid)) != uid:
+        return False
+    # The original destination was the top at that instant. A subsequent
+    # revival can change the current slot but not that arrival number.
+    size = len(grave)
+    for i in range(s.cursor-1, at, -1):
+        kind, _, old, new, _ = s.want[i]
+        if kind != "CardMove":
+            continue
+        if s.uids[i] == uid:
+            return False
+        if place(new)[:2] == (p, GRAVE):
+            size -= 1
+            if size < 1 or place(new)[2] != size:
+                return False
+        if place(old)[:2] == (p, GRAVE):
+            if place(old)[2] > size:
+                return False
+            size += 1
+    return s.want[at][3] == p | GRAVE<<1 | (size-1)<<6 | 1<<14
+
+
 def confirmed(s, uid, mix):
     """Only the visible actor of the resolving link can continue it."""
     if (not 0 < uid < 65536 or len(mix) != 2 or mix[0] not in ([1, 38], [1, 122])
@@ -129,13 +208,18 @@ def confirmed(s, uid, mix):
     if not source or s.public.activating or s.public.locked:
         return False
     _, z, k, card = source
-    if (not 0 <= z < 7 or mix[1] != [5, card] or s.public.chain[k-1].get("uid") != uid
-            or s.uid(s.him, z, 0) != uid or not s.e("DuelGetCardFace", s.him, z, 0) & 255
-            or s.card(uid) != card):
+    if not 0 <= z < 7 or mix[1] != [5, card] or s.public.chain[k-1].get("uid") != uid:
         return False
     at, end = s.cursor, s.asked[s.next]["end"]
     start = s.asked[s.next-1]["end"] if s.next else 0
     if not 0 <= start <= at < end <= len(s.want) or at > len(s.uids):
+        return False
+    if s.uid(s.him, z, 0) == uid:
+        if not s.e("DuelGetCardFace", s.him, z, 0) & 255:
+            return False
+    elif mix[0] != [1, 122] or not departed_source(s, start, source, uid):
+        return False
+    if s.card(uid) != card:
         return False
     proof = repeated_sets if mix[0] == [1, 38] else hand_return
     return proof(s, start, end, source, uid)

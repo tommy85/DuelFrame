@@ -179,6 +179,76 @@ class Continuation(unittest.TestCase):
             s.want[3][2] = p | HAND << 1
             self.assertFalse(continuation.confirmed(s,68,self.mix))
 
+    def departed(self):
+        s = self.scene(122)
+        s.public.chain.append(dict(number=3,state=2,uid=21,player=1,zone=5,card=508))
+        slot = 1<<14 | 2<<1
+        grave = 1<<14 | GRAVE<<1
+        s.want[2][3] += 64
+        s.want[3][3] += 64
+        s.want[:0] = [["CardMove",6<<16,slot,grave,821],["ChainEnd",257,5,3,508]]
+        s.uids[:0] = [68,21]
+        s.cursor += 2
+        s.asked[1]["end"] += 2
+        s.arrivals = SimpleNamespace(entered={8:1},movement={8:7})
+        s.seat = SimpleNamespace(stays={68:(8,0,GRAVE,821)},pile_entry={68:7})
+        s.e.counts[0,GRAVE] = 3
+        original_uid, original_pile, original_card = s.uid,s.pile,s.card
+        s.pile = lambda p,z:[68,12,16] if (p,z)==(0,GRAVE) else original_pile(p,z)
+        s.uid = lambda p,z,i:(s.pile(p,z)[i] if (p,z)==(0,GRAVE)
+                              else 88 if (p,z,i)==(0,2,0) else original_uid(p,z,i))
+        s.card = lambda u:821 if u==88 else original_card(u)
+        return s
+
+    def test_hand_return_after_the_source_was_destroyed_on_a_higher_link(self):
+        s = self.departed()
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+        self.assertEqual(s.uid(0,2,0),88)
+        self.assertFalse(continuation.confirmed(s,88,self.mix))
+        self.assertFalse(continuation.confirmed(s,68,[[1,38],[5,821]]))
+        for change in (lambda s:s.uids.__setitem__(0,88),
+                       lambda s:s.uids.__setitem__(1,23),
+                       lambda s:s.want[0].__setitem__(2,1<<14 | 3<<1),
+                       lambda s:s.want[1].__setitem__(3,2),
+                       lambda s:s.seat.pile_entry.update({68:8}),
+                       lambda s:s.seat.stays.update({68:(10,0,GRAVE,821)}),
+                       lambda s:s.arrivals.entered.update({8:2}),
+                       lambda s:s.asked[0].update(end=1),
+                       lambda s:s.want[-3].__setitem__(4,33)):
+            s = self.departed()
+            change(s)
+            self.assertFalse(continuation.confirmed(s,68,self.mix))
+
+    def test_reconstruct_departure_before_a_higher_link_removes_an_earlier_card(self):
+        for bad in (1,63):
+            s = self.departed()
+            s.want[0][3] += bad<<6
+            self.assertFalse(continuation.confirmed(s,68,self.mix))
+        s = self.departed()
+        s.public.chain.append(dict(number=4,state=2,uid=31,player=1,zone=3,card=507))
+        s.want[0][3] += 1<<6
+        s.want[1:1] = [["ChainEnd",257,3,4,507],["ChainRun",257,5,3,508],
+                       ["ChainStep",257,5,0,508],["CardMove",3<<16,1<<14|GRAVE<<1,1<<14|2<<1,821]]
+        s.uids[1:1] = [31,21,0,88]
+        s.cursor += 4
+        s.asked[1]["end"] += 4
+        self.assertTrue(continuation.confirmed(s,68,self.mix))
+        for i,j in ((0,3),(1,3),(2,1),(3,4),(4,2),(5,2)):
+            s.want[i][j] ^= 1
+            self.assertFalse(continuation.confirmed(s,68,self.mix),(i,j))
+            s.want[i][j] ^= 1
+        s.uids[4] = 68
+        self.assertFalse(continuation.confirmed(s,68,self.mix))
+
+    def test_disconnected_or_repeated_links_never_confirm_the_departed_source(self):
+        for kind in ("ChainEnd","ChainStep","ChainRun","ChainSet","TurnChange","PhaseChange","DuelEnd"):
+            s = self.departed()
+            s.want.insert(2,[kind,257,5,3,508])
+            s.uids.insert(2,21)
+            s.cursor += 1
+            s.asked[1]["end"] += 1
+            self.assertFalse(continuation.confirmed(s,68,self.mix),kind)
+
     def test_known_hand_must_match_the_ordered_survivors(self):
         s = self.scene(122)
         board = s.asked[1]["said"][0]["frame"]["board"]
