@@ -12,8 +12,8 @@ known. Rows are held back where choosing them was found to give nothing:
 - "laps": nothing proves the row useless, but the loop has to end: the same answers led on to another menu or window LAPS
   times in a row, without a public event and with nothing chosen anywhere that was not chosen before.
 A held row is known by what it says, wherever the menu has it. Rows that say the same may still be different choices: each is
-known by its place among them while the menu keeps its order, and in another order none of them was tried. Held rows other
-than the withdrawn are all given back when nothing else is left.
+known by its place among them while the menu keeps its order, and in another order none of them was tried. The loop
+guard may give rows back when nothing else is left. It never restores a withdrawal or a selection backtrack.
 
     points = Points()
     offer = points.offer(frame)       # offer.scored: the rows to choose from; one alone is no decision
@@ -26,11 +26,26 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from hashlib import sha256
 
-from .frame import ANSWERED, BATTLE, CHAIN, EFFECT, IDLE, LINK, OPTION, OWN, YESNO, number
+from .frame import ANSWERED, BATTLE, CHAIN, CHOICES, EFFECT, IDLE, LINK, OPTION, OWN, PLACE, SORT, YESNO, number
 from .layout import BLOCKS
 
 ACTIVATE, LAPS = 8, 8
 ROOT, RESOLUTION = "root", "resolution"
+NO_BACKTRACK = "no_selection_backtrack/v1"
+SELECTIONS = (*CHOICES, PLACE, SORT)
+
+
+def backtracks(msg, menu, withdrawn=()):
+    """Rows that back out of a choice. No/decline (12/13), chain pass (16) and finish stay legal.
+
+    A sole legal reply belongs to the client and never needs a model decision.
+    """
+    if msg not in SELECTIONS or len(menu) - len(withdrawn) <= 1:
+        return ()
+    rows = tuple(i for i, op in enumerate(menu[:, 1]) if op == 9 and i not in withdrawn)
+    if len(rows) + len(withdrawn) == len(menu):
+        raise ValueError("multiple backtrack rows")
+    return rows
 
 
 def under(above, chosen):
@@ -103,7 +118,7 @@ class Question:
     command: bool = False
     key: bytes = b""
     node: bytes = b""  # the question as it was reached by the answers since the root
-    left: list = field(default_factory=list)  # the rows but for the withdrawn
+    left: list = field(default_factory=list)  # except withdrawals and backtracking
     equal: list = field(default_factory=list)  # whether another row says the same
     order: bytes = b""  # of a menu whose rows are told apart by it
     loose: bool = False  # too many orders of the menu are known: nothing more is proven of those rows
@@ -138,6 +153,8 @@ class Points:
         count, withdrawn = len(frame.menu), set(withdrawn)
         if not withdrawn <= set(range(count)) or len(withdrawn) == count:
             raise ValueError("withdrawn rows")
+        blocked = {i: "withdrawn" for i in withdrawn}
+        blocked.update({i: "backtrack" for i in backtracks(frame.message, frame.menu, withdrawn)})
         self.heard.read(frame)
         keys, held = row_keys(frame), {}
         q = Question(keys, (frame.turn, int(frame.global_[5]), self.heard.all))
@@ -152,7 +169,7 @@ class Points:
             self.expire(q)
             if q.key:
                 self.tell(q)
-            q.left = [row for i, row in enumerate(q.rows) if i not in withdrawn]
+            q.left = [row for i, row in enumerate(q.rows) if i not in blocked]
             if q.scope == ROOT:
                 self.back(q)
                 held = self.found(q, (self.in_phase, q.key, "no_progress"), (self.tried, q.key, "cycle"))
@@ -161,10 +178,10 @@ class Points:
             elif follows:
                 q.node = under(self.root.trail, q.key)
                 held = self.found(q, (self.in_phase, q.node, "no_progress"), (self.returned, q.node, "returned"))
-        held.update({i: "withdrawn" for i in withdrawn})
+        held.update(blocked)
         given_back = len(held) >= count
         if given_back:
-            held = {i: "withdrawn" for i in withdrawn}
+            held = blocked
         q.scored = [i for i in range(count) if i not in held]
         self.open = q
         return Offer(q.scored, held, given_back)
