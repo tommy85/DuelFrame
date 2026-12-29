@@ -36,7 +36,9 @@ class Ledger:
         self.rows, self.never = [], collections.defaultdict(set)  # by stay the cards it cannot be
         self.excluded = {}  # a post-shuffle stay and preceding stays ruled out by a public target
         self.meant = set()  # the stays of cards in a pile that were used or aimed at in this chain
+        self.highlight = None  # last unnamed payment target and only the marks it added
         self.face = {}  # by stay whether a banished card lies face-up
+        self.entries = {}  # stay -> one-based row of the latest grave or banishment arrival
         self.picked = {}  # by pile the cards I picked from it by their places, as all of them looked the same
 
     def judge(self, fits, suits=None):
@@ -436,10 +438,11 @@ class Ledger:
         now = dict(zip(old, self.mix(n, old, [name] * len(old))))
         for x, y in now.items():
             self.face.update({y: self.face[x]} if x in self.face else {})
+            if x in self.entries:
+                self.entries[y] = self.entries.pop(x)
         for some in (xs, self.picked.get((p, z), [])):
             some[:] = [now.get(x, x) for x in some]
-        if named:
-            self.meant.add(now[s])
+        self.meant.update(now[x] for x in old if x in self.meant)
         return now[s]
 
     def leaving(self, n, actual):
@@ -511,7 +514,7 @@ class Ledger:
     def piles(self):
         return {(p, z): [self.label(self.of[s]) if s else 0 for s in self.at[p, z]] for p in (0, 1) for z in (GRAVE, OUT)}
 
-    def read(self, rows, order={}, aimed={}, same=()):
+    def read(self, rows, order={}, aimed={}, same=(), *, arrivals=None):
         """The next rows of the log. `changed` becomes the first row from which on cards lay otherwise than was thought so far."""
         self.same = same
         start = len(self.rows)
@@ -519,7 +522,16 @@ class Ledger:
             n = len(self.about)
             self.rows.append(row)
             self.about.append(0)
-            self.about[n] = self.row(n, *row, order, aimed) or 0
+            source = arrivals.origin(n) if arrivals is not None else None
+            stay = self.row(n, *row, order, aimed, source) or 0
+            self.about[n] = stay
+            flipped = row[0] == "CardFlipTurn" and place(row[1])[1] == OUT and row[3] != 4
+            if stay and (row[0] == "CardMove" or flipped):
+                self.entries.pop(stay, None)
+                if flipped or place(row[3])[1] in (GRAVE, OUT):
+                    self.entries[stay] = n + 1
+                if flipped:
+                    self.face[stay] = row[1] >> 14 & 1
             if row[0] == "ChainEnd" and n >= start + 3 and (top := returned_top(self.rows[n-3:n+1])):
                 self.learn(self.about[n-2], top[1])
         self.picked = {}
@@ -533,20 +545,84 @@ class Ledger:
             k += a >> 16 & 255 == 8
         return k
 
-    def row(self, n, view, a, b, c, card, order, aimed):
+    def covered_target(self, p, z, index, entry):
+        """A target promoted to the top can be covered by cost payments.
+
+        Follow the visible arrivals back to the highlight of that same
+        slot. A departure, another choice or a chain boundary ends the proof.
+        """
+        pile = self.at[p, z]
+        top = len(pile) - 1
+        for n in range(len(self.rows) - 2, entry - 1, -1):
+            view, a, b, c, name = self.rows[n]
+            if view == "CardLockon":
+                if (self.highlight and self.highlight[0] == n and top == index
+                        and (a, b, c, name) == (p, index << 8 | z, 1, 0)):
+                    return self.highlight
+                return None
+            if view == "CardHappen" and not c and not name and place(a)[:2] != (p, z):
+                continue
+            if view != "CardMove" or place(b)[:2] == (p, z):
+                return False
+            if place(c)[:2] == (p, z):
+                if top <= index or place(c)[2] != top or self.entries.get(pile[top]) != n + 1:
+                    return False
+                top -= 1
+        return False
+
+    def referenced(self, source, view, a, b):
+        """An observed copy keeps its identity when promoted above a namesake."""
+        entry, p, z = source
+        pile = self.at[p, z]
+        found = [s for s in pile if self.entries.get(s) == entry]
+        if len(found) != 1:
+            raise ValueError("missing or ambiguous public ledger arrival")
+        s = found[0]
+        index = b >> 8 if view == "CardLockon" else place(b if view == "CardMove" else a)[2]
+        if not 0 <= index < len(pile):
+            raise ValueError("public ledger slot out of range")
+        if pile[index] != s and index != len(pile) - 1:
+            mark = (view == "CardMove" and pile.index(s) < index
+                    and self.covered_target(p, z, index, entry))
+            if not mark:
+                raise ValueError("public ledger slot disagrees with its arrival")
+            # The departure identifies the earlier anonymous highlight.
+            # Preserve activations and targets that preceded this mark.
+            n, added = mark
+            self.meant.difference_update(added)
+            self.meant.add(s)
+            self.about[n] = s
+            self.changed = n if self.changed is None else min(self.changed, n)
+            self.highlight = None
+        picked = self.picked.get((p, z), ())
+        if s in picked:
+            picked.remove(s)
+        if view == "CardMove":
+            pile.remove(s)
+        elif view != "CardFlipTurn":
+            self.meant.add(s)
+            if index == len(pile) - 1:
+                pile.remove(s)
+                pile.append(s)
+        return s
+
+    def row(self, n, view, a, b, c, card, order, aimed, source=None):
         at = self.at
         if view == "PhaseChange" or view == "ChainEnd" and c == 1:
             self.meant.clear()
+            self.highlight = None
         if view == "CardMove":
             (p, z, i), (q, y, j) = place(b), place(c)
             under = at[p, z][1:] if a >> 16 & 255 == 1 and i == 0 and z < 7 and y < 7 else []
             if under:
                 del at[p, z][1:]  # it takes its materials along
-            s = (
-                self.apart(n, p, z, self.take(p, z, i, card, True, b >> 14 & 1 if z == OUT else None), False)
-                if z not in (EXTRA, DECK) and z <= OUT
-                else 0
-            )
+            if source:
+                s = self.referenced(source, view, a, b)
+            elif z not in (EXTRA, DECK) and z <= OUT:
+                s = self.take(p, z, i, card, True, b >> 14 & 1 if z == OUT else None)
+                s = self.apart(n, p, z, s, False)
+            else:
+                s = 0
             if not s:
                 s = self.new(n)
             if y == OUT:
@@ -563,7 +639,14 @@ class Ledger:
             p, z, i = place(a)
             if z in (EXTRA, DECK):
                 return 0
-            s = self.apart(n, p, z, self.take(p, z, i, card if view != "CutinSuccess" else 0, False))
+            if source:
+                s = self.referenced(source, view, a, b)
+            elif view == "CardFlipTurn" and z == OUT and i < len(at[p, z]):
+                # A reveal names the back in this slot. Looking it up by
+                # its newly visible name would take an already open copy.
+                s = at[p, z][i]
+            else:
+                s = self.apart(n, p, z, self.take(p, z, i, card if view != "CutinSuccess" else 0, False))
             if not s and view == "RunSpSummon":
                 s = self.new(n)
                 self.put(p, z, i, s)  # a Token
@@ -574,6 +657,8 @@ class Ledger:
             p, z, i = a & 1, b & 255, b >> 8
             if z in (EXTRA, DECK) or z > OUT:
                 return 0
+            if source:
+                return self.referenced(source, view, a, b)
             if n in self.same and self.about[n - 1]:
                 return self.about[n - 1]
             known, up = aimed.get(n, (0, None))
@@ -589,7 +674,13 @@ class Ledger:
                     xs.append(s)
                     break
                 m -= 1
-            s = self.apart(n, p, z, s)
+            if z in (GRAVE, OUT) and c == 1 and not card:
+                previous = self.meant.copy()
+                seen = s in previous
+                s = self.apart(n, p, z, s)
+                self.highlight = n, set() if seen else {x for x in self.meant - previous if self.of[x] == self.of[s]}
+            else:
+                s = self.apart(n, p, z, s)
             self.learn(s, card)
             return s
         if view == "BattleAttack":

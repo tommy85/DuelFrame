@@ -161,6 +161,29 @@ class MaterialStays(unittest.TestCase):
         self.assertEqual(s.held,{50,52})
         self.assertFalse(s.book.crossed)
 
+    def test_a_return_from_face_up_banishment_requires_its_arrival_and_reveal(self):
+        for issue in ("valid", "face down", "missing", "other name", "other owner", "reserved"):
+            with self.subTest(issue=issue):
+                self.setUp()
+                s = self.remaining_hand()
+                s.held.discard(50)
+                s.want[0] = ["CardMove",0,slot(OUT,1),slot(HAND,up=False),104]
+                s.arrivals.by_row[0] = (6,0,OUT,104)
+                if issue == "face down":
+                    s.want[0][2] = slot(OUT,1,False)
+                if issue == "missing":
+                    del s.arrivals.by_row[0]
+                if issue == "other name":
+                    s.arrivals.by_row[0] = (6,0,OUT,101)
+                if issue == "other owner":
+                    s.arrivals.by_row[0] = (6,1,OUT,104)
+                if issue == "reserved":
+                    s.held.add(50)
+                self.assertEqual(piles.bind_remaining_material(s), issue == "valid")
+                self.assertEqual(s.book.swaps, int(issue == "valid"))
+                self.assertEqual(s.held, {50,52} if issue == "reserved" else {52})
+                self.assertFalse(s.book.crossed)
+
     def test_only_the_confirmed_prefix_and_real_hand_reveals_can_move_a_material(self):
         for why in ("confirm","stale","other","missing","held","unseen","claimed","forbidden","taken",
                     "old name","same hand","wrong deck","wrong receipt","reserved grave",

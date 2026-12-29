@@ -139,7 +139,7 @@ class Course:
         order, aimed, same = orders(q, len(self.want), self.me, book.piles())
         self.want += rows
         self.uids += [0] * len(rows)
-        book.read(rows, order, aimed, same)
+        book.read(rows, order, aimed, same, arrivals=self.arrivals)
         book.lie(q["frame"]["board"], q["facts"]["hand"])
         self.asked[-1]["lies"] = [(p, z, i, s) for (p, z), xs in book.at.items() for i, s in enumerate(xs) if s]
 

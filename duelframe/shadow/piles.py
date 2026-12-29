@@ -40,6 +40,7 @@ class Arrivals:
         self.moves = 0
         self.movement = {}
         self.visible = {}
+        self.entered = {}  # exposed serial -> one-based row of the public arrival
         self.faceup_extra = {}
         self.by_row = {}
         self.backs, self.back_by_row = {}, {}
@@ -50,6 +51,7 @@ class Arrivals:
         result = Arrivals()
         result.count, result.moves = self.count, self.moves
         result.movement, result.visible = self.movement.copy(), self.visible.copy()
+        result.entered = self.entered.copy()
         result.faceup_extra = self.faceup_extra.copy()
         result.by_row = self.by_row.copy()
         result.backs, result.back_by_row = self.backs.copy(), self.back_by_row.copy()
@@ -57,6 +59,16 @@ class Arrivals:
 
     def __deepcopy__(self, memo):
         return self.copy()
+
+    def origin(self, at):
+        """Use the public log position for both open stays and anonymous backs."""
+        if at in self.back_by_row:
+            row, player = self.back_by_row[at]
+            return row, player, OUT
+        if at in self.by_row:
+            number, player, zone, _ = self.by_row[at]
+            if zone in (GRAVE, OUT):
+                return self.entered[number], player, zone
 
     def read(self, start, rows, pairs, back_pairs=()):
         """Validate absolute offsets against this interval and its history.
@@ -128,6 +140,7 @@ class Arrivals:
                                 if v[:2] != zone or name and v[2] != name}
             if view == "CardMove" and exposed(c) or view == "CardFlipTurn" and place(a)[1] == OUT and exposed(a):
                 self.count += 1
+                self.entered[self.count] = n + 1
                 if view == "CardMove":
                     self.moves += 1
                     self.movement[self.count] = self.moves
@@ -863,7 +876,7 @@ def paid_prefix(s, group):
         return len(picks)
 
 
-def previous_hand_reveal(s, uid, way, before, *, banished=False):
+def previous_hand_reveal(s, uid, way, before):
     """A reservation for a known deck exit can survive its delivery.
     The item must actually have arrived and been exposed in this hand."""
     for i in range(before-1,0,-1):
@@ -872,12 +885,12 @@ def previous_hand_reveal(s, uid, way, before, *, banished=False):
         row = s.want[i]
         move = s.want[i-1]
         # A reserved deck card must have completed that deck exit. A
-        # separately known card can also have returned from the grave.
+        # separately known card can have returned from either exposed pile.
         if move[2] == s.him | DECK<<1:
             if move[1] != 11<<16 or move[4] not in (0,s.card(uid)):
                 return False
         elif (uid in s.held or place(move[2])[0] != s.him or not move[2] >> 14 & 1
-              or place(move[2])[1] not in ((GRAVE,OUT) if banished else (GRAVE,))
+              or place(move[2])[1] not in (GRAVE,OUT)
               or move[1] or move[4] != s.card(uid)
               or s.arrivals.by_row.get(i-1,(0,))[1:] != (*place(move[2])[:2],move[4])):
             return False
@@ -976,7 +989,7 @@ def pending_material(s, at):
     x,y = book.of[stay],book.of[stays[hand.index(new)]]
     if (not x or not y or x == y or s.mixed(x,y) != m or book.label(x) != s.card(old)
             or book.label(y) or book.must(y) or any(book.never.get(t) for t in book.ways[y])
-            or not previous_hand_reveal(s,old,x,shuffle,banished=True)):
+            or not previous_hand_reveal(s,old,x,shuffle)):
         return False
     a,b = book.ways[x],book.ways[y]
     i,j = book.cut(x,m),book.cut(y,m)
