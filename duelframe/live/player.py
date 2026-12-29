@@ -210,6 +210,8 @@ class Player:
         while True:
             said = seat.request(True)
             kind, rows = said["frame"]["subtype"], said["frame"]["choices"]
+            if first and getattr(self.hand, "attacking", None) and hasattr(self.hand, "confirm_battle"):
+                self.hand.confirm_battle(said)
             if self.opens and first and view == "RunList" and b == 39:
                 self.foreseen(ask, [r["text_id"] for r in rows if r["api"] == "list"])
             elif self.opens and first and (view == "WaitInput" and a <= 6 or view == "RunDialog" and a in (4, 6)):

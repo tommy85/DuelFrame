@@ -1013,7 +1013,44 @@ class MasterDuelActuator:
             return False, tr("act.position_invalid", bi=bi)
         return self._click_button(hwnd, btn, f"Stand({opt.label})", steps, post_wait=0.1)
 
-    def _exec_select_target_one(self, hwnd: int, opt: PromptOption, steps: List[str], *, retry: bool = True) -> Tuple[bool, str]:
+    def _check_target_button(self, opt, button, check, *, popup=None):
+        """Validate the actual control again after moving to the button."""
+        snap = self.reader.read_snapshot()
+        if not snap.in_duel or snap.duel_over or check(snap):
+            raise Suspended(tr("act.prompt_changed"))
+        dc, worker, _, field = self._get_live_roots()
+        op = worker.try_get("decideOperation")
+        menu = op.try_get("cardCommand") if isinstance(op, OwnedRef) else None
+        opened = isinstance(menu, OwnedRef) and bool(menu.try_get("opening", False))
+        if worker.try_get("currentActType") != snap.current_act_type or snap.current_act_type not in (8,9):
+            raise Suspended(tr("act.prompt_changed"))
+        mine = opt.meta["is_mine"]
+        if popup is None:
+            live = self._find_card_button(dc,field,pos_id=opt.pos_id,slot_index=opt.slot_index,is_mine=mine)
+            if opened or getattr(live,"a",None) != button.a:
+                raise Suspended(tr("act.prompt_changed"))
+            return
+        player = snap.my_team if mine else 1-snap.my_team
+        address = player,opt.pos_id,opt.slot_index
+        if (not opened or menu.a != popup
+                or tuple(op.try_get(k) for k in ("player","position","index")) != address
+                or tuple(menu.try_get(k) for k in ("cmdPlayer","cmdPosition","cmdIndex")) != address):
+            raise Suspended(tr("act.prompt_changed"))
+        card = op.try_get("targetCard")
+        if not isinstance(card,OwnedRef) or card.try_get("uniqueId") != opt.uid:
+            raise Suspended(tr("act.prompt_changed"))
+        count, buttons = menu.try_get("cmdMax"), menu.try_get("buttons")
+        if type(count) is not int or not 0 < count <= 8 or not isinstance(buttons,OwnedRef):
+            raise Suspended(tr("act.prompt_changed"))
+        items = buttons.as_array(8)[:count]
+        if len(items) != count or any(not isinstance(c,OwnedRef) or type(c.try_get("command")) is not int for c in items):
+            raise Suspended(tr("act.prompt_changed"))
+        controls = [getattr(c.try_get("button"),"a",None) for c in items if c.try_get("command") == CMD_BITS.index("Decide")]
+        if controls != [button.a]:
+            raise Suspended(tr("act.prompt_changed"))
+
+    def _exec_select_target_one(self, hwnd: int, opt: PromptOption, steps: List[str], *, retry: bool = True,
+                                target_check=None) -> Tuple[bool, str]:
         dc, worker, hud, df = self._get_live_roots()
         if opt.action_type == "cancel":
             cbtn = hud.try_get("cancelButton")
@@ -1039,6 +1076,8 @@ class MasterDuelActuator:
             dpos = dop.try_get("position")
             didx = dop.try_get("index")
             if not (dpos == opt.pos_id and (opt.pos_id != POS_HAND or didx == opt.slot_index)):
+                if target_check:
+                    return False, tr("act.prompt_changed")
                 self._right_click_cancel(hwnd, steps, "close_stale_decide")
                 dc, worker, hud, df = self._get_live_roots()
                 dop = worker.try_get("decideOperation")
@@ -1056,7 +1095,9 @@ class MasterDuelActuator:
             if btn is None:
                 return False, tr("act.no_target_button", pos_id=opt.pos_id, slot_index=opt.slot_index, is_mine=is_mine)
             hand = opt if opt.pos_id == POS_HAND and is_mine else None
-            ok, err = self._click_button(hwnd, btn, f"Target({opt.label})", steps, post_wait=0.05, hand=hand, card=True)
+            verify = (lambda: self._check_target_button(opt,btn,target_check)) if target_check else None
+            ok, err = self._click_button(hwnd, btn, f"Target({opt.label})", steps, post_wait=0.05,
+                                         hand=hand, card=True, check=verify)
             if not ok:
                 return False, err
             target_btn = btn if hand is None else None
@@ -1075,6 +1116,8 @@ class MasterDuelActuator:
                 btns = btns_ref.as_array(8) if isinstance(btns_ref, OwnedRef) else []
                 for cb in btns[:cmax]:
                     if not isinstance(cb, OwnedRef):
+                        continue
+                    if target_check and cb.try_get("command") != CMD_BITS.index("Decide"):
                         continue
                     cand = cb.try_get("button")
                     if isinstance(cand, OwnedRef) and _vp_center(cand) is not None:
@@ -1099,7 +1142,9 @@ class MasterDuelActuator:
             time.sleep(0.06)
 
         if confirm_btn is not None:
-            ok, err = self._click_button(hwnd, confirm_btn, f"DecideConfirm({opt.label})", steps, post_wait=0.35)
+            verify = (lambda: self._check_target_button(opt,confirm_btn,target_check,popup=dcc.a)) if target_check else None
+            ok, err = self._click_button(hwnd, confirm_btn, f"DecideConfirm({opt.label})", steps,
+                                         post_wait=0.35, check=verify)
             if not ok:
                 return False, err
             # A lost confirm would silently drop this card from a multi-card selection
@@ -1151,7 +1196,8 @@ class MasterDuelActuator:
         return False
 
     def _exec_select_target(
-        self, hwnd: int, prompt: PendingPrompt, chosen_indices: List[int], steps: List[str], *, retry: bool = True
+        self, hwnd: int, prompt: PendingPrompt, chosen_indices: List[int], steps: List[str], *,
+        retry: bool = True, target_check=None
     ) -> Tuple[bool, str]:
         selected_uids: set[int] = set()
         selected_targets = 0
@@ -1159,7 +1205,10 @@ class MasterDuelActuator:
             if not (0 <= opt_idx < len(prompt.options)):
                 return False, tr("act.target_out_of_range", opt_idx=opt_idx, options_count=len(prompt.options) - 1)
             opt = prompt.options[opt_idx]
-            ok, err = self._exec_select_target_one(hwnd, opt, steps, retry=retry)
+            if target_check and (len(chosen_indices) != 1 or opt.action_type != "target"):
+                return False, tr("act.prompt_changed")
+            ok, err = self._exec_select_target_one(hwnd, opt, steps, retry=retry and not target_check,
+                                                   target_check=target_check)
             if not ok:
                 return False, err
             if opt.action_type in ("cancel", "confirm"):
@@ -1168,6 +1217,10 @@ class MasterDuelActuator:
             if opt.uid > 0:
                 selected_uids.add(opt.uid)
 
+        if target_check:
+            # The selected monster has its own Decide control. A stale
+            # generic HUD confirmation cannot prove which UID was picked.
+            return True, ""
         # Auto-click hud.decisionButton only when max_select is reached and not in a ritualDialog
         # where additional materials can still be chosen.
         max_sel = prompt.max_select if isinstance(prompt.max_select, int) and prompt.max_select > 0 else 1
@@ -2507,7 +2560,7 @@ class MasterDuelActuator:
                 chosen_label = ", ".join(
                     prompt.options[i].label if 0 <= i < len(prompt.options) else f"#{i}" for i in chosen
                 )
-                act_ok, act_err = self._exec_select_target(hwnd, prompt, chosen, steps)
+                act_ok, act_err = self._exec_select_target(hwnd, prompt, chosen, steps, target_check=sequence_check)
             elif prompt.kind == "DIALOG" and indices is not None and not cancel:
                 chosen = list(indices)
                 if not chosen:
@@ -2548,7 +2601,7 @@ class MasterDuelActuator:
                         elif prompt.kind == "DIALOG":
                             act_ok, act_err = self._exec_dialog(hwnd, opt, steps, prompt=prompt)
                         elif prompt.kind == "SELECT_TARGET":
-                            act_ok, act_err = self._exec_select_target(hwnd, prompt, [opt.index], steps, retry=sequence_check is None)
+                            act_ok, act_err = self._exec_select_target(hwnd, prompt, [opt.index], steps, target_check=sequence_check)
                         else:
                             self._right_click_cancel(hwnd, steps, "generic_cancel")
                             act_ok, act_err = True, ""
@@ -2589,7 +2642,7 @@ class MasterDuelActuator:
                     elif prompt.kind == "SELECT_STAND":
                         act_ok, act_err = self._exec_select_stand(hwnd, opt, steps)
                     elif prompt.kind == "SELECT_TARGET":
-                        act_ok, act_err = self._exec_select_target(hwnd, prompt, [opt.index], steps, retry=sequence_check is None)
+                        act_ok, act_err = self._exec_select_target(hwnd, prompt, [opt.index], steps, target_check=sequence_check)
                     elif prompt.kind == "DIALOG":
                         act_ok, act_err = self._exec_dialog(hwnd, opt, steps, prompt=prompt)
                     elif prompt.kind in ("CHECK_TIMING", "CHECK_CHAIN", "SUMMON_CHANCE"):

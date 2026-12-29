@@ -33,6 +33,7 @@ class CardSnapshot:
     commands: List[str] = field(default_factory=list)
     command_mask: int = 0
     command_text_id: int = 0
+    rendered_target: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -185,6 +186,10 @@ class DuelSnapshot:
     error: str = ""
     read_failure: str = ""
     current_view: int = 0
+    # Local, face-up field objects. These handles never leave the reader.
+    field_roots: List[tuple] = field(default_factory=list, repr=False)
+    field_roots_complete: bool = field(default=False, repr=False)
+    battle_visible: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return {

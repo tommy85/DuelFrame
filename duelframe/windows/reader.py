@@ -620,7 +620,8 @@ class MasterDuelReader:
 
         snap.in_duel = True
         near_hand_place = field_obj.try_get("nearHandPlace")
-        my_team = near_hand_place.try_get("team", 0) if isinstance(near_hand_place, OwnedRef) else 0
+        my_team = near_hand_place.try_get("team") if isinstance(near_hand_place, OwnedRef) else None
+        known_team = type(my_team) is int and my_team in (0,1)
         if not isinstance(my_team, int) or my_team not in (0, 1):
             my_team = 0
         snap.my_team = my_team
@@ -712,15 +713,40 @@ class MasterDuelReader:
         if isinstance(g, OwnedRef):
             croots = g.try_get("cardRoots")
             if isinstance(croots, OwnedRef):
-                for cr in croots.as_list(300):
+                size = croots.try_get("_size")
+                roots = croots.as_list(300)
+                snap.field_roots_complete = type(size) is int and len(roots) == size
+                seen_roots = set()
+                for cr in roots:
                     if not isinstance(cr, OwnedRef):
+                        snap.field_roots_complete = False
                         continue
                     uid = cr.try_get("uniqueId", 0)
-                    if not isinstance(uid, int) or uid <= 0:
+                    if type(uid) is not int or uid <= 0:
+                        snap.field_roots_complete = False
                         continue
+                    if uid in seen_roots:
+                        snap.field_roots_complete = False
+                    seen_roots.add(uid)
                     loc = cr.try_get("cardLocator")
                     place = loc.try_get("cardPlace") if isinstance(loc, OwnedRef) else None
                     pos_id = place.try_get("position", -1) if isinstance(place, OwnedRef) else cr.try_get("position", -1)
+                    if snap.current_act_type == 8:
+                        team = place.try_get("team") if isinstance(place, OwnedRef) else None
+                        face = cr.try_get("isFace")
+                        index = cr.try_get("index")
+                        printed = cr.try_get("cardId") if face is True else None
+                        if type(pos_id) is not int or pos_id < 0:
+                            snap.field_roots_complete = False
+                        elif pos_id < 7:
+                            if type(team) is not int or team not in (0, 1):
+                                snap.field_roots_complete = False
+                            else:
+                                # Keep overlapping and hidden roots as conflicts.
+                                # They never supply an identity for a click.
+                                valid = (type(index) is int and not index and type(printed) is int
+                                         and printed > 0 and cr.try_get("team") == team)
+                                snap.field_roots.append((team,pos_id,uid,printed if valid else 0))
                     roots_by_uid[uid] = {
                         "team": cr.try_get("team", 0),
                         "pos_id": pos_id if isinstance(pos_id, int) else -1,
@@ -738,6 +764,8 @@ class MasterDuelReader:
                         "disabled": bool(cr.try_get("cardDisabled", False)),
                         "attack_ready": bool(cr.try_get("attackReady", False)),
                     }
+                if croots.try_get("_size") != size:
+                    snap.field_roots_complete = False
 
         # 5. Read CardPlaces counts as baseline
         places = field_obj.try_get("cardPlaces")
@@ -805,6 +833,9 @@ class MasterDuelReader:
                         snap.phase = nphase
                         snap.phase_name = MD_PHASES[nphase]
                     wtn = di.try_get("bWhichTurnNow")
+                    snap.battle_visible = (known_team and type(nturn) is int and nturn >= 0
+                                           and type(nphase) is int and nphase == 3
+                                           and type(wtn) is int and wtn == my_team)
                     if isinstance(wtn, int) and wtn in (0, 1):
                         snap.turn_player = 0 if wtn == my_team else 1
                     mp = di.try_get("nMovablePhase", 0)
@@ -1593,7 +1624,7 @@ class MasterDuelReader:
                             uid=c.uid,
                             pos_id=c.pos_id,
                             slot_index=c.index,
-                            meta={"is_mine": (c.controller == 0)},
+                            meta={"is_mine": (c.controller == 0), **({"rendered":True} if c.rendered_target else {})},
                         )
                     )
             if opts:

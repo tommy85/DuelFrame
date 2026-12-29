@@ -344,7 +344,7 @@ class Clicks:
             self.say("simulation enabled")
         self.focus = Focus(self.a.win, self.reader._pid, self.net.check, say)
         self.a.win = CheckedInput(self.a.win, self.net.check, self.focus,
-                                  lambda: self.target_act == 3 and self.responding and self.advanced())
+                                  lambda: self.target_act in (3,8,9) and self.responding and self.advanced())
         (
             self.tended,
             self.moved,
@@ -688,6 +688,13 @@ class Clicks:
         s = self.reader.read_snapshot()
         if getattr(self, "last_input_state", None) is not None:
             state = {} if s.needs_action else self.input_state(s)
+            if (s.needs_action and getattr(self,"target_act",None) in (8,9)
+                    and s.prompt and s.prompt.kind == "SELECT_TARGET" and self.mode in QUEUES.values()):
+                # A partially populated prompt can omit the chosen
+                # monster. Record the same checks as for an empty prompt.
+                snapshot = self.input_state(s)
+                if any(not row["ready"] or not row["offered"] for row in snapshot.get("field", ())):
+                    state = snapshot
             if state and state != self.last_input_state:
                 self.say("input state", state)
             self.last_input_state = state
@@ -709,10 +716,27 @@ class Clicks:
             card = snap.boards[int(p != self.room.me)].mzone.get(z)
             targets.append(dict(mine=p == self.room.me, zone=z, present=bool(card), public=bool(card and card.face_up),
                                 same=bool(uid and card and card.uid == uid), index_zero=bool(card and not card.index),
+                                rendered=any(row[:3] == (p,z,uid) for row in getattr(snap,"field_roots",())),
+                                packet=bool(self.room.DuelComGetCommandMask(p,z,0) & (1 << BITS[command])),
                                 native=bool(card and card.command_mask & (1 << BITS[command])),
                                 offered=bool(card and command in card.commands),
                                 ready=self.field_matches(snap, p, z, uid, name)))
         return state
+
+    def confirm_battle(self, said):
+        """Require the next public BattleAttack declaration, even when
+        the client advanced without a separately captured mouse receipt."""
+        prior, self.attacking, self.verified_targets = self.attacking, None, None
+        if not prior or not said.get("armed"):
+            return
+        turn, player, zone, uid, targets = prior
+        facts, board = said["facts"], said["frame"]["board"]
+        if (facts.get("ask",[])[:2] != ["WaitInput",8]
+                or facts.get("log") != [["BattleAttack",player | zone<<8,1-player,-1,0]]
+                or board["turn"] != turn or board["turn_player"] != player or board["phase"] != 3
+                or board["my_player"] != player or self.room.at(player,zone,0) != uid):
+            return
+        self.verified_targets = prior
 
     def do(self, ask, rows, plan, want):
         """Clicks until the client has sent its answer to the question. What it has sent: (command, value), None if nothing has gone out."""
@@ -725,13 +749,29 @@ class Clicks:
                                      and plan[0].get("api") == "list" and plan[0].get("candidate_slot")
                                      and plan[0]["candidate_slot"][1] < 7 and len(rows) == 2)
         self.target_act = ask[1] if ask[0] == "WaitInput" and ask[1] in (3, 8, 9) else None
+        self.battle_targets, self.verified_targets = getattr(self,"verified_targets",None), None
+        self.attacking = planned = None
+        if (self.target_act == 3 and self.mode == ROOM and self.room is not None and plan and len(plan) == 1
+                and plan[0].get("api") == "command" and len(plan[0].get("args", ())) == 4):
+            player, zone, index, operation = plan[0]["args"]
+            mask = plan[0].get("attack_targets")
+            if (player == self.room.me and 0 <= zone < 7 and not index and operation == BITS["Attack"]
+                    and type(mask) is int and mask > 0 and self.room.DuelGetAttackTargetMask(player,zone) == mask):
+                uid = self.room.at(player,zone,0)
+                targets = {z:self.room.at(1-player,z,0) for z in range(7) if mask & (1<<z)}
+                if uid and self.room.card(uid) == plan[0].get("card_id") and targets and all(targets.values()):
+                    planned = self.room.DuelGetTurnNum(), player, zone, uid, targets
         self.last_input_state = {}
         try:
             with mouse_operation(self):
-                return self._drive(ask, rows, plan, want)
+                got = self._drive(ask, rows, plan, want)
+                if planned and (got == () or got and got == want):
+                    self.attacking = planned
+                return got
         finally:
             self.last_input_state = None
             self.target_act = None
+            self.battle_targets = None
             self.checking_trigger = False
             self.checking_list = False
 
@@ -776,10 +816,49 @@ class Clicks:
             uid = self.room.at(player, zone, 0)
             seat = int(player != self.room.me)
             card = cards.get(uid)
+            if card is None and seat and command == "Decide":
+                card = self.rendered_target(snap, cards, player, zone, uid, name)
             if (not card or command in card.commands or snap.boards[seat].mzone.get(zone) is not card
                     or not self.field_matches(snap, player, zone, uid, name)):
                 continue
             card.commands.append(command)
+
+    def battle_root(self, snap, player, zone, uid, name):
+        previous = getattr(self, "battle_targets", None)
+        if (not previous or self.mode != ROOM or self.target_act != 8 or not uid or not name
+                or previous[:2] != (self.room.DuelGetTurnNum(), self.room.me) or snap.turn != previous[0]+1
+                or self.room.at(previous[1],previous[2],0) != previous[3] or previous[4].get(zone) != uid
+                or not snap.field_roots_complete or not snap.battle_visible
+                or not snap.connected or not snap.in_duel or not snap.inputting or snap.duel_over
+                or snap.current_act_type != 8 or snap.phase != 3 or snap.turn_player != 0
+                or player != 1 - self.room.me or snap.my_team != self.room.me
+                or self.room.DuelGetCurrentPhase() != 3 or self.room.DuelWhichTurnNow() != self.room.me
+                or self.room.at(player,zone,0) != uid or self.room.card(uid) != name
+                or not self.room.DuelGetCardFace(player,zone,0)
+                or not self.room.DuelComGetCommandMask(player,zone,0) & d.TARGET):
+            return None
+        matches = [r for r in snap.field_roots if r[:2] == (player,zone) or r[2] == uid]
+        if (len(matches) != 1 or matches[0][:3] != (player,zone,uid)
+                or not self.field_name(player,zone,uid,name,matches[0][3])):
+            return None
+        return matches[0][3]
+
+    def rendered_target(self, snap, cards, player, zone, uid, name):
+        """A battle target can already be rendered while its command
+        record is missing. Require an independent visible root and the
+        exact active Room command. Never substitute another instance."""
+        from ..windows.state import CardSnapshot
+        board = snap.boards[1].mzone
+        if (uid in cards or zone in board or any(c.uid == uid for b in snap.boards for c in b.mzone.values())
+                or any(c.controller == 1 and c.pos_id == zone and c.index == 0 for c in cards.values())):
+            return None
+        printed = self.battle_root(snap,player,zone,uid,name)
+        if not printed:
+            return None
+        card = CardSnapshot(uid=uid, cid=printed, owner=1, controller=1, pos_id=zone,
+                            is_public=True, rendered_target=True)
+        board[zone] = cards[uid] = card
+        return card
 
     def field_name(self, player, zone, uid, printed, shown, mask=d.TARGET):
         """The HUD may show the current name of a face-up monster.
@@ -1021,13 +1100,15 @@ class Clicks:
             attack = "field_attack" in move
             player, zone, uid, name = move["field_attack" if attack else "field_target"]
             shown = prompt.options[move["index"]].cid
+            rendered = prompt.options[move["index"]].meta.get("rendered", False)
 
             def same_target(snap):
                 current = snap.prompt
                 index = move["index"]
                 if (current is None or current.kind != ("BATTLE" if attack else "SELECT_TARGET")
                         or current.act_type != self.target_act or (self.target_act == 3) != attack
-                        or attack and current.signature != prompt.signature
+                        or current.signature != prompt.signature
+                        or rendered and self.battle_root(snap,player,zone,uid,name) != shown
                         or not 0 <= index < len(current.options)
                         or not self.field_matches(snap, player, zone, uid, name)):
                     return "field target changed"

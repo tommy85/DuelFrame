@@ -366,6 +366,173 @@ class WindowsClient(unittest.TestCase):
                     self.assertIsNone(hand.move(prompt, ask, [row]))
                 self.assertEqual(row["card_id"], printed)
 
+    def test_target_and_decide_validate_again_after_hover_before_real_press(self):
+        def ref(address,**values):
+            obj = il2cpp.OwnedRef(None,address,0)
+            obj.values, obj.try_get = values, values.get
+            return obj
+        for variant in ("ok","target","button","side","index","card","decide","command","advance","preopened"):
+            with self.subTest(variant=variant):
+                a = actuator.MasterDuelActuator.__new__(actuator.MasterDuelActuator)
+                a.reader = Mock(_pid=111)
+                a.reader.ensure_connected.return_value = True,""
+                a._picked_cids = set()
+                a._exit_field_viewing_if_needed = a._wait_input_ready = Mock()
+                opt = PromptOption(0,"target","unit",cid=44,uid=17,pos_id=2,slot_index=0,meta=dict(is_mine=False))
+                from duelframe.windows.state import PendingPrompt
+                prompt = PendingPrompt("test","SELECT_TARGET",8,"target","",options=[opt])
+                snap = DuelSnapshot(my_team=0,in_duel=True,current_act_type=8,prompt=prompt)
+                a.reader.read_snapshot.return_value = snap
+                btn,confirm,buttons = ref(10),ref(11),ref(12)
+                item = ref(13,button=confirm,command=12)
+                buttons.as_array = lambda _: [item]
+                panel = ref(14,opening=variant=="preopened",cmdPlayer=1,cmdPosition=2,cmdIndex=0,cmdMax=1,buttons=buttons)
+                root = ref(15,uniqueId=17)
+                op = ref(16,player=0 if variant=="preopened" else 1,position=2,index=0,cardCommand=panel,targetCard=root)
+                worker = ref(17,decideOperation=op,currentActType=8)
+                a._get_live_roots = lambda: (None,worker,ref(18),None)
+                a._find_card_button = Mock(return_value=btn)
+                mouse = Mock()
+                mouse.get_client_geometry.return_value = 0,0,800,600
+                valid = Mock(return_value="")
+                presses = []
+                a.win = CheckedInput(mouse,Mock(),advanced=lambda: variant=="advance" and bool(presses))
+                a._get_pointed_addr = lambda:confirm.a if panel.values["opening"] else btn.a
+                def hover(*args):
+                    if panel.values["opening"]:
+                        if variant == "side":
+                            op.values["player"] = 0
+                        if variant == "index":
+                            panel.values["cmdIndex"] = 1
+                        if variant == "card":
+                            root.values["uniqueId"] = 33
+                        if variant == "decide":
+                            item.values["button"] = ref(19)
+                        if variant == "command":
+                            item.values["command"] = 3
+                    elif variant == "button":
+                        a._find_card_button.return_value = ref(21)
+                    elif variant == "target":
+                        valid.return_value = "field target changed"
+                def press(*,check):
+                    check()
+                    presses.append("decide" if panel.values["opening"] else "target")
+                    panel.values["opening"] = len(presses)==1
+                    if len(presses)==2:
+                        worker.values["currentActType"] = 0
+                mouse.move_to.side_effect, mouse.left_click.side_effect = hover,press
+                with patch.object(actuator,"IS_WINDOWS",True), patch.object(actuator,"_vp_center",return_value=(40,40)), \
+                        patch.object(actuator.time,"sleep"):
+                    outcome = a.execute(index=0,expect_signature="test",wait_next=False,sequence_check=valid)
+                self.assertEqual(outcome.ok,variant=="ok",outcome.message)
+                self.assertEqual(presses,["target","decide"] if variant=="ok" else []
+                                 if variant in ("target","button","preopened") else ["target"])
+                mouse.right_click.assert_not_called()
+
+    def test_only_a_named_rendered_battle_target_can_fill_a_missing_command_record(self):
+        for me in (0,1):
+            other = 1-me
+            room = Room(me)
+            room.s.info.update(player=me,phase=3,turn=4)
+            room.s.cards = [dict(uid=17,id=55,flags=FACE,commands=1<<12),
+                            dict(uid=19,id=59,flags=FACE,commands=1<<12),
+                            dict(uid=23,id=55,flags=FACE,commands=0)]
+            room.s.order = [dict(pos=other | z<<8 | i<<16,uid=u)
+                            for z,i,u in ((2,0,17),(6,0,19),(6,1,23))]
+            room.s.order.append(dict(pos=me | 4<<8,uid=30))
+            room.s.cards.append(dict(uid=30,id=90,flags=FACE,commands=1))
+            room.s.attack[4] = 68
+            hand = Clicks.__new__(Clicks)
+            hand.room, hand.mode = room, ROOM
+            attack = dict(api="command",args=[me,4,0,0],card_id=90,attack_targets=68)
+            want = 4,attack["args"]
+            packet = dict(armed=True,frame=dict(board=dict(turn=4,turn_player=me,my_player=me,phase=3)),
+                          facts=dict(ask=["WaitInput",8,49,2],log=[["BattleAttack",me|4<<8,other,-1,0]]))
+            for got in ((), want, (4,[me,2,0,0]), (5,[0])):
+                hand._drive = Mock(return_value=got)
+                hand.do(("WaitInput",3,0,2),[attack],[attack],want)
+                self.assertIsNone(hand.battle_targets)
+                if got in ((),want):
+                    prior = hand.attacking
+                    for missing in ([],[["BattleAttack",me|3<<8,other,-1,0]]):
+                        hand.confirm_battle(dict(packet,facts=dict(packet["facts"],log=missing)))
+                        self.assertIsNone(hand.verified_targets)
+                        hand.attacking = prior
+                    hand.confirm_battle(packet)
+                    self.assertEqual(hand.verified_targets,(4,me,4,30,{2:17,6:19}))
+                else:
+                    self.assertIsNone(hand.attacking)
+            hand.target_act = 8
+            hand.battle_targets = (4,me,4,30,{2:17,6:19})
+            row = dict(api="target",args=[other,2,0,12],card_id=55)
+            hand.rows = [row,dict(api="target",args=[other,6,0,12],card_id=59),dict(api="pass",args=[])]
+            snap = DuelSnapshot(my_team=me,connected=True,in_duel=True,inputting=True,phase=3,current_act_type=8,
+                                turn=5,field_roots_complete=True,battle_visible=True)
+            host = CardSnapshot(uid=19,cid=59,controller=1,pos_id=6,overlay_cids=[55])
+            cards = {19:host,23:CardSnapshot(uid=23,cid=55,controller=1,pos_id=6,index=1)}
+            snap.boards[1].mzone[6] = host
+            match = other,2,17,55
+            for roots in ([],[match,match],[match,(other,2,23,0)],[match,(other,2,23,55)],[(other,2,23,55)],
+                          [(me,2,17,55)],[(other,6,17,55)],[(other,2,17,59)]):
+                snap.field_roots = roots
+                hand.field_targets(snap,cards)
+                self.assertNotIn(17,cards)
+            snap.field_roots = [match]
+            for bad in (None,(4,me,4,30,{6:19}),(3,me,4,30,{2:17}),(4,other,4,30,{2:17}),
+                        (4,me,4,30,{2:23}),(4,me,4,31,{2:17})):
+                with patch.object(hand,"battle_targets",bad):
+                    hand.field_targets(snap,cards)
+                    self.assertNotIn(17,cards)
+            for kw in (dict(phase=2),dict(inputting=False),dict(duel_over=True),dict(my_team=other),
+                       dict(field_roots_complete=False),dict(battle_visible=False),dict(turn=4)):
+                with patch.dict(vars(snap),kw):
+                    hand.field_targets(snap,cards)
+                    self.assertNotIn(17,cards)
+            for kw in (dict(id=59),dict(flags=0),dict(commands=0)):
+                with patch.dict(room.s.cards[0],kw):
+                    hand.field_targets(snap,cards)
+                    self.assertNotIn(17,cards)
+            with patch.dict(snap.boards[1].mzone,{2:CardSnapshot(uid=25,cid=55,controller=1,pos_id=2)}):
+                hand.field_targets(snap,cards)
+                self.assertNotIn(17,cards)
+            hand.field_targets(snap,cards)
+            self.assertNotIn("field_roots", snap.to_dict())
+            self.assertEqual(cards[17].commands,["Decide"])
+            self.assertEqual(cards[23].commands,[])
+            self.assertIs(cards[17],snap.boards[1].mzone[2])
+            opt = PromptOption(0,"target","test",cid=55,uid=17,pos_id=2,slot_index=0,meta=dict(is_mine=False,rendered=True))
+            prompt = snap.prompt = SimpleNamespace(kind="SELECT_TARGET",act_type=8,signature="t",options=[opt])
+            result = hand.move(prompt,["WaitInput",8,49,2],[row])
+            self.assertEqual(result,dict(index=0,field_target=[other,2,17,55]))
+            hand.a = Mock()
+            hand.execute(prompt,result)
+            check = hand.a.execute.call_args.kwargs["sequence_check"]
+            self.assertEqual(check(snap),"")
+            # The native row may return while the pointer moves. The
+            # original visible target proof must still hold.
+            snap.boards[1].mzone[2] = CardSnapshot(uid=17,cid=55,controller=1,pos_id=2)
+            for bad in (dict(battle_visible=False),dict(field_roots_complete=False),dict(turn=4),dict(phase=1),
+                        dict(field_roots=[(other,2,23,55)])):
+                with patch.dict(vars(snap),bad):
+                    self.assertTrue(check(snap))
+            snap.prompt = SimpleNamespace(kind="SELECT_TARGET",act_type=8,signature="other",options=[opt])
+            self.assertTrue(check(snap))
+            snap.prompt = prompt
+            self.assertEqual(check(snap),"")
+            snap.boards[1].mzone.pop(2)
+            self.assertTrue(check(snap))
+
+    def test_a_missing_target_popup_does_not_authorize_the_hud_confirm(self):
+        a = actuator.MasterDuelActuator.__new__(actuator.MasterDuelActuator)
+        a._exec_select_target_one = Mock(return_value=(True,""))
+        a._get_live_roots = Mock(side_effect=AssertionError("unrelated HUD confirm"))
+        a._click_button = Mock()
+        opt = PromptOption(0,"target","unit",cid=44,uid=17,pos_id=2,slot_index=0,meta=dict(is_mine=False))
+        prompt = SimpleNamespace(options=[opt],max_select=1,raw_data={})
+        self.assertEqual(a._exec_select_target(1,prompt,[0],[],target_check=Mock()),(True,""))
+        a._get_live_roots.assert_not_called()
+        a._click_button.assert_not_called()
+
     def test_room_target_is_bound_by_the_live_slot_not_its_label(self):
         for me in (0, 1):
             hand = Clicks.__new__(Clicks)
