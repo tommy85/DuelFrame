@@ -1062,11 +1062,20 @@ def material_group(shadow, *, opening=False):
             hand = shadow.pile(p,HAND)
             marked = shadow.want[start+j][2] >> 8
             if (not 0 <= marked < len(hand) or len(hand) != len(set(hand)) or not all(hand)
-                    or not old >> 14 & 1 or count - len(hand_slots) < 3 or marked in hand_slots.values()
+                    or not old >> 14 & 1 or marked in hand_slots.values()
                     or shadow.want[start+j] != ["CardLockon",p,marked << 8 | HAND,1,0]
                     or index != marked - sum(i < marked for i in hand_slots.values())
                     or hand[marked] in grave):
                 return None
+            if count - len(hand_slots) < 3:
+                # The last hand payment leaves only one grave receipt.
+                # It must be the second of two cards, after that receipt,
+                # with the caller still present in the compacted hand.
+                if (count != 2 or j != 1 or hand_slots or group[0] not in grave
+                        or getattr(shadow.arrivals,"raised",{}).get(start) != shadow.arrivals.by_row[at]
+                        or place(shadow.want[summon][2])[:2] != (p,HAND)
+                        or shadow.want[summon+2][3] not in (5,0x4005)):
+                    return None
             uid = hand[marked]
             hand_slots[uid] = marked
         else:
@@ -1326,6 +1335,34 @@ def bind_anonymous_material(s):
     return True
 
 
+def returned_to_hand(s, uid, way, m):
+    """A public field return names the exact instance, even without
+    a separate hand disclosure. Verify the last move into this shuffle."""
+    p = s.him
+    shuffle,stays = s.book.shuffles[m]
+    if (uid in s.held or not way or not 0 < shuffle < s.cursor or not stays
+            or len(set(stays)) != len(stays) or not all(stays)
+            or sum(s.book.of[t] == way for t in stays) != 1):
+        return False
+    # An intervening hand change would need its own slot accounting.
+    for k in range(shuffle-1,-1,-1):
+        row = s.want[k]
+        if s.uids[k] != uid:
+            if (row[0] == "HandShuffle" and row[1] == p or row[0] == "CardMove"
+                    and (place(row[2])[:2] == (p,HAND) or place(row[3])[:2] == (p,HAND))):
+                return False
+            continue
+        _,reason,src,dst,mid = row
+        owner,zone,index = place(src)
+        stay = s.book.about[k]
+        return (row[0] == "CardMove" and not reason and mid and mid not in EXTRA_MONSTERS and mid == s.card(uid)
+                and owner == p and zone < HAND and not index and src >> 14 in (1,3)
+                and place(dst)[:2] == (p,HAND) and not dst >> 14
+                and place(dst)[2] < len(stays)
+                and stay and s.book.of[stay] == way and s.book.label(way) == mid)
+    return False
+
+
 def bind_remaining_material(s):
     """At the actual hand pick, earlier confirmed grave choices can
     have excluded a namesake. Preserve every earlier and later material,
@@ -1352,7 +1389,8 @@ def bind_remaining_material(s):
     caller = s.whose(summon) if zone == HAND else current(s,summon)
     if (owner != p or zone not in (HAND,GRAVE) or index >= len(survivors)
             or survivors[index] != caller
-            or s.want[summon+2] != ["CutinSuccess",p,0,5,move[4]]):
+            or s.want[summon+2] not in (["CutinSuccess",p,0,5,move[4]],
+                                        ["CutinSuccess",p,0,0x4005,move[4]])):
         return False
     offered = {u:z for _,u,z,*_ in menu["items"]}
     if (old in offered or len(offered) != len(menu["items"]) or set(offered).intersection(group[:cut])
@@ -1376,7 +1414,8 @@ def bind_remaining_material(s):
     if (not 0 <= shuffle < at or s.want[shuffle] != ["HandShuffle",p,0,0,0]
             or any(s.owner(w) != u or not s.real(u) or s.real(u) != s.card(u)
                    or s.e("DuelGetHandCardOpen",p,hand.index(u)) & 255
-                   or s.stay.get(u,-1) >= at or not previous_hand_reveal(s,u,w,shuffle)
+                   or s.stay.get(u,-1) >= at
+                   or not (previous_hand_reveal(s,u,w,shuffle) or returned_to_hand(s,u,w,m))
                    for u,w in ((old,x),(new,y)))):
         return False
     a,b = book.ways[x],book.ways[y]

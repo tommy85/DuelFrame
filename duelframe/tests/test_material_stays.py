@@ -265,6 +265,85 @@ class MaterialStays(unittest.TestCase):
         self.assertEqual(s.held,{50,52})
         self.assertFalse(s.book.crossed)
 
+    def pair_after_return(self):
+        s = self.remaining_hand()
+        # Only a single grave card and a single hand slot return to
+        # the deck. The caller remains in the hand until both are paid.
+        for rows in (s.want,s.uids,s.book.about):
+            del rows[10],rows[7]
+        s.arrivals.by_row = {7:s.seat.stays[10]}
+        s.arrivals.raised = {5:s.seat.stays[10]}
+        s.asked[0]["end"] = 13
+        self.zones[HAND].append(54)
+        card = s.card
+        s.card = lambda u:103 if u == 54 else card(u)
+        s.whose = lambda i:54 if i == 10 else 0
+        s.want[10][2] = slot(HAND,1,False)
+        s.want[12][3] = 0x4005
+        s.want[:4] = [["CardMove",11<<16,slot(DECK,up=False),slot(HAND,up=False),0],
+                      ["CardLockon",0,HAND,2,103], ["ChainStep",257,4,0,200],
+                      ["CardMove",0,slot(2),slot(HAND,2,False),101]]
+        s.book.name[1] = 101
+        caller = s.book.new(None)
+        s.book.name[caller] = 103
+        stay = s.book.stay(s.book.of[caller],0)
+        s.book.shuffles[0][1].append(stay)
+        s.book.about[10] = stay
+        s.book.about[:4] = [2,2,0,1]
+        s.uids[:4] = [52,52,0,50]
+        s.held.discard(50)
+        return s
+
+    def test_two_materials_bind_the_returned_field_card_after_a_grave_receipt(self):
+        s = self.pair_after_return()
+        self.assertEqual(piles.material_group(s),([10,50],{50:0}))
+        self.assertEqual(piles.material(s,self.menu,[]),2)
+        self.assertTrue(piles.bind_remaining_material(s))
+        s.exchange.assert_called_once_with(0,HAND,0,1)
+        self.assertEqual([s.book.of[t] for t in self.stays],[2,1,3])
+        self.assertEqual(s.held,{52})
+        self.assertFalse(s.book.crossed)
+
+    def test_field_return_and_material_receipts_are_independent_proofs(self):
+        for issue in ("face down","other player","overlay","destination","outside","reserved","cost","name",
+                      "uid","way","earlier","caller","promotion","type","other hand","all hand",
+                      "missing","short shuffle","extra monster"):
+            with self.subTest(issue=issue):
+                self.setUp()
+                s = self.pair_after_return()
+                move = s.want[3]
+                if issue == "face down": move[2] = slot(2,up=False)
+                if issue == "other player": move[2] ^= 1
+                if issue == "overlay": move[2] = slot(2,1)
+                if issue == "destination": move[3] ^= 1
+                if issue == "outside": move[3] = slot(HAND,3,False)
+                if issue == "reserved": s.held.add(50)
+                if issue == "cost": move[1] = 1 << 24
+                if issue == "name": move[4] = 103
+                if issue == "uid": s.uids[3] = 54
+                if issue == "way": s.book.about[3] = 2
+                if issue == "earlier":
+                    for cells in (s.want,s.uids,s.book.about):
+                        cells[2],cells[3] = cells[3],cells[2]
+                    s.want[3] = ["HandShuffle",0,0,0,0]
+                if issue == "caller": s.whose = lambda i:52
+                if issue == "promotion": s.arrivals.raised[5] = s.seat.stays[20]
+                if issue == "short shuffle": s.book.shuffles[0][1].pop()
+                if issue == "extra monster": s.book.name[1] = move[4] = 104
+                if issue == "missing": s.arrivals.raised.clear()
+                if issue == "type": s.want[12][3] = 0x4006
+                if issue in ("type","missing","promotion","caller"):
+                    self.assertIsNone(piles.material_group(s))
+                    self.assertIsNone(piles.material(s,self.menu,[]))
+                if issue == "other hand": s.e.list.return_value["items"].append([103,54,HAND])
+                if issue == "all hand":
+                    s.want[5][2] = HAND | 1 << 8
+                    s.want[7][2:] = [slot(HAND,1),slot(DECK,up=False),0]
+                    self.assertIsNone(piles.material_group(s))
+                self.assertFalse(piles.bind_remaining_material(s))
+                self.assertEqual(s.book.swaps,0)
+                s.exchange.assert_not_called()
+
     def test_bind_a_remaining_slot_without_moving_the_hand_summon(self):
         for caller in (54,52):
             self.setUp()
