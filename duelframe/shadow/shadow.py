@@ -1780,6 +1780,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 who = a if view == "RunList" else speaker if view == "RunDialog" else commander
                 if view == "ChainEnd":
                     self.public_decline(a, b, c)
+                if view == "RunDialog" and (a,b,who) == (2,590,0):
+                    eligibility.align_shown_cost(self,c)
                 public.event(view, a, b, c)
                 n = len(seat.log)
                 seat.event(view, a, b, c, who)

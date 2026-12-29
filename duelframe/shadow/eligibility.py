@@ -1012,6 +1012,93 @@ def grave_branches(s, at, end):
     return dict(zip(slots,required)) if len(slots) >= len(required) else {}
 
 
+def shown_cost(s):
+    """The hand cost itself, the confirmed field effect and the
+    subsequent shuffle have all been announced before the next prompt."""
+    at, p = s.cursor, s.him
+    if (not 0 < at < len(s.want) or s.next >= len(s.asked)
+            or s.next and s.asked[s.next-1]["end"] > at-1):
+        return None
+    q = s.asked[s.next]
+    if (q["end"] != at+3 or at+3 > len(s.want) or not q.get("said") or not s.public.activating
+            or s.public.chain or s.public.resolving or s.public.locked):
+        return None
+    action, show, link, shuffle = s.want[at-1:at+3]
+    z, mid, n = place(action[1])[1],action[4],action[3]>>16
+    if (not 7 <= z <= 11 or not mid or not n or action != ["CardHappen",1<<14|z<<1|p,mid,n<<16,mid]
+            or show[:2] != ["CardLockon",p] or show[2] & 255 != HAND or show[3] != 2 or not show[4]
+            or link != ["ChainSet",257*p,z,1,mid] or shuffle != ["HandShuffle",p,0,0,0]):
+        return None
+    source = s.uids[at-1]
+    if (not source or source & 1 != p
+            or s.public.activating != dict(player=p,zone=z,uid=source,card=mid,effect=n)):
+        return None
+    packet = q["said"][0]
+    frame, facts = packet["frame"],packet["facts"]
+    board = frame["board"]
+    hand, slot, card = s.pile(p,HAND), show[2]>>8, show[4]
+    if (q["ask"] != ["RunDialog",4,1,3] or frame.get("window") != "RunDialog"
+            or frame.get("subtype") != 4 or facts.get("ask") != q["ask"] or facts.get("hand") != []
+            or facts.get("chain") != [dict(player=p,zone=z,card=mid,effect=n,number=1,
+                                           state=0,now=[p,z,0],targets=[])]
+            or facts.get("locked") != [] or facts.get("activating") is not None
+            or facts.get("resolving") is not None or not facts.get("happened")
+            or facts["happened"][-1] != dict(turn=board["turn"],player=p,zone=z,card=mid,effect=n)
+            or board["my_player"] != s.me or board["turn"] != s.e("DuelGetTurnNum")
+            or board["phase"] not in (2,4) or board["phase"] != s.e("DuelGetCurrentPhase")
+            or board["turn_player"] != p or s.e("DuelWhichTurnNow") != p
+            or board["lp"] != [s.e("DuelGetLP",side) for side in (0,1)]
+            or not visible_source(s,board,(p,z,0),source,mid)
+            or not 0 <= slot < len(hand) or len(hand) != board["counts"][p][HAND]
+            or not all(hand) or len(set(hand)) != len(hand) or source in hand
+            or hand[slot] & 1 != p or s.card(hand[slot]) != card or s.real(hand[slot]) != card):
+        return None
+    return hand,slot,mid
+
+
+def align_shown_cost(s, word):
+    """The simulator can automatically present the first eligible
+    copy. At its reveal callback, put that same instance in the public
+    slot only if two indistinguishable copies shared the last shuffle."""
+    p, uid = s.him, word & 0xffff
+    if (word >> 16 != p or not s.stack or not uid or uid & 1 != p
+            or s.e.waiting != ("RunDialog",2,590,word,0) or not s.public.showing
+            or s.public.showing[:2] != (p,HAND) or not (proof := shown_cost(s))):
+        return False
+    hand,slot,_ = proof
+    twin, other = hand[slot],s.public.showing[2]
+    prev = s.stack[-1]
+    if (uid == twin or not 0 <= other < len(hand) or hand[other] != uid
+            or s.trail[-2:] != [("HandOpen",p,2,uid),("CardLockon",p,other<<8|HAND,2)]
+            or prev.cursor != s.cursor or prev.next != s.next or prev.waiting != ("RunDialog",3,351,0,p)
+            or not 1 <= prev.n <= len(prev.ways) or prev.ways[prev.n-1] != [("DuelDlgSetResult",1)]
+            or s.card(twin) != s.card(uid) or s.real(uid) != s.card(uid)
+            or [i for i in range(len(hand)) if s.e("DuelGetHandCardOpen",p,i) & 255] != [other]):
+        return False
+    x,y = s.way(uid),s.way(twin)
+    book, m = s.book,s.mixed(x,y)
+    if (m is None or s.owner(x) != uid or s.owner(y) != twin or uid in s.held or twin in s.held
+            or s.want[book.shuffles[m][0]] != ["HandShuffle",p,0,0,0]):
+        return False
+    # A name learned at this very disclosure (or in a later stay)
+    # cannot establish that both copies were known before the shuffle.
+    for way in (x,y):
+        before = book.ways[way][:book.cut(way,m)]
+        if {book.name[t] for t in before if book.name[t]} != {s.card(uid)}:
+            return False
+    old = book.ways[x][book.cut(x,m)]
+    new = book.ways[y][book.cut(y,m)]
+    if (new != book.about[s.cursor] or book.name[new] != s.card(uid) or book.name[old]
+            or s.stay.get(uid,-1) >= s.cursor or s.stay.get(twin,-1) >= s.cursor
+            or any(book.about[k] in (old,new) for k in range(book.shuffles[m][0]+1,s.cursor))):
+        return False
+    if not s.hand_swap(m,[old,new],[uid,twin],0,1):
+        return False
+    s.exchange(p,HAND,other,slot)
+    s.stats["hand disclosure bound at confirmation"] += 1
+    return True
+
+
 def tribute_level(s, at, end):
     """A field monster Tributes itself and another face-up monster.
     Preserve the current Level sum only if each visible payer's current
