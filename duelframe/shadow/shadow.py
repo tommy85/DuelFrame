@@ -1749,16 +1749,11 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                     queued[at] += count
                     self.stats["queued roll results"] += count
             elif (at < len(self.want) and (row := self.want[at])[0] == "CardLockon"
-                  and row[3] == 2 and row[2] & 255 == EXTRA and (count := pending.reveal_count(e.work))):
+                  and row[3] == 2 and row[2] & 255 == EXTRA):
                 # The effect has already published the random group to
                 # this seat. Use those public instances in display order,
                 # without changing a deck or generating a different roll.
-                player = row[1] & 1
-                group = [(b >> 8, card) for view, a, b, c, card in self.want[at:at+count]
-                         if view == "CardLockon" and a & 1 == player and b & 255 == EXTRA and c == 2]
-                slots = {u: self.card(u) for i, u in enumerate(self.pile(player, EXTRA))
-                         if not e("DuelGetCardFace", player, EXTRA, i) & 255}
-                if pending.displayed(e.work, group, slots, public.shown[EXTRA][player]):
+                if extra.displays(self, at):
                     self.stats["reveals bound to published instances"] += 1
             elif (at < len(self.want) and (row := self.want[at])[0] == "CardLockon"
                   and row[3] == 1 and row[2] & 255 == HAND):

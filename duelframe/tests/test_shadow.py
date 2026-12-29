@@ -194,6 +194,95 @@ class Parts(unittest.TestCase):
         struct.pack_into("<I", work, pending.QUEUE, 0)
         self.assertEqual(pending.reveal_count(work), 0)
 
+    def test_extra_series_binds_the_first_animation_and_the_subsequent_selection(self):
+        for player in (0,1):
+            work = bytearray(base.LOW)
+            u,v,w,x = (n+player for n in (82,86,100,110))
+            cards = {u:21, v:24, w:27, x:24}
+            command = ((base.EXTRA*2+player)<<15) | pending.SHOW_MEMBER
+            struct.pack_into("<I",work,pending.LENGTH,1)
+            struct.pack_into("<II",work,pending.QUEUE,command,w)
+            struct.pack_into("<3H",work,pending.MEMBER_COUNT,2,w,u)
+            shown = {u:0,v:1,w:2}
+            before = work.copy()
+            self.assertEqual(pending.member_count(work,player),2)
+            self.assertFalse(pending.member_count(work,1-player))
+            for rows in ([(1,24)],[(1,24),(2,21)],[(2,27),(2,27)],[(0,21),(4,24)]):
+                self.assertFalse(pending.displayed(work,rows,cards,shown,player=player))
+                self.assertEqual(work,before)
+            self.assertTrue(pending.displayed(work,[(1,24),(3,24)],cards,shown,player=player))
+            struct.pack_into("<2H",before,pending.MEMBER_UIDS,v,x)
+            struct.pack_into("<I",before,pending.QUEUE+4,v)
+            self.assertEqual(work,before)
+            self.assertEqual(shown,{u:0,v:1,w:2})
+            self.assertFalse(pending.displayed(work,[(1,24),(3,24)],cards,shown,player=player))
+            # The second animation is not the start of a new group.
+            struct.pack_into("<I",work,pending.QUEUE+4,x)
+            self.assertFalse(pending.member_count(work,player))
+
+    def test_sequential_reveal_needs_its_link_and_complete_current_interval(self):
+        from duelframe.shadow.extra import displays
+        for change in ("ok","foreign","short","boundary","stale","more","unrelated","source",
+                       "mismatch","duplicate","inactive","hidden","ambiguous"):
+            with self.subTest(change=change):
+                work = bytearray(base.LOW)
+                struct.pack_into("<I",work,pending.LENGTH,1)
+                struct.pack_into("<II",work,pending.QUEUE,base.EXTRA<<16 | pending.SHOW_MEMBER,84)
+                struct.pack_into("<3H",work,pending.MEMBER_COUNT,2,84,82)
+                rows = [["ChainStep",257,3,0,100],["CardLockon",0,base.EXTRA,2,24],
+                        ["CardLockon",0,base.EXTRA | 256,2,26],["ChainEnd",257,3,1,100]]
+                cards = {80:24,82:24,84:26}
+                current = dict(number=1,player=1,zone=3,state=1,card=100)
+                chain = [current]
+                start,end = 0,4
+                if change=="foreign":rows[2][1] = 2
+                if change=="short":end = 2
+                if change=="boundary":start = 1
+                if change=="stale":current["number"] = 2
+                if change=="more":rows[3] = ["CardLockon",0,base.EXTRA | 512,2,24]
+                if change=="unrelated":rows[0][1] = 0
+                if change=="source":rows[0][2] = 4
+                if change=="mismatch":rows[0][-1] = 101
+                if change=="duplicate":chain.append(current.copy())
+                if change=="inactive":current["state"] = 2
+                if change=="ambiguous":
+                    cards[86] = 26
+                    struct.pack_into("<H",work,pending.MEMBER_UIDS+2,86)
+                class Local:
+                    def __call__(self,name,p,z,i):
+                        return int(change=="hidden" and i==1)
+                e = Local()
+                e.work = work
+                s = SimpleNamespace(e=e,want=rows,cursor=1,asked=[dict(end=start),dict(end=end)],next=1,
+                                    public=SimpleNamespace(chain=chain,resolving=1,shown={base.EXTRA:[{},{}]}),
+                                    card=cards.__getitem__,pile=lambda p,z:list(cards),seat=SimpleNamespace(stays={80:1}))
+                before=work.copy()
+                self.assertEqual(displays(s,1),change=="ok")
+                if change=="ok":
+                    # Prefer the original selected 82 over unselected 80 of the very same printing.
+                    struct.pack_into("<2H",before,pending.MEMBER_UIDS,82,84)
+                    struct.pack_into("<I",before,pending.QUEUE+4,82)
+                self.assertEqual(work,before)
+
+    def test_extra_series_rejects_ambiguous_or_stale_groups_without_writes(self):
+        data = bytearray(base.LOW)
+        struct.pack_into("<I",data,pending.LENGTH,1)
+        struct.pack_into("<II",data,pending.QUEUE,base.EXTRA<<16 | pending.SHOW_MEMBER,12)
+        struct.pack_into("<3H",data,pending.MEMBER_COUNT,2,12,16)
+        cards = {10:35,12:26,16:28,18:33}
+        for offset,value in ((pending.LENGTH,2),(pending.QUEUE,0),(pending.QUEUE+4,16),
+                             (pending.MEMBER_COUNT,0),(pending.MEMBER_COUNT,1),
+                             (pending.MEMBER_UIDS+2,12),(pending.MEMBER_UIDS+2,19)):
+            work = data.copy()
+            struct.pack_into("<H",work,offset,value)
+            before = work.copy()
+            self.assertFalse(pending.displayed(work,[(0,35),(1,33)],cards,{},player=0))
+            self.assertEqual(work,before)
+        for prior in ({18:0,16:0},{18:1},{22:0}):
+            work = data.copy()
+            self.assertFalse(pending.displayed(work,[(0,35),(1,33)],cards,prior,player=0))
+            self.assertEqual(work,data)
+
     def test_public_return_binds_only_the_record_cleared_by_the_material_selection(self):
         s = Shadow.__new__(Shadow)
         at = base.NODES + 16

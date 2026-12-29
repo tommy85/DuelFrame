@@ -2,9 +2,51 @@
 from __future__ import annotations
 
 from collections import Counter
-from . import engine
+from . import engine, pending
 from .base import EXTRA, EXTRA_MONSTERS, Lost, OUT
 from .ledger import place
+
+
+def displays(s, at):
+    """Match a complete Extra Deck display inside the current observation."""
+    if at != s.cursor or not 0 <= at < len(s.want):
+        return False
+    start = s.asked[s.next-1]["end"] if s.next else 0
+    end = s.asked[s.next]["end"] if s.next < len(s.asked) else len(s.want)
+    if not start <= at < end <= len(s.want):
+        return False
+    e, player = s.e, s.want[at][1] & 1
+    count, member = pending.reveal_count(e.work), None
+    if not count:
+        count = pending.member_count(e.work,player)
+        if not count or at <= start or not s.public.resolving:
+            return False
+        active = [r for r in s.public.chain if r["state"] == 1]
+        if len(active) != 1:
+            return False
+        link = active[0]
+        if (link["number"] != s.public.resolving or not link["card"] or link["player"] not in (0,1)
+                or s.want[at-1] != ["ChainStep",link["player"]*257,link["zone"],0,link["card"]]):
+            return False
+        member = player
+    if at+count > end:
+        return False
+    group = []
+    for view,a,b,c,card in s.want[at:at+count]:
+        if (view != "CardLockon" or a & 1 != player or b & 255 != EXTRA or c != 2
+                or member is not None and a != player):
+            return False
+        group.append((b>>8,card))
+    if member is not None and at+count < end:
+        v,a,b,c,_ = s.want[at+count]
+        if v == "CardLockon" and c == 2 and b & 255 == EXTRA and a & 1 == player:
+            return False
+    pile = s.pile(player, EXTRA)
+    if len(set(pile)) != len(pile):
+        return False
+    slots = {u:s.card(u) for i,u in enumerate(pile) if not e("DuelGetCardFace",player,EXTRA,i) & 255}
+    return pending.displayed(e.work,group,slots,s.public.shown[EXTRA][player],
+                             player=member,protected=s.seat.stays)
 
 
 def register(s, inspections, start, end):

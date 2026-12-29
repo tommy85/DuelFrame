@@ -13,6 +13,7 @@ TOSS, ROLL_ONE, HURT = 0x5E, 0x5F, 0x24
 FORFEIT = 0x22
 SINGLE = 1 << 24
 SHOW_GROUP, SHOW_UIDS = 0xFFFF0028, 23290
+SHOW_MEMBER, MEMBER_COUNT, MEMBER_UIDS = 0x59, 22316, 22318
 BLIND_GROUP, BLIND_UIDS = 0x0D, SOURCE + 2
 BLIND_REMAINDER = 22324
 DIALOG_KIND, DIALOG_PLAYER, COST_MASK = 15508, 15512, 23512
@@ -370,34 +371,77 @@ def reveal_count(work):
     return count if mode == 0xFFFD else 0
 
 
-def displayed(work, group, slots, shown):
+def member_count(work, player):
+    """A series of individual Extra Deck displays has one shared selection.
+    Its first queued instance must agree with the head of the selection.
+    """
+    from .base import EXTRA
+    if (player not in (0,1) or len(work) < MEMBER_UIDS+2 or word(work,LENGTH) != 1
+            or word(work,QUEUE) != ((EXTRA*2+player)<<15 | SHOW_MEMBER)):
+        return 0
+    count, first = struct.unpack_from("<HH", work, MEMBER_COUNT)
+    if (count < 2 or MEMBER_UIDS+2*count > len(work) or not first or first & 1 != player
+            or word(work, QUEUE+4) != first):
+        return 0
+    return count
+
+
+def displayed(work, group, slots, shown, *, player=None, protected=()):
     """Apply a published group to the private engine's reveal buffer.
     A repeated reveal must use its existing display index. The remaining
     indices are allocated in disclosure order. Validate the whole group
     before applying any change.
     """
-    n = reveal_count(work)
-    if not n or n != len(group) or n > len(slots):
+    n = reveal_count(work) if player is None else member_count(work,player)
+    offset = SHOW_UIDS if player is None else MEMBER_UIDS
+    if (not n or n != len(group) or n > len(slots) or offset+2*n > len(work)
+            or not shown.keys() <= slots.keys() or set(shown.values()) != set(range(len(shown)))
+            or any(type(u) is not int or not 0 < u <= 0xffff
+                   or player is not None and u & 1 != player for u in slots)):
         return False
-    current = struct.unpack_from(f"<{n}H", work, SHOW_UIDS)
+    current = struct.unpack_from(f"<{n}H", work, offset)
     if len(set(current)) != n or not all(u and u in slots for u in current):
         return False
     known = {i: u for u, i in shown.items()}
-    picked = []
-    for old, (index, name) in zip(current, group):
-        if not name or index > len(known):
+    # Bind prior public ordinals first. A new ordinal cannot take the
+    # instance of an old display, even if that row comes later in this group.
+    picked = [None]*n
+    used = set(shown)
+    next_index = len(known)
+    for k, (index, name) in enumerate(group):
+        if type(index) is not int or not 0 <= index <= next_index or type(name) is not int or name <= 0:
             return False
         if index in known:
             uid = known[index]
+            if uid in picked or slots[uid] != name:
+                return False
+            picked[k] = uid
+        elif index == next_index:
+            next_index += 1
         else:
-            uid = next((u for u in (old, *slots) if slots[u] == name and u not in known.values()), None)
-            known[index] = uid
-        if not uid or uid in picked or slots.get(uid) != name:
             return False
-        picked.append(uid)
+    # Consume matching members in their original relative order before
+    # looking in the whole pile. This also preserves duplicate order.
+    for k, (_, name) in enumerate(group):
+        if picked[k] is not None:
+            continue
+        uid = next((u for u in current if u not in used and slots[u] == name), None)
+        if uid is None:
+            # Fresh anonymous copies have no public order. Never use a
+            # tie to substitute a copy with a distinct public history.
+            candidates = [u for u in slots if u not in used and slots[u] == name]
+            if not candidates or len(candidates)>1 and any(u in protected for u in candidates):
+                return False
+            uid = candidates[0]
+        picked[k] = uid
+        used.add(uid)
     if tuple(picked) == current:
         return False
-    struct.pack_into(f"<{n}H", work, SHOW_UIDS, *picked)
+    # The later list (including a possible summon) reads the shared
+    # selection. The first presentation has already copied its first ID.
+    struct.pack_into(f"<{n}H", work, offset, *picked)
+    if player is not None:
+        struct.pack_into("<H", work, QUEUE+4, picked[0])
     return True
 
 
