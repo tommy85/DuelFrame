@@ -4164,6 +4164,10 @@ class Rules:
                 # instead can change the following response window.
                 return [say(1)]
             if a == 3:
+                if (b in (35, 93) and not c and rows and rows[0][0] in ("RunSpSummon", "CardMove")
+                        and continuation.another(self, b, e.dialog()["mix"])):
+                    self.stats["repeat confirmed by public group"] += 1
+                    return [say(1)]
                 if (b == 1 and 0 < c < 65536 and rows and rows[0][0] in ("CardMove", "CardLockon")
                         and continuation.confirmed(self, c, e.dialog()["mix"])):
                     self.stats["continuation confirmed by public resolution"] += 1

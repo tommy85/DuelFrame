@@ -1,6 +1,6 @@
 """Private confirmations whose complete public result is already in this interval."""
 
-from .base import DECK, GRAVE, HAND
+from .base import DECK, GRAVE, HAND, OUT
 from .piles import resolving_link
 from .ledger import place
 
@@ -137,3 +137,133 @@ def confirmed(s, uid, mix):
         return False
     proof = repeated_sets if mix[0] == [1, 38] else hand_return
     return proof(s, start, end, source, uid)
+
+
+def face(s, p, z, index, instance, card):
+    return bool(instance and card and s.uid(p, z, index) == instance
+                and s.e("DuelGetCardFace", p, z, index) & 255 and s.card(instance) == card)
+
+
+def paid_before_response(s, source, index, effect):
+    """At ChainSet several prompts can see exactly the same state.
+    Keep the entire cost together. Validate every intervening prompt
+    until the first interval with a nonempty public log is reached."""
+    _, zone, number, card = source
+    p, end = s.him, s.cursor-3
+    for j in range(s.next-1, -1, -1):
+        q = s.asked[j]
+        start = s.asked[j-1]["end"] if j else 0
+        if q["end"] != end or not q.get("said") or not 0 <= start <= end:
+            return False
+        offset = start
+        for block in q["said"]:
+            facts = block["facts"]
+            board = block["frame"]["board"]
+            links = facts["chain"]
+            if (facts["log_at"] != offset or facts["log"] != s.want[offset:end]
+                    or facts["activating"] or facts["locked"] or facts["resolving"]
+                    or len(links) != number or any(x["number"] != k or x["state"] for k, x in enumerate(links, 1))
+                    or links[-1] != dict(player=p, zone=zone, number=number, card=card, effect=effect,
+                                         state=0, now=[p, OUT, index], targets=[])
+                    or board["my_player"] != s.me or board["counts"][p][OUT] != index+1
+                    or [(x["card_id"], x["face_up"]) for x in board["cards"]
+                        if (x["player"], x["locate"], x["index"]) == (p, OUT, index)] != [(card, True)]):
+                return False
+            offset = end
+        if start != end:
+            return start <= end-3
+    return False
+
+
+def place_another(s, mid, source, uid, start, end):
+    """A pair of face-up placements including at least one from deck. The actor left
+    the field as cost, so check its current banished instance."""
+    p, at = s.him, s.cursor
+    if (not 0 <= source[1] < 7 or at < 6 or at+3 > end or uid & 1 != p
+            or not same_link(s, at-1, start, source, uid)):
+        return False
+    action, cost, announced = s.want[at-6:at-3]
+    first, second, shuffle, close = s.want[at-1:at+3]
+    origin = p | source[1] << 1 | 1 << 14
+    who, zone, i = place(cost[3])
+    active = s.public.chain[source[2]-1]
+    effect = active.get("effect")
+    if (not effect or active.get("targets") != [] or action[3] != effect << 16
+            or s.e("DuelGetCardNum", p, OUT) != i+1
+            or (at-6 < start and (start != at-3 or not paid_before_response(s, source, i, effect)))):
+        return False
+    if (action[:3] != ["CardHappen", origin, source[3]] or action[4] != source[3]
+            or cost[2] not in (origin, origin | 1 << 15)
+            or cost != ["CardMove", 1 << 24, cost[2], p | OUT << 1 | i << 6 | 1 << 14, source[3]]
+            or announced != ["ChainSet", *source] or s.uids[at-6:at-3] != [uid]*3
+            or not face(s, who, zone, i, uid, source[3]) or not mid or first[4] != mid
+            or shuffle != ["DeckShuffle", p, 0, 0, 0] or close != ["ChainEnd", *source]):
+        return False
+    deck = p | DECK << 1
+    if deck not in (first[2], second[2]):
+        return False
+    for row in first, second:
+        z = place(row[3])[1]
+        owner, pile, position = place(row[2])
+        if (not 7 <= z <= 11 or not row[4]
+                or row != ["CardMove", 13 << 16, row[2], p | z << 1 | 1 << 14, row[4]]):
+            return False
+        if row[2] != deck and ((owner, pile) != (p, HAND) or row[2] >> 14
+                               or position >= s.e("DuelGetCardNum", p, HAND) + int(row is first)):
+            return False
+    a, b = place(first[3])[1], place(second[3])[1]
+    return (a != b and s.uids[at-1] & 1 == p and s.uids[at-1] != uid
+            and face(s, p, a, 0, s.uids[at-1], mid)
+            and not s.e("DuelGetCardNum", p, b)
+            and (second[2] != deck or s.e("DuelGetCardNum", p, DECK) > 0))
+
+
+def generated_summons(s, mid, source, uid, start, end):
+    """Each generated monster arrives in a separate empty zone without
+    leaving a pile. Confirm the completed summons and the whole suffix."""
+    p, at = s.him, s.cursor
+    if not 7 <= source[1] <= 11 or not face(s, p, source[1], 0, uid, source[3]):
+        return False
+    begin = at
+    while begin >= start+2 and s.want[begin-2][0] == "RunSpSummon" and s.want[begin-1][0] == "CutinSuccess":
+        begin -= 2
+    if begin == at or not same_link(s, begin, start, source, uid):
+        return False
+    seen, zones, i = {uid}, set(), begin
+    while i+2 <= end and s.want[i][0] == "RunSpSummon":
+        arrival, success = s.want[i:i+2]
+        z = place(arrival[1])[1]
+        if (not 0 <= z < 5 or z in zones or arrival != ["RunSpSummon", p | z << 1 | 3 << 14, 0, 0, mid]
+                or success != ["CutinSuccess", p, 0, p << 12 | 5, mid]):
+            return False
+        zones.add(z)
+        if i < at:
+            new = s.uids[i]
+            if new & 1 != p or new in seen or new != s.uids[i+1] or not face(s, p, z, 0, new, mid):
+                return False
+            seen.add(new)
+        elif s.e("DuelGetCardNum", p, z):
+            return False
+        i += 2
+    return at < i < end and s.want[i] == ["ChainEnd", *source]
+
+
+def another(s, kind, mix):
+    """The public continuation text identifies the previous card. It
+    does not, by itself, say that another card was actually chosen."""
+    if (kind not in (35, 93) or s.waiting != ("RunDialog", 3, kind, 0, s.him)
+            or len(mix) != 2 or mix[0] != [1, 327] or len(mix[1]) != 2 or mix[1][0] != 5
+            or not mix[1][1] or s.next >= len(s.asked) or s.public.activating or s.public.locked):
+        return False
+    source = resolving_link(s.public, s.him)
+    if not source or not (uid := s.public.chain[source[2]-1].get("uid")):
+        return False
+    start = s.asked[s.next-1]["end"] if s.next else 0
+    end = s.asked[s.next]["end"]
+    if not 0 <= start < s.cursor < end <= len(s.want) or s.cursor > len(s.uids):
+        return False
+    if kind == 35:
+        return generated_summons(s, mix[1][1], source, uid, start, end)
+    if kind == 93 and s.public.said == dict(text=450, mix=[]):
+        return place_another(s, mix[1][1], source, uid, start, end)
+    return False
