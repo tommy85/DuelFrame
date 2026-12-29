@@ -675,6 +675,34 @@ class Rules:
         real = self.asked[self.next] if self.next < len(self.asked) else None
         return real is not None and real["end"] <= self.cursor and tuple(real["ask"][:2]) != ("RunDialog", 2)
 
+    def returning_stay(self, question, source, card):
+        """Resolve the pre-promotion slot from the public arrival.
+        Check the full sequence that remains after the return."""
+        p, at = self.him, self.cursor+2
+        packet = question["said"][0]
+        facts, board = packet["facts"],packet["frame"]["board"]
+        counts = board.get("counts")
+        if (question["end"] != at+1 or source[:2] != (p,OUT) or not counts or len(counts) != 2
+                or len(counts[p]) <= OUT or facts.get("chain") != [] or facts.get("locked") != []
+                or facts.get("activating") is not None or facts.get("resolving") is not None
+                or not facts.get("happened") or facts["happened"][-1] !=
+                   dict(turn=board["turn"],player=p,zone=d.NOWHERE,card=card,effect=0)
+                or self.e("DuelGetCurrentPhase") != 2):
+            return None
+        uid = piles.current(self,at)
+        if (not uid or uid & 1 != p or self.arrivals.by_row[at][1:] != (p,OUT,card)
+                or [r for r in facts.get("pile_refs",()) if self.cursor <= r[0] <= at] !=
+                    [[at,self.arrivals.by_row[at][0]]]):
+            return None
+        order = self.pile(p,OUT)
+        if (uid not in order or len(order) != self.e("DuelGetCardNum",p,OUT)
+                or not all(order) or len(set(order)) != len(order)
+                or source[2] not in (order.index(uid),len(order)-1)
+                or not all(self.up(p,i) for i in range(len(order)))
+                or not piles.visible_order(self,packet,p,OUT,[u for u in order if u != uid])):
+            return None
+        return p,OUT,order.index(uid)
+
     def end_return_response(self, question, source, destination, card):
         """An automatic return can be complete before the next
         response window. Match the exact public stay and all survivors."""
@@ -686,27 +714,12 @@ class Rules:
         counts = board.get("counts")
         if (p != self.him or z >= 7 or question["end"] != at+1
                 or question.get("ask") != ["RunDialog",4,1,1] or facts.get("ask") != question["ask"]
-                or facts.get("placing") or facts.get("chain") != [] or facts.get("locked") != []
-                or facts.get("activating") is not None or facts.get("resolving") is not None
-                or not facts.get("happened") or facts["happened"][-1] !=
-                   dict(turn=board["turn"],player=p,zone=d.NOWHERE,card=card,effect=0)
-                or self.e("DuelGetCurrentPhase") != 2 or self.e("DuelGetCardNum",p,z)
+                or facts.get("placing") or self.e("DuelGetCardNum",p,z)
                 or not counts or len(counts)!=2 or len(counts[p])<=OUT or counts[p][z] != 1
                 or [(x["index"],x["card_id"],x["face_up"] is True) for x in board.get("cards",())
                     if (x["player"],x["locate"]) == (p,z)] != [(0,card,True)]):
             return False
-        uid = piles.current(self,at)
-        if (not uid or uid & 1 != p or self.arrivals.by_row[at][1:] != (p,OUT,card)
-                or [r for r in facts.get("pile_refs",()) if self.cursor <= r[0] <= at] !=
-                    [[at,self.arrivals.by_row[at][0]]]):
-            return False
-        order = self.pile(p,OUT)
-        if (uid not in order or len(order) != self.e("DuelGetCardNum",p,OUT)
-                or not all(order) or len(set(order)) != len(order)
-                or source[2] not in (order.index(uid),len(order)-1)
-                or not all(self.up(p,i) for i in range(len(order)))):
-            return False
-        return piles.visible_order(self,packet,p,OUT,[u for u in order if u != uid])
+        return self.returning_stay(question,source,card) is not None
 
     def end_return_placement(self, rows, question):
         """End can return the turn player's banished monster before we
@@ -747,7 +760,14 @@ class Rules:
         # A monster changing control can be placed by us from the
         # same banished pile. Undo only the proved removal from it.
         p, _, i = remaining
-        if discard:
+        at = self.cursor + 2
+        tracked = (at in getattr(getattr(self,"arrivals",None),"by_row",{})
+                   or any(pos == at for pos,_ in facts.get("pile_refs",())))
+        if tracked:
+            source = self.returning_stay(question,source,card)
+            if source is None:
+                return False
+        elif discard:
             # The move promotes the departing card to the end of the
             # banished pile first. Resolve its former place from the
             # complete, still-public sequence of survivors.
@@ -768,6 +788,26 @@ class Rules:
             uid = self.uid(*slot)
             if not uid or not self.up(slot[0], slot[2]) or self.card(uid) != code:
                 return False
+        if tracked:
+            # Only the addressed face-up card is relevant. Other cards
+            # banished face-down are not required to have public names.
+            uid = self.uid(*original)
+            labels = [r for r in facts.get("pile_names",()) if tuple(r[:3]) == tuple(remaining)]
+            if len(labels) > 1 or original == source or uid == self.uid(*source):
+                return False
+            if labels:
+                row = labels[0]
+                if (len(row) not in (5,6) or any(type(v) is not int for v in row)
+                        or row[3] != placing["card"] or row[4] <= 0):
+                    return False
+                if len(row) == 6:
+                    stamp = row[5]
+                    stay = self.seat.stays.get(uid)
+                    if (type(stamp) is not int or stamp <= 0 or row[3] == row[4] or not stay
+                            or stay[1:] != (p,OUT,row[3])
+                            or getattr(self.arrivals,"movement",{}).get(stay[0]) != stamp
+                            or getattr(self.seat,"pile_entry",{}).get(uid) != stamp):
+                        return False
         cards, counts = board.get("cards", ()), board.get("counts")
         if counts is not None:
             if (not isinstance(counts, (list, tuple)) or len(counts) != 2

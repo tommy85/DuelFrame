@@ -61,6 +61,56 @@ class ReturnAfterSkip(unittest.TestCase):
         self.occupied = 1
         self.assertFalse(self.s.battle_skipped())
 
+    def test_a_promoted_return_precedes_the_other_players_placement(self):
+        s = self.s
+        q = s.asked[1]
+        self.frame.update(window="WaitInput",subtype=7)
+        self.facts.update(ask=["WaitInput",7,57,-1],placing=dict(at=[1,OUT,0],seen=True,card=90))
+        q["ask"] = list(self.facts["ask"])
+        self.counts[1][OUT] = 3
+        self.cells.append(dict(player=1,locate=OUT,index=0,card_id=90,face_up=True))
+        s.uid = lambda p,z,i: ([self.order,[57,59,61]][p][i] if z==OUT else 0)
+        names = {4:81,6:82,8:83,57:90}
+        s.card = names.get
+        self.cells[2]["card_id"] = 83
+        # The move names slot two only after the card in slot zero
+        # became the top banished card. The other survivors retain order.
+        self.assertTrue(s.battle_skipped())
+        self.assertEqual(s.returning_stay(q,(0,OUT,2),81),(0,OUT,0))
+        names[8] = self.cells[2]["card_id"] = 81
+        self.assertTrue(s.battle_skipped())
+        names[59] = 90
+        s.seat.stays.update({57:(6,1,OUT,90),59:(7,1,OUT,90)})
+        s.arrivals.movement = {6:41,7:42}
+        s.seat.pile_entry = {57:41,59:42}
+        label = [1,OUT,0,90,91,41]
+        self.facts["pile_names"] = [label]
+        self.assertTrue(s.battle_skipped())
+        label[5] = 42
+        self.assertFalse(s.battle_skipped())
+        label[5] = 41
+        s.seat.pile_entry[57] = 42
+        self.assertFalse(s.battle_skipped())
+        s.seat.pile_entry[57] = 41
+        s.arrivals.movement[6] = 40
+        self.assertFalse(s.battle_skipped())
+        s.arrivals.movement[6] = 41
+        self.facts["pile_names"] = [label,label]
+        self.assertFalse(s.battle_skipped())
+        self.facts["pile_names"] = [label]
+        for obj,k,value in ((self.facts,"players",[self.skip]),(self.facts,"pile_refs",[]),
+                            (self.facts,"pile_refs",[[2,3]]),(self.facts,"happened",[]),
+                            (self.cells[1],"card_id",81),(self.cells[2],"face_up",False),
+                            (self.cells[3],"card_id",81),(self.counts[0],OUT,3),
+                            (self.facts["placing"],"seen",False),(s.want[2],2,16418+64)):
+            with self.subTest(k=k,value=value):
+                before = obj[k]
+                obj[k] = value
+                self.assertFalse(s.battle_skipped())
+                obj[k] = before
+        s.arrivals.by_row.clear()
+        self.assertFalse(s.battle_skipped())
+
     def test_no_later_question_or_other_card_can_prove_consumption(self):
         for obj,k,value in ((self.facts,"players",[self.skip]), (self.facts,"chain",[{}]),
                             (self.facts,"happened",[]), (self.facts["happened"][0],"card",82),
