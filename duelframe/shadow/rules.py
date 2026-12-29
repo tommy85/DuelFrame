@@ -2410,7 +2410,17 @@ class Rules:
         end = self.asked[self.next]["end"]
         if self.cursor >= end:
             return None
-        start = self.cursor + (self.want[self.cursor][0] == "BattleRun")
+        battle = self.want[self.cursor][0] == "BattleRun"
+        start = self.cursor + battle
+        if battle and start < end and self.want[start][0] == "LifeDamage":
+            # A destruction replacement can collect its counters before
+            # the engine publishes battle damage and then the payments.
+            _, player, change, flags, card = self.want[start]
+            if (player not in (0,1) or change >= 0 or flags != 257 or card
+                    or self.want[self.cursor][player+1] != -change
+                    or start+1 >= end or self.want[start+1] != ["LifeDamage",player,change,256,0]):
+                return None
+            start += 2
         if start >= end or self.want[start][0] != "ManaSet" or self.want[start][2] != -1:
             return None
         hint = self.public.said or {}
@@ -2429,18 +2439,22 @@ class Rules:
         costs = self.want[start:stop]
         if len(costs) != amount or any(r[0] != "ManaSet" or r[2] != -1 for r in costs):
             return None
-        if len({(r[1], r[3]) for r in costs}) != 1:
+        if len({r[3] for r in costs}) != 1:
             return None
-        _, address, _, kind, _ = costs[0]
+        kind = costs[0][3]
         if kind >> 16 == 1:
             kind &= 65535
-        slot = address & 1, address >> 8, 0
-        if (slot not in there or address & 255 != self.him or not 0 <= slot[1] < HAND
-                or not 0 <= kind < d.COUNTERS or any(old != there[slot] for old in taken)):
+        slots = [(address & 255,address >> 8,0) for _,address,_,_,_ in costs]
+        if (not 0 <= kind < d.COUNTERS or any(p != self.him or not 0 <= z < HAND for p,z,_ in slots)
+                or slots[:len(taken)] != list(reversed(taken))):
             return None
-        if self.e("DuelGetThisCardCounter", *slot[:2], kind) < amount - len(taken):
-            return None
-        return there[slot]
+        # Only remaining slots must still be offered. A paid-out source
+        # may disappear from the menu while the other units are chosen.
+        remaining = slots[len(taken):]
+        for slot, count in collections.Counter(remaining).items():
+            if there.get(slot) != slot or self.e("DuelGetThisCardCounter", *slot[:2], kind) < count:
+                return None
+        return there[remaining[0]]
 
     def replacement_target(self, subject, rows, left):
         """An unnumbered effect is applied by the source. The following
