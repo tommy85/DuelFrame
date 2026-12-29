@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / "tools" / "mf_runtime_md_engine.py"
 FORMAT = "duelframe.wine100/1"
+EXTENDED = "duelframe.wine-matrix/2"
 FIRST_SEED = 6_000_000
 CHOICE_OFFSET = 1753
 
@@ -56,44 +57,104 @@ def ordered_pairs(size, base=FIRST_SEED):
         yield dict(seed=base+ordinal, decks=[f"d{a:03}", f"d{b:03}"])
 
 
-def prepare(source, dest, size=100, base=FIRST_SEED):
+def staged_pairs(sizes, base=FIRST_SEED):
+    """Keep all existing seeds when appending decks to a local schedule."""
+    if (not isinstance(sizes,list) or not sizes or any(type(s) is not int or not 1 <= s <= 1000 for s in sizes)
+            or any(a >= b for a,b in zip(sizes,sizes[1:]))):
+        raise ValueError("expected increasing matrix sizes")
+    previous = 0
+    for size in sizes:
+        ordinal = previous**2
+        for case in ordered_pairs(size,base):
+            if previous and all(int(deck[1:]) < previous for deck in case["decks"]):
+                continue
+            yield dict(seed=base+ordinal,decks=case["decks"])
+            ordinal += 1
+        previous = size
+
+
+def ydk_paths(source):
+    return sorted((p for p in source.iterdir() if p.is_file() and p.suffix.lower() == ".ydk"),
+                  key=lambda p: (p.name.casefold(),p.name))
+
+
+def prepare(source, dest, size=100, base=FIRST_SEED, *, previous=None):
     from .cards import Cards, TABLE, check_md_sections
     from .live.session import load_recipe
 
-    pairs = list(ordered_pairs(size, base))
-    paths = sorted((p for p in source.iterdir() if p.is_file() and p.suffix.lower() == ".ydk"),
-                   key=lambda p: (p.name.casefold(), p.name))
-    if len(paths) != size:
-        raise ValueError(f"expected {size} YDKs in {source}, found {len(paths)}")
+    paths = ydk_paths(source)
+    prior, stages = [], []
+    if previous is None:
+        if len(paths) != size:
+            raise ValueError(f"expected {size} YDKs in {source}, found {len(paths)}")
+    else:
+        old = load(previous)
+        prior = old["decks"]
+        if len(old["cases"]) != len(prior)**2 or not paths:
+            raise ValueError("extension needs a complete schedule and new YDKs")
+        stages = old.get("stages",[len(prior)])
+        base, size = old.get("base",FIRST_SEED),len(prior)+len(paths)
+    pairs = list(staged_pairs([*stages,size],base))
     cards = Cards.load()
+    known, snapshots = set(), []
+    for entry in prior:
+        key = entry["id"]
+        deck = load_recipe(previous/"ydk"/(key+".ydk"),cards)[0]
+        check_md_sections(cards,deck)
+        if load_recipe(previous/"library"/(key+".json"))[0] != deck:
+            raise ValueError(f"card mapping changed for {key}, prepare a new schedule")
+        known.add(cards.md_key(deck))
     for path in paths:
-        check_md_sections(cards,load_recipe(path,cards)[0])
+        snapshots.append(sha(path))
+        deck = load_recipe(path,cards)[0]
+        check_md_sections(cards,deck)
+        if prior:
+            identity = cards.md_key(deck)
+            if identity in known:
+                raise ValueError(f"duplicate deck in extension: {path.name}")
+            known.add(identity)
     dest.mkdir(parents=True, exist_ok=False)
     (dest/".gitignore").write_text("*\n",encoding="ascii")
     for sub in ("ydk", "library"):
         (dest/sub).mkdir()
-    decks = []
-    for i, path in enumerate(paths):
+    decks = list(prior)
+    for entry in prior:
+        for kind,ext in (("library","json"),("ydk","ydk")):
+            name = entry["id"]+"."+ext
+            shutil.copyfile(previous/kind/name,dest/kind/name)
+            if sha(dest/kind/name) != entry[kind]:
+                raise ValueError("a previous deck changed during preparation")
+    for i, path in enumerate(paths,len(prior)):
         key = f"d{i:03}"
         ydk, library = dest/"ydk"/(key+".ydk"), dest/"library"/(key+".json")
         shutil.copyfile(path, ydk)
+        if sha(ydk) != snapshots[i-len(prior)]:
+            raise ValueError("a new deck changed during preparation")
         deck, _ = load_recipe(ydk, cards)
         check_md_sections(cards,deck)
         store_json(library, deck)
         decks.append(dict(id=key, name=path.stem, library=sha(library), ydk=sha(ydk),
                           main=len(deck["m"]["ids"]), extra=len(deck["e"]["ids"])))
     result = dict(schema=FORMAT, base=base, decks=decks, cases=pairs, environment=dict(cards=sha(TABLE)))
+    if stages:
+        result.update(schema=EXTENDED,stages=[*stages,size])
     store_json(dest/"matrix.json", result)
     return result
 
 
 def load(folder):
     manifest = json.loads((folder/"matrix.json").read_bytes())
-    if manifest["schema"] != FORMAT:
-        raise ValueError("unknown matrix schema")
     size = len(manifest["decks"])
     base = manifest.get("base", FIRST_SEED)
-    expected = {case["seed"]: case["decks"] for case in ordered_pairs(size, base)}
+    if manifest["schema"] == FORMAT and "stages" not in manifest:
+        stages = [size]
+    elif manifest["schema"] == EXTENDED:
+        stages = manifest.get("stages")
+        if "base" not in manifest or not isinstance(stages,list) or len(stages) < 2 or stages[-1] != size:
+            raise ValueError("incomplete matrix stages")
+    else:
+        raise ValueError("unknown matrix schema")
+    expected = {case["seed"]: case["decks"] for case in staged_pairs(stages,base)}
     seen = set()
     for case in manifest["cases"]:
         seed = case["seed"]
@@ -115,6 +176,8 @@ def load(folder):
 def input_digest(manifest):
     material = [manifest.get("base", FIRST_SEED),
                 [(d["id"],d["ydk"],d["library"]) for d in manifest["decks"]]]
+    if "stages" in manifest:
+        material.append(manifest["stages"])
     return hashlib.sha256(json.dumps(material,separators=(",",":")).encode()).hexdigest()
 
 
@@ -142,9 +205,20 @@ def select(manifest, args):
         cases = [c for c in cases if c["decks"] == args.pair]
     elif args.deck:
         cases = [c for c in cases if args.deck in c["decks"]]
+    elif getattr(args,"added",False):
+        if "stages" not in manifest:
+            raise ValueError("--added requires an extended schedule")
+        start = manifest["base"] + manifest["stages"][-2]**2
+        cases = [c for c in cases if c["seed"] >= start]
     elif args.smoke:
-        end = manifest.get("base", FIRST_SEED) + len(manifest["decks"])
-        cases = [c for c in cases if c["seed"] < end]
+        base = manifest.get("base",FIRST_SEED)
+        first, old = set(), 0
+        for size in manifest.get("stages",[len(manifest["decks"])]):
+            # The first block offsets by half the field. Omit the
+            # old-vs-old pairs already included in the earlier stage.
+            first.update(range(base+old**2,base+old**2+min(size,2*(size-old))))
+            old = size
+        cases = [c for c in cases if c["seed"] in first]
     elif args.history:
         cases = [c for c in cases if c.get("history") or c.get("original_pass") is False]
     if not cases:
@@ -531,8 +605,10 @@ def run(args, source, selected):
             if done % 100 == 0:
                 print(f"{done}/{len(selected)} checked, {failed} failed",flush=True)
     if generate:
-        output = dict(schema=FORMAT,base=source.get("base",FIRST_SEED),decks=source["decks"],
+        output = dict(schema=source["schema"],base=source.get("base",FIRST_SEED),decks=source["decks"],
                       environment=env,cases=selected,subset=len(selected) != len(source["decks"])**2)
+        if "stages" in source:
+            output["stages"] = source["stages"]
         store_json(args.out/"matrix.json",output)
     count = len(selected)
     print(f"{count-failed}/{count} passed, {failed} failed. Report {report}")
@@ -547,6 +623,10 @@ def main(argv=None):
     prep.add_argument("--ydk",required=True,type=Path)
     prep.add_argument("--size",type=int,default=100)
     prep.add_argument("--base",type=int,default=FIRST_SEED)
+    extend = actions.add_parser("extend",help="append new YDKs without changing earlier seeds")
+    extend.add_argument("folder",type=Path)
+    extend.add_argument("--from",dest="previous",type=Path,required=True)
+    extend.add_argument("--ydk",type=Path,required=True,help="directory of additional decks only")
     for action in ("list","generate","replay"):
         command_parser = actions.add_parser(action)
         command_parser.add_argument("folder",type=Path)
@@ -556,6 +636,7 @@ def main(argv=None):
         group.add_argument("--deck")
         group.add_argument("--history",action="store_true")
         group.add_argument("--smoke",action="store_true")
+        group.add_argument("--added",action="store_true",help="only pairs involving decks from the latest extension")
         group.add_argument("--failed",type=Path,help="repeat failed seeds in a previous JSONL report")
         if action == "list":
             continue
@@ -573,8 +654,9 @@ def main(argv=None):
             command_parser.add_argument("--check",choices=("shadow","sdk","both","files"),default="shadow")
     args = parser.parse_args(argv)
     try:
-        if args.action == "prepare":
-            plan = prepare(args.ydk,args.folder,args.size,args.base)
+        if args.action in ("prepare","extend"):
+            plan = (prepare(args.ydk,args.folder,args.size,args.base) if args.action == "prepare"
+                    else prepare(args.ydk,args.folder,previous=args.previous))
             print(f"{len(plan['decks'])} decks, {len(plan['cases'])} games in {args.folder}")
             return 0
         source = load(args.folder)

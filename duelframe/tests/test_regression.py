@@ -31,6 +31,19 @@ class Schedule(unittest.TestCase):
             with self.assertRaises(ValueError):
                 list(m.ordered_pairs(size,base))
 
+    def test_extension_preserves_the_first_matrix_and_all_later_pairings(self):
+        cases = list(m.staged_pairs([100,150]))
+        self.assertEqual(cases[:10000],list(m.ordered_pairs(100)))
+        self.assertEqual([c["seed"] for c in cases],list(range(6000000,6022500)))
+        self.assertEqual(len({tuple(c["decks"]) for c in cases}),22500)
+        self.assertTrue(all(max(c["decks"]) >= "d100" for c in cases[10000:]))
+        self.assertEqual(list(m.staged_pairs([2,3,5]))[:9],list(m.staged_pairs([2,3])))
+        for sizes in ([],[1,1],[3,2],[False,2],[1,1001],[1,"2"]):
+            with self.assertRaises(ValueError):
+                list(m.staged_pairs(sizes))
+        with self.assertRaises(ValueError):
+            list(m.staged_pairs([1,2],2**31-m.CHOICE_OFFSET-3))
+
 
 class LocalFixtures(unittest.TestCase):
     def setUp(self):
@@ -81,6 +94,67 @@ class LocalFixtures(unittest.TestCase):
             index.write_text(json.dumps(data))
             with self.assertRaises(ValueError):
                 m.load(self.root)
+
+    def test_cli_extension_is_separate_and_ignores_prior_recordings(self):
+        add, dest = self.base/"add", self.base/"extended"
+        add.mkdir()
+        cards = Cards.load()
+        codes = list(dict.fromkeys(c for c in cards.md.values() if c>0))[:2]
+        (add/"00.ydk").write_text(f"#main\n{codes[0]}\n{codes[1]}\n#extra\n!side\n")
+        before = (self.root/"matrix.json").read_bytes()
+        with redirect_stdout(StringIO()):
+            self.assertEqual(m.main(["extend",str(dest),"--from",str(self.root),"--ydk",str(add)]),0)
+        manifest = m.load(dest)
+        self.assertEqual((self.root/"matrix.json").read_bytes(),before)
+        self.assertEqual(manifest["stages"],[2,3])
+        self.assertEqual(manifest["decks"][:2],self.manifest["decks"])
+        self.assertEqual(manifest["cases"][:4],self.manifest["cases"])
+        self.assertEqual(manifest["decks"][2]["name"],"00")
+        self.assertFalse((dest/"sdk").exists())
+        self.args.added = True
+        self.assertEqual([c["seed"] for c in m.select(manifest,self.args)],list(range(104,109)))
+        with self.assertRaisesRegex(ValueError,"extended schedule"):
+            m.select(self.manifest,self.args)
+        self.args.added, self.args.smoke = False, True
+        sample = m.select(manifest,self.args)
+        for side in range(2):
+            self.assertEqual({c["decks"][side] for c in sample},{"d000","d001","d002"})
+        game = self.base/"game"
+        plugin = game/"masterduel_Data/Plugins/x86_64/duel.dll"
+        plugin.parent.mkdir(parents=True)
+        plugin.write_bytes(b"local fixture")
+        out = self.base/"subset"
+        self.args.folder,self.args.action,self.args.out = dest,"generate",out
+        self.args.game,self.args.agent,self.args.cards,self.args.jobs = game,None,None,1
+        new = manifest["cases"][4:6]
+        with patch.object(m,"measure",side_effect=lambda _,case:dict(case,ok=True)), redirect_stdout(StringIO()):
+            self.assertEqual(m.run(self.args,manifest,new),0)
+        subset = m.load(out)
+        self.assertTrue(subset["subset"])
+        self.assertEqual(m.input_digest(subset),m.input_digest(manifest))
+        self.assertEqual([x["decks"] for x in subset["cases"]],[x["decks"] for x in new])
+        subset["cases"][0]["decks"].reverse()
+        (out/"matrix.json").write_text(json.dumps(subset))
+        with self.assertRaisesRegex(ValueError,"invalid or duplicate"):
+            m.load(out)
+        index = dest/"matrix.json"
+        for bad in ([1,3],[2,2,3],[],[2,4],None):
+            index.write_text(json.dumps(dict(manifest,stages=bad)))
+            with self.assertRaises(ValueError):
+                m.load(dest)
+
+    def test_extension_refuses_a_duplicate_build_or_partial_parent(self):
+        add, dest = self.base/"new", self.base/"extended"
+        add.mkdir()
+        deck = (self.root/"ydk/d001.ydk").read_text("utf-8-sig")
+        (add/"a.ydk").write_text("#turn:second\n"+deck)
+        with self.assertRaisesRegex(ValueError,"duplicate deck"):
+            m.prepare(add,dest,previous=self.root)
+        self.assertFalse(dest.exists())
+        parent = dict(self.manifest,cases=[self.case],subset=True)
+        (self.root/"matrix.json").write_text(json.dumps(parent))
+        with self.assertRaisesRegex(ValueError,"complete schedule"):
+            m.prepare(add,dest,previous=self.root)
 
     def test_filters_preserve_exact_seed_and_opponent(self):
         def selected(**criteria):
