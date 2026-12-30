@@ -25,9 +25,9 @@ from .base import (
     Lost,
 )
 from .ledger import place
+from .pending import LINKED, LINKS, LINK_CAPACITY, LINK_SIZE
 
 ASKED = [("asked",)]  # no call: the question that is open is looked at
-LINKS, LINKED = 22284, 23192  # the links of the open chain, 56 bytes each, and how many there are
 # by the record that names what a monster was made of, the client's kinds of card (CardKind): Fusion, Synchro, Ritual, Link
 FUSION, RITUAL, CONTACT = 1014, 1013, 1015  # the last: a Fusion Monster that came by its own condition, no effect made it
 MADE = {FUSION: {2, 3, 39, 41, 48, 50, 51}, 1017: {17, 18, 19, 21, 36}, RITUAL: {4, 5, 38, 47, 52, 53}, 1052: {42, 43}}
@@ -253,7 +253,10 @@ class Land:
 
     def chain(self, links):
         """The links of a chain that is being built, as the server told them, in place of the ones the engine has."""
-        C.memset(self.at + LINKS, 0, 56 * len(links))
+        if len(links) > LINK_CAPACITY or any(not isinstance(x,dict) or type(x.get("number")) is not int
+                                            or x["number"] != k for k,x in enumerate(links,1)):
+            raise Lost("chain is not representable in the local link table")
+        C.memset(self.at + LINKS, 0, LINK_SIZE * len(links))
         self.public.chain = []
         for k, x in enumerate(links):
             uid = self.uid(*x["now"]) if x.get("now") else 0
@@ -280,7 +283,7 @@ class Land:
                 *codes,
             ]
             row += [0] * (27 - len(row)) + [32]
-            C.memmove(self.at + LINKS + 56 * k, (C.c_uint16 * 28)(*row), 56)
+            C.memmove(self.at + LINKS + LINK_SIZE * k, (C.c_uint16 * 28)(*row), LINK_SIZE)
             self.public.chain.append(
                 dict(
                     player=x["player"],
@@ -293,7 +296,7 @@ class Land:
                     state=0,
                 )
             )
-        for at, x in ((LINKED - 12, len(links)), (LINKED, len(links)), (LINKED + 12, LINKS + 8 + 56 * len(links))):
+        for at, x in ((LINKED - 12, len(links)), (LINKED, len(links)), (LINKED + 12, LINKS + 8 + LINK_SIZE * len(links))):
             self.word(at).value = x
 
     def put(self, q, row, lies, nxt, late=False):

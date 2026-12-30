@@ -314,7 +314,10 @@ class Parts(unittest.TestCase):
                 rows = [["ChainStep",257,3,0,100],["CardLockon",0,base.EXTRA,2,24],
                         ["CardLockon",0,base.EXTRA | 256,2,26],["ChainEnd",257,3,1,100]]
                 cards = {80:24,82:24,84:26}
-                current = dict(number=1,player=1,zone=3,state=1,card=100)
+                current = dict(number=1,player=1,zone=3,state=1,card=100,uid=47)
+                struct.pack_into("<I",work,pending.LINKED,1)
+                struct.pack_into("<I",work,pending.LINKED-12,1)
+                struct.pack_into("<3H16xH",work,pending.LINKS,100,1,3,47)
                 chain = [current]
                 start,end = 0,4
                 if change=="foreign":rows[2][1] = 2
@@ -345,6 +348,72 @@ class Parts(unittest.TestCase):
                     struct.pack_into("<2H",before,pending.MEMBER_UIDS,82,84)
                     struct.pack_into("<I",before,pending.QUEUE+4,82)
                 self.assertEqual(work,before)
+
+    def test_later_extra_reveal_uses_only_the_resolving_chain_link(self):
+        from duelframe.shadow.extra import displays
+        for number in (2,3,16):
+            with self.subTest(number=number):
+                work = bytearray(base.LOW)
+                shift = pending.LINK_SIZE*(number-1)
+                struct.pack_into("<I",work,pending.LENGTH,1)
+                struct.pack_into("<II",work,pending.QUEUE,base.EXTRA<<16 | pending.SHOW_MEMBER,84)
+                for offset in (pending.LINKED-12,pending.LINKED):
+                    struct.pack_into("<I",work,offset,number)
+                for start in (0,shift):
+                    # The first entry has the very same source, group
+                    # size and first uid. Its selection must stay intact.
+                    struct.pack_into("<3H16xH",work,pending.LINKS+start,100,1,3,47)
+                    struct.pack_into("<3H",work,pending.MEMBER_COUNT+start,2,84,82)
+                rows = [["ChainStep",257,3,0,100],["CardLockon",0,base.EXTRA,2,24],
+                        ["CardLockon",0,base.EXTRA | 256,2,26],["ChainEnd",257,3,number,100]]
+                chain = [dict(number=i,player=1,zone=3,card=100,uid=47,state=int(i==number))
+                         for i in range(1,number+1)]
+                cards = {82:24,84:26}
+                class Local:
+                    def __call__(self,name,p,z,i):
+                        return 0
+                e = Local()
+                e.work = work
+                s = SimpleNamespace(e=e,want=rows,cursor=1,asked=[dict(end=4)],next=0,
+                                    public=SimpleNamespace(chain=chain,resolving=number,shown={base.EXTRA:[{},{}]}),
+                                    card=cards.__getitem__,pile=lambda p,z:list(cards),seat=SimpleNamespace(stays={}))
+                for field in ("card","player","zone","uid"):
+                    offset = pending.LINKS+shift+{"card":0,"player":2,"zone":4,"uid":22}[field]
+                    work[offset] ^= 1
+                    before = work.copy()
+                    self.assertFalse(displays(s,1),field)
+                    self.assertEqual(work,before)
+                    work[offset] ^= 1
+                for offset in (pending.LINKED-12,pending.LINKED,pending.MEMBER_COUNT+shift):
+                    old = work[offset]
+                    work[offset] = 0 if offset != pending.MEMBER_COUNT+shift else 11
+                    before = work.copy()
+                    self.assertFalse(displays(s,1))
+                    self.assertEqual(work,before)
+                    work[offset] = old
+                expected = work.copy()
+                struct.pack_into("<2H",expected,pending.MEMBER_UIDS+shift,82,84)
+                struct.pack_into("<I",expected,pending.QUEUE+4,82)
+                self.assertTrue(displays(s,1))
+                self.assertEqual(work,expected)
+
+    def test_chain_restoration_checks_capacity_and_ordinals_before_writing(self):
+        from duelframe.shadow.land import Land
+        buf = ctypes.create_string_buffer(base.LOW)
+        s = SimpleNamespace(at=ctypes.addressof(buf),public=SimpleNamespace(chain=[]),
+                            manner=lambda link,k:1,word=lambda at:ctypes.c_uint32.from_buffer(buf,at))
+        links = [dict(number=n,player=0,zone=2,card=n+100,effect=11,targets=[]) for n in range(1,18)]
+        self.assertEqual(pending.LINK_CAPACITY,16)
+        Land.chain(s,links[:-1])
+        self.assertEqual(s.word(pending.LINKED).value,16)
+        self.assertEqual(len(s.public.chain),16)
+        before = buf.raw,s.public.chain.copy()
+        for bad in (links,links[:1]+links[2:4],[links[0]]*2,[dict(links[0],number=True)]):
+            with patch("duelframe.shadow.land.C.memset") as clear:
+                with self.assertRaises(base.Lost):
+                    Land.chain(s,bad)
+                clear.assert_not_called()
+            self.assertEqual((buf.raw,s.public.chain),before)
 
     def test_extra_series_rejects_ambiguous_or_stale_groups_without_writes(self):
         data = bytearray(base.LOW)

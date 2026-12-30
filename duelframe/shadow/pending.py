@@ -13,7 +13,9 @@ TOSS, ROLL_ONE, HURT = 0x5E, 0x5F, 0x24
 FORFEIT = 0x22
 SINGLE = 1 << 24
 SHOW_GROUP, SHOW_CURSOR, SHOW_UIDS = 0xFFFF0028, 23228, 23232
-SHOW_MEMBER, MEMBER_COUNT, MEMBER_UIDS = 0x59, 22316, 22318
+LINKS, LINKED, LINK_SIZE = 22284, 23192, 56
+LINK_CAPACITY = (LINKED-12-LINKS)//LINK_SIZE
+SHOW_MEMBER, MEMBER_COUNT, MEMBER_UIDS = 0x59, LINKS+32, LINKS+34
 BLIND_GROUP, BLIND_UIDS = 0x0D, SOURCE + 2
 BLIND_REMAINDER = 22324
 DIALOG_KIND, DIALOG_PLAYER, COST_MASK = 15508, 15512, 23512
@@ -503,31 +505,49 @@ def queued_reveal(e, player, count):
                 and word(work,QUEUE+4) == first)
 
 
-def member_count(work, player):
-    """A series of individual Extra Deck displays has one shared selection.
-    Its first queued instance must agree with the head of the selection.
-    """
+def _members(work, player, link):
+    """Each resolving link owns a separate selection. Never search
+    other links for a matching first card or a matching group size."""
     from .base import EXTRA
     if (player not in (0,1) or len(work) < MEMBER_UIDS+2 or word(work,LENGTH) != 1
             or word(work,QUEUE) != ((EXTRA*2+player)<<15 | SHOW_MEMBER)):
-        return 0
-    count, first = struct.unpack_from("<HH", work, MEMBER_COUNT)
-    if (count < 2 or MEMBER_UIDS+2*count > len(work) or not first or first & 1 != player
+        return 0,0
+    shift = 0
+    if link is not None:
+        n = link.get("number")
+        if (type(n) is not int or len(work) < LINKED+4 or link.get("state") != 1
+                or not 1 <= n <= word(work,LINKED) <= LINK_CAPACITY or word(work,LINKED-12) != n):
+            return 0,0
+        shift = LINK_SIZE*(n-1)
+        card,owner,zone,uid = struct.unpack_from("<3H16xH",work,LINKS+shift)
+        if (not card or not uid or (card,owner,zone,uid) !=
+                (link.get("card"),link.get("player"),link.get("zone"),link.get("uid"))):
+            return 0,0
+    count, first = struct.unpack_from("<HH", work, MEMBER_COUNT+shift)
+    limit = min(len(work),LINKS+shift+LINK_SIZE-2)
+    if (count < 2 or MEMBER_UIDS+shift+2*count > limit or not first or first & 1 != player
             or word(work, QUEUE+4) != first):
-        return 0
-    return count
+        return 0,0
+    return count,MEMBER_UIDS+shift
 
 
-def displayed(work, group, slots, shown, *, player=None, protected=()):
+def member_count(work, player, link=None):
+    return _members(work,player,link)[0]
+
+
+def displayed(work, group, slots, shown, *, player=None, protected=(), link=None):
     """Apply a published group to the private engine's reveal buffer.
     A repeated reveal must use its existing display index. The remaining
     indices are allocated in disclosure order. Validate the whole group
     before applying any change.
     """
-    n = reveal_count(work) if player is None else member_count(work,player)
+    if player is None:
+        n = reveal_count(work)
+        offset = SHOW_UIDS+2*word(work,SHOW_CURSOR) if n else 0
+    else:
+        n,offset = _members(work,player,link)
     if not n:
         return False
-    offset = SHOW_UIDS+2*word(work,SHOW_CURSOR) if player is None else MEMBER_UIDS
     if (not n or n != len(group) or n > len(slots) or offset+2*n > len(work)
             or not shown.keys() <= slots.keys() or set(shown.values()) != set(range(len(shown)))
             or any(type(u) is not int or not 0 < u <= 0xffff

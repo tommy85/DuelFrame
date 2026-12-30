@@ -15,12 +15,7 @@ def displays(s, at):
     end = s.asked[s.next]["end"] if s.next < len(s.asked) else len(s.want)
     if not start <= at < end <= len(s.want):
         return False
-    e, player = s.e, s.want[at][1] & 1
-    count, member = pending.reveal_count(e.work), None
-    if not count:
-        count = pending.member_count(e.work,player)
-        member = player
-    if not count or at <= start or not s.public.resolving or at+count > end:
+    if at <= start or not s.public.resolving:
         return False
     active = [r for r in s.public.chain if r["state"] == 1 or r["number"] == s.public.resolving]
     if len(active) != 1:
@@ -29,6 +24,13 @@ def displays(s, at):
     if (link["state"] != 1 or link["number"] != s.public.resolving or not link["card"]
             or link["player"] not in (0,1)
             or s.want[at-1] != ["ChainStep",link["player"]*257,link["zone"],0,link["card"]]):
+        return False
+    e, player = s.e, s.want[at][1] & 1
+    count, member = pending.reveal_count(e.work), None
+    if not count:
+        count = pending.member_count(e.work,player,link)
+        member = player
+    if not count or at+count > end:
         return False
     group = []
     for view,a,b,c,card in s.want[at:at+count]:
@@ -46,7 +48,7 @@ def displays(s, at):
     if member is None and not pending.queued_reveal(e,player,count):
         return False
     return pending.displayed(e.work,group,slots,s.public.shown[EXTRA][player],
-                             player=member,protected=s.seat.stays)
+                             player=member,protected=s.seat.stays,link=link)
 
 
 def register(s, inspections, start, end):
