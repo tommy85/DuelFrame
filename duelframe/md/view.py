@@ -356,6 +356,7 @@ class Converter(State):
         self.calm = -1  # how long the log was when nothing was activated by the last request, -1 where that told of something (hear())
         self.ended = self.called = 0  # past(): the link that is over before Master Duel ends it, and the monster it summons
         self.used, self.pose, self.faces = {}, {}, {}  # pose and faces: how a card lies in a zone, and which
+        self.equip_links = {}  # public field slot of an equip -> its monster
         self.shown = set()  # the cards both players were shown in the duel
         self.actor = 0  # the card told last to activate or apply an effect
         self.lies = {}  # the frame's row and the card of each card that lies face-up in an extra deck, by player and place
@@ -604,6 +605,43 @@ class Converter(State):
         chain = [dict(x, state=2) if x["number"] == self.ended else x for x in facts["chain"]] if self.ended > 1 else []
         return dict(facts, resolving=None, chain=chain, over=True)
 
+    def equipped_materials(self, log, k):
+        """An equipped monster can be the first material in the zone
+        the new Xyz monster will occupy. Its equip goes to the grave
+        before the other materials move, without splitting the summon."""
+        player,zone,index = place(log[k][3])
+        if index != 1 or zone >= 7 or not self.equip_links:
+            return False
+        materials, fallen = set(), set()
+        for i in range(k,len(log)):
+            view,flags,old,new,mid = log[i]
+            if view != "CardMove" or not mid:
+                break
+            p,z,j = place(old)
+            if not flags and z < 7:
+                if (p != player or j or (p,z) in materials or old>>14 not in (1,3)
+                        or self.faces.get((p,z)) != self.card(mid)
+                        or self.pose.get((p,z)) != stance(z,True,old>>15)
+                        or new != player | zone<<1 | (len(materials)+1)<<6 | 1<<14):
+                    return False
+                materials.add((p,z))
+            elif flags == 6<<16:
+                if (not 7 <= z <= 11 or j or old>>14 != 1 or (p,z) in fallen or self.pose.get((p,z)) != 5
+                        or self.faces.get((p,z)) != self.card(mid)
+                        or self.equip_links.get((p,z)) not in materials
+                        or place(new)[:2] != (p,GRAVE) or new>>14 != 1):
+                    return False
+                fallen.add((p,z))
+            else:
+                return (bool(fallen) and fallen == {e for e,host in self.equip_links.items() if host in materials}
+                        and flags == 3<<16 and old == player | EXTRA_DECK<<1
+                        and ((player,zone) in materials or (player,zone) not in self.faces)
+                        and place(new) == (player,zone,0) and new>>14 in (1,3)
+                        and self.kind(mid) & 0x800001 == 0x800001 and i+2 < len(log)
+                        and log[i+1] == ["RunSpSummon",new,0,0,mid]
+                        and log[i+2] == ["CutinSuccess",player,0,0x805,mid])
+        return False
+
     def closes(self, log, k):
         """Whether row k of the log begins the summon by the rules that the resolving effect ends in: the monster of a Normal
         Summon comes, or the first of its tributes or of a summon's materials goes and the log goes on to the monster. Any
@@ -611,6 +649,26 @@ class Converter(State):
         returns to a deck are no summon. Nor is a card of the extra deck that comes without materials: the effect itself
         summons that (30983281's, before the Synchro Summon it ends in)."""
         kinds, before = self.summoning.get(self.runs, 0), []
+        if kinds & 2 and log[k][0] == "CardMove" and log[k][1] == 0:
+            dest = place(log[k][3])
+            if dest[1] < 7 and dest[2]:
+                if dest[2] != 1:
+                    return False
+                # A suffix of a rejected group is not a new summon.
+                # Keep the end of a link out of the material sequence
+                # even when the intervening equip could not be verified.
+                for i in range(k-1,-1,-1):
+                    prior = log[i]
+                    if prior[0] != "CardMove":
+                        break
+                    if prior[1] == 6<<16:
+                        continue
+                    previous = place(prior[3])
+                    if not prior[1] and previous[:2] == dest[:2] and previous[2]:
+                        return False
+                    break
+                if self.equipped_materials(log,k):
+                    return True
         for view, a, b, c, _ in log[k:]:
             reason = a >> 16 if view == "CardMove" else None
             if reason not in (0, 8):
@@ -722,6 +780,15 @@ class Converter(State):
                 row, self.ended = ("Ended", 0, 0, self.resolving, 0), self.resolving
             self.done.append([row, None])
             view, a, b, c, cid = row
+            if view == "CardEquip":
+                self.equip_links[a&255,a>>8] = b&255,b>>8
+            elif self.equip_links and view in ("CardMove","CardSwap","CardFlipTurn","MonstShuffle"):
+                if view == "MonstShuffle":
+                    changed = {(a&1,z) for z in range(7) if b & (1<<z)}
+                else:
+                    changed = {place(x)[:2] for x in ((a,) if view=="CardFlipTurn" else (b,c))
+                               if place(x)[1] < HAND and not place(x)[2]}
+                self.equip_links = {x:y for x,y in self.equip_links.items() if x not in changed and y not in changed}
             if view == "ListDisplay":
                 # The SDK receives the confirmation at this point. A
                 # read-only list never changes pending command state.
@@ -1182,6 +1249,7 @@ class Converter(State):
         An equip that came to its zone or was turned up there since then, as one just activated, is on none until its event
         (Codex 05:05 PST)."""
         ends = [(where(slot), where(host)) for slot, host in facts["equips"] if not host or tuple(host[:2]) not in self.attached]
+        self.equip_links = {tuple(x[:2]):tuple(y[:2]) for x,y in facts["equips"] if x and y}
         for j, h in ends:
             if j and h and rows[j - 1][:2].any():
                 card_aux[j - 1, 22] = h

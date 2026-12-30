@@ -704,10 +704,16 @@ class Teller:
                 if ((not contiguous or flags>>16 != SPECIAL)
                         and any(x.code == self.code(card) for x in confirmed)):
                     raise ValueError("interrupted attachment to a disclosed Extra Deck card")
-                prepared = step,confirmed,contiguous
+                host = self.leaving(b,self.code(card),extra=getattr(step,"extra_entry",0),
+                                    summon=flags>>16==SPECIAL and new[0]==self.me)
+                if host is None:
+                    raise ValueError("missing Xyz host in the Extra Deck")
+                prepared = step,confirmed,contiguous,host
                 break
             contiguous = (contiguous and place(b)[1] != EXTRA_DECK
                           and place(c)[:2] == new[:2] and place(c)[2] > 0)
+        if not prepared and old == (*new[:2],0):
+            raise ValueError("a material needs a distinct Xyz host")
         while self.skip < len(self.rows):  # what was under it and goes elsewhere goes first
             view, *move = self.rows[self.skip]
             at = place(move[1])
@@ -718,18 +724,19 @@ class Teller:
         host = self.field.on(*new[:2])
         retain = False
         if prepared:
-            step,confirmed,contiguous = prepared
+            step,confirmed,contiguous,selected_host = prepared
             _,flags,b,_,card = step
             if confirmed and self.confirmed_extra(place(b)[0]) != confirmed:
                 raise ValueError("Extra Deck selection changed while detaching materials")
             host = self.leaving(b,self.code(card),extra=getattr(step,"extra_entry",0),
-                                summon=flags>>16==SPECIAL and new[0]==self.me) or host
-            if host:
-                host.code = self.code(card) or host.code
-                # The first material is sent before the host moves.
-                # Keep only this verified selection, only across
-                # consecutive materials for this exact destination.
-                retain = contiguous and flags>>16 == SPECIAL and host in confirmed
+                                summon=flags>>16==SPECIAL and new[0]==self.me)
+            if host is not selected_host:
+                raise ValueError("Xyz host changed while detaching materials")
+            host.code = self.code(card) or host.code
+            # The first material is sent before the host moves.
+            # Keep only this verified selection, only across
+            # consecutive materials for this exact destination.
+            retain = contiguous and flags>>16 == SPECIAL and host in confirmed
         if host:
             from .covered import attached
             selected = attached(self,getattr(self.rows[k],"covered_pick",None),k,source,new,code,host)
@@ -744,6 +751,8 @@ class Teller:
         return retain
 
     def under(self, x, host, code=0):
+        if x is host:
+            raise ValueError("a material needs a distinct Xyz host")
         for y in list(x.under):  # what was under it goes along
             self.under(y, host)
         x.code = code or x.code
