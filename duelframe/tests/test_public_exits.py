@@ -458,6 +458,55 @@ class PublicExits(unittest.TestCase):
         s.held.clear()
         self.assertIsNone(s.deck_placement())
 
+    def test_direct_deck_activation_uses_the_same_link_menu_and_field_card(self):
+        s = self.s
+        s.cursor,s.next,s.stack,s.say = 2,0,[],None
+        s.want = [["ChainRun",257,3,1,90],["ChainStep",257,3,0,90],
+                  ["CardMove",0,31,16407,91],["CardHappen",16407,91,0,91],
+                  ["DeckShuffle",1,0,0,0],["ChainEnd",257,3,1,90]]
+        counts = [[0]*18 for _ in range(2)]
+        counts[1][11] = 1
+        visible = dict(player=1,locate=11,index=0,card_id=91,face_up=True)
+        counts[1][DECK] = 1
+        board = dict(my_player=0,cards=[visible],counts=counts)
+        ask = ["RunDialog",4,1,0]
+        packet = dict(facts=dict(ask=ask,log_at=0,log=s.want,chain=[],resolving=None),frame=dict(board=board))
+        s.asked = [dict(end=6,ask=ask,said=[packet])]
+        s.uids,s.held = [7,0,0,0,0,0],{9}
+        s.whose = lambda n:0
+        s.card = {7:90,9:91,11:92}.get
+        s.public.said = dict(text=246,mix=[])
+        s.public.resolving = 1
+        s.public.chain = [dict(number=1,state=1,uid=7,player=1,zone=3,card=90,targets=[])]
+        pile = [9,11]
+        s.pile = lambda p,z:pile
+        occupied = [0]
+        s.e.side_effect = lambda op,*args:len(pile) if args==(1,DECK) else occupied[0]
+        s.e.dialog.return_value = dict(mix=[[1,191],[5,91]])
+        s.waiting = s.e.waiting = ("RunDialog",3,1,7,1)
+        s.held_by_row = {2:9}
+        chosen = [("DuelListSetCardExData",0,1),("DuelListSetIndex",0)]
+        s.stack = [SimpleNamespace(why="RunList 1 6",cursor=2,next=0,n=1,ways=[chosen],
+                                   waiting=("RunList",1,6,0,1),offer=[9,11])]
+        self.assertTrue(s.deck_activation(7))
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+        s.held = {9,11}
+        s.held_by_row = {2:11,7:9}
+        self.assertFalse(s.deck_activation(7))
+        s.held_by_row = {2:9}
+        for obj,k,bad in ((s.want[2],2,30),(s.want[2],3,23),(s.want[3],2,92),(s.want[4],1,0),
+                          (s.want[5],3,2),(s.uids,0,5),(s.asked[0],"end",5),(occupied,0,1),
+                          (board,"my_player",1),(visible,"face_up",False),(visible,"card_id",92),
+                          (counts[1],DECK,0),(packet["facts"],"chain",s.public.chain),
+                          (packet["facts"],"resolving",1),(chosen,1,("DuelListSetIndex",1)),
+                          (s.stack[0].offer,0,11),(s.e.dialog.return_value,"mix",[[1,191],[5,92]])):
+            old = obj[k]
+            obj[k] = bad
+            self.assertFalse(s.deck_activation(7))
+            obj[k] = old
+        s.held.clear()
+        self.assertFalse(s.deck_activation(7))
+
     def test_tribute_follows_the_visible_release_and_completed_normal_summon(self):
         s = self.s
         s.public.said,s.public.chain,s.public.activating = dict(text=18,mix=[]),[],None

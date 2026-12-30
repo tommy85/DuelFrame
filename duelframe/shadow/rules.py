@@ -3312,13 +3312,76 @@ class Rules:
                 or self.want[at-1]!=["ChainStep",link[0],link[1],0,link[3]]
                 or not self.uids[at-2] or self.public.chain[link[2]-1].get("uid")!=self.uids[at-2]):
             return None
+        if not (chosen:=self.announced_deck_copy(mid)):
+            return None
+        return chosen,mid,slot
+
+    def announced_deck_copy(self,mid):
+        """This name has already been disclosed at the public exit.
+        Never interpret the address in the log as the hidden deck order."""
+        p,at = self.him,self.cursor
         deck = self.pile(p,DECK)
         ids = [u for u in deck if u and self.card(u)==mid]
         if (len(deck)!=self.e("DuelGetCardNum",p,DECK) or len(ids)!=1
                 or ids[0]&1!=p or ids[0] not in self.held or ids[0]==self.uids[at-2]
                 or not all(deck) or len(set(deck))!=len(deck) or self.whose(at) not in (0,ids[0])):
             return None
-        return ids[0],mid,slot
+        return ids[0]
+
+    def deck_activation(self,uid):
+        """After a deck selection the card can go to hand or be activated
+        directly. Bind only the latter to its matching public declaration."""
+        p,at = self.him,self.cursor
+        if (not uid or self.waiting!=("RunDialog",3,1,uid,p) or self.e.waiting!=self.waiting
+                or self.next>=len(self.asked) or at<2 or not at+4<=self.asked[self.next]["end"]<=len(self.want)
+                or not (link:=piles.resolving_link(self.public,p))):
+            return False
+        move,announce,shuffle,end = self.want[at:at+4]
+        addr,mid = move[3:]
+        player,z,depth = place(addr)
+        if (not mid or move[:3]!=["CardMove",0,p|DECK<<1] or player!=p or not 7<=z<=11 or depth
+                or addr>>14!=1 or self.e("DuelGetCardNum",p,z)
+                or self.uids[at-2]!=uid or self.public.chain[link[2]-1].get("uid")!=uid
+                or self.card(uid)!=link[3] or self.want[at-2]!=["ChainRun",*link]
+                or self.want[at-1]!=["ChainStep",link[0],link[1],0,link[3]]
+                or self.e.dialog()["mix"]!=[[1,191],[d.INS_CARD,mid]]
+                or announce!=["CardHappen",addr,mid,0,mid] or shuffle!=["DeckShuffle",p,0,0,0]
+                or end!=["ChainEnd",*link] or not (chosen:=self.announced_deck_copy(mid))
+                or self.held_by_row.get(at)!=chosen or not self.stack):
+            return False
+        prev = self.stack[-1]
+        if (prev.why!=f"RunList {p} 6" or prev.cursor!=at or prev.next!=self.next
+                or prev.waiting!=("RunList",p,6,0,p) or not 0<prev.n<=len(prev.ways)
+                or prev.offer.count(chosen)!=1):
+            return False
+        index = prev.offer.index(chosen)
+        if prev.ways[prev.n-1]!=[("DuelListSetCardExData",index,1),("DuelListSetIndex",index)]:
+            return False
+        q = self.asked[self.next]
+        if not q.get("said"):
+            return False
+        packet = q["said"][0]
+        f,board = packet["facts"],packet["frame"]["board"]
+        base = f.get("log_at")
+        tail = self.want[at+4:q["end"]]
+        if (board.get("my_player")!=self.me or f.get("ask")!=q["ask"]
+                or type(base) is not int or not 0<=base<=at or f.get("log")!=self.want[base:q["end"]]
+                or not self.same_monster(tail,(p,z))
+                or board["counts"][p][DECK]!=len(self.pile(p,DECK))-1
+                or any(x[0]=="CardMove" and (p,DECK) in (place(x[2])[:2],place(x[3])[:2]) for x in tail)
+                or not declared.open_copy(board,(p,z,0),mid) or board["counts"][p][z]!=1):
+            return False
+        n = link[2]
+        chain = f.get("chain")
+        if not isinstance(chain,list):
+            return False
+        live = declared.snapshot([end,*tail],self.public.chain[:n])
+        if live is None:
+            return False
+        if live:
+            live.extend(declared.receipt(self.public.chain[n:]))
+        active = [r[2] for r in live if r[4]==1]
+        return live==declared.receipt(chain) and active==([f["resolving"]] if f.get("resolving") is not None else [])
 
     def tribute_member(self, rows, left, taken):
         """A released Xyz monster drops its materials before the next
@@ -5209,6 +5272,9 @@ class Rules:
                     self.stats[f"public {stat} change at resolution"] += 1
                     return [change]
                 words = [v for k, v in e.dialog()["mix"] if k == 1][:1] if b == 1 else [b]
+                if b==1 and words==[191] and self.deck_activation(c):
+                    self.stats["activation at published spell or trap position"] += 1
+                    return [say(1)]
                 if b == 1 and c and words == [463] and (change := self.summoned_level(c,rows)):
                     self.stats["summoned level confirmed by public materials"] += 1
                     return [change]
