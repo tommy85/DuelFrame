@@ -4914,6 +4914,9 @@ class Rules:
                 if queued.empty_cost(self):
                     amount = queued.observed_count(self)
                     return [say(amount)] if amount else []
+                if queued.equipment_prompt(self):
+                    paid = queued.equipment_count(self)
+                    return [say(paid)] if paid else []
                 if amount := self.counter_quantity():
                     self.stats["number bound by removed counters"] += 1
                     return [say(amount)]

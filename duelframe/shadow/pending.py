@@ -230,6 +230,8 @@ def observed_count(s):
             or not s.cursor or s.next >= len(s.asked)):
         return None
     work = s.e.work
+    if s.waiting[2] == 330:
+        return equipment_count(s)
     if (len(work) < COST_MASK+4 or word(work,DIALOG_KIND) != 13 or word(work,DIALOG_PLAYER) != s.him
             or word(work,COST_MASK) or (word(work,OPERATION),word(work,STAGE)) not in ((13,2),(20,3),(1,10))):
         return None
@@ -239,6 +241,50 @@ def observed_count(s):
     if s.waiting[2] != 97 or (word(work,OPERATION),word(work,STAGE)) != (1,10):
         return None
     return observed_source(s)
+
+
+def equipment_prompt(s):
+    """Is this the opponent's nonempty field payment before the link?
+    A contradictory or incomplete receipt cannot turn it into a free
+    number choice. Other numeric dialogs remain independent."""
+    prompt = s.waiting
+    if not prompt or prompt[:3] != ("RunDialog",13,330) or prompt[4] != s.him:
+        return False
+    active = s.public.activating
+    return bool(active and active["player"] == s.him and 0 <= active["zone"] < 7
+                and not s.public.resolving and prompt[3]&65535 == 331)
+
+
+def equipment_count(s, calls=None):
+    """The private deck can offer the wrong Levels or no Level at all.
+    Only a complete public group of equipment costs fixes the amount.
+    Preserve the simulator's other options and leave unrelated quantity
+    dialogs, including grave payments, untouched."""
+    from .payments import amount
+    prompt = s.waiting
+    if (not prompt or prompt[:3] != ("RunDialog",13,330) or prompt[4] != s.him
+            or prompt != s.e.waiting or prompt[3]&0xffff != 331):
+        return None
+    work = s.e.work
+    if (len(work) < COST_MASK+4 or word(work,DIALOG_KIND) != 13 or word(work,DIALOG_PLAYER) != s.him
+            or (word(work,OPERATION),word(work,STAGE)) not in ((13,2),(20,3),(1,10),(6,6))):
+        return None
+    mask = word(work,COST_MASK)
+    low,step,high = prompt[3]>>16&15,prompt[3]>>20&15,prompt[3]>>24
+    if mask:
+        if (not 1 <= low <= high < 16 or not step or (high-low)%step
+                or mask != sum(1<<n for n in range(low,high+1,step))):
+            return None
+    elif (low,step,high) != (0,1,0):
+        return None
+    paid = amount(s)
+    if not paid or calls is None:
+        return paid
+    if calls != [("DuelDlgSetResult",paid)]:
+        return None
+    if not mask & 1<<paid:
+        struct.pack_into("<I",work,COST_MASK,mask | 1<<paid)
+    return paid
 
 
 def observed_source(s):

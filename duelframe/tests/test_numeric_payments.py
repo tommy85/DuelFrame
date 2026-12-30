@@ -35,6 +35,7 @@ class Numeric(unittest.TestCase):
         for off,word in ((pending.DIALOG_KIND,13),(pending.OPERATION,13),(pending.STAGE,2)):
             struct.pack_into("<I",s.e.work,off,word)
         s.want = [["CardHappen",slot(3),100,12<<16,100]]
+        s.uids = [10]
         if not equip:
             s.want.append(["RunDialog",0,4,11<<16 | 100,0])
         s.cursor = len(s.want)
@@ -90,6 +91,61 @@ class Numeric(unittest.TestCase):
         self.link["now"] = [0,3,0]
         self.board["counts"][0][DECK] = 2
         self.assertIsNone(payments.amount(s))
+
+    def test_hidden_level_does_not_override_the_confirmed_equipment_count(self):
+        for lo,step,hi,indices in ((0,1,0,()),(1,1,1,(1,)),(1,2,3,(1,3)),(3,1,3,(3,)),(1,1,2,(1,2))):
+            s = self.prepare()
+            spec = hi<<24|step<<20|lo<<16|331
+            s.e.waiting = s.waiting = ("RunDialog",13,330,spec,0)
+            struct.pack_into("<II",s.e.work,pending.OPERATION,6,6)
+            mask = sum(1<<i for i in indices)
+            struct.pack_into("<I",s.e.work,pending.COST_MASK,mask)
+            original = s.e.work.copy()
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",2)]])
+            self.assertIsNone(pending.equipment_count(s,[("DuelDlgSetResult",1)]))
+            self.assertEqual(s.e.work,original)
+            self.assertEqual(pending.equipment_count(s,[("DuelDlgSetResult",2)]),2)
+            self.assertEqual(pending.word(s.e.work,pending.COST_MASK),mask|4)
+            self.assertEqual(s.e.work[:pending.COST_MASK],original[:pending.COST_MASK])
+
+    def test_stale_equipment_count_and_incomplete_receipt_are_rejected(self):
+        s = self.prepare()
+        s.e.waiting = s.waiting = ("RunDialog",13,330,3<<24|1<<20|1<<16|331,0)
+        for mask in (0,2,6,10,30):
+            struct.pack_into("<I",s.e.work,pending.COST_MASK,mask)
+            self.assertIsNone(pending.equipment_count(s))
+        struct.pack_into("<I",s.e.work,pending.COST_MASK,14)
+        self.assertEqual(pending.equipment_count(s),2)
+        s.asked[0]["end"] -= 1
+        self.assertIsNone(pending.equipment_count(s))
+        s.asked[0]["end"] += 1
+        s.want[1][4] = 102
+        self.assertIsNone(pending.equipment_count(s))
+
+    def test_inconsistent_nonempty_payment_is_not_a_free_number(self):
+        for issue in ("mask","operation","truncated","uid","amount"):
+            s = self.prepare()
+            s.e.waiting = s.waiting = ("RunDialog",13,330,3<<24|1<<20|1<<16|331,0)
+            struct.pack_into("<I",s.e.work,pending.COST_MASK,14)
+            if issue=="mask":
+                struct.pack_into("<I",s.e.work,pending.COST_MASK,2)
+            elif issue=="operation":
+                struct.pack_into("<I",s.e.work,pending.STAGE,77)
+            elif issue=="truncated":
+                s.asked[0]["end"] -= 1
+            elif issue=="uid":
+                s.uids[0] = 18
+            else:
+                self.board["counts"][0][DECK] = 2
+            original = s.e.work.copy()
+            self.assertTrue(pending.equipment_prompt(s))
+            self.assertEqual(s.ways(),[])
+            with self.assertRaisesRegex(Lost,"unconfirmed equipment"):
+                s.run([("DuelDlgSetResult",2)])
+            s.e.respond.assert_not_called()
+            self.assertEqual(s.e.work,original)
+        s.public.activating = None
+        self.assertFalse(pending.equipment_prompt(s))
 
     def test_grave_cost_checks_both_arrivals_and_the_observation_boundary(self):
         s = self.prepare(False)

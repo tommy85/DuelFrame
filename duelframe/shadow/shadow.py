@@ -2141,6 +2141,10 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 if not pending.observed_payment(self,calls):
                     raise Lost("unconfirmed numeric cost")
                 self.stats["numeric size bound to confirmed public payment"] += 1
+            elif pending.equipment_prompt(self):
+                if not pending.equipment_count(self,calls):
+                    raise Lost("unconfirmed equipment payment")
+                self.stats["equipment quantity bound to public exits"] += 1
             elif (self.waiting and self.waiting[:2] == ("RunDialog", 13) and self.waiting[4] == self.him
                     and (paid := self.paid_count())):
                 exact = calls == [("DuelDlgSetResult", paid)]

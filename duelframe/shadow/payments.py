@@ -402,7 +402,8 @@ def amount(s):
     link snapshot inside the same interval as this numeric question."""
     p,at = s.him,s.cursor
     if (not s.waiting or s.waiting[:2] != ("RunDialog",13) or s.waiting[2] not in (97,330)
-            or s.waiting[3:] != (1<<20 | 331,p) or s.e.waiting != s.waiting
+            or s.waiting[4] != p or s.waiting[3]&0xffff != 331 or s.e.waiting != s.waiting
+            or s.waiting[2] == 97 and s.waiting[3] != 1<<20 | 331
             or not at or s.next >= len(s.asked) or s.public.locked or s.public.resolving
             or s.public.chain or not (active := s.public.activating)):
         return None
@@ -416,6 +417,7 @@ def amount(s):
         start -= 1
     if (start < 0 or s.next and s.asked[s.next-1]["end"] > start or not uid or not mid
             or not 0 <= z < HAND or active["player"] != p or not effect or s.uid(p,z,0) != uid
+            or s.waiting[2] == 330 and (start >= len(s.uids) or s.uids[start] != uid)
             or not s.e("DuelGetCardFace",p,z,0) & 255 or s.card(uid) != mid
             or s.want[start] != ["CardHappen",p | z<<1 | 1<<14,mid,effect<<16,mid]
             or s.want[stop-1] != ["ChainSet",p*257,z,1,mid]):
