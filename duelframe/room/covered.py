@@ -23,11 +23,35 @@ class Pick(NamedTuple):
     turned: bool
     timing: tuple
     addresses: tuple
+    monsters: tuple
 
 
 def timing(board, player):
     return (board.get("turn"), board.get("turn_player"), board.get("phase"),
             board["counts"][player][HAND],board["counts"][player][DECK])
+
+
+def monsters(board):
+    """Keep the public endpoints of a possible later attack. A set
+    monster is only an occupied position, never a name to inspect."""
+    out = {}
+    for x in board["cards"]:
+        p,z = x["player"],x["locate"]
+        if not 0 <= z < 7:
+            continue
+        up,n = x.get("face_up"),x.get("overlay",0)
+        name = x.get("card_id") if up is True else 0
+        if (type(p) is not int or p not in (0,1) or type(z) is not int or (p,z) in out
+                or x.get("index") != 0 or type(up) is not bool or type(n) is not int or n<0
+                or type(name) is not int or up and name<=0):
+            return None
+        out[p,z] = name,n
+    for p in (0,1):
+        for z in range(7):
+            count = board["counts"][p][z]
+            if type(count) is not int or count != (out[p,z][1]+1 if (p,z) in out else 0):
+                return None
+    return tuple(sorted(out.items()))
 
 
 def host_snapshot(tell, board, facts, actor):
@@ -137,6 +161,7 @@ def acknowledge(tell, previous, said, answer, events, replies):
                 or action.get("api") != "multi" or action.get("args") != selected
                 or previous.before != order or previous.owner != player or previous.prefix != prefix
                 or previous.addresses != (own, other_slots)
+                or previous.monsters != monsters(frame["board"])
                 or when != previous.timing
                 or host != (previous.printing,previous.materials)
                 or (previous.link,previous.actor) != (tell.resolving,tell.running_link)
@@ -172,14 +197,61 @@ def acknowledge(tell, previous, said, answer, events, replies):
     if not messages or messages[-1] != raw or response != bytes([1,indices.index(row)]):
         return None, None
     return Pick(q,facts["log_at"]+len(facts["log"]),player,row-len(prefix),order,
-                tell.resolving,tell.running_link,*host,prefix,False,when,(own,other_slots)), None
+                tell.resolving,tell.running_link,*host,prefix,False,when,(own,other_slots),monsters(frame["board"])), None
+
+
+def same_turn(pick, tail, board):
+    """An attachment can be acknowledged before the next question,
+    even when the question is a response to an attack. Follow phase
+    boundaries and the declaration only. No card may move here."""
+    turn,player,phase,hand,deck = pick.timing
+    after = timing(board,pick.owner)
+    if not tail:
+        return after == pick.timing
+    if (not all(type(v) is int for v in (*pick.timing,*after))
+            or player not in (0,1) or turn < 0 or hand < 0 or deck < 0):
+        return False
+
+    if not pick.monsters:
+        return False
+    field = dict(pick.monsters)
+    host = pick.actor[:2]
+    field[host] = pick.printing,len(pick.materials)+1
+    current = monsters(board)
+    if current is None or field != dict(current):
+        return False
+
+    next_phase = {0:(1,),1:(2,),2:(3,5),3:(4,5),4:(5,)}
+    attacker = None
+    for kind,a,b,c,mid in tail:
+        if any(type(x) is not int for x in (a,b,c,mid)) or mid:
+            return False
+        if kind == "PhaseChange":
+            if attacker is not None or a!=player or b not in next_phase.get(phase,()) or c:
+                return False
+            phase = b
+        elif kind == "BattleAttack":
+            if (phase != 3 or b != 1-player or a&255 != player
+                    or not field.get((player,a>>8),(0,))[0]):
+                return False
+            if attacker is None:
+                if c != -1:
+                    return False
+                attacker = a
+            elif a != attacker or c != 7 and (b,c) not in field:
+                return False
+            else:
+                attacker = -1
+        else:
+            return False
+    return attacker in (None,-1) and after == (turn,player,phase,hand,deck)
 
 
 def after_link(pick, rows, board):
     """The next question may already be in the other player's Draw Phase."""
     tail = [x for x in rows if x[0] != "Idle"]
     if not pick.turned:
-        return not tail
+        return same_turn(pick,tail,board)
     p = pick.owner
     turn, previous, phase, hand, deck = pick.timing
     after = timing(board,p)

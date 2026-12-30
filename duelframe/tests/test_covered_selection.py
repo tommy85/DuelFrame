@@ -1,6 +1,7 @@
 """A full banished list, the acknowledged single pick and its public result."""
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from duelframe.room import covered, wire
 from duelframe.room.field import Card, Field
@@ -217,6 +218,61 @@ class CoveredSelection(unittest.TestCase):
         for board in (self.board,self.t.board):
             board["cards"][-1]["face_up"] = False
         self.post()
+        self.assertEqual(self.host.under,[self.a])
+
+    def test_the_next_request_can_be_at_attack_declaration(self):
+        self.board.update(turn=3,turn_player=0,phase=2)
+        t = self.t
+        t.board.update(turn=3,turn_player=0,phase=3)
+        for board in (self.board,t.board):
+            board["cards"].append(dict(player=0,locate=4,index=0,card_id=9,face_up=True))
+            board["counts"][0][4] = 1
+        tail = [["PhaseChange",0,3,0,0],["BattleAttack",1024,1,-1,0],["BattleAttack",1024,1,5,0]]
+        with self.assertRaisesRegex(ValueError,"another link"):
+            self.post(tail=tail[:-1])
+        before = self.board["cards"].pop()
+        self.board["counts"][0][4] = 0
+        with self.assertRaisesRegex(ValueError,"another link"):
+            self.post(tail=tail)
+        self.board["cards"].append(before)
+        self.board["counts"][0][4] = 1
+        now = t.board["cards"][-1]
+        for change in ({"card_id":0},{"card_id":8},{"face_up":False},{"overlay":-1}):
+            with patch.dict(now,change),self.assertRaisesRegex(ValueError,"another link"):
+                self.post(tail=tail)
+        for key,value in (("turn",4),("phase",4),("turn_player",1)):
+            old = t.board[key]
+            t.board[key] = value
+            with self.assertRaisesRegex(ValueError,"another link"):
+                self.post(tail=tail)
+            t.board[key] = old
+        for row,key,change in ((0,1,1),(1,1,256),(1,3,5),(2,2,0),(2,3,3)):
+            old = tail[row][key]
+            tail[row][key] = change
+            with self.assertRaisesRegex(ValueError,"another link"):
+                self.post(tail=tail)
+            tail[row][key] = old
+        for event in (self.move,self.end,tail[1],["CardFlipTurn",0,1,0,0],["BattleRun",0,0,0,0]):
+            with self.assertRaisesRegex(ValueError,"another link"):
+                self.post(tail=[*tail,event])
+        self.assertFalse(self.host.under)
+        self.post(tail=tail)
+        self.assertEqual(self.host.under,[self.a])
+        self.assertEqual(self.a.code,80)
+        self.assertEqual(len(t.out),1)
+
+    def test_set_target_only_supplies_an_occupied_position(self):
+        class Back(dict):
+            def get(self,key,*default):
+                if key=="card_id":
+                    raise AssertionError("a set target has no public name")
+                return super().get(key,*default)
+        for board in (self.board,self.t.board):
+            board.update(turn=4,turn_player=0,phase=3)
+            board["cards"].extend([dict(player=0,locate=0,index=0,card_id=9,face_up=True),
+                                   Back(player=1,locate=2,index=0,face_up=False)])
+            board["counts"][0][0] = board["counts"][1][2] = 1
+        self.post(tail=[["BattleAttack",0,1,-1,0],["BattleAttack",0,1,2,0]])
         self.assertEqual(self.host.under,[self.a])
 
     def test_wrong_movement_survivor_and_host_are_rejected_before_placement(self):
