@@ -154,6 +154,16 @@ class Course:
         self.uids += [0] * len(rows)
         book.read(rows, order, aimed, same, arrivals=self.arrivals)
         book.lie(q["frame"]["board"], q["facts"]["hand"])
+        if (len(self.asked)>1 and len(rows)>=3 and rows[-1][0] == "CardMove"
+                and q["facts"]["ask"] == ["RunList",self.me,6,0]
+                and (name := display.transferred_name(self.asked[-2],q,self.me,self.first))):
+            # Keep the wire move anonymous. The next menu supplies the
+            # printing only to this seat's private copy ledger.
+            stay = book.about[-1]
+            hand = book.at[self.him,HAND]
+            if (stay and hand and hand[-1] == stay and len(hand) == q["frame"]["board"]["counts"][self.him][HAND]
+                    and book.first[book.of[stay]] == len(self.want)-1 and not book.card(len(self.want)-1)[0]):
+                book.learn(stay,name)
         self.asked[-1]["lies"] = [(p, z, i, s) for (p, z), xs in book.at.items() for i, s in enumerate(xs) if s]
 
     def observed_levels(self, rows, observations):

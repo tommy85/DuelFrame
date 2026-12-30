@@ -112,6 +112,99 @@ def remaining_choice(s, shown, types):
         expected = offered-Counter([s.first(names[response])])
 
 
+def transferred_name(previous, q, player, original):
+    """An exact group chosen by this seat has been displayed. One
+    anonymous card entered the other hand, and a mandatory choice from
+    the entire remaining group follows. Use only this incoming prompt
+    and earlier accepted picks. Never expose a hidden hand position."""
+    f, frame = q["facts"],q["frame"]
+    rows, viewer = f["log"],frame["board"]
+    n,other = len(rows)-1,1-player
+    if (n < 2 or f.get("ask") != ["RunList",player,6,0]
+            or f.get("said") != dict(text=51,mix=[]) or f.get("locked") != []
+            or f.get("activating") is not None or not f.get("resolving")
+            or (frame.get("window"),frame.get("subtype")) != ("RunList",6)
+            or viewer.get("my_player") != player
+            or frame.get("selection") != dict(min=1,max=1,count=n-1,multi=False,picked=[])
+            or len(frame["choices"]) != n-1 or not public_group(rows[:-1],player)
+            or any(r[2]&255 != DECK for r in rows[:-1])
+            or previous["end"] != f["log_at"] or previous["ask"] != ["RunList",player,9,0]
+            or len(previous["said"]) != n+1):
+        return None
+    chosen = previous["said"]
+    before = chosen[0]["frame"]["board"]
+    hand = before["counts"][other][HAND]
+    counts = [list(v) for v in before["counts"]]
+    counts[player][DECK] -= 1
+    counts[other][HAND] += 1
+    if (counts != viewer["counts"] or not 0 <= hand < 255
+            or any(i == hand for i,_ in f.get("hand",()))
+            or any((c["player"],c["locate"],c["index"]) == (other,HAND,hand) and c.get("card_id")
+                   for c in viewer.get("cards",()))
+            or rows[-1] != ["CardMove",11<<16,player | DECK<<1,other | HAND<<1 | hand<<6,0]):
+        return None
+    resolving = f["resolving"]
+    active = [x for x in f.get("chain",[]) if x["state"] == 1 or x["number"] == resolving]
+    if len(active) != 1:
+        return None
+    source, = active
+    mid,zone = source["card"],source["zone"]
+    if (not mid or source["player"] != player or source["number"] != resolving or source["state"] != 1
+            or source.get("targets") != [] or chosen[0]["facts"]["log"][-2:] != [
+                ["ChainRun",257*player,zone,resolving,mid],["ChainStep",257*player,zone,0,mid]]):
+        return None
+    def plain(a):
+        return (a.get("own_deck_candidate") is True and type(a.get("card_id")) is int
+                and 0 < a["card_id"] <= 65535 and a.get("candidate_slot") is None
+                and a.get("candidate_pile") in (None,[player,DECK]) and a.get("origin") is None
+                and not a.get("text_id"))
+
+    picked,names = [],[]
+    first = chosen[0]["frame"]
+    total = (first.get("selection") or {}).get("count")
+    if (type(total) is not int or not n <= total <= before["counts"][player][DECK]
+            or len(first["choices"]) != total):
+        return None
+    original_rows = [a.get("card_id") for a in first["choices"]]
+    for i,packet in enumerate(chosen):
+        g,v = packet["facts"],packet["frame"]
+        b = v["board"]
+        index = packet.get("row")
+        if (type(index) is not int or not 0 <= index < len(v["choices"])
+                or g["ask"] != previous["ask"] or g["log_at"]+len(g["log"]) != previous["end"]
+                or i and g["log"] or g.get("said") != dict(text=59,mix=[]) or g.get("locked") != []
+                or g.get("activating") is not None or g.get("resolving") != resolving
+                or g.get("chain") != f["chain"] or b["counts"] != before["counts"]
+                or any(b.get(k) != viewer.get(k) for k in ("turn","turn_player","phase","my_player"))
+                or (v.get("window"),v.get("subtype")) != ("RunList",9)
+                or v.get("selection") != dict(min=n,max=n,count=total,multi=True,picked=picked)):
+            return None
+        choice = v["choices"][index]
+        if i == n:
+            if (len(v["choices"]) != 1 or choice.get("api") != "multi" or choice.get("args") != picked
+                    or choice.get("card_id") or choice.get("origin") is not None or choice.get("text_id")):
+                return None
+            break
+        remaining = [j for j in range(total) if j not in picked]
+        if len(v["choices"]) != len(remaining) or any(
+                a.get("api") != "pick" or not plain(a) or a.get("args") != [j]
+                or type(a["args"][0]) is not int or a["card_id"] != original_rows[j]
+                for j,a in zip(remaining,v["choices"])):
+            return None
+        picked.append(remaining[index])
+        names.append(choice["card_id"])
+    if sorted(names) != sorted(r[4] for r in rows[:-1]) or len(set(map(original,names))) != n:
+        return None
+    left = set(names)
+    for i,a in enumerate(frame["choices"]):
+        name = a.get("card_id")
+        if (a.get("api") != "list" or a.get("args") != [i] or type(a["args"][0]) is not int
+                or not plain(a) or name not in left):
+            return None
+        left.remove(name)
+    return left.pop()
+
+
 def public_group(rows, owner):
     """Only named deck or hand cards of one player. Main Deck ordinals
     identify copies within the disclosure, never the draw order."""
