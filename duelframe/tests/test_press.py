@@ -8,7 +8,7 @@ from unittest.mock import Mock, call, patch
 
 from duelframe.live.events import ROOM, RoomEnded
 from duelframe.live.focus import Suspended
-from duelframe.live.clicks import CheckedInput, Clicks
+from duelframe.live.clicks import CheckedInput, Clicks, PendingClick
 from duelframe.live.simulation import Simulation
 from duelframe.live.press import (State, bind_display, confirm_selection, consume_display, deliver, display_source,
                                    list_control, press_display, state)
@@ -220,6 +220,86 @@ class ListControl(unittest.TestCase):
         self.assertTrue(hand.close_display(99))
         self.assertEqual(self.actor._click_button.call_count, 2)
         self.assertEqual(hand.counts["displays"], 2)
+
+    def live_display(self):
+        hand = self.compact()
+        self.worker.fields["currentViewType"] = 56
+        self.reader.list_source = (3,8)
+        hand.responding = True
+        source = display_source(self.panel,self.data)
+        prompt = SimpleNamespace(kind="SELECT_LIST",signature="view",min_select=0,max_select=1,
+                                 list_type="Selectable",cancelable=True,raw_data=dict(display_source=source),
+                                 options=[SimpleNamespace(action_type="select",uid=u) for u in (5,8,15)])
+        hand.prompt = Mock(return_value=prompt)
+        return hand,prompt
+
+    def test_live_compact_zero_pick_uses_the_visible_close_control_once(self):
+        hand,prompt = self.live_display()
+        def click(hwnd,button,label,steps,*,check,strict_hover):
+            self.assertTrue(strict_hover)
+            self.assertIs(button,self.button)
+            self.assertEqual(label,"ListDisplay")
+            check()
+            self.assertEqual(self.read(),READY)
+            with patch.dict(self.worker.fields,{"currentViewType":39}):
+                self.assertTrue(self.read().conflict)
+                with self.assertRaises(Suspended):
+                    check()
+            return True,""
+        self.actor._click_button.side_effect = click
+        self.assertTrue(hand.execute(prompt,dict(display=5)).ok)
+        self.assertFalse(hand.execute(prompt,dict(display=5)).ok)
+        self.actor._click_button.assert_called_once()
+        self.assertIsNone(hand.pending_display)
+        self.assertIsNone(self.actor.confirm_display)
+        self.assertEqual(hand.counts["displays"],1)
+
+    def test_active_compact_confirmation_is_bound_to_both_zero_ranges_and_the_same_view(self):
+        hand,prompt = self.live_display()
+        for target,change in ((self.worker.fields,dict(currentViewType=39)),
+                              (self.worker.fields,dict(currentActType=3)),
+                              (self.panel.fields,dict(m_IsWaitInput=True)),
+                              (self.panel.fields,dict(m_UseDecideButton=True)),
+                              (self.panel.fields,dict(m_Cancable=False)),
+                              (self.panel.fields,dict(m_DecideButton=Mock(a=19))),
+                              (vars(hand),dict(responding=False)), (vars(hand),dict(rows=[1])),
+                              (hand.room.names,dict(selMax=1)),(self.data.fields,dict(selMax=1)),
+                              (hand.room.names,dict(itemUids=[5,8,16])),
+                              (prompt.raw_data,dict(display_source=(3,7,5,3,(5,8,15))))):
+            with patch.dict(target,change):
+                self.assertFalse(hand.execute(prompt,dict(display=5)).ok,change)
+        self.actor._click_button.assert_not_called()
+        self.assertTrue(hand.pending_display)
+
+    def test_active_display_exit_during_hover_does_not_press(self):
+        hand,prompt = self.live_display()
+        def click(hwnd,button,label,steps,*,check,strict_hover):
+            check()
+            self.data.fields["selMax"] = 1
+            check()
+            self.fail("display turned into a real choice")
+        self.actor._click_button.side_effect = click
+        with self.assertRaises(Suspended):
+            hand.execute(prompt,dict(display=5))
+        self.assertTrue(hand.pending_display)
+        self.assertEqual(self.reader.list_source,(3,8))
+        self.assertIsNone(self.actor.confirm_display)
+
+    def test_an_identical_looking_replacement_cannot_inherit_the_press(self):
+        hand,prompt = self.live_display()
+        move = dict(display=5)
+        delayed = PendingClick(prompt,move,0)
+        self.assertTrue(delayed.same(prompt,0))
+        for panel,data in ((6,8),(3,9)):
+            self.panel.a,self.data.a = panel,data
+            self.reader.list_source = panel,data
+            other = SimpleNamespace(**vars(prompt))
+            other.raw_data = dict(display_source=display_source(self.panel,self.data))
+            hand.prompt.return_value = other
+            self.assertTrue(hand.confirm_list(other,5))
+            self.assertFalse(delayed.same(other,0))
+            self.assertFalse(hand.execute(prompt,move).ok)
+        self.actor._click_button.assert_not_called()
 
     def test_display_consumed_at_mouse_down_even_on_focus_loss_or_slow_close(self):
         for states in ([READY, Suspended()], [READY, DOWN, replace(UP, releasing=False)], [READY, DOWN, CLOSED]):

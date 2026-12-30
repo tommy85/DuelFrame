@@ -175,14 +175,15 @@ def consume_display(hand):
         hand.pending_display = None
 
 
-def compact_display(worker, panel, name):
-    """A read-only list can outlive RunList after a field refresh.
+def compact_display(worker, panel, name, *, active=False):
+    """A read-only list can be compact at publication or after a refresh.
 
     Only use after checking the full display source and the single
     active on-screen control again, including during mouse capture.
     """
     selected = panel.try_get("m_SelectedList")
-    return (name == "m_CloseButton" and worker.try_get("currentViewType") == VIEWS.index("CardUpdate")
+    return (name == "m_CloseButton"
+            and worker.try_get("currentViewType") == VIEWS.index("RunList" if active else "CardUpdate")
             and worker.try_get("currentActType") == 0
             and worker.try_get("inputting") is True and not worker.try_get("duelOver")
             and panel.try_get("m_Cancable") is True and panel.try_get("m_UseDecideButton") is False
@@ -238,7 +239,8 @@ def list_control(actor, worker, panel, button, hud=None):
         if len(controls) != 1 or controls[0][0] != name or address(controls[0][1]) != address(button):
             return visible, False
         if getattr(actor, "compact_display", False) is True:
-            waiting = compact_display(worker, panel, name)
+            active = len(display) == 3 and display[2] is True
+            waiting = compact_display(worker, panel, name, active=active)
             return waiting, waiting
         return visible, bool(visible and (panel.try_get("m_IsWaitInput") or panel.try_get("m_Open")))
     if visible and panel.try_get("m_IsWaitInput", False):

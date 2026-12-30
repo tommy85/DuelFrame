@@ -145,6 +145,7 @@ class PendingClick:
     def __init__(self, prompt, move, tries):
         self.kind, self.signature, self.tries = prompt.kind, prompt.signature, tries
         self.panel = getattr(prompt, "raw_data", {}).get("list_binding")
+        self.display = prompt.raw_data.get("display_source") if "display" in move else None
         self.indices = ()
         if self.panel and "indices" in move:
             rows = self.panel[3]
@@ -154,6 +155,8 @@ class PendingClick:
 
     def same(self, prompt, tries):
         if prompt.kind != self.kind:
+            return False
+        if self.display is not None and self.display != getattr(prompt,"raw_data",{}).get("display_source"):
             return False
         if prompt.signature == self.signature:
             return True
@@ -547,10 +550,12 @@ class Clicks:
         self.notice_closed()
         return False
 
-    def close_display(self, hwnd):
-        """Close a verified zero-pick display left behind by CardUpdate."""
+    def close_display(self, hwnd, *, active_source=None):
+        """Close a zero-pick display in its observed view. A live list
+        additionally requires the full source of its confirmed prompt."""
         pending = getattr(self, "pending_display", None)
-        if (not pending or self.mode != ROOM or self.responding or self.rows or not hwnd
+        active = active_source is not None
+        if (not pending or self.mode != ROOM or self.responding != active or self.rows or not hwnd
                 or not self.a.win.input_available() or self.advanced()):
             return False
         room, names, expected = pending
@@ -559,7 +564,7 @@ class Clicks:
             self.ours()
             ui = self.a.read_ui()
             if (not ui.connected or ui.pid != self.reader._pid or ui.error or not ui.in_duel
-                    or ui.duel_over or ui.dialog_stack or ui.top_view != "DuelClient" or self.responding or self.rows
+                    or ui.duel_over or ui.dialog_stack or ui.top_view != "DuelClient" or self.responding != active or self.rows
                     or self.pending_display is not pending or self.room is not room or room.names is not names
                     or names.get("selMin") != 0 or names.get("selMax") != 0
                     or (names.get("listType"), names.get("itemMax"), tuple(sorted(names.get("itemUids") or ()))) != expected
@@ -567,12 +572,13 @@ class Clicks:
                 return None
             _, worker, hud, _ = self.a._get_live_roots()
             panel = hud.try_get("cardSelectionList")
-            if not panel or not compact_display(worker,panel,"m_CloseButton"):
+            if not panel or not compact_display(worker,panel,"m_CloseButton",active=active):
                 return None
             engine = self.a._ctx().get_class("YgomGame.Duel.Engine").try_get("s_instance")
             work, _ = self.reader._get_engine_work(engine)
             source = display_source(panel,work and work.try_get("currentListData"))
-            if not source or source[2:] != expected:
+            if (not source or source[2:] != expected
+                    or active and (source != active_source or self.reader.list_source != source[:2])):
                 return None
             _, controls = list_buttons(self.reader,panel,hud)
             if len(controls) == 1 and controls[0][0] == "m_CloseButton":
@@ -594,7 +600,7 @@ class Clicks:
         with mouse_operation(self):
             original = getattr(self.reader, "list_source", None)
             self.reader.list_source = source[:2]
-            self.a.confirm_display = "m_CloseButton",source
+            self.a.confirm_display = ("m_CloseButton",source,True) if active else ("m_CloseButton",source)
             self.a.compact_display = True
             try:
                 ok,_ = self.a._click_button(hwnd,button,"ListDisplay",[],check=verify,strict_hover=True)
@@ -1304,10 +1310,13 @@ class Clicks:
         hwnd = self.a.win.find_window(self.reader._pid)
         if not hwnd or not self.a.win.input_available():
             return result
-        if display and not self.confirm_list(current, display):
+        if display and (prompt.raw_data.get("display_source") != current.raw_data.get("display_source")
+                        or not self.confirm_list(current, display)):
             return result
         target = self.end_button(current, empty=empty, display=bool(display))
         if target is None:
+            if display and self.close_display(hwnd,active_source=current.raw_data["display_source"]):
+                result.ok,result.message = True,"confirmed compact display"
             return result
         name, button = target
         self.a.win.ensure_foreground(hwnd)
