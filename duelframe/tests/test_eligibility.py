@@ -512,6 +512,12 @@ class Conditions(unittest.TestCase):
 
     def test_final_deck_comparison_excludes_only_free_placeholders(self):
         s = self.s
+        table = patch.dict(checks.CARD_TYPES,{22:1,33:1})
+        table.start()
+        self.addCleanup(table.stop)
+        s.uids = [24,31,24,31,0,0]
+        s.card = {24:22,31:33,3:MONSTER,5:MONSTER,7:MONSTER}.get
+        s.seat = SimpleNamespace(stays={},visible={})
         s.public.chain = [dict(player=0, card=300, zone=10, number=1, state=1)]
         s.public.resolving = 1
         self.trace(["CardLockon", 0, DECK, 2, 22], ["CardLockon", 1, DECK, 2, 33],
@@ -523,6 +529,10 @@ class Conditions(unittest.TestCase):
         self.assertEqual(checks.constraints(s), {5: TRAP, 7: TRAP})
         s.public.shown[DECK][1][5] = 1
         self.assertEqual(checks.constraints(s), {7: TRAP})
+        for source in (s.seat.stays,s.seat.visible):
+            source[7] = 1
+            self.assertEqual(checks.constraints(s), {})
+            source.clear()
         for i, key, value in [(1, 1, 0), (2, 4, 44), (3, 3, slot(0, HAND)), (4, 0, "Choice"),
                               (5, 1, 1), (4, 2, 100), (5, 2, -200), (5, 3, 1), (7, 1, 0), (8, 4, 123)]:
             old, s.want[i][key] = s.want[i][key], value

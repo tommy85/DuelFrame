@@ -182,35 +182,105 @@ def shuffled_comparison(s):
 
 
 def comparison_over(s, at, end):
-    """Each player exposed a deck card, both cards left and the two
-    shuffles end this link. No further comparison is pending."""
-    if at < 6 or at + 3 > end or not s.public.resolving:
+    """Both revealed monsters left, one to the hand and one destroyed.
+    Damage may be prevented. A deck with at most one card does not
+    require a shuffle. The same link must end without another choice.
+    """
+    if at < 4 or at + 2 > end or not s.public.resolving:
         return False
-    first, second, finish = s.want[at:at+3]
-    links = [x for x in s.public.chain if x["number"] == s.public.resolving]
-    if (first[:2] != ["DeckShuffle", s.me] or second[:2] != ["DeckShuffle", s.him]
-            or finish[0] != "ChainEnd" or finish[3] != s.public.resolving or len(links) != 1
-            or (links[0]["state"], links[0]["player"], links[0]["zone"], links[0]["card"]) !=
-               (1, finish[1] & 1, finish[2], finish[4])):
+    if s.want[at] != ["DeckShuffle",s.me,0,0,0]:
         return False
-    mine, other, a, b, start, done = s.want[at-6:at]
+    last = at+1
+    if s.want[last] == ["DeckShuffle",s.him,0,0,0]:
+        last += 1
+    elif s.e("DuelGetCardNum",s.him,DECK) not in (0,1):
+        return False
+    active = piles.resolving_link(s.public,s.me)
+    if not active or last >= end or s.want[last] != ["ChainEnd",*active]:
+        return False
+    stop,damage = at,None
+    if s.want[at-1][0] == "LifeDamage":
+        start,done = s.want[at-2:at]
+        if (at < 6 or start[0] != "LifeDamage" or start[1] not in (0,1) or start[2] >= 0
+                or start[3:] != [1,0] or done != [*start[:3],0,0]):
+            return False
+        stop,damage = at-2,start[1]
+    mine, other, a, b = s.want[stop-4:stop]
     if (mine[:4] != ["CardLockon", s.me, DECK, 2] or other[:4] != ["CardLockon", s.him, DECK, 2]
-            or not mine[4] or not other[4] or start[0] != "LifeDamage" or start[2] >= 0
-            or start[3:] != [1, 0] or done != [*start[:3], 0, 0]):
+            or not mine[4] or not other[4]):
         return False
-    shown = {s.me: mine[4], s.him: other[4]}
-    for view, reason, origin, dest, name in (a, b):
+    # Adjacent equal names still refer to separate instances.
+    source = s.uids[stop-4:stop-2]
+    if len(source) != 2 or any(not uid or uid&1 != player or s.card(uid) != name
+            or CARD_TYPES.get(name) != 1 for uid,player,name in zip(source,(s.me,s.him),(mine[4],other[4]))):
+        return False
+    shown = {s.me: (mine[4],source[0]), s.him: (other[4],source[1])}
+    destroyed = None
+    for n,(view, reason, origin, dest, name) in enumerate((a,b),stop-2):
         player, zone, index = place(origin)
         if (view != "CardMove" or zone != DECK or index or player not in shown or not origin >> 14 & 1
-                or name and name != shown[player] or place(dest)[0] != player):
+                or s.uids[n] != shown[player][1] or name and name != shown[player][0] or place(dest)[0] != player):
             return False
-        if player == start[1]:
-            if place(dest)[1] != GRAVE or name != shown[player] or reason >> 16 & 255 != 6:
+        if place(dest)[1] == GRAVE:
+            if destroyed is not None or name != shown[player][0] or reason >> 16 & 255 != 6:
                 return False
+            destroyed = player
         elif place(dest)[1] != HAND or reason >> 16 & 255 != 11:
             return False
         del shown[player]
-    return start[1] in (0, 1)
+    return destroyed is not None and damage in (None,destroyed)
+
+
+def unobserved_monsters(s):
+    """Temporary class changes apply only to unreserved placeholders."""
+    return [u for u in available(s,DECK,MONSTER) if u&1 == s.him and u not in s.seat.stays
+            and u not in s.seat.visible and not s.way(u)]
+
+
+def empty_deck_check(s,at,end):
+    """Our untargeted activation finished with the no-card notice.
+    While checking this link, a deck made entirely of anonymous normal
+    placeholders cannot establish the presence of a matching monster.
+    Do not infer the opposing deck list or change any persistent name.
+    """
+    if (at < 3 or at not in (end-3,end-2) or len(s.public.chain) != 1
+            or s.public.resolving != 1 or s.public.locked or s.public.activating):
+        return {}
+    active = piles.resolving_link(s.public,s.me)
+    if not active or s.public.chain[0].get("targets") != []:
+        return {}
+    p,z,_,card = active
+    uid = s.public.chain[0].get("uid")
+    if (not 7 <= z < HAND or not uid or s.uid(s.me,z,0) != uid or s.card(uid) != card
+            or not s.e("DuelGetCardFace",s.me,z,0)&255):
+        return {}
+    run,step,finish,move = s.want[end-4:end]
+    if (run != ["ChainRun",*active] or step != ["ChainStep",p,z,0,card] or finish != ["ChainEnd",*active]
+            or move[:3] != ["CardMove",12<<16,1<<14 | z<<1 | s.me] or move[4] != card
+            or not move[3]>>14&1 or place(move[3])[:2] != (s.me,GRAVE) or s.uids[end-4] != uid):
+        return {}
+    q = s.asked[s.next]
+    if not q.get("said") or q["ask"] != ["RunDialog",4,1,1]:
+        return {}
+    packet = q["said"][0]
+    f,board = packet["facts"],packet["frame"]["board"]
+    count = s.e("DuelGetCardNum",s.me,GRAVE)
+    if (f.get("said") != dict(text=13,mix=[]) or f.get("ask") != q["ask"]
+            or f.get("chain") != [] or f.get("resolving") is not None or f.get("activating") is not None
+            or f.get("locked") != [] or f.get("hand") != []
+            or f.get("log_at") != end-4 or f.get("log") != s.want[end-4:end]
+            or board.get("my_player") != s.me or board.get("turn") != s.e("DuelGetTurnNum")
+            or board.get("phase") != s.e("DuelGetCurrentPhase") or board.get("turn_player") != s.e("DuelWhichTurnNow")
+            or board["counts"][s.me][z] or board["counts"][s.me][GRAVE] != count+1
+            or place(move[3])[2] != count or any(c["player"]==s.me and c["locate"]==z for c in board["cards"])
+            or [(c.get("face_up"),c.get("card_id")) for c in board["cards"]
+                if (c["player"],c["locate"],c["index"]) == (s.me,GRAVE,count)] != [(True,card)]):
+        return {}
+    deck = s.pile(s.him,DECK)
+    if (not deck or len(deck) != board["counts"][s.him][DECK] or len(deck) != s.e("DuelGetCardNum",s.him,DECK)
+            or deck != unobserved_monsters(s) or uid in deck):
+        return {}
+    return dict.fromkeys(deck,TRAP)
 
 
 def after_equips(s, start, end, cost):
@@ -2580,9 +2650,9 @@ def constraints(s):
             return role
         if comparison_over(s, at, end):
             # A default monster cannot start another mandatory comparison.
-            return {u: TRAP for u in anonymous(DECK, MONSTER)}
+            return dict.fromkeys(unobserved_monsters(s),TRAP)
         if s.want[at][0] in ("ChainStep","ChainEnd"):
-            return empty_grave_resolution(s,at,end)
+            return empty_grave_resolution(s,at,end) or empty_deck_check(s,at,end)
         return {}
     if s.want[at][0] == "ManaSet" and (amount := s.counter_quantity(offered=False)):
         # The number can be limited by the Level of an eligible
