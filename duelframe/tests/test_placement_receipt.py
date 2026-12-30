@@ -281,6 +281,32 @@ class IdleNotice(unittest.TestCase):
                     panel.buttons[-1].group = "DuelConfirmDialog"
                 self.assertIsNone(idle_notice(panel,17))
 
+    def test_status_icons_can_never_be_the_acknowledgement_or_stand_in_for_the_inspector(self):
+        panel = ui()
+        def control(path, ptr):
+            return Obj(group="ButtonGroup",go_path=path,btn_ptr=ptr,btn_ref=OwnedRef(None,ptr,0))
+        area = control("Window/CardArea",5)
+        status = control("StatueIcons/IconStatueHandOpen",6)
+        panel.buttons += [area,status,control("TypeGroup/IconType",7)]
+        self.assertEqual(idle_notice(panel,17)[0],(3,4))
+        h = self.hand
+        h.a.read_ui.side_effect = lambda:panel
+        for _ in range(3):
+            self.assertTrue(h.acknowledge_idle(8,self.ok))
+        h.a._click_button.assert_called_once()
+        self.assertEqual(h.a._click_button.call_args.args[1].a,4)
+        for path in ("StatueIcons/Confirm","StatueIcons/IconStatue",
+                     "StatueIcons/IconStatueHandOpen/Button","Window/IconStatueHandOpen"):
+            panel.buttons.append(control(path,8))
+            self.assertIsNone(idle_notice(panel,17))
+            panel.buttons.pop()
+        for item in (control(status.go_path,8),control("StatueIcons/IconStatueOther",4)):
+            panel.buttons.append(item)
+            self.assertIsNone(idle_notice(panel,17))
+            panel.buttons.pop()
+        panel.buttons.remove(area)
+        self.assertIsNone(idle_notice(panel,17))
+
     def test_idle_ok_with_a_window_surface_rechecks_on_hover(self):
         for inspector in (False, True):
             with self.subTest(inspector=inspector):
@@ -293,7 +319,7 @@ class IdleNotice(unittest.TestCase):
         if inspector:
             panel.buttons[:0] = [
                 Obj(group="ButtonGroup",go_path=path,btn_ptr=i,btn_ref=OwnedRef(None,i,0))
-                for i,path in enumerate(("TypeGroup/IconType","Window/CardArea"), 5)]
+                for i,path in enumerate(("TypeGroup/IconType","Window/CardArea","StatueIcons/IconStatueHandOpen"), 14)]
         ok = panel.buttons[-1].btn_ref
         ok.class_name = lambda: "YgomSystem.UI.SelectionButton"
         surface = OwnedRef(None, 7, 0)

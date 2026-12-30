@@ -49,9 +49,12 @@ def idle_notice(ui, pid):
     for b in ui.buttons:
         if b.group == "DuelHUD":
             continue
-        # The card inspector may stay open beside the modal. Its card
-        # and optional type icon are never acknowledgement targets.
-        if b.group == "ButtonGroup" and b.go_path in ("Window/CardArea", "TypeGroup/IconType"):
+        # The card inspector can show type and status icons, e.g.
+        # IconStatueHandOpen. Only direct children in its icon group
+        # may accompany the card area. None is an OK target.
+        status = (b.go_path or "").removeprefix("StatueIcons/IconStatue")
+        icon = status != b.go_path and status.isascii() and status.isalpha()
+        if b.group == "ButtonGroup" and (b.go_path in ("Window/CardArea", "TypeGroup/IconType") or icon):
             if (b.go_path in detail or not b.btn_ptr or address(b.btn_ref) != b.btn_ptr
                     or b.btn_ptr in detail.values()):
                 return None
