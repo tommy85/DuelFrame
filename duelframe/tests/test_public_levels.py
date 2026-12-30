@@ -29,6 +29,70 @@ class LevelChanges(unittest.TestCase):
     def end(self):
         self.seat.note("ChainEnd",257,3,43<<16 | 1)
 
+    def summon(self, origin, ids=(43,43,43)):
+        s = self.seat
+        cell = 3<<14 | 3<<1 | 1
+        s.note("CardMove",3<<16 | ids[0],origin,cell)
+        s.note("RunSpSummon",cell,ids[1],0)
+        s.note("CutinSuccess",1,ids[2],4)
+        s.request(False)
+        s.note("ChainEnd",257,origin>>1 & 31,43<<16 | 1)
+        s.visible = {43:dict(self.initial,level=1)}
+        s.request(False)
+
+    def test_capture_rejects_a_namesake_in_any_summon_callback(self):
+        for ids in ((45,43,43),(43,45,43),(43,43,45),(45,45,45)):
+            self.setUp()
+            self.seat.visible[45] = dict(self.initial,locate=2)
+            self.summon(27,ids)
+            self.assertFalse(self.seat.level_changes)
+            self.assertIsNone(self.seat.summoning)
+
+    def test_self_summon_observes_the_new_cell_and_retains_the_old_link(self):
+        for source in (1<<14 | 9<<1 | 1, 1<<14 | 6<<6 | d.HAND<<1 | 1):
+            self.setUp()
+            self.summon(source)
+            rows = list(self.seat.log)
+            q = self.seat.request(True)
+            sample = [15,*self.sample[1:]]
+            self.assertEqual(q["facts"]["level_changes"],[sample])
+            self.assertNotIn("level_changes",d.service_frame(q)["facts"])
+            sh = Shadow.__new__(Shadow)
+            sh.him,sh.want = 1,[None]*12
+            self.assertEqual(sh.observed_levels(rows,[sample]),{15:tuple(sample[1:])})
+            for i,k,wrong in ((0,1,0),(0,2,source^1),(0,3,7),(1,1,16391),(2,4,711),(3,2,5)):
+                prior,rows[i][k] = rows[i][k],wrong
+                with self.assertRaises(ValueError):
+                    sh.observed_levels(rows,[sample])
+                rows[i][k] = prior
+
+    def test_moved_source_checks_all_three_local_summon_ids_and_the_original_link(self):
+        self.summon(27)
+        sh = Shadow.__new__(Shadow)
+        sh.him,sh.me,sh.next,sh.cursor = 1,0,0,3
+        sh.want,sh.uids = self.seat.log,[15,15,15]
+        sh.asked = [dict(end=4,level_changes={3:(1,3,1,710,4,1)})]
+        link = dict(uid=15,player=1,zone=d.HAND,number=1,state=1,card=710)
+        sh.public = SimpleNamespace(resolving=1,chain=[link])
+        sh.card = lambda uid:710
+        sh.uid = lambda p,z,i:15 if (p,z,i)==(1,3,0) else 0
+        sh.e = Mock(return_value=1)
+        sh.e.waiting = sh.waiting = ("RunDialog",3,1,15,1)
+        sh.e.dialog.return_value = dict(mix=[[1,463],[5,710]])
+        def apply(engine,calls,seen):
+            seen.extend([("ChainEnd",257,d.HAND,15<<16 | 1),("RunDialog",4,1,0)])
+            return seen[-1]
+        with patch.object(d,"aside",return_value=nullcontext()),patch.object(d,"after",side_effect=apply) as run:
+            sh.e.basic.side_effect = [[0]*9+[4],[0]*9+[1]]
+            self.assertEqual(sh.resolved_level(),[("DuelDlgSetResult",1)])
+            for i in range(3):
+                sh.uids[i] = 17
+                self.assertFalse(sh.resolved_level())
+                sh.uids[i] = 15
+            link["zone"] = 3
+            self.assertFalse(sh.resolved_level())
+            run.assert_called_once()
+
     def test_unarmed_level_is_told_once_without_the_game_identifier(self):
         s = self.seat
         self.end()

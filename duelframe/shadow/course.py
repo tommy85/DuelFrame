@@ -181,7 +181,7 @@ class Course:
                     or not 0 < number < 65536 or not 0 < mid < 65536 or before == after
                     or not 0 < before <= 255 or not 0 < after <= 255
                     or race and (before not in RACES or after not in RACES)
-                    or rows[at-len(self.want)] != ["ChainEnd",p*257,z,number,mid]):
+                    or d.resolution_zone(rows,at-len(self.want),p,z,number,mid) is None):
                 raise ValueError("inconsistent public monster change")
             changes[at] = tuple(sample[1:])
             last = at

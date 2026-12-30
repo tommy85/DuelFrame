@@ -194,6 +194,31 @@ def closing_interval(at, rows, refs=(), *, prefix_at=None, prefix=(), prefix_ref
     return result
 
 
+def resolution_zone(rows, at, p, zone, number, mid):
+    """Return the link's original zone for the observed field monster.
+    A link can still name the hand or a support zone after its source
+    has moved. Require the entire public summon at this boundary."""
+    if not 0 <= at < len(rows) or not 0 <= zone < 7:
+        return None
+    event,side,source,n,name = rows[at]
+    if (event,side,n,name) != ("ChainEnd",p*257,number,mid):
+        return None
+    if source == zone:
+        return source
+    if not 7 <= source <= HAND or at < 3:
+        return None
+    move,summon,success = rows[at-3:at]
+    origin,cell = move[2:4]
+    if (move[:2] != ["CardMove",3<<16] or move[4] != mid
+            or origin & 63 != (p | source<<1)
+            or (origin>>14 not in (0,1) if source == HAND else origin != (1<<14 | source<<1 | p))
+            or cell>>14 not in (1,3) or cell & 0x3fff != (p | zone<<1)
+            or summon != ["RunSpSummon",cell,0,0,mid]
+            or success != ["CutinSuccess",p,0,4,mid]):
+        return None
+    return source
+
+
 def service_frame(said):
     """Timing evidence for the follower stays in its private journal.
     Keep the source request intact for answer acknowledgement and replay."""
@@ -614,6 +639,7 @@ class Seat:
         self.deck_group = None
         self.inspections = []
         self.field_snapshot, self.resolved_field = None, None
+        self.summoning = None
         self.level_changes, self.race_changes, self.face_types = [], [], {}
         self.coin_source,self.awaiting_coin,self.coin_marks = None,None,[]
         self.coin_prefix,self.coin_throw = [],None
@@ -689,6 +715,14 @@ class Seat:
                 and self.sees(uid)
             )
         self.log.append([view, *args, self.e.card(uid) if known and uid else 0])
+        # Keep instance evidence private. A namesake appearing in any
+        # part of the summon invalidates the moved-source observation.
+        previous,self.summoning = self.summoning,None
+        offset = self.told+len(self.log)-1
+        if view == "CardMove" and uid and args[0] == 3<<16:
+            self.summoning = uid,offset,"RunSpSummon"
+        elif view in ("RunSpSummon","CutinSuccess") and previous == (uid,offset-1,view):
+            self.summoning = uid,offset,"CutinSuccess" if view == "RunSpSummon" else "ChainEnd"
         if view == "CardHappen":
             coin.begin(self,uid)
         if view == "ChainEnd":
@@ -697,9 +731,12 @@ class Seat:
             self.resolved_field = None
         if (view == "ChainEnd" and uid and self.field_snapshot == self.told+len(self.log)-1
                 and (prior := self.visible.get(uid))):
-            _,owner,z,number,mid = self.log[-1]
-            if (owner == (1-me)*257 and 0 <= z < 7 and number > 0 and mid
-                    and self.same_face(prior,1-me,z,mid)):
+            _,owner,source,number,mid = self.log[-1]
+            z = prior.get("locate")
+            if (owner == (1-me)*257 and type(z) is int and number > 0 and mid
+                    and (source == z or previous == (uid,offset-1,"ChainEnd"))
+                    and self.same_face(prior,1-me,z,mid)
+                    and resolution_zone(self.log,len(self.log)-1,1-me,z,number,mid) is not None):
                 self.resolved_field = (self.field_snapshot,uid,1-me,z,number,mid,
                                        self.level_of(prior),self.face_types.get(uid))
         if view == "CardMove" and uid in self.pile_entry and self.log[-1][4]:

@@ -927,11 +927,12 @@ class Rules:
         if not sample or self.cursor >= q["end"]:
             return False
         p,z,number,mid,_,after = sample
-        if (p != self.him
+        origin = d.resolution_zone(self.want,self.cursor,p,z,number,mid)
+        if (p != self.him or origin is None
                 or level and kind and level[:4] != kind[:4]
-                or piles.resolving_link(self.public,p) != [p*257,z,number,mid]
-                or self.want[self.cursor] != ["ChainEnd",p*257,z,number,mid]
+                or piles.resolving_link(self.public,p) != [p*257,origin,number,mid]
                 or not (uid := self.uid(p,z,0)) or self.card(uid) != mid
+                or origin != z and (offered is not None or self.uids[self.cursor-3:self.cursor] != [uid]*3)
                 or not self.e("DuelGetCardFace",p,z,0) & 255):
             return False
         # A single resolution can change both properties. Both must
@@ -942,7 +943,7 @@ class Rules:
                     and (not kind or len(value) > 6 and value[6] == kind[i]))
 
         active = self.public.chain[number-1]
-        if (any(active.get(k) != v for k,v in dict(player=p,zone=z,number=number,
+        if (any(active.get(k) != v for k,v in dict(player=p,zone=origin,number=number,
                 card=mid,uid=uid,state=1).items()) or not matches(-2)):
             return False
         if offered is None:
@@ -975,7 +976,7 @@ class Rules:
             if not ask or not seen or seen[-1] != ask or ask[:3] != ("RunDialog",4,1):
                 return False
             rows = [x for x in seen[:-1] if x[0] != "CardUpdate"]
-            if (not rows or rows[0] != ("ChainEnd",p*257,z,uid<<16 | number)
+            if (not rows or rows[0] != ("ChainEnd",p*257,origin,uid<<16 | number)
                     or self.cursor+len(rows) > q["end"]):
                 return False
             for at,event in enumerate(rows[1:],self.cursor+1):
