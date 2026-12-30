@@ -55,6 +55,53 @@ class HandCommands(unittest.TestCase):
         self.masks[11] = 2
         self.unchanged()
 
+    def test_cleanup_does_not_erase_a_hand_shuffle(self):
+        self.s.want.extend([["CardMove",12<<16,16403,16417,88],["CardMove",12<<16,16398,16416,77]])
+        self.s.cursor = len(self.s.want)
+        self.request["facts"].update(log_at=3,log=self.s.want[3:])
+        self.test_exact_command_aligns_the_engine_and_ledger_once()
+
+    def test_another_command_cannot_reuse_an_earlier_shuffle(self):
+        self.s.want.append(["CardMove",12<<16,16403,16417,88])
+        self.s.cursor += 1
+        self.request["facts"].update(log_at=4,log=self.s.want[4:])
+        self.unchanged()
+        self.request["facts"].update(log_at=3,log=self.s.want[4:])
+        self.unchanged()
+        self.request["facts"].update(log_at=5,log=[])
+        self.s.next = 2
+        self.s.asked = [dict(end=5,ask=["WaitInput",4,0,2],said=[self.request]),{}]
+        self.s.stack = [SimpleNamespace(why="mine")]
+        self.unchanged()
+
+    def test_only_the_dialog_opening_this_same_window_can_carry_the_log(self):
+        s = self.s
+        s.want.append(["CardMove",12<<16,16403,16417,88])
+        s.cursor,s.next = 5,2
+        self.request["facts"].update(log_at=5,log=[])
+        ask = ["RunDialog",4,1,3]
+        dialog = dict(frame=dict(board=self.board),facts=dict(ask=ask,log_at=3,log=s.want[3:]))
+        s.asked = [dict(end=5,ask=ask,said=[dialog]),{}]
+        point = SimpleNamespace(why="mine",next=1,cursor=5,waiting=(*ask,1),n=1,
+                                ways=[[("DuelDlgSetResult",0)]])
+        s.stack = [point]
+        self.unchanged()
+        point.ways = [[("DuelDlgSetResult",1)]]
+        dialog["frame"]["board"] = dict(self.board,turn=9)
+        self.unchanged()
+        dialog["frame"]["board"] = self.board
+        self.test_exact_command_aligns_the_engine_and_ledger_once()
+
+    def test_hand_or_hidden_exit_is_not_phase_cleanup(self):
+        self.s.cursor += 1
+        for event in (["CardMove",0,16403,16417,88],["CardMove",12<<16,16403,27,88],
+                      ["CardMove",12<<16,16411,16417,88],["CardMove",12<<16,19,16417,88],
+                      ["CardMove",12<<16,16403,16417,0],["CardMove",12<<16,16403,16416,88],
+                      ["CardLockon",1,13,2,99],["HandShuffle",0,0,0,0]):
+            self.s.want = self.s.want[:4]+[event]
+            self.request["facts"].update(log_at=3,log=self.s.want[3:])
+            self.unchanged()
+
     def test_a_shuffle_of_the_other_hand_or_an_earlier_event_is_not_enough(self):
         self.s.want[-1] = ["HandShuffle", 0, 0, 0, 0]
         self.unchanged()

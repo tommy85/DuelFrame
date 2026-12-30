@@ -641,13 +641,48 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         self.stats["revealed draw bound by open hand instance"] += 1
         return True
 
+    def cleanup_window(self, q, at):
+        """A completed cleanup belongs to this timing prompt, or to its
+        immediately preceding yes/no dialog on the same public board."""
+        facts = q["facts"]
+        if facts.get("log_at") == self.cursor and facts.get("log") == []:
+            if self.next < 2 or not self.stack:
+                return False
+            previous = self.asked[self.next-2]
+            point = self.stack[-1]
+            if (previous["end"] != self.cursor or previous["ask"][:3] != ["RunDialog",4,1]
+                    or len(previous["said"]) != 1 or point.why != "mine" or point.next != self.next-1
+                    or point.cursor != self.cursor or point.waiting != (*previous["ask"],self.me)
+                    or not 1 <= point.n <= len(point.ways) or point.ways[point.n-1] != [("DuelDlgSetResult",1)]):
+                return False
+            dialog = previous["said"][0]
+            facts = dialog["facts"]
+            if (facts.get("ask") != previous["ask"] or dialog["frame"]["board"] != q["frame"]["board"]
+                    or facts.get("chain") or facts.get("activating") or facts.get("locked")):
+                return False
+        start = facts.get("log_at")
+        return type(start) is int and 0 <= start <= at and facts.get("log") == self.want[start:self.cursor]
+
     def own_hand_commands(self, q):
         """A newly added copy can trigger while the older copy cannot.
         A timing menu right after a shuffle tells us which slot it is in.
         Exchange only when the full missing and surplus commands correspond."""
         frame = q["frame"]
-        if (frame.get("window") != "WaitInput" or frame["subtype"] not in (4, 5) or not self.cursor
-                or self.want[self.cursor-1][:2] != ["HandShuffle", self.me]):
+        if frame.get("window") != "WaitInput" or frame["subtype"] not in (4, 5) or not self.cursor:
+            return
+        # Resolved spells and traps can go to the grave between the
+        # shuffle and the first response window. Only skip their public
+        # cleanup moves. No hand, chain or timing event can be crossed.
+        at = self.cursor-1
+        while at > 0 and self.want[at][:2] == ["CardMove",12<<16]:
+            _,_,src,dst,mid = self.want[at]
+            p,z,i = place(src)
+            if (not mid or i or not 7 <= z < HAND or src >> 14 != 1 or dst >> 14 != 1
+                    or place(dst)[:2] != (p,GRAVE)):
+                return
+            at -= 1
+        if (self.want[at] != ["HandShuffle",self.me,0,0,0]
+                or at != self.cursor-1 and not self.cleanup_window(q,at)):
             return
         facts, board = q["facts"], frame["board"]
         if (board["my_player"] != self.me or facts["ask"][:2] != ["WaitInput", frame["subtype"]]
@@ -655,7 +690,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 or self.public.chain or self.public.activating or facts["chain"] or facts.get("activating")):
             return
         m = next((k for k in range(len(self.book.shuffles)-1, -1, -1)
-                  if self.book.shuffles[k][0] == self.cursor - 1), None)
+                  if self.book.shuffles[k][0] == at), None)
         if m is None:
             return
         stays = self.book.shuffles[m][1]
