@@ -8,7 +8,7 @@ from .base import (
     DECK, EXTRA, FILLER, FUSIONS, GRAVE, HAND, IDS, LARGE, LEVEL_CLASSES, LEVELS, MATERIAL_ZONES, MONSTER,
     NODES, OUT, PLACEMENT, SLOTS, TRAP, Lost, card_slots,
 )
-from .ledger import place
+from .ledger import paid_hand_action, place
 
 
 class Mend:
@@ -80,13 +80,9 @@ class Mend:
         end = row
         while end<len(rows) and rows[end][:2]==["CardMove",8<<16]:
             end += 1
-        if (start==end or end>=len(rows) or rows[end][0]!="CardMove"
-                or rows[end][1] not in (2<<16,5<<16)):
+        if start==end or end>=len(rows) or not (paid:=paid_hand_action(rows[end],self.him)):
             return None
-        src,dst = map(place,rows[end][2:4])
-        if (src[:2]!=(self.him,HAND) or dst[0]!=self.him or not 0<=dst[1]<7 or dst[2]):
-            return None
-        action = 4 if rows[end][1]==2<<16 else 6
+        src,dst,action = paid
         ask = self.stack[level].next
         if (not 0<=ask<len(self.asked) or not end<self.asked[ask]["end"]<=len(rows)
                 or ask and self.asked[ask-1]["end"]>start):

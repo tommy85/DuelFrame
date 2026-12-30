@@ -9,7 +9,7 @@ from . import pending as queued
 from . import targets as declared
 from . import piles, eligibility, payments, coin, continuation, extra, display, battle
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, FIRST, GRAVE, HAND, OUT, RITUAL_MONSTERS, SYNCHROS, SYSTEM, TUNERS
-from .ledger import place, returned_top
+from .ledger import paid_hand_action, place, returned_top
 
 # What a question's text says of the card: the reason of its move (CardMove), 3 Special Summoned, 8 Tributed
 ROLE = {**dict.fromkeys((26, 36, 37, 48, 91, 151, 233, 234, 240, 285, 286, 381, 415, 478, 740), 3), **dict.fromkeys((18, 19, 116, 207), 8)}
@@ -3142,11 +3142,10 @@ class Rules:
             return None
         if self.next>=len(self.asked) or not at<self.asked[self.next]["end"]<=len(self.want):
             return False
-        view,flags,old,new,mid = self.want[at]
-        src,dst = place(old),place(new)
-        if (view!="CardMove" or flags not in (2<<16,5<<16) or src[:2]!=(p,HAND) or dst[0]!=p
-                or not 0<=dst[1]<7 or dst[2] or not new>>14&1 and flags==2<<16):
-            return None
+        if not (paid:=paid_hand_action(self.want[at],p)):
+            return paid
+        src,dst,_ = paid
+        mid = self.want[at][4]
         uid = self.uid(*src)
         if (uid!=self.waiting[2] or mid and self.card(uid)!=mid or self.e.waiting!=self.waiting
                 or not self.e("DuelComGetCommandMask",*dst)&d.TARGET):

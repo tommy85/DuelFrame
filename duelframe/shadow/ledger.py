@@ -10,6 +10,22 @@ HAND, EXTRA, DECK, GRAVE, OUT = 13, 14, 15, 16, 17
 place = lambda v: (v & 1, v >> 1 & 31, v >> 6 & 255)
 
 
+def paid_hand_action(row,player):
+    """The original command and both addresses after Tributing.
+    A Special Summon can place the card on the other player's field.
+    None is an unrelated event, False contradicts the hand command."""
+    event,flags,old,new,name = row
+    action = {2<<16:4,3<<16:2,5<<16:6}.get(flags)
+    src,dst = place(old),place(new)
+    if event!="CardMove" or not action or src[1]!=HAND or dst[1]>=7:
+        return None
+    if (src[0]!=player or dst[2] or dst[0]!=player and action!=2
+            or action!=6 and (not name or new>>14 not in (1,3))
+            or action==6 and new>>14!=2):
+        return False
+    return src,dst,action
+
+
 def returned_top(rows):
     """A hand card put on top immediately after a shuffle and shown
     there. The preceding shuffle distinguishes it from an excavation."""

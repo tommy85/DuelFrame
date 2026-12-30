@@ -48,6 +48,32 @@ class PendingSummon(unittest.TestCase):
             s.e.slots.return_value = [(0,0,0)]
             self.assertEqual(s.ways(),[])
 
+    def test_special_summon_can_use_the_other_field_without_changing_the_hand_owner(self):
+        s = self.scenario()
+        s.want[1:3] = [["CardMove",8<<16,16385,16417,43],["CardMove",8<<16,16391,16481,44]]
+        s.stack[3].ways = [[("DuelComDoCommand",1,0,0,12)]]
+        s.stack[4].ways = [[("DuelComDoCommand",1,3,0,12)]]
+        s.want[3] = ["CardMove",3<<16,218,16391,55]
+        s.stack[1].ways = [[("DuelComDoCommand",0,13,3,2)]]
+        s.stack[5].ways = [[("DuelComDoCommand",1,3,0,12)]]
+        s.e.slots.return_value = [(0,3,0),(1,3,0)]
+        self.assertEqual(s.entry_before(1),1)
+        self.assertEqual(s.entry_before(3),1)
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",1,3,0,12)]])
+        with self.assertRaisesRegex(Lost,"pending hand command"):
+            s.run([("DuelComDoCommand",0,3,0,12)])
+        s.stack[3].ways = [[("DuelComDoCommand",0,0,0,12)]]
+        self.assertEqual(s.entry_before(1),4)
+        s.stack[3].ways = [[("DuelComDoCommand",1,0,0,12)]]
+        for flags,old in ((3<<16,219),(2<<16,218),(5<<16,218)):
+            s.want[3][1:3] = [flags,old]
+            self.assertEqual(s.entry_before(1),4)
+            self.assertIs(s.tribute_placement(),False)
+            self.assertEqual(s.ways(),[])
+            with self.assertRaisesRegex(Lost,"pending hand command"):
+                s.run([("DuelComDoCommand",1,3,0,12)])
+            s.e.respond.assert_not_called()
+
     def test_do_not_cross_a_different_player_command_or_payment(self):
         for wrong in (("DuelComDoCommand",1,13,3,4),("DuelComDoCommand",0,13,3,6),
                       ("DuelComDoCommand",0,13,2,4),("DuelComDoCommand",0,15,3,4)):
