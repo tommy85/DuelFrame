@@ -2597,6 +2597,88 @@ def copied_xyz(s,at,end):
     return {}
 
 
+def replacement_recovery(rows,p,mid,hand_size):
+    """Follow a closed recovery link from its own Run/Step to its End.
+    A deck disclosure names a new hand position. Further departures
+    use the compacted addresses, not just the net change in size."""
+    key = [257*p,GRAVE,1,mid]
+    if (hand_size<0 or len(rows)<5 or rows[1:4]!=[["ChainSet",*key],["ChainRun",*key],
+                                                ["ChainStep",257*p,GRAVE,0,mid]]):
+        return False
+    hand = [None]*hand_size
+    added = False
+    i = 4
+    while i<len(rows):
+        row = rows[i]
+        if row==["ChainEnd",*key]:
+            return rows[i+1:] in ([],[["HandShuffle",p,0,0,0]])
+        if row==["DeckShuffle",p,0,0,0]:
+            if not added:
+                return False
+            added = False
+        elif row[:2]==["CardMove",11<<16]:
+            index = len(hand)
+            if i+1>=len(rows) or row[2:]!=[p | DECK<<1,p | HAND<<1 | index<<6,0]:
+                return False
+            show = rows[i+1]
+            if not show[4] or show!=["CardLockon",p,HAND | index<<8,2,show[4]]:
+                return False
+            hand.append(show[4])
+            added = True
+            i+=1
+        elif row[:2]==["CardMove",10<<16]:
+            owner,z,index = place(row[2])
+            if (owner!=p or z!=HAND or index>=len(hand) or row[2]>>14 not in (0,1) or not row[4]
+                    or not row[2]>>14 and hand[index] is None
+                    or hand[index] not in (None,row[4]) or place(row[3])[:2]!=(p,GRAVE)):
+                return False
+            hand.pop(index)
+        else:
+            return False
+        i+=1
+    return False
+
+
+def discarded_replacement(s,at,end,packet,pos,mid):
+    """The non-chain payment can go to the grave and immediately
+    start a separate effect. Check the public stay independently of
+    any further hand changes made by that effect."""
+    from .payments import resolved_grave
+    p = s.him
+    board,facts = packet["frame"]["board"],packet["facts"]
+    grave = s.pile(p,GRAVE)
+    dest = p | GRAVE<<1 | len(grave)<<6 | 1<<14
+    key = s.seat.stay_count+1
+    after = s.want[at+5:end]
+    delta,_ = pile_delta(after,p,HAND)
+    if (s.want[at+4]!=["CardMove",10<<16,pos|1<<14,dest,mid]
+            or s.arrivals.movement.get(key)!=s.seat.pile_serial+1
+            or s.e("DuelGetCardNum",p,GRAVE)!=len(grave) or s.arrivals.entered.get(key)!=at+5
+            or board["counts"][p][HAND]!=s.e("DuelGetCardNum",p,HAND)-1+delta
+            or facts.get("locked")!=[] or facts.get("activating") is not None or facts.get("resolving") is not None):
+        return False
+    if after:
+        effect = after[0][3]>>16
+        if (not effect or len(after)<2 or after[0]!=["CardHappen",dest,mid,effect<<16,mid]
+                or s.battle_steps.get(at+5,(3,4))!=(3,4)
+                or s.arrivals.by_row.get(at+5)!=(key,p,GRAVE,mid)
+                or [x for x in facts.get("pile_refs",()) if x[0]==at+5]!=[[at+5,key]]
+                or after[1]!=["ChainSet",p*257,GRAVE,1,mid]):
+            return False
+        if len(after)==2:
+            if facts.get("chain")!=[dict(player=p,zone=GRAVE,number=1,card=mid,effect=effect,
+                                         state=0,now=list(place(dest)),targets=[])]:
+                return False
+        else:
+            # Subsequent retrievals or discards do not refund the
+            # original payment. No second battle belongs to this check.
+            if (facts.get("chain")!=[] or not replacement_recovery(after,p,mid,s.e("DuelGetCardNum",p,HAND)-1)):
+                return False
+    elif facts.get("chain"):
+        return False
+    return resolved_grave(s,packet,end,s.pile(p,DECK),grave)
+
+
 def hand_replacement(s,at,end):
     """A public, non-chain replacement identifies the actual hand
     position before the damage and even before a lethal finish."""
@@ -2626,16 +2708,20 @@ def hand_replacement(s,at,end):
     lp = s.e("DuelGetLP",p)
     before = s.e("DuelGetCardNum",p,OUT)
     paid = battle[p+1]<lp
+    discard = paid and result[:2]==["CardMove",10<<16]
     if (lp<=0 or battle[s.me+1] or board["phase"]!=3 or board["turn"]!=s.e("DuelGetTurnNum")
             or board["turn_player"]!=s.e("DuelWhichTurnNow")
             or board["lp"][s.me]!=s.e("DuelGetLP",s.me) or board["lp"][s.me]<=0
             or board["lp"][p]!=max(0,lp-battle[p+1])
-            or board["counts"][p][HAND]!=s.e("DuelGetCardNum",p,HAND)-paid
-            or board["counts"][p][OUT]!=before+paid):
+            or not discard and board["counts"][p][HAND]!=s.e("DuelGetCardNum",p,HAND)-paid
+            or board["counts"][p][OUT]!=before+(paid and not discard)):
         return None
     if not paid:
         if (at+5!=end or end!=len(s.want) or s.next+1!=len(s.asked) or result!=["DuelEnd",2-p,1,0,0]
                 or q["ask"]!=result[:4]):
+            return None
+    elif discard:
+        if not discarded_replacement(s,at,end,packet,pos,mid):
             return None
     else:
         dst = p | OUT<<1 | before<<6 | 1<<14

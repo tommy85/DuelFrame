@@ -134,6 +134,64 @@ class Conditions(unittest.TestCase):
         s.arrivals.by_row[5] = (1,1,17,91)
         self.assertIsNone(checks.hand_replacement(s,0,7))
 
+    def test_replacement_discard_keeps_the_grave_instance_across_a_new_chain(self):
+        s = self.hand_replacement(False)
+        old,dst = slot(1,HAND,1,True),slot(1,GRAVE,0,True)
+        s.want[4:] = [["CardMove",10<<16,old,dst,91],
+                      ["CardHappen",dst,91,13<<16,91],["ChainSet",257,GRAVE,1,91],
+                      ["ChainRun",257,GRAVE,1,91],["ChainStep",257,GRAVE,0,91],
+                      ["CardMove",11<<16,31,slot(1,HAND,1),0],
+                      ["CardLockon",1,HAND|1<<8,2,92],["DeckShuffle",1,0,0,0],
+                      ["ChainEnd",257,GRAVE,1,91],["HandShuffle",1,0,0,0]]
+        q = s.asked[0]
+        q["end"] = len(s.want)
+        f = q["said"][0]["facts"]
+        f.update(log=s.want,pile_refs=[[5,11]],chain=[],locked=[])
+        s.pile = lambda p,z:{DECK:[9],GRAVE:[],HAND:[5,7]}[z]
+        s.seat = SimpleNamespace(stay_count=10,pile_serial=9,stays={})
+        s.arrivals = SimpleNamespace(entered={11:5},movement={11:10},
+                                     by_row={5:(11,1,GRAVE,91)},raised={})
+        b = q["said"][0]["frame"]["board"]
+        b["counts"][1][17] = 0
+        b["counts"][1][GRAVE] = 1
+        b["counts"][1][HAND] = 2
+        b["cards"][0]["locate"] = GRAVE
+        self.assertEqual(checks.hand_replacement(s,0,q["end"]),(7,91))
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+        entire = s.want
+        link = dict(player=1,zone=GRAVE,number=1,card=91,effect=13,now=[1,GRAVE,0],state=0,targets=[])
+        for length in (5,7):
+            s.want = entire[:length]
+            b["counts"][1][HAND] = b["counts"][1][DECK] = 1
+            with patch.dict(q,end=length),patch.dict(f,log=s.want,chain=[link] if length==7 else [],
+                                                        pile_refs=[[5,11]] if length==7 else []):
+                self.assertEqual(checks.hand_replacement(s,0,length),(7,91))
+        s.want = entire
+        b["counts"][1][HAND],b["counts"][1][DECK] = 2,0
+        for n,k in ((4,1),(4,3),(5,4),(6,3),(7,2),(8,2),(9,3),(10,2),(12,4)):
+            s.want[n][k] ^= 1
+            self.assertIsNone(checks.hand_replacement(s,0,q["end"]))
+            s.want[n][k] ^= 1
+        for i,k,value in ((7,1,1),(9,3,slot(1,HAND,7)),(11,0,"BattleRun"),(11,0,"DuelEnd")):
+            old,s.want[i][k] = s.want[i][k],value
+            self.assertIsNone(checks.hand_replacement(s,0,q["end"]))
+            s.want[i][k] = old
+        recovery = s.want[5:12]+[["CardMove",10<<16,slot(1,HAND,1,True),slot(1,GRAVE,1,True),92]]+s.want[12:]
+        self.assertTrue(checks.replacement_recovery(recovery,1,91,1))
+        recovery[7][2] = slot(1,HAND,1)
+        self.assertTrue(checks.replacement_recovery(recovery,1,91,1))
+        recovery[7][2] = slot(1,HAND,0)
+        self.assertFalse(checks.replacement_recovery(recovery,1,91,1))
+        recovery[7][2] = slot(1,HAND,1)
+        recovery[7][4] = 96
+        self.assertFalse(checks.replacement_recovery(recovery,1,91,1))
+        for table,changes in ((s.arrivals.movement,{11:9}),(s.arrivals.by_row,{5:(12,1,GRAVE,91)}),
+                               (b["cards"][0],dict(card_id=92)),(s.battle_steps,{5:(2,0)})):
+            with patch.dict(table,changes):
+                self.assertIsNone(checks.hand_replacement(s,0,q["end"]))
+        b["counts"][1][HAND] = 1
+        self.assertIsNone(checks.hand_replacement(s,0,q["end"]))
+
     def test_only_a_unique_material_reference_gives_a_fusion_class(self):
         from duelframe.shadow.base import referenced_fusions
         data = SimpleNamespace(md={2:10,3:20,4:30,5:40}, art={40:10},
