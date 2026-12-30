@@ -1,6 +1,7 @@
 """Bind a whole public group paid for a summon between two exposed piles."""
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, OUT, PRINTED, RITUAL_MONSTERS, XYZ_RANKS
 from .eligibility import later_links
+from .engine import NOWHERE
 from .ledger import place
 from .piles import current, promoted_transfers, resolving_link, revival_evidence
 
@@ -544,6 +545,75 @@ def resolved_grave(s, packet, stop, deck, grave):
                for i,(serial,mid) in enumerate(pile.items()))
 
 
+def resolved_banishments(s, packet, stop):
+    """Replay a public banished pile in order. An exit is identified by
+    its stay and current index. Face-down cards contribute only a place
+    and never supply a name or evidence for a face-up departure.
+    """
+    p,history = s.him,s.arrivals
+    original = s.pile(p,OUT)
+    if (len(original) != s.e("DuelGetCardNum",p,OUT) or not all(original)
+            or len(set(original)) != len(original)):
+        return False
+    pile,seen = [],set()
+    for i,uid in enumerate(original):
+        if not s.up(p,i):
+            pile.append(None)
+            continue
+        stay = s.seat.stays.get(uid)
+        if (not stay or not stay[0] or stay[0] in seen or not stay[3]
+                or stay[1:] != (p,OUT,s.card(uid))):
+            return False
+        seen.add(stay[0])
+        pile.append(stay)
+    incoming = {row-1:k for k,row in history.entered.items() if s.cursor < row <= stop}
+    for n in range(s.cursor,stop):
+        view,flags,old,new,mid = s.want[n]
+        if view == "CardFlipTurn" and place(flags)[:2] == (p,OUT) and new != 4:
+            return False
+        if (view == "CardLockon" and flags&1 == p and old&255 == OUT and new == 0
+                or view == "CardHappen" and place(flags)[:2] == (p,OUT)):
+            i = old>>8 if view == "CardLockon" else place(flags)[2]
+            if (not 0 <= i < len(pile) or not pile[i] or history.by_row.get(n) != pile[i]
+                    or mid and mid != pile[i][3]
+                    or view == "CardHappen" and (not mid or old != mid or flags>>14 != 1)):
+                return False
+        if view != "CardMove":
+            continue
+        if place(old)[:2] == (p,OUT):
+            i = place(old)[2]
+            if (old>>14 != 1 or i >= len(pile) or not pile[i] or history.by_row.get(n) != pile[i]
+                    or not mid or mid != pile[i][3]):
+                return False
+            pile.pop(i)
+        if place(new)[:2] == (p,OUT):
+            if place(new)[2] != len(pile):
+                return False
+            if not new>>14:
+                if n in incoming:
+                    return False
+                pile.append(None)
+                continue
+            serial = incoming.get(n)
+            if new>>14 != 1 or not serial or serial in seen or not mid:
+                return False
+            seen.add(serial)
+            pile.append((serial,p,OUT,mid))
+    board = packet["frame"]["board"]
+    closed = {i for i,x in enumerate(pile) if x is None}
+    if (board["my_player"] != s.me or board["counts"][p][OUT] != len(pile)
+            or any(c.get("face_up") is not (c["index"] not in closed)
+                   for c in board["cards"] if (c["player"],c["locate"]) == (p,OUT))):
+        return False
+    shown = s.arrival_board(packet,p,OUT,len(pile),require_marks=False,closed=closed)
+    if not shown:
+        return False
+    names, marks = shown
+    return all(not entry or names[i] == entry[3] and
+               (i not in marks or marks[i] == history.movement.get(entry[0]))
+               for i,entry in enumerate(pile))
+
+
 def hand_capacity(supply, claims):
     """One earlier card per public observation or anonymous exit.
 
@@ -762,7 +832,8 @@ def xyz_material(s, packet, at, stop):
         event,_,old,new,name = row = s.want[n]
         if event == "CardMove" and place(old)[:2] == (p,z):
             i = place(old)[2]
-            if not old >> 14 & 1 or place(new)[:2] != (p,GRAVE) or new >> 14 != 1:
+            if (not old >> 14 & 1 or new >> 14 != 1 or not (place(new)[:2] == (p,GRAVE)
+                    or not i and place(new)[:2] == (p,OUT) and resolved_banishments(s,packet,stop))):
                 return False
             if not i:
                 if gone or name != host:
@@ -789,6 +860,47 @@ def xyz_material(s, packet, at, stop):
             and board["counts"][p][z] == len(materials)+1 and under == [materials])
 
 
+def observed_phases(s, rows, board, *, allow_turn=False):
+    """Check every reported transition, including the owner of the
+    End Phase and the next turn's first visible phase."""
+    player,phase,turn = s.e("DuelWhichTurnNow"),s.e("DuelGetCurrentPhase"),s.e("DuelGetTurnNum")
+    for event in rows:
+        if event[0] == "DuelEnd":
+            return False
+        if event[0] == "TurnChange":
+            if not allow_turn or phase != 5 or event[1:] != [1-player,0,0,0]:
+                return False
+            player,phase,turn,allow_turn = 1-player,-1,turn+1,False
+        if event[0] == "PhaseChange":
+            dest = event[2]
+            if (event[1:] != [player,dest,0,0]
+                    or dest not in {-1:(0,),2:(3,5),3:(4,5),4:(5,)}.get(phase,())):
+                return False
+            phase = dest
+    return (phase >= 0 and board.get("turn") == turn and board.get("turn_player") == player
+            and board.get("phase") == phase)
+
+
+def revealed_hand_link(s, start, at, stop):
+    """The summoned card is the public hand source of this link.
+    No intervening cost can shift, shuffle or replace its hand slot."""
+    p = s.him
+    _,_,source,_,name = s.want[at]
+    link = [p*257,HAND,1,name]
+    if (at < start+4 or at+3 >= stop or place(source)[:2] != (p,HAND) or source>>14 != 1
+            or s.want[at-3:at] != [["ChainSet",*link],["ChainRun",*link],["ChainStep",p*257,HAND,0,name]]
+            or s.want[at+3] != ["ChainEnd",*link]):
+        return False
+    for i in range(at-4,start-1,-1):
+        view,flags,old,new,mid = s.want[i]
+        if view == "CardHappen":
+            return (flags == source and old == mid == name and 0 < new>>16 < 65536 and not new&65535)
+        if (view != "CardMove" or flags != 1<<24 or place(old)[:2] not in ((p,EXTRA),(p,DECK))
+                or place(new)[:2] != (p,GRAVE) or new>>14 != 1 or not mid):
+            return False
+    return False
+
+
 def field_history(s, packet, start, stop, spot, mid):
     """Match a face-up monster to the next public board, including a
     later departure. A new occupant never proves the old one's identity.
@@ -805,6 +917,7 @@ def field_history(s, packet, start, stop, spot, mid):
         if place(old) == spot:
             if (not current or name != current or not old>>14 & 1
                     or not (place(new)[:2] == (p,GRAVE) and new>>14 == 1
+                            or place(new)[:2] == (p,OUT) and new>>14 == 1 and resolved_banishments(s,packet,stop)
                             or xyz_material(s,packet,n,stop))):
                 return False
             current,departed = None,True
@@ -822,11 +935,24 @@ def field_history(s, packet, start, stop, spot, mid):
                 flags = (4,0x4004)
             elif source == (p,GRAVE):
                 flags = (4,0x84,0x4004)
+            elif source == (p,OUT):
+                # A temporarily banished monster returns without a
+                # second summon. The end-phase notice names its return.
+                if (current or not name or row[1] or new>>14 not in (1,3)
+                        or n < start+2 or s.want[n-2] != ["PhaseChange",p,5,0,0]
+                        or s.want[n-1] != ["CardHappen",p | NOWHERE<<1,name,0,name]
+                        or not observed_phases(s,s.want[s.cursor:stop],packet["frame"]["board"],allow_turn=True)
+                        or not resolved_banishments(s,packet,stop)):
+                    return False
+                current = name
+                continue
             elif source == (p,HAND):
                 if (old>>14 not in (0,1) or name in EXTRA_MONSTERS or PRINTED.get(name,(0,))[0]&0x4001 != 1
                         or not hand_origin(s,packet,n,stop)):
                     return False
                 flags = (0x84,0x4005)
+                if old>>14 == 1 and revealed_hand_link(s,start,n,stop):
+                    flags += (4,)
             else:
                 return False
             if (current or not name or new>>14 not in (1,3)
@@ -887,18 +1013,7 @@ def later_field_link(s,packet,closed,stop,z,mid):
     # The intervening chains must all have closed. A phase transition
     # is possible while this seat has nothing to activate.
     middle = s.want[closed:stop-3]
-    player,phase = s.e("DuelWhichTurnNow"),s.e("DuelGetCurrentPhase")
-    for event in middle:
-        if event[0] in ("TurnChange","DuelEnd"):
-            return False
-        if event[0] == "PhaseChange":
-            dest = event[2]
-            if (event[1:] != [player,dest,0,0]
-                    or dest not in {2:(3,5),3:(4,5),4:(5,)}.get(phase,())):
-                return False
-            phase = dest
-    if (not later_links(middle,()) or board["turn"] != s.e("DuelGetTurnNum")
-            or board["turn_player"] != player or board["phase"] != phase):
+    if not observed_phases(s,middle,board) or not later_links(middle,()):
         return False
 
     def vacant(side,zone,before):

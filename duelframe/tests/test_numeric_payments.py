@@ -314,6 +314,33 @@ class Numeric(unittest.TestCase):
             self.board["counts"][0][HAND] = 2
             self.assertIsNone(pending.equipment_count(s))
 
+    def test_revealed_hand_summon_must_be_its_own_activation(self):
+        s = self.resolved()
+        n = len(s.want)
+        s.e.side_effect = lambda op,*a:int(op!="DuelGetHandCardOpen")
+        self.zones[HAND] = [20]
+        s.want[16][3] = slot(HAND,1,False)
+        self.board["counts"][0][HAND] = 1
+        payments.PRINTED[105] = (33,1,1,3)
+        s.want.extend([["CardMove",0,slot(4),slot(GRAVE,2),103],
+                       ["CardHappen",slot(HAND),105,11<<16,105],
+                       ["ChainSet",0,HAND,1,105],["ChainRun",0,HAND,1,105],
+                       ["ChainStep",0,HAND,0,105],["CardMove",3<<16,slot(HAND),slot(4),105],
+                       ["RunSpSummon",slot(4),0,0,105],["CutinSuccess",0,0,4,105],["ChainEnd",0,HAND,1,105]])
+        s.arrivals.entered[4] = n+1
+        s.asked[0]["end"] = len(s.want)
+        self.board["counts"][0][GRAVE] = 3
+        self.board["cards"][-1].update(locate=GRAVE,index=2)
+        self.board["cards"].append(dict(player=0,locate=4,index=0,card_id=105,face_up=True))
+        self.assertEqual(pending.equipment_count(s),2)
+        for i,j in ((1,1),(1,2),(1,3),(1,4),(2,1),(2,3),(3,2),(4,3),(8,3)):
+            s.want[n+i][j] ^= 64 if (i,j)==(1,1) else 1
+            self.assertIsNone(pending.equipment_count(s),(i,j))
+            s.want[n+i][j] ^= 64 if (i,j)==(1,1) else 1
+        del s.want[n+1:n+3]
+        s.asked[0]["end"] -= 2
+        self.assertIsNone(pending.equipment_count(s))
+
     def test_a_hand_can_only_summon_a_card_still_present_after_its_public_changes(self):
         s = self.prepare()
         s.e.side_effect = lambda *args:0
@@ -528,6 +555,87 @@ class Numeric(unittest.TestCase):
         s.want.extend([["CardMove",3<<16,slot(GRAVE,0),slot(4),104],
                        ["RunSpSummon",slot(4),0,0,104],["CutinSuccess",0,0,4,104]])
         self.assertTrue(valid())
+
+    def banished(self):
+        s = self.resolved()
+        pkt = s.asked[0]["said"][0]
+        self.zones[OUT] = [20,22]
+        card = s.card
+        s.card = lambda uid:103 if uid in (20,22) else card(uid)
+        s.seat.stays.update({20:(6,0,OUT,103),22:(7,0,OUT,103)})
+        s.e.side_effect = lambda op,*args:2 if op=="DuelGetCardNum" and args==(0,OUT) else 1
+        s.arrivals.movement.update({6:4,7:5,8:6})
+        n = len(s.want)
+        s.want.extend([["CardMove",1<<24,slot(4),slot(OUT,2),103],
+                       ["CardLockon",0,OUT,0,0],["CardMove",0,slot(OUT),26,103]])
+        s.arrivals.entered[8] = n+1
+        s.arrivals.by_row.update({n+i:(6,0,OUT,103) for i in (1,2)})
+        s.asked[0]["end"] = len(s.want)
+        self.board["counts"][0][4] = 0
+        self.board["counts"][0][OUT] = 2
+        self.board["cards"][-1].update(locate=OUT,index=0)
+        self.board["cards"].append(dict(player=0,locate=OUT,index=1,face_up=True,card_id=103))
+        pkt["facts"]["pile_names"] = [[0,OUT,0,103,107,5],[0,OUT,1,103,107,6]]
+        return s,pkt,n
+
+    def test_banished_duplicates_keep_their_stays_after_compaction(self):
+        s,pkt,n = self.banished()
+        self.assertEqual(pending.equipment_count(s),2)
+        for event in (n+1,n+2):
+            with patch.dict(s.arrivals.by_row,{event:(7,0,OUT,103)}):
+                self.assertIsNone(pending.equipment_count(s))
+        for i,j in ((0,3),(0,4),(1,2),(2,2),(2,4)):
+            s.want[n+i][j] ^= (64 if j==3 or i==2 and j==2 else 256 if i==1 else 1)
+            self.assertIsNone(pending.equipment_count(s),(i,j))
+            s.want[n+i][j] ^= (64 if j==3 or i==2 and j==2 else 256 if i==1 else 1)
+        pkt["facts"]["pile_names"][0][5] = 4
+        self.assertIsNone(pending.equipment_count(s))
+
+    def test_opaque_survivor_never_supplies_a_name(self):
+        s,pkt,n = self.banished()
+        s.up = lambda p,i:i==0
+        original = s.card
+        def known(uid):
+            self.assertNotEqual(uid,22)
+            return original(uid)
+        s.card = known
+        self.board["cards"][-2].update(face_up=False,card_id=0)
+        pkt["facts"]["pile_names"].pop(0)
+        self.assertEqual(pending.equipment_count(s),2)
+        self.board["cards"][-2]["card_id"] = 103
+        self.assertIsNone(pending.equipment_count(s))
+
+    def test_temporary_banishment_returns_only_the_identified_stay(self):
+        s,pkt,n = self.banished()
+        engine = s.e.side_effect
+        s.e.side_effect = lambda op,*a: {"DuelWhichTurnNow":0,"DuelGetCurrentPhase":2}.get(op,engine(op,*a))
+        self.board.update(phase=5,turn=1,turn_player=0)
+        s.want.extend([["PhaseChange",0,5,0,0],["CardHappen",36,103,0,103],
+                       ["CardMove",0,slot(OUT),slot(4),103]])
+        s.arrivals.by_row[n+5] = (7,0,OUT,103)
+        s.asked[0]["end"] = len(s.want)
+        self.board["cards"][-2].update(locate=4,index=0)
+        self.board["cards"][-1]["index"] = 0
+        self.board["counts"][0][4] = self.board["counts"][0][OUT] = 1
+        pkt["facts"]["pile_names"] = [[0,OUT,0,103,107,6]]
+        self.assertEqual(pending.equipment_count(s),2)
+        for i,j in ((3,1),(3,2),(4,1),(4,2),(4,4),(5,1),(5,2),(5,4)):
+            s.want[n+i][j] ^= 1
+            self.assertIsNone(pending.equipment_count(s),(i,j))
+            s.want[n+i][j] ^= 1
+        for change in (dict(turn_player=1),dict(phase=2),dict(turn=2)):
+            with patch.dict(self.board,change):
+                self.assertIsNone(pending.equipment_count(s))
+        s.want.extend([["TurnChange",1,0,0,0],["PhaseChange",1,0,0,0]])
+        s.asked[0]["end"] += 2
+        self.assertIsNone(pending.equipment_count(s))
+        self.board.update(phase=0,turn=2,turn_player=1)
+        self.assertEqual(pending.equipment_count(s),2)
+        s.want[-2][1] = 0
+        self.assertIsNone(pending.equipment_count(s))
+        s.want[-2][1] = 1
+        s.arrivals.by_row[n+5] = (8,0,OUT,103)
+        self.assertIsNone(pending.equipment_count(s))
 
     def test_stationary_source_keeps_its_actual_occupancy(self):
         s = self.resolved()
