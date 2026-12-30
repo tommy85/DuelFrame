@@ -104,6 +104,10 @@ class Process:
             raise ValueError("expected a new question")
         visible_board(q["frame"]["board"], self.me)
         msg = {key: q[key] for key in ("seq", "frame", "facts")}
+        if q.get("events"):
+            from .display import blind_markers
+            if markers := [e for e in blind_markers(q) if e["player"]==self.me]:
+                msg["events"] = markers
         if any(k in msg["facts"] for k in AHEAD):
             raise ValueError("a real engine answer was included in the input")
         result = self._exchange("question", q=msg)

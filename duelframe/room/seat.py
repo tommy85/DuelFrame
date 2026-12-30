@@ -205,6 +205,7 @@ class PublicMove(list):
     blind_display = None
     selected_display = None
     highlighted_arrival = 0
+    grave_display = False
     display_at = None
 
     def __init__(self, row):
@@ -256,8 +257,16 @@ class Standing(md.Standing):
                 history = history.copy()
                 new = [(at, stamp) for at, stamp in refs.items() if at >= first]
                 new_backs = [(at, stamp) for at, stamp in backs.items() if at >= first]
-                highlights = [[at+i,stamp] for at in sorted(self.selected_groups)
-                              for i,stamp in enumerate(self.confirmed_graves.get(at,()))]
+                highlights = []
+                for at in sorted(self.selected_groups):
+                    entries = self.confirmed_graves.get(at)
+                    if entries:
+                        n = self.selected_groups[at][3]
+                        slots = [at+i for i,r in enumerate(fresh[at-first:at-first+n])
+                                 if r[0]=="CardLockon" and r[2]&255==GRAVE]
+                        if len(slots)!=len(entries):
+                            raise ValueError("incomplete grave disclosure")
+                        highlights.extend(zip(slots,entries))
                 incoming, concealed = history.read(first, fresh, new, new_backs,grave_marks=highlights)
                 rows = list(rows)
                 for at,stamp in highlights:
@@ -418,11 +427,13 @@ class Standing(md.Standing):
             history = [*before,*rows]
             found = {(base+at,p,link,n,0) for at,p,link,n in candidates(history,len(before))}
             for at,p,link,n,k in mixed_candidates(history,len(before)):
-                # A separate blind choice can begin after a public
-                # highlight. It authenticates exactly its own suffix.
-                deck = base+at+k
-                if (self.blind_groups.get(deck)==(deck,p,link,n-k)
-                        and self.selected_groups.get(base+at) is None):
+                # A separate blind choice or ordinary confirmation
+                # authenticates exactly its own contiguous deck rows.
+                positions = [base+i for i in range(at,at+n) if history[i][2]&255==DECK]
+                deck = positions[0]
+                if (positions==list(range(deck,deck+n-k))
+                        and any(table.get(deck)==(deck,p,link,n-k)
+                                for table in (self.blind_groups,self.selected_groups))):
                     continue
                 if self.selected_groups.get(base+at)!=(base+at,p,link,n):
                     raise ValueError("missing audit for mixed grave display")
@@ -434,7 +445,8 @@ class Standing(md.Standing):
             for start,p,link,n in self.selected_groups.values():
                 for i in range(start-first,start-first+n):
                     row = PublicMove(rows[i])
-                    if bool(row.highlighted_arrival)!=(first+i<start+len(self.confirmed_graves.get(start,()))):
+                    row.grave_display = start in self.confirmed_graves
+                    if bool(row.highlighted_arrival)!=(row.grave_display and row[2]&255==GRAVE):
                         raise ValueError("missing grave display history")
                     row.selected_display = start,p,link,n
                     rows[i] = row

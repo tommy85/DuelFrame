@@ -10,6 +10,7 @@ from duelframe.room.field import Card, Field
 from duelframe.room.seat import Standing
 from duelframe.room.tell import Teller
 from duelframe.shadow.engine import Seat, DECK, blind_observation
+from duelframe.shadow.display import blind_markers
 
 
 class BlindDisplay(unittest.TestCase):
@@ -41,6 +42,17 @@ class BlindDisplay(unittest.TestCase):
                        dict(log=self.rows[1:]), dict(log=self.rows[::-1])):
             other = dict(self.request,facts=dict(self.facts,**fields))
             self.assertEqual(blind_observation(other)["events"],[])
+
+    def test_follower_can_prove_a_blind_range_without_raw_events(self):
+        self.assertEqual(blind_markers(dict(frame=self.frame,facts=self.facts)),[self.event])
+        owner = dict(frame=dict(board=dict(my_player=1)),facts=dict(log_at=5,log=self.rows))
+        events = [dict(name="TurnChange",private=True),dict(self.event,index=1,private=[1234])]
+        self.assertEqual(blind_markers(dict(owner,events=events)),[self.event])
+        self.assertEqual(blind_markers(owner),[])
+        for fields in (dict(log_at=4),dict(player=0),dict(count=1),dict(count=4),dict(link=True)):
+            self.assertEqual(blind_markers(dict(owner,events=[dict(self.event,**fields)])),[])
+        owner["facts"]["log"] = self.rows[::-1]
+        self.assertEqual(blind_markers(dict(owner,events=events)),[])
 
     def test_owner_observes_only_the_previous_reveal_without_reading_a_menu(self):
         s = Seat.__new__(Seat)

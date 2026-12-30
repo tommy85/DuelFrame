@@ -220,7 +220,7 @@ class Course:
             groups += tuple(display.mixed_candidates(self.want,q["facts"]["log_at"]))
         token = not on and self.room and token_placement.missing(q, self.me, self.e.dealt)
         if groups and q["facts"]["ask"][0] == "RunList" and q["facts"]["ask"][2] == 138:
-            groups = tuple(g for g in groups if g[0]+g[3] < len(self.want))
+            groups = tuple(g for g in groups if len(g)==5 or g[0]+g[3] < len(self.want))
         try:
             if self.adrift and not on:
                 raise Lost("adrift")
@@ -318,7 +318,7 @@ class Course:
             out.update(self.apart(q))
             card = None if "differs" in out else token_placement.generated(self, self.said, q)
             if groups and "differs" not in out:
-                display.confirmed(self,groups,out)
+                display.confirmed(self,groups,out,display.blind_markers(q))
             if wanted:
                 out["ahead"] = self.ahead(q)
         if card:

@@ -45,26 +45,29 @@ def mixed_candidates(history, first):
     """
     for at in range(max(first,2),len(history)):
         row = history[at]
-        if row[0]!="CardLockon" or row[3]!=1 or row[2]&255!=GRAVE:
+        if row[0]!="CardLockon" or row[2]&255 not in (GRAVE,DECK):
             continue
         owner = row[1]
         run,step = history[at-2:at]
         if (owner not in (0,1) or run[0]!="ChainRun" or run[1]!=257*owner or not run[4]
                 or not 0<run[3]<256 or tuple(step)!=("ChainStep",run[1],run[2],0,run[4])):
             continue
-        i = at
-        while i<len(history) and tuple(history[i])==("CardLockon",owner,row[2],1,0):
-            i += 1
-        j = i
+        j,grave,deck,top = at,0,0,None
         while j<len(history) and history[j][0]=="CardLockon":
             v,p,pos,kind,mid = history[j]
-            if (p!=owner or kind!=2 or pos!=DECK|((j-i)<<8)
-                    or type(mid) is not int or not 0<mid<=65535):
+            if p!=owner:
+                break
+            if kind==1 and pos&255==GRAVE and not mid and top in (None,pos):
+                top = pos
+                grave += 1
+            elif kind==2 and pos==DECK|(deck<<8) and type(mid) is int and 0<mid<=65535:
+                deck += 1
+            else:
                 break
             j += 1
-        if (at<i<j and i-at<=1+(row[2]>>8) and j-at<=255
+        if (grave and deck and grave<=1+(top>>8) and j-at<=255
                 and (j==len(history) or history[j][0]!="CardLockon")):
-            yield at,owner,run[3],j-at,i-at
+            yield at,owner,run[3],j-at,grave
 
 
 def selected(stack, cursor, groups, *, kind=11):
@@ -91,7 +94,7 @@ def selected(stack, cursor, groups, *, kind=11):
                 or len({call[1] for call in calls[:-1]}) != n):
             continue
         # A blind selection has its own explicitly routed notification.
-        if any(s.cursor == at+n and s.waiting and s.waiting[:3] == ("RunList",1-p,138) for s in stack):
+        if kind==11 and any(s.cursor == at+n and s.waiting and s.waiting[:3] == ("RunList",1-p,138) for s in stack):
             continue
         result.append([at,p,link,n])
     return result
@@ -117,14 +120,54 @@ def deposited_top(s, at, p):
             return None
 
 
-def confirmed(s,groups,out):
+def independent_blind(history,marker,events):
+    """Only an independently witnessed contiguous deck display supersedes
+    a mixed disclosure. An adjacent blind question is not evidence."""
+    at,p,link,n,k = marker
+    if n-k<2:
+        return False
+    slots = [j for j in range(at,at+n) if history[j][2]&255==DECK]
+    if len(slots)!=n-k or slots!=list(range(slots[0],slots[0]+n-k)):
+        return False
+    return dict(name="BlindDisplay",player=p,link=link,log_at=slots[0],count=n-k) in events
+
+
+def blind_markers(q):
+    """Only public ranges from the current interval may cross into
+    the follower. Reconstruct the viewer's marker from the blind menu.
+    The owner needs no access to that menu or to the selected index."""
+    from .engine import blind_observation
+    frame,facts = q["frame"],q["facts"]
+    me = frame["board"].get("my_player")
+    if type(me) is not int or me not in (0,1):
+        return []
+    result = []
+    if facts.get("ask")==["RunList",me,138,0]:
+        result.extend(blind_observation(dict(frame=frame,facts=facts,events=[]))["events"])
+    start,rows = facts.get("log_at"),facts.get("log",[])
+    for raw in q.get("events",()):
+        if not isinstance(raw,dict) or raw.get("name")!="BlindDisplay":
+            continue
+        at,p,link,n = (raw.get(k) for k in ("log_at","player","link","count"))
+        if (not all(type(x) is int for x in (start,at,p,link,n)) or p!=me
+                or not 0<=start<=at or not 1<=link<=255 or not 2<=n<=255
+                or at+n>start+len(rows)
+                or any(r[:4]!=["CardLockon",p,DECK|i<<8,2] or not r[4]
+                       for i,r in enumerate(rows[at-start:at+n-start]))):
+            continue
+        result.append(dict(name="BlindDisplay",player=p,link=link,log_at=at,count=n))
+    return result
+
+
+def confirmed(s,groups,out,events=()):
     """Emit public arrival numbers, never a local engine handle or an
     unchosen option. Check the actual accepted selection and its rows."""
     ordinary = selected(s.stack,s.cursor,(g for g in groups if len(g)==4))
     if ordinary:
         out["selected_displays"] = ordinary
     for marker in groups:
-        if len(marker)!=5 or not selected(s.stack,s.cursor,[marker[:4]],kind=9):
+        if (len(marker)!=5 or independent_blind(s.want,marker,events)
+                or not selected(s.stack,s.cursor,[marker[:4]],kind=9)):
             continue
         at,p,link,n,k = marker
         point = next(t for t in s.stack if t.cursor==at and t.n and t.waiting
@@ -137,14 +180,16 @@ def confirmed(s,groups,out):
         if (active!=link or not low<=n<=high or len(ids)!=n or not all(ids)
                 or len(set(ids))!=n or any(u&1!=p for u in ids)
                 or any(i>=len(offer)for i in picks)
-                or any(offer[i]!=(u,GRAVE if j<k else DECK)
+                or any(offer[i]!=(u,s.want[at+j][2]&255)
                        for j,(i,u) in enumerate(zip(picks,ids)))):
             continue
         entries = []
-        for j in range(at,at+k):
+        for j in range(at,at+n):
+            if s.want[j][2]&255!=GRAVE:
+                continue
             stamp = s.arrivals.raised.get(j)
-            if not stamp and j==at:
-                stamp = deposited_top(s,at,p)
+            if not stamp and not entries:
+                stamp = deposited_top(s,j,p)
             if not stamp or stamp[1:3]!=(p,GRAVE) or not stamp[3] or stamp[0] in entries:
                 break
             entry = s.arrivals.entered.get(stamp[0],0)

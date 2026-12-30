@@ -199,6 +199,36 @@ class MixedDisclosures(unittest.TestCase):
         self.history.raised.clear()
         self.assertEqual(self.identified(),[])
 
+    def test_deck_and_grave_callbacks_can_be_interleaved(self):
+        for where in (0,1,2):
+            q = MixedDisclosures()
+            q.setUp()
+            q.rows.insert(where,q.rows.pop())
+            q.s.want = q.prefix+q.rows
+            q.s.uids.insert(6+where,q.s.uids.pop())
+            order = [2,1]
+            order.insert(where,0)
+            q.calls[:] = [("DuelListSetCardExData",i,j+1) for j,i in enumerate(order)]+[("DuelListSetIndex",3)]
+            q.s.arrivals = Arrivals()
+            q.s.arrivals.read(0,q.s.want,(),grave_marks=[[8 if where<2 else 7,1]])
+            q.s.stack.append(Obj(cursor=9,n=1,waiting=("RunList",1,138,0,1)))
+            self.assertEqual(q.identified(),[q.marker])
+            s = q.receive()
+            t = Teller(self.cards)
+            t.me,t.field,t.rows,t.out = 1,Field(0),s.convert.log,[]
+            t.resolving = t.applied_link = 1
+            t.running_link = (0,2,t.code(20232))
+            a,b = t.code(4027),t.code(4024)
+            t.field.pile(0,GRAVE).extend(Card(code,1,arrival=j)for j,code in enumerate((a,b,a),1))
+            t.field.pile(0,DECK).append(Card())
+            t.CardLockon(6,*q.rows[0][1:])
+            self.assertEqual([m[0]for m in t.out],[83,83,31])
+            self.assertEqual([m[4]for m in t.out[:2]],[0,2])
+            self.assertEqual(t.field.pile(0,DECK)[0].code,0)
+            self.assertEqual([x.arrival for x in t.observed_order(0,GRAVE)],[2,3,1])
+            q.s.uids[6+where] = 84
+            self.assertFalse(q.identified())
+
     def test_both_seats_require_exact_selected_handles_and_zones(self):
         point = self.s.stack[0]
         for mode,offer in (("mine",None),("RunList 0 9",[42,80,84])):
@@ -226,6 +256,11 @@ class MixedDisclosures(unittest.TestCase):
         for size in (2,3,5):
             rows = [self.rows[0]]+[["CardLockon",0,DECK|i<<8,2,4027] for i in range(size)]
             marker = dict(log_at=7,player=0,link=1,count=size)
+            mixed = (6,0,1,size+1,1)
+            raw = dict(marker,name="BlindDisplay")
+            self.assertTrue(display.independent_blind(self.prefix+rows,mixed,[raw]))
+            split = [rows[1],rows[0],*rows[2:]]
+            self.assertFalse(display.independent_blind(self.prefix+split,mixed,[raw]))
             state = Standing(self.cards)
             state.hear(dict(log_at=0,log=self.prefix))
             state.blind_display(marker)
@@ -235,6 +270,7 @@ class MixedDisclosures(unittest.TestCase):
                 self.assertEqual(row.blind_display,(7,0,1,size))
                 self.assertIsNone(row.selected_display)
             for bad in (dict(link=2),dict(player=1),dict(log_at=8),dict(count=size+1)):
+                self.assertFalse(display.independent_blind(self.prefix+rows,mixed,[{**raw,**bad}]))
                 other = Standing(self.cards)
                 other.blind_display({**marker,**bad})
                 with self.assertRaises(ValueError):

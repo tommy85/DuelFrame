@@ -1299,18 +1299,18 @@ class Teller:
             raise ValueError("incomplete grave display or wrong resolving link")
         pile = self.field.pile(owner,GRAVE)
         top = len(pile)-1
-        shown = []
+        shown,deck = [],[]
         for row in rows:
             entry = getattr(row,"highlighted_arrival",0)
             if not entry:
-                break
+                deck.append(row)
+                continue
             copies = [x for x in pile if x.arrival==entry]
             if (row!=["CardLockon",owner,top<<8 | GRAVE,1,0] or len(copies)!=1
                     or copies[0] in shown or not copies[0].position&OPEN or not copies[0].code
                     or copies[0].code!=self.code(row.prior_card)):
                 raise ValueError("unmatched grave display")
             shown.append(copies[0])
-        deck = rows[len(shown):]
         if (not shown or not 0<len(deck)<=len(self.field.pile(owner,DECK))
                 or any(r[:4]!=["CardLockon",owner,i<<8 | DECK,2] or not self.code(r[4])
                        or getattr(r,"highlighted_arrival",0) for i,r in enumerate(deck))):
@@ -1331,7 +1331,7 @@ class Teller:
         display = getattr(self.rows[k],"blind_display",None)
         selected = getattr(self.rows[k],"selected_display",None)
         self.extra_group = self.extra_choice = None
-        if selected and getattr(self.rows[k],"highlighted_arrival",0):
+        if selected and getattr(self.rows[k],"grave_display",False):
             self.top_menu = self.top_choice = None
             return self.confirm_grave_group(selected,k)
         rows = self.run(k, lambda row: row[3] == c and (c != 2 or row[1] == a)
