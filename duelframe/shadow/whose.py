@@ -23,9 +23,9 @@ class Whose:
         if not w:
             return 0
         label = self.book.label(w)
-        draws = getattr(getattr(self,"seat",None),"ordered_draws",{})
-        if draws and (entry := draws.get(self.book.first[w])) and entry[0] == uid:
-            return label if label and matches_listing(label,entry[1]) else entry[1]
+        entries = getattr(getattr(self,"seat",None),"known_hand_entries",{})
+        if entries and (entry := entries.get(self.book.first[w])) and entry[0] == uid:
+            return entry[1]
         return label
 
     def free(self, uid):
@@ -34,16 +34,16 @@ class Whose:
 
     def enter(self, n, w, uid):
         """A card of his comes into the log: it is the one the ledger says."""
-        if evidence := getattr(getattr(self,"seat",None),"ordered_draws",{}).get(n):
+        if evidence := getattr(getattr(self,"seat",None),"known_hand_entries",{}).get(n):
             if evidence[0] != uid:
-                raise Lost("ordered draw changed instance at row %d" % n)
-            crossed = self.book.ordered_draw(n,evidence[1])
+                raise Lost("known hand entry changed instance at row %d" % n)
+            crossed = self.book.confirm_hand_entry(n,evidence[1],exact=self.want[n][1] == 11<<16)
             if crossed is False:
-                raise Lost("ordered draw contradicts hand history at row %d" % n)
+                raise Lost("known hand entry contradicts hand history at row %d" % n)
             if crossed and self.binding() is not None:
-                raise Lost("ordered draw cannot bind the prior hand at row %d" % n)
+                raise Lost("known hand entry cannot bind the prior hand at row %d" % n)
         card, was = self.book.label(w), self.real(uid, n)
-        if self.bind_ordered_draw(n,w,uid,was):
+        if self.bind_hand_entry(n,w,uid,was):
             return
         if (
             was
@@ -65,30 +65,34 @@ class Whose:
         self.binds[uid].add(n)
         self.bind(w, uid, was)
 
-    def bind_ordered_draw(self,n,w,uid,was):
-        """An observed draw from a sorted prefix is not a free hand slot.
+    def bind_hand_entry(self,n,w,uid,was):
+        """A revealed selection or ordered draw is still known on entry.
         A later disclosure can refine the printing, never the card name.
         Keep this evidence in the shadow only, outside the public log.
         """
-        evidence = getattr(getattr(self,"seat",None),"ordered_draws",{}).get(n)
+        evidence = getattr(getattr(self,"seat",None),"known_hand_entries",{}).get(n)
         if not evidence:
             return 0
         original,known = evidence
         if original != uid:
-            raise Lost("ordered draw changed instance at row %d" % n)
-        for candidate in (was,self.shown.get(uid),self.book.label(w)):
+            raise Lost("known hand entry changed instance at row %d" % n)
+        exact = self.want[n][1] == 11<<16
+        label = self.book.label(w)
+        if exact and label and label != known:
+            raise Lost("revealed hand entry changed its printing at row %d" % n)
+        for candidate in (was,self.shown.get(uid),label):
             if not candidate or matches_listing(known,candidate):
                 continue
-            if not matches_listing(candidate,known):
-                raise Lost("ordered draw changed name at row %d" % n)
+            if exact or not matches_listing(candidate,known):
+                raise Lost("known hand entry changed name at row %d" % n)
             known = candidate
         kind = self.book.must(w)
         if kind and not self.suits(known,kind):
-            raise Lost("ordered draw has a conflicting class at row %d" % n)
+            raise Lost("known hand entry has a conflicting class at row %d" % n)
         self.binds[uid].add(n)
         if self.card(uid) != known:
             self.name(uid,known)
-        self.seat.ordered_draws[n] = uid,known
+        self.seat.known_hand_entries[n] = uid,known
         self.shown[uid] = known
         return known
 
@@ -376,7 +380,7 @@ class Whose:
             # card has only a class and is returned face down a second time.
             was = 0 if (n, uid) in self.waive else on.get(uid, 0)
             card, kind = self.book.label(w), self.book.must(w)
-            if known := self.bind_ordered_draw(n,w,uid,was):
+            if known := self.bind_hand_entry(n,w,uid,was):
                 on[uid] = known
                 continue
             if (
@@ -668,7 +672,7 @@ class Whose:
         if size < 0:
             return None
         top,bottom,retained,departed,display = [],[],{},{},{}
-        draws = getattr(getattr(self,"seat",None),"ordered_draws",{})
+        entries = getattr(getattr(self,"seat",None),"known_hand_entries",{})
         for k in range(start+1,self.cursor):
             if k in orders:
                 prefix,below,order = orders[k]
@@ -717,8 +721,8 @@ class Whose:
                     return None
                 size -= 1
                 known = retained.pop(u,0)
-                if k in draws:
-                    instance,printing = draws[k]
+                if k in entries:
+                    instance,printing = entries[k]
                     if instance != u or not matches_listing(printing,known):
                         return None
                     known = printing

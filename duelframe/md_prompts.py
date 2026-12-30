@@ -5,6 +5,8 @@ about which pile is shown, whether the list is read-only, or who can pick.
 """
 
 ORDER = 245  # Select cards to return to the Deck in the chosen order.
+CHOOSE_ONE = 246
+SHOW_CARDS = 59
 CHOOSE_DECK_END = 294
 DECK_TOP, DECK_BOTTOM = 438, 439
 COUNTED_LIST_BASE = 6

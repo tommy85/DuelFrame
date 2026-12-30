@@ -49,18 +49,18 @@ class OrderReceipts(unittest.TestCase):
             old,draw = book.new(0),book.new(1)
             book.about = [old,draw]
             if early:
-                self.assertEqual(book.ordered_draw(1,71),())
+                self.assertEqual(book.confirm_hand_entry(1,71),())
             a,b = book.mix(2,[old,draw])
             book.learn(b,72)
             if not early:
-                self.assertEqual(book.ordered_draw(1,71),((2,2,1),))
+                self.assertEqual(book.confirm_hand_entry(1,71),((2,2,1),))
                 # The shadow has not reached this shuffle. It must
                 # not exchange the same objects again on the next call.
                 self.assertEqual(book.crossed,[])
             self.assertEqual(book.of[old],book.of[b])
             self.assertEqual(book.of[draw],book.of[a])
-            self.assertIs(book.ordered_draw(1,72),False)
-            self.assertEqual(book.ordered[draw],71)
+            self.assertIs(book.confirm_hand_entry(1,72),False)
+            self.assertEqual(book.confirmed_names[draw],71)
 
     def test_known_draw_precedes_its_hand_shuffle_and_cannot_change_class(self):
         book = Ledger(lambda name,kind: name!=71 or kind!="b")
@@ -68,14 +68,14 @@ class OrderReceipts(unittest.TestCase):
         book.about = [old,draw]
         _,b = book.mix(2,[old,draw])
         book.need(b,"b")
-        self.assertEqual(book.ordered_draw(1,71),((2,2,1),))
+        self.assertEqual(book.confirm_hand_entry(1,71),((2,2,1),))
         self.assertEqual(book.of[b],book.of[old])
         single = Ledger(lambda name,kind: name!=71 or kind!="b")
         only = single.new(0)
         single.about = [only]
         single.need(only,"b")
-        self.assertIs(single.ordered_draw(0,71),False)
-        self.assertEqual(single.ordered,{})
+        self.assertIs(single.confirm_hand_entry(0,71),False)
+        self.assertEqual(single.confirmed_names,{})
 
     def example(self,n,below=False):
         s = Shadow.__new__(Shadow)
@@ -83,7 +83,7 @@ class OrderReceipts(unittest.TestCase):
         s.want = [["DeckShuffle",0,0,0,0],["ChainRun",257,3,1,77],
                   ["ChainStep",257,3,0,77],["RunDialog",1,4,439 if below else 438,0]]
         s.uids = [0,7,0,0]
-        s.seat = SimpleNamespace(deck_orders={},order_pins=set(),ordered_draws={})
+        s.seat = SimpleNamespace(deck_orders={},order_pins=set(),known_hand_entries={})
         link = dict(number=1,player=1,zone=3,card=77,effect=11,state=1)
         s.public = SimpleNamespace(shown={DECK:[{},{}]},said=dict(text=245,mix=[]),
                                    resolving=1,chain=[dict(link,uid=7)])
@@ -204,9 +204,9 @@ class OrderReceipts(unittest.TestCase):
         s.check(s.want[5],("DeckShuffle",0,0,0))
         self.assertFalse(s.seat.order_pins)
         self.assertFalse(s.seat.deck_orders)
-        self.assertEqual(s.seat.ordered_draws,{4:(deck[1],s.card(deck[1]))})
+        self.assertEqual(s.seat.known_hand_entries,{4:(deck[1],s.card(deck[1]))})
         s.back(known)
-        self.assertFalse(s.seat.ordered_draws)
+        self.assertFalse(s.seat.known_hand_entries)
         self.assertEqual(s.seat.order_pins,set(deck[:2]))
         self.assertEqual(list(s.seat.deck_orders),[4])
         s.back(blank)
@@ -229,7 +229,7 @@ class OrderReceipts(unittest.TestCase):
         s.want += [["CardMove",9<<16,30,26,0],["DeckShuffle",0,0,0,0]]
         s.uids += [0,0]
         s.book = SimpleNamespace(about=[0,0,0,0,1,0],of=[0,1],first=[None,4],
-                                 label=Mock(return_value=0),must=Mock(return_value="m"),ordered_draw=Mock(return_value=()))
+                                 label=Mock(return_value=0),must=Mock(return_value="m"),confirm_hand_entry=Mock(return_value=()))
         s.waive,s.binds,s.told,s.released,s.turned = set(),{other:set()},set(),{},[]
         s.shown = {other:original}
         s.suits = Mock(return_value=True)
@@ -250,7 +250,7 @@ class OrderReceipts(unittest.TestCase):
         self.assertEqual(s.real(other),alt)
         self.assertEqual(s.card(first),original)
         self.assertEqual(s.shown[other],alt)
-        self.assertEqual(s.seat.ordered_draws[4],(other,alt))
+        self.assertEqual(s.seat.known_hand_entries[4],(other,alt))
         s.book.label.return_value = different
         with self.assertRaisesRegex(Lost,"changed name"):
             s.binding()
@@ -276,9 +276,9 @@ class OrderReceipts(unittest.TestCase):
         new = [first,*deck[2:],other]
         point = SimpleNamespace(cursor=6)
         self.assertIsNone(s.retained_deck_order(0,new,[original],point))
-        s.seat.ordered_draws[4] = other,alt
+        s.seat.known_hand_entries[4] = other,alt
         self.assertEqual(s.retained_deck_order(0,new,[original],point),(1,{first}))
-        s.seat.ordered_draws[4] = first,alt
+        s.seat.known_hand_entries[4] = first,alt
         self.assertIsNone(s.retained_deck_order(0,new,[original],point))
 
     def test_unsupported_or_different_choice_cannot_reserve_any_slot(self):

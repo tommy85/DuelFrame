@@ -5,7 +5,92 @@ from __future__ import annotations
 
 from collections import Counter
 
+from ..cards import matches_listing
+from ..md_prompts import CHOOSE_ONE
 from .engine import DECK, GRAVE, HAND
+
+
+def revealed_menu(s, request):
+    """A visible single choice from an opponent's disclosed deck group.
+    The menu and the reveal have opposite orders. Neither is a physical
+    deck index. Inspect the question only, before reading any answer.
+    """
+    p = s.him
+    if (request["ask"] != ["RunList",s.me,6,0] or len(request["said"]) != 1
+            or not s.public.resolving):
+        return None
+    packet = request["said"][0]
+    f,frame = packet["facts"],packet["frame"]
+    choices = frame["choices"]
+    n = len(choices)
+    end = request["end"]
+    first = end-n
+    if (n < 2 or first < 2 or end > len(s.want) or f.get("said") != dict(text=CHOOSE_ONE,mix=[])
+            or f.get("ask") != request["ask"] or f.get("resolving") != s.public.resolving
+            or f.get("locked") != [] or f.get("activating") is not None
+            or (frame["window"],frame["subtype"]) != ("RunList",6)
+            or frame.get("selection") != dict(min=1,max=1,count=n,multi=False,picked=[])
+            or frame["board"]["my_player"] != s.me or n > frame["board"]["counts"][p][DECK]):
+        return None
+    chain = f.get("chain",[])
+    k = s.public.resolving
+    if (not 1 <= k <= len(chain) or len(chain) != len(s.public.chain)
+            or any(a.get(key) != b.get(key) for a,b in zip(chain,s.public.chain)
+                   for key in ("number","player","zone","effect","card","state"))):
+        return None
+    link = chain[k-1]
+    zone,mid = link["zone"],link["card"]
+    offset = f.get("log_at")
+    if (not mid or link["number"] != k or link["player"] != p or link["state"] != 1 or link.get("targets") != []
+            or type(offset) is not int or not 0 <= offset <= first-2 or f.get("log") != s.want[offset:end]
+            or s.want[first-2:first] != [["ChainRun",257*p,zone,k,mid],["ChainStep",257*p,zone,0,mid]]
+            or not s.uids[first-2] or s.uids[first-2] != s.public.chain[k-1].get("uid")):
+        return None
+    shown = s.want[first:end]
+    if (not public_group(shown,p) or len({r[4] for r in shown}) != n
+            or len({a.get("card_id") for a in choices}) != n
+            or any(a.get("api") != "list" or a.get("args") != [i] or a.get("text_id")
+                   or a.get("own_deck_candidate") is not False
+                   or any(a.get(key) is not None for key in ("candidate_slot","candidate_pile","origin"))
+                   or r[2] != DECK | (n-i-1)<<8 or not matches_listing(r[4],a.get("card_id"))
+                   for i,(a,r) in enumerate(zip(choices,reversed(shown))))):
+        return None
+    return shown
+
+
+def selected_entry(s,calls):
+    """This seat selected a disclosed card for the other hand. Prove the
+    request, submitted row, revealed UID, then require its movement too."""
+    if (s.waiting != ("RunList",s.me,6,0,s.me) or s.e.waiting != s.waiting or not s.next
+            or s.public.said != dict(text=CHOOSE_ONE,mix=[]) or s.cursor >= len(s.want)):
+        return None
+    request = s.asked[s.next-1]
+    if request["end"] != s.cursor or not (shown := revealed_menu(s,request)):
+        return None
+    packet = request["said"][0]
+    i = packet.get("row")
+    n,p = len(shown),s.him
+    if (type(i) is not int or not 0 <= i < n
+            or calls != [("DuelListSetCardExData",i,1),("DuelListSetIndex",i)]):
+        return None
+    counts = packet["frame"]["board"]["counts"][p]
+    hand = len(s.pile(p,HAND))
+    deck = s.pile(p,DECK)
+    if (counts[HAND] != hand or not 0 <= hand < 255 or len(deck) != counts[DECK]
+            or s.want[s.cursor] != ["CardMove",11<<16,p | DECK<<1,p | HAND<<1 | hand<<6,0]):
+        return None
+    ids = s.uids[s.cursor-n:s.cursor]
+    menu = s.e.list()
+    items = menu["items"]
+    if (len(items) != n or (menu["multi"],menu["min"],menu["max"]) != (0,1,1)
+            or len(set(ids)) != n or len(set(deck)) != len(deck) or not set(ids) <= set(deck)
+            or s.public.shown[DECK][p] != {uid:k for k,uid in enumerate(ids)}
+            or any(not u or u&1 != p or r[4] != s.card(u) or len(item) != 6
+                   or item[1:3] != [u,DECK] or item[4]&0x803f != 0x8004
+                   or not matches_listing(r[4],item[0])
+                   for u,r,item in zip(ids,shown,reversed(items)))):
+        return None
+    return s.cursor,ids[-i-1],shown[-i-1][4]
 
 
 def remaining_choice(s, shown, types):

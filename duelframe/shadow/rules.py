@@ -3,9 +3,10 @@
 import collections
 import itertools
 
+from ..md_prompts import SHOW_CARDS
 from . import engine as d
 from . import pending as queued
-from . import piles, eligibility, payments, coin, continuation, extra
+from . import piles, eligibility, payments, coin, continuation, extra, display
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, FIRST, GRAVE, HAND, OUT, RITUAL_MONSTERS, SYNCHROS, SYSTEM, TUNERS
 from .ledger import place, returned_top
 
@@ -3532,6 +3533,18 @@ class Rules:
             return None
         return self.disclosed_pick(cards, taken, rows, blind=q["said"][0], details=details)
 
+    def before_visible_choice(self, cards, taken):
+        """The revealed names and order already determine the earlier
+        compulsory picks, independently of the later choice by our seat."""
+        if (self.next >= len(self.asked) or self.waiting != ("RunList",self.him,6,0,self.him)
+                or self.public.said != dict(text=SHOW_CARDS,mix=[])):
+            return None
+        request = self.asked[self.next]
+        if (not (shown := display.revealed_menu(self,request))
+                or self.cursor != request["end"]-len(shown) or len(taken) >= len(shown)):
+            return None
+        return self.disclosed_pick(cards,taken,shown)
+
     def split_deck_group(self, cards, taken, details=()):
         """A group displayed together is selected in reverse display
         order. Require every revealed name to leave the deck in the
@@ -5319,6 +5332,10 @@ class Rules:
                 self.stats["hand returned to the revealed top"] += 1
                 return [d.submit(e, view, b, dict(api="list", args=matches))]
         if not multi and b == 6 and low == high == 1 and rows and rows[0][0] == "CardLockon":
+            index = self.before_visible_choice(cards,taken)
+            if index is not None:
+                self.stats["deck picks bound by the disclosed menu"] += 1
+                return [d.submit(e,view,b,dict(api="list",args=[index]))]
             index = self.before_blind_choice(cards, taken, xs)
             if index is not None:
                 self.stats["deck selections bound by the blind reveal"] += 1

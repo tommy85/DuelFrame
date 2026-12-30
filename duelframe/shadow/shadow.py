@@ -14,7 +14,7 @@ from ..cards import matches_listing, same_declared_name
 from ..md_prompts import order_menu, order_size
 
 from . import engine as d
-from . import eligibility, extra, pending, piles, reciprocal
+from . import eligibility, extra, pending, piles, reciprocal, display
 from .base import (
     BATTLE_DESTINATION,
     BATTLE_EXIT_FLAG,
@@ -103,7 +103,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         self.seat.verified_inspections = set()
         self.seat.deck_orders = {}
         self.seat.order_pins = set()
-        self.seat.ordered_draws = {}
+        self.seat.known_hand_entries = {}
         self.book, self.uids, self.binds, self.told, self.waive = (
             Ledger(self.fits, self.suits),
             [],
@@ -1389,7 +1389,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
     def up(self, p, i):
         return int(self.e("DuelGetCardFace", p, OUT, i) & 255 > 0)  # whether a banished card lies face-up
 
-    def check(self, row, raw):
+    def check(self, row, raw, entry=None):
         if self.cursor >= (self.asked[self.next]["end"] if self.next < len(self.asked) else len(self.want)):
             raise Off(None, row, raw)  # I am asked before that
         want = self.want[self.cursor]
@@ -1428,7 +1428,15 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         ):
             raise Off(want, row, raw)  # a room says "Monster Cards" where this engine still says the effect's line
         n = self.cursor
-        uid = self.uids[n] = self.about(raw) or (self.uid(raw[1] & 1, raw[2] & 255, raw[2] >> 8) if raw[0] == row[0] == "CardLockon" else 0)
+        uid = self.about(raw) or (self.uid(raw[1] & 1, raw[2] & 255, raw[2] >> 8) if raw[0] == row[0] == "CardLockon" else 0)
+        if entry and n == entry[0]:
+            # Anonymous hand movements have identical public bytes for
+            # different copies. Require the actual selected instance.
+            if raw[0] != "CardMove" or not uid or uid != entry[1]:
+                raise Lost("selected card changed instance at row %d" % n)
+            self.seat.known_hand_entries[n] = entry[1:]
+            self.stats["hand entry bound by the disclosed menu"] += 1
+        self.uids[n] = uid
         if (row[0] == "CardMove" and uid and not row[4] and place(row[2])[:2] == (self.him, OUT)
                 and not row[2] >> 14 & 1 and self.book.leaving(n, self.way(uid))):
             self.stats["face-down exits identified"] += 1
@@ -1445,7 +1453,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 # deck shuffles before the next hand disclosure.
                 known = next(mid for _,prefix,_,_ in reversed(self.seat.deck_orders.values())
                              for u,mid in prefix if u == uid)
-                self.seat.ordered_draws[n] = uid,known
+                self.seat.known_hand_entries[n] = uid,known
             self.seat.order_pins.remove(uid)
         if row[0] in ("HandShuffle", "MonstShuffle"):
             self.due = next(m for m in range(len(self.book.shuffles) - 1, -1, -1) if self.book.shuffles[m][0] == n)
@@ -2242,6 +2250,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         prior_draw = None
         payment_at,comparison = self.cursor,{}
         pair = None
+        entry = display.selected_entry(self,calls)
         if calls is None:
             # Our SDK may have picked a zone before a position or one
             # card of a multi-pick. No complete command left that panel.
@@ -2425,7 +2434,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 seat.event(view, a, b, c, who)
                 self.trail.append((view, a, b, c))
                 for row in seat.log[n:]:
-                    self.check(row, (view, a, b, c))
+                    self.check(row, (view, a, b, c), entry)
                 if view in d.ASKING.values():
                     asked = e.waiting
                     callback = view, a, b, c, who

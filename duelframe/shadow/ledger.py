@@ -38,7 +38,8 @@ class Ledger:
         self.rows, self.never = [], collections.defaultdict(set)  # by stay the cards it cannot be
         self.excluded = {}  # a post-shuffle stay and preceding stays ruled out by a public target
         self.meant = set()  # the stays of cards in a pile that were used or aimed at in this chain
-        self.ordered = {}  # private evidence from an earlier order and a subsequent draw
+        self.confirmed_names = {}  # names already disclosed before entry into the hand
+        self.confirmed_prints = set()  # a public reveal carried the actual illustration
         self.highlight = None  # last unnamed payment target and only the marks it added
         self.face = {}  # by stay whether a banished card lies face-up
         self.entries = {}  # stay -> one-based row of the latest grave or banishment arrival
@@ -79,11 +80,13 @@ class Ledger:
         if self.excluded and any(previous in self.excluded.get(current, ()) for previous, current in zip(stays, stays[1:])):
             return False
         names = {self.name[s] for s in stays} - {0}
-        if self.ordered:
+        if self.confirmed_names:
             for s in stays:
-                if s not in self.ordered:
+                if s not in self.confirmed_names:
                     continue
-                known = self.ordered[s]
+                known = self.confirmed_names[s]
+                if s in self.confirmed_prints and names and names != {known}:
+                    return False
                 if any(not matches_listing(mid,known) and not matches_listing(known,mid) for mid in names):
                     return False
                 if not names:
@@ -99,10 +102,10 @@ class Ledger:
             and not any(names & self.never[s] for s in stays if s in self.never)
         )
 
-    def ordered_draw(self, row, printing):
+    def confirm_hand_entry(self, row, printing, *, exact=False):
         """Constrain the original hand stay, before any hand shuffle.
 
-        A newly arrived packet can cover the draw, a shuffle and a
+        A newly arrived packet can cover the entry, a shuffle and a
         disclosure. Resolve the identities across those later shuffles
         before the shadow executes them. No saved position has crossed
         them yet, so there is no historical exchange to apply.
@@ -111,20 +114,27 @@ class Ledger:
         way = self.of[stay]
         if not stay or self.first[way] != row or self.ways[way][0] != stay:
             return False
-        prior = self.ordered.get(stay)
+        prior = self.confirmed_names.get(stay)
+        previous = stay in self.confirmed_prints
+        if previous and prior != printing:
+            return False
         if prior and not matches_listing(printing,prior):
             if not matches_listing(prior,printing):
                 return False
             printing = prior
-        self.ordered[stay] = printing
+        self.confirmed_names[stay] = printing
+        if exact:
+            self.confirmed_prints.add(stay)
         if self.sound(self.ways[way]):
             return ()
         at = len(self.crossed)
         if not self.settle(way,after=row):
+            if not previous:
+                self.confirmed_prints.discard(stay)
             if prior:
-                self.ordered[stay] = prior
+                self.confirmed_names[stay] = prior
             else:
-                del self.ordered[stay]
+                del self.confirmed_names[stay]
             return False
         ahead = self.crossed[at:]
         del self.crossed[at:]
