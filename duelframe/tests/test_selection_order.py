@@ -4,7 +4,10 @@ import unittest
 
 from duelframe.room import wire
 from duelframe.room.ask import Question, Step
+from duelframe.room.field import Card, Field
 from duelframe.room.selection import ordered
+from duelframe.room.tell import Teller
+from duelframe.shadow.engine import GRAVE
 
 
 class NativeChoices(unittest.TestCase):
@@ -46,6 +49,37 @@ class NativeChoices(unittest.TestCase):
             self.assertEqual(q.messages, [expected])
             for i in range(10):
                 self.assertEqual(q.read(bytes([1,i])), (9-i,()))
+
+    def test_promoting_a_different_card_preserves_both_grave_arrivals(self):
+        for me in (0,1):
+            for reverse in (False,True):
+                names = [11,12,13,13,14]
+                t = Teller(SimpleNamespace(md={v:v+100 for v in names},art={}))
+                t.field,t.me,t.moved,t.slots = Field(0),me,[],{}
+                pile = t.field.pile(me,GRAVE)
+                pile.extend(Card(v+100,wire.OPEN,arrival=16+i) for i,v in enumerate(names))
+                if reverse:
+                    t.field.promoted[me,wire.GRAVE] = [pile[i] for i in (0,1,3,2,4)]
+                # The second card rises to the top. The two copies
+                # after it keep their order in the client.
+                t.raised_grave(me,[(v,0) for v in (11,13,13,14,12)])
+                self.assertIs(t.observed_order(me,GRAVE)[-1],pile[1])
+                t.field.take(pile[1])
+                shown = [11,13,13,14]
+                t.facts = dict(pile_names=[[me,GRAVE,i,c,c] for i,c in enumerate(shown)])
+                t.board = dict(cards=[dict(player=me,locate=GRAVE,index=i,face_up=True,card_id=c)
+                                      for i,c in enumerate(shown)])
+                t.lie(me,GRAVE,[c+100 for c in shown])
+                t.pile_identities()
+                options = [(113,*t.slots[me,GRAVE,i]) for i in (1,2)]
+                q = self.question(options,me)
+                # The native packet is identical in either client order.
+                self.assertEqual(q.messages[-1][6:],b"".join(
+                    wire.pack("<I4B",113,me,wire.GRAVE,i,wire.OPEN) for i in (2,1)))
+                for index,arrival in enumerate((19,18)):
+                    row,steps = q.read(bytes([1,index]))
+                    self.assertEqual((row,steps),(index if reverse else 1-index,()))
+                    self.assertEqual(t.field.find(me,GRAVE,row+1,113).arrival,arrival)
 
     def test_both_piles_and_reversed_player_numbering(self):
         cards = [(54,0,wire.GRAVE,2,wire.OPEN), (0,1,wire.REMOVED,0,wire.CLOSED),
