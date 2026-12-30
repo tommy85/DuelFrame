@@ -49,7 +49,7 @@ def banished_hand(s, *, choosing=False):
     start,previous = at,[]
     command = ("WaitInput",8,link[3],0,p)
     if choosing:
-        if s.waiting != command or s.public.said != dict(text=70,mix=[]):
+        if s.waiting != command:
             return None
         for point in reversed(s.stack):
             if point.next != s.next or not 1 <= point.n <= len(point.ways):
@@ -65,8 +65,8 @@ def banished_hand(s, *, choosing=False):
         else:
             return None
     else:
-        if s.public.said != dict(text=348,mix=[]):
-            return None
+        # The last hint can predate an intervening response window.
+        # The active number prompt and the resolving link are current.
         prompt = s.waiting
     if (not prompt or prompt[:3] != ("RunDialog",13,753) or prompt[4] != p
             or prompt[3] & 65535 != 331 or start < 2

@@ -386,6 +386,77 @@ def extra_source(s, n):
         return uid
 
 
+def pendulum_selection(s,items,low,high):
+    """Match only the simultaneous summon closed by its success rows.
+    Indices in both piles shrink as the earlier monsters leave. A new
+    summon after the success rows belongs to a different choice."""
+    p,start = s.him,s.cursor
+    if (not items or not getattr(s,"asked",None) or s.next >= len(s.asked)
+            or s.public.chain or s.public.activating or s.public.resolving):
+        return None
+    end = s.asked[s.next]["end"]
+    if not 0 <= start < end <= len(s.want):
+        return None
+    if (s.e.waiting != s.waiting or s.waiting[:2] != ("RunList",p)
+            or s.waiting[2] not in (106,107,108) or s.waiting[3:] != (0,p)):
+        return False
+    n = start
+    while n+1 < end and s.want[n][:2] == ["CardMove",3<<16] and s.want[n+1][0] == "RunSpSummon":
+        n += 2
+    count = (n-start)//2
+    moves = range(start,n,2)
+    # A numbered exit can be the last row received so far. It cannot
+    # take its missing summon receipt from the following interval.
+    recorded = (any(extra_receipt(s,k) for k in moves)
+                or n < end and s.want[n][:2] == ["CardMove",3<<16] and extra_receipt(s,n))
+    if not count or n+count > end or s.want[n][0] != "CutinSuccess" or not s.want[n][3] & 0x40:
+        return False if recorded else None
+    if any(place(s.want[k][2])[1] not in (HAND,EXTRA) for k in moves):
+        return False if recorded else None
+    # Early recordings did not publish face-up Extra Deck stay numbers.
+    # Leave those to the legacy slot reader unless some are supplied.
+    if not recorded and any(place(s.want[k][2])[1] == EXTRA for k in moves):
+        return None
+    zones = {x[2] for x in items}
+    if not zones <= {HAND,EXTRA}:
+        return False
+    order = {z:list(s.pile(p,z)) for z in (HAND,EXTRA)}
+    all_uids = order[HAND]+order[EXTRA]
+    offered = {x[1]:i for i,x in enumerate(items)}
+    if (not all(all_uids) or len(set(all_uids)) != len(all_uids) or len(offered) != len(items)
+            or any(not mid or uid & 1 != p or uid not in order[z] or mid != s.card(uid)
+                   for mid,uid,z,*_ in items)):
+        return False
+    positions = {u:i for i,u in enumerate(order[EXTRA])}
+    taken,targets = [],set()
+    for j,k in enumerate(moves):
+        _,_,old,new,mid = s.want[k]
+        owner,z,i = place(old)
+        player,slot,sub = place(new)
+        success = s.want[n+j]
+        if (not mid or owner != p or i >= len(order[z]) or player != p or slot >= 7 or sub or slot in targets
+                or s.e("DuelGetCardNum",p,slot)
+                or new>>14 not in (1,3) or s.want[k+1] != ["RunSpSummon",new,0,0,mid]
+                or success[:3] != ["CutinSuccess",p,0] or not success[3]&0x40 or success[4] != mid):
+            return False
+        uid = order[z].pop(i)
+        if uid & 1 != p or s.card(uid) != mid:
+            return False
+        if z == EXTRA:
+            if (old>>14 != 1 or not s.e("DuelGetCardFace",p,z,positions[uid]) & 255
+                    or not (receipt := extra_receipt(s,k)) or not 0 < receipt[0] <= k
+                    or current(s,k) != uid):
+                return False
+        elif old>>14 or extra_receipt(s,k) or s.whose(k) != uid:
+            return False
+        targets.add(slot)
+        if z in zones:
+            if uid not in offered:
+                return False
+            taken.append(offered[uid])
+    return taken if low <= len(taken) <= high else False
+
+
 def extra_trigger(s,n,items):
     """A confirmed simultaneous trigger needs the same object and
     effect. Other effects of the same card can be in the list too."""

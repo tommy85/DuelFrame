@@ -49,6 +49,7 @@ class BanishedHand(unittest.TestCase):
         answer = [("DuelDlgSetResult",3)]
         self.assertEqual(s.ways(),[answer])
         self.advance(answer)
+        s.public.said = dict(text=275,mix=[])
         s.e.slots.side_effect = lambda:[(1,HAND,i) for i in range(len(self.piles[HAND]))]
         s.e.side_effect = lambda fn,*a:len(self.piles[a[1]]) if fn=="DuelGetCardNum" else 4096 if fn=="DuelComGetCommandMask" else 1
         for i in (3,0,1):
@@ -61,10 +62,12 @@ class BanishedHand(unittest.TestCase):
 
     def test_extra_deck_exits_are_separate_and_dont_reveal_names(self):
         s = self.s
+        s.public.said = dict(text=275,mix=[])
         s.want[5:5] = [["CardMove",0,1|EXTRA<<1,291,0]]
         self.assertIsNone(payments.banished_hand(s))
         s.asked[1]["end"] += 1
         self.assertEqual(payments.banished_hand(s),3)
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",3)]])
 
     def test_do_not_attach_a_later_exit_or_a_previous_link_to_the_question(self):
         s = self.s

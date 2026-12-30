@@ -4900,6 +4900,13 @@ class Rules:
             if (rows[0][:2] == ["CardMove",3<<16] and piles.extra_receipt(self,self.cursor)
                     and any(x[2] == EXTRA and x[0] == rows[0][4] for x in xs)):
                 return []
+        if b in (106,107,108) and multi and xs:
+            picks = piles.pendulum_selection(self,xs,low,high)
+            if picks is not None:
+                if picks is False:
+                    return []
+                self.stats["pendulum candidates bound by summon group"] += 1
+                return [d.submit(e,view,b,dict(api="multi",args=picks))]
         if b in (106, 107, 108) and not low and rows and xs:
             # The other half of a Pendulum Summon ends before a later
             # Normal Summon, even when it names a card in this list.
@@ -4911,6 +4918,24 @@ class Rules:
         if (
             (self.public.said or {}).get("text") in (276, 402, 403) and xs and not multi and all(x[3] for x in xs)
         ):  # effects triggered together: the one that is activated next, or none
+            if self.public.said["text"] == 403 and rows and rows[0][0] == "BattleAttack":
+                # A new attack has already started. An activation after
+                # it cannot belong to the preceding optional trigger list.
+                if (self.next >= len(self.asked) or not self.cursor+2 <= self.asked[self.next]["end"] <= len(self.want)
+                        or e.waiting != self.waiting or self.waiting != ("RunList",him,b,0,him)
+                        or not (39 <= b <= 71 or low == 0)
+                        or self.public.chain or self.public.resolving or self.public.activating
+                        or e("DuelGetCurrentPhase") != 3):
+                    return []
+                attacker,player = rows[0][1],e("DuelWhichTurnNow")
+                defender,target = rows[1][2:4]
+                if (player not in (0,1) or attacker&255 != player or not 0 <= attacker>>8 < 7
+                        or not self.uid(player,attacker>>8,0)
+                        or rows[0][2:] != [1-player,-1,0] or rows[1][:3] != rows[0][:3] or rows[1][4]
+                        or not 0 <= target <= 7 or target < 7 and not self.uid(defender,target,0)):
+                    return []
+                self.stats["optional trigger closed by attack"] += 1
+                return [d.submit(e,view,b,dict(api="pass",args=[]))]
             n = next(
                 (
                     n
