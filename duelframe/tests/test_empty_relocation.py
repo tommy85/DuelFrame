@@ -50,6 +50,24 @@ class Relocation(unittest.TestCase):
         self.assertEqual(t.out[0][0],wire.MOVE)
         self.assertEqual(t.out[0][5:12],bytes([0,wire.MZONE,0,wire.CLOSED,0,wire.MZONE,4]))
 
+    def test_another_zone_can_turn_up_before_the_next_seat_question(self):
+        t = self.t
+        t.rows[0][3] = 0
+        t.applied_link = t.resolving = t.rows[1][3] = 1
+        t.rows.extend([["PhaseChange",1,3,0,0],["BattleAttack",1025,0,4,0],
+                       ["BattleRun",1000,0,6,0],["LifeDamage",0,-1000,257,0],
+                       ["CardFlipTurn",16403,1,0,77],["RunDialog",1,4,77,0],
+                       ["ChainSet",257,9,1,77],["ChainRun",257,9,1,77],
+                       ["ChainStep",257,9,0,77],["ChainEnd",257,9,1,77]])
+        self.assertTrue(t.empty_relocation(0,*t.rows[0][1:]))
+        t.rows.append(["LifeSet",1,4000,0,0])
+        self.assertTrue(t.empty_relocation(0,*t.rows[0][1:]))
+        for event in ("CardFlipTurn","RunSummon","CardSet"):
+            for owner,z in ((1,0),(0,4),(0,0)):
+                t.rows[6] = ([event,owner,z,0,0] if event=="CardSet" else
+                             [event,1<<14 | z<<1 | owner,1,0,77])
+                self.assertEqual(t.empty_relocation(0,*t.rows[0][1:]),bool(owner or z))
+
     def test_confirmed_summon_can_use_an_empty_cell_before_next_snapshot(self):
         t = self.t
         t.chain_cards = {2:(0,9,17,11),1:(0,2,17,12)}

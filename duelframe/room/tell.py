@@ -556,7 +556,13 @@ class Teller:
             elif kind == "CardEquip":
                 if any(vacant(v & 255,v >> 8) for v in (a,b)):
                     return False
-            elif kind not in ("HandShuffle","DeckShuffle","RunDialog","LifeDamage","BattleRun","CutinSuccess"):
+            elif kind in ("CardFlipTurn","RunSummon","CardSet"):
+                # A seat can go through a whole opponent turn between
+                # snapshots. Unrelated field actions cannot fill a cell.
+                owner,slot = (a,b) if kind == "CardSet" else place(a)[:2]
+                if owner == player and slot in cells:
+                    return False
+            elif kind not in ("HandShuffle","DeckShuffle","RunDialog","LifeDamage","LifeSet","BattleRun","CutinSuccess"):
                 return False
         for z,mid in cells.items():
             count = self.board["counts"][player][z]
