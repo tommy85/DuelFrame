@@ -80,13 +80,16 @@ class Mend:
         end = row
         while end<len(rows) and rows[end][:2]==["CardMove",8<<16]:
             end += 1
-        if start==end or end>=len(rows) or not (paid:=paid_hand_action(rows[end],self.him)):
+        if start==end or end>=len(rows):
             return None
-        src,dst,action = paid
         ask = self.stack[level].next
         if (not 0<=ask<len(self.asked) or not end<self.asked[ask]["end"]<=len(rows)
                 or ask and self.asked[ask-1]["end"]>start):
             return None
+        following = rows[end+1:min(end+3,self.asked[ask]["end"])]
+        if not (paid:=paid_hand_action(rows[end],self.him,following)):
+            return None
+        src,dst,action = paid
         releases = {place(r[2]) for r in rows[start:end]}
         if len(releases)!=end-start or any(z>=7 or i for _,z,i in releases):
             return None

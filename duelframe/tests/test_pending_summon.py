@@ -74,6 +74,32 @@ class PendingSummon(unittest.TestCase):
                 s.run([("DuelComDoCommand",1,3,0,12)])
             s.e.respond.assert_not_called()
 
+    def test_normal_summon_to_the_other_field_is_proved_by_the_same_summon(self):
+        s = self.scenario()
+        s.want[1:4] = [["CardMove",8<<16,16385,16417,43],
+                      ["CardMove",8<<16,16391,16481,44],
+                      ["CardMove",8<<16,16393,16545,45],
+                      ["CardMove",2<<16,218,16391,55],
+                      ["RunSummon",16391,0,0,55],["CutinSuccess",0,0,16,55]]
+        s.stack[3:] = [point(1,("WaitInput",8,31,2,0),("DuelComDoCommand",1,z,0,12))
+                      for z in (0,3,4)]
+        s.stack.append(point(4,s.waiting,("DuelComDoCommand",1,3,0,12)))
+        s.cursor,s.asked[0]["end"] = 4,7
+        s.e.slots.return_value = [(0,3,0),(1,3,0)]
+        self.assertEqual(s.entry_before(1),1)
+        self.assertEqual(s.entry_before(4),1)
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",1,3,0,12)]])
+        for i,k in ((5,1),(5,4),(6,1),(6,3),(6,4)):
+            s.want[i][k] ^= 1
+            self.assertEqual(s.entry_before(1),5)
+            self.assertEqual(s.ways(),[])
+            s.want[i][k] ^= 1
+        s.asked[0]["end"] = 6
+        self.assertEqual(s.ways(),[])
+        with self.assertRaisesRegex(Lost,"pending hand command"):
+            s.run([("DuelComDoCommand",1,3,0,12)])
+        s.e.respond.assert_not_called()
+
     def test_do_not_cross_a_different_player_command_or_payment(self):
         for wrong in (("DuelComDoCommand",1,13,3,4),("DuelComDoCommand",0,13,3,6),
                       ("DuelComDoCommand",0,13,2,4),("DuelComDoCommand",0,15,3,4)):

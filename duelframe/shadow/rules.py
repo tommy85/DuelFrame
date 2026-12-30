@@ -3142,7 +3142,8 @@ class Rules:
             return None
         if self.next>=len(self.asked) or not at<self.asked[self.next]["end"]<=len(self.want):
             return False
-        if not (paid:=paid_hand_action(self.want[at],p)):
+        following = self.want[at+1:min(at+3,self.asked[self.next]["end"])]
+        if not (paid:=paid_hand_action(self.want[at],p,following)):
             return paid
         src,dst,_ = paid
         mid = self.want[at][4]

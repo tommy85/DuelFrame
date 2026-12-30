@@ -10,19 +10,24 @@ HAND, EXTRA, DECK, GRAVE, OUT = 13, 14, 15, 16, 17
 place = lambda v: (v & 1, v >> 1 & 31, v >> 6 & 255)
 
 
-def paid_hand_action(row,player):
+def paid_hand_action(row,player,following=()):
     """The original command and both addresses after Tributing.
-    A Special Summon can place the card on the other player's field.
+    The hand owner and receiving field can differ on a Normal Summon
+    too. Its own public summon and success must identify the same card.
     None is an unrelated event, False contradicts the hand command."""
     event,flags,old,new,name = row
     action = {2<<16:4,3<<16:2,5<<16:6}.get(flags)
     src,dst = place(old),place(new)
     if event!="CardMove" or not action or src[1]!=HAND or dst[1]>=7:
         return None
-    if (src[0]!=player or dst[2] or dst[0]!=player and action!=2
+    if (src[0]!=player or dst[2] or dst[0]!=player and action==6
             or action!=6 and (not name or new>>14 not in (1,3))
             or action==6 and new>>14!=2):
         return False
+    if action==4 and dst[0]!=player:
+        if (len(following)!=2 or following[0]!=["RunSummon",new,0,0,name]
+                or following[1]!=["CutinSuccess",player,0,16,name]):
+            return False
     return src,dst,action
 
 
