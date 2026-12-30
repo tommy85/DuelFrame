@@ -1,5 +1,5 @@
 """Eligibility and Levels derived only from the seat's published chain."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from types import SimpleNamespace as Obj
 import unittest
@@ -78,6 +78,49 @@ class FlipResponse(unittest.TestCase):
 
 
 class PaidBattleTiming(unittest.TestCase):
+    def test_a_start_step_can_offer_unrelated_responses_before_the_declared_source(self):
+        s = Shadow.__new__(Shadow)
+        s.him,s.me,s.cursor,s.next,s.stack = 0,1,0,0,[]
+        s.public = Obj(chain=[],resolving=None,activating=None,said=dict(text=235,mix=[]))
+        s.want = [["CardHappen",zone(0,2),76,12<<16,76],["ChainSet",0,2,1,76]]
+        s.asked,s.battle_steps = [dict(end=2)],{0:(1,0)}
+        s.whose = lambda n:14 if n==0 else 0
+        s.uid = lambda p,z,i:14 if (p,z,i)==(0,2,0) else 0
+        s.card = lambda u:76
+        menu = ("RunDialog",4,1,1,0)
+        s.e = Mock(waiting=menu)
+        s.waiting = menu
+        mask = 0
+        s.e.side_effect = lambda op,*args:{"DuelGetCurrentPhase":3,"DuelGetCurrentStep":1,
+                                           "DuelGetCardFace":1,"DuelComGetCommandMask":mask}.get(op,0)
+        events = [("RunDialog",0,275,3),("WaitInput",4,0,2)]
+        @contextmanager
+        def isolated(e):
+            try:
+                yield
+            finally:
+                e.waiting = menu
+        def after(e,calls,seen):
+            self.assertEqual(calls,[("DuelDlgSetResult",1)])
+            seen.extend(events)
+            e.waiting = (*events[-1],0)
+            return events[-1]
+        with patch.object(d,"aside",side_effect=isolated),patch.object(d,"after",side_effect=after):
+            self.assertFalse(s.start_step_response())
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",0)]])
+            self.assertIs(s.e.waiting,menu)
+            mask = 1<<3
+            self.assertTrue(s.start_step_response())
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+            mask = 0
+            events.insert(0,("CardMove",0,16388,16416))
+            self.assertTrue(s.start_step_response())
+            self.assertIs(s.e.waiting,menu)
+            events.pop(0)
+            self.assertFalse(s.start_step_response())
+            s.asked[0]["end"] = 1
+            self.assertTrue(s.start_step_response())
+
     def test_tax_between_flip_and_action_does_not_start_an_earlier_window(self):
         s = Shadow.__new__(Shadow)
         s.him,s.me,s.cursor,s.next = 1,0,0,0

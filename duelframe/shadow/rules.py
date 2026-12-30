@@ -1414,6 +1414,27 @@ class Rules:
         now = d.battle_step(self.e)
         return bool(now and (now < target or now[0] == 3 and target[0] == 2))
 
+    def start_step_response(self):
+        """There can be two response menus in the same Start Step.
+        Observe the command mask in isolation. Opening the earlier
+        menu must not commit an input or advance the live engine."""
+        p,at,e = self.him,self.cursor,self.e
+        act = self.want[at]
+        slot = place(act[1])
+        if (self.waiting!=("RunDialog",4,1,1,p) or act[0]!="CardHappen" or slot[0]!=p
+                or slot[1]>=7 or slot[2] or act[1]>>14!=1 or not act[4] or not act[3]>>16
+                or e.waiting is not self.waiting or not self.visible_activation(at,1,same_zone=True)
+                or not (uid:=self.uid(*slot)) or self.card(uid)!=act[4] or not e("DuelGetCardFace",*slot)&255):
+            return True
+        with d.aside(e):
+            seen = []
+            prompt = d.after(e,[("DuelDlgSetResult",1)],seen)
+            if (prompt!=("WaitInput",4,0,2) or e.waiting!=(*prompt,p)
+                    or seen!=[("RunDialog",0,275,3),prompt] or d.battle_step(e)!=(1,0)
+                    or self.uid(*slot)!=uid or self.card(uid)!=act[4] or not e("DuelGetCardFace",*slot)&255):
+                return True
+            return bool(e("DuelComGetCommandMask",*slot)&(1<<3))
+
     def end_step_announced(self):
         """After a chain, the visible prompt asking us to respond in
         the End Step means the turn player declined to resume battle.
@@ -5264,9 +5285,9 @@ class Rules:
                 if (act and not act[3] and c & 1 and not self.public.chain
                         and self.battle_steps.get(self.activation_at(self.cursor)) == (1, 0)
                         and d.battle_step(e) == (1, 0) and self.visible_activation(self.cursor, 1)):
-                    # The recorded first link was opened in the Start
-                    # Step. A free battle command is already too late.
-                    return [say(1)]
+                    # The source may only be offered in a subsequent
+                    # response window of this same Start Step.
+                    return [say(int(self.start_step_response()))]
                 if c & 2 and not self.soon() and self.maintenance_source(rows):
                     # After a pass the engine applies the last upkeep
                     # automatically. The two subsequent timing windows
