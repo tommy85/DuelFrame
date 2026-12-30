@@ -911,24 +911,31 @@ class Course:
         self.answered(calls)
         return 1
 
-    def end_phase_response(self, calculated, observed):
-        """A returned control effect may leave the phase-action bit
-        set on the local timing dialog. Require the already recorded
-        affirmative reply and the *same* complete card-only selector."""
-        if (not self.room or self.next >= len(self.asked)
-                or self.waiting != ("RunDialog", 4, 1, 3, self.me) or self.e.waiting != self.waiting
-                or calculated["facts"]["ask"] != ["RunDialog", 4, 1, 3]
-                or observed["facts"]["ask"] != ["RunDialog", 4, 1, 1]):
+    def phase_response(self, calculated, observed):
+        """The phase-action flag can differ across private decks. Only
+        accept an answered dialog followed by the identical complete
+        card selector. Keep the recorded prompt and native reply intact.
+        """
+        if not self.room or self.next >= len(self.asked):
+            return False
+        native, actual = calculated["facts"]["ask"],observed["facts"]["ask"]
+        if (native[:3] != ["RunDialog",4,1] or actual[:3] != native[:3]
+                or len(native) != 4 or len(actual) != 4
+                or self.waiting != (*native,self.me) or self.e.waiting != self.waiting):
             return False
         here, real = calculated["frame"], observed["frame"]
         i = observed.get("row")
-        if (here["board"]["phase"] != 5 or real["board"]["phase"] != 5
+        phase = here["board"]["phase"]
+        # 251: End Phase, 64: leaving Main 1. A cancel confirmation
+        # (flag 4) can never stand in for a new priority window.
+        caption = {(5,3,1):251,(2,1,3):64}.get((phase,native[3],actual[3]))
+        if (not caption or here["board"] != real["board"]
                 or type(i) is not int or not 0 <= i < len(real["choices"])
                 or real["choices"][i]["api"] != "dialog" or real["choices"][i]["args"] != [1]):
             return False
         mix = (observed["facts"].get("asking") or {}).get("mix")
         if (not mix or mix != (calculated["facts"].get("asking") or {}).get("mix")
-                or len(mix) != 3 or mix[0] != [1, 251] or mix[1] not in ([2, 0], [2, 1]) or mix[2] != [1, 269]):
+                or len(mix) != 3 or mix[0] != [1,caption] or mix[1] not in ([2, 0], [2, 1]) or mix[2] != [1, 269]):
             return False
         q = self.asked[self.next]
         if (q["end"] != self.cursor or q["ask"][:2] != ["WaitInput", 4] or not q["said"]):
@@ -957,7 +964,8 @@ class Course:
         frame, facts = self.plain(calculated)
         if token_placement.generated(self, calculated, observed):
             facts["placing"]["card"] = 0
-        if (facts.get("ask") == ["RunDialog", 4, 1, 3] and self.end_phase_response(calculated, observed)):
+        if (facts.get("ask") in (["RunDialog",4,1,3],["RunDialog",4,1,1])
+                and self.phase_response(calculated,observed)):
             facts["ask"] = list(observed["facts"]["ask"])
         if "pile_names" not in observed["facts"]:
             facts.pop("pile_names", None)

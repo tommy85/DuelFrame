@@ -36,7 +36,7 @@ class EndPhase(unittest.TestCase):
         with patch.object(self.s.e, "waiting", self.s.e.waiting), \
                 patch.object(engine, "aside", return_value=nullcontext()), \
                 patch.object(engine, "after", side_effect=transition):
-            return self.s.end_phase_response(self.dialog, self.real)
+            return self.s.phase_response(self.dialog, self.real)
 
     def test_requires_the_complete_verified_follow_up(self):
         self.assertTrue(self.check())
@@ -58,6 +58,24 @@ class EndPhase(unittest.TestCase):
     def test_never_opens_a_declined_or_unknown_window(self):
         with patch.object(engine, "after", side_effect=AssertionError("unobserved decision")):
             self.real["frame"]["choices"][0]["args"] = [0]
-            self.assertFalse(self.s.end_phase_response(self.dialog, self.real))
+            self.assertFalse(self.s.phase_response(self.dialog, self.real))
             self.real.pop("row")
-            self.assertFalse(self.s.end_phase_response(self.dialog, self.real))
+            self.assertFalse(self.s.phase_response(self.dialog, self.real))
+
+    def test_main_phase_exit_requires_the_identical_card_selector(self):
+        for packet,flag in ((self.dialog,1),(self.real,3)):
+            packet["frame"]["board"]["phase"] = 2
+            packet["facts"]["ask"][-1] = flag
+            packet["facts"]["asking"]["mix"][0] = [1,64]
+        self.menu["board"]["phase"] = 2
+        self.s.e.waiting = self.s.waiting = ("RunDialog",4,1,1,0)
+        untouched = copy.deepcopy(self.real)
+        self.assertTrue(self.check())
+        self.assertEqual(self.real,untouched)
+        with patch.dict(self.menu["choices"][0],args=[0,9,0,3]):
+            self.assertFalse(self.check())
+        with patch.dict(self.menu["choices"][0],phase_item=1):
+            self.assertFalse(self.check())
+        self.s.e.waiting = self.s.waiting = ("RunDialog",4,1,4,0)
+        self.dialog["facts"]["ask"][-1] = 4
+        self.assertFalse(self.check())
