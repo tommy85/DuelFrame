@@ -345,3 +345,85 @@ class PendingSources(unittest.TestCase):
                     with patch.dict(view["frame"]["board"],my_player=1):
                         size = view["frame"]["board"]["counts"][0][17]
                         self.assertIsNone(s.arrival_board(view,0,17,size,require_marks=False,closed={0}))
+
+    def test_trigger_menu_after_a_resolved_spell_went_to_the_grave(self):
+        s = self.group()
+        packet = s.asked[0]["said"][0]
+        s.want = [s.want[0],["CardMove",12<<16,16403,16417,91]]
+        s.uids = [2,5]
+        s.uid = lambda p,z,i:5 if (p,z,i)==(1,16,0) else 0
+        s.e.side_effect = lambda op,p,z,*a:int(z==16)
+        s.seat.pile_entry = {5:8}
+        s.arrivals.entered[9] = 2
+        s.arrivals.movement[9] = 8
+        self.assertTrue(targets.trigger_boundary(s,packet,0,2))
+        self.assertFalse(targets.trigger_boundary(s,packet,1,2))
+        with patch.dict(packet["facts"],pile_names=[[1,16,0,91,93,7]]):
+            self.assertFalse(targets.trigger_boundary(s,packet,0,2))
+        for obj,key,bad in ((s.seat.pile_entry,5,9),(s.arrivals.entered,9,1),(s.arrivals.movement,9,7)):
+            with patch.dict(obj,{key:bad}):
+                self.assertFalse(targets.trigger_boundary(s,packet,0,2))
+        for i in (1,2,3,4):
+            s.want[1][i] ^= 64
+            self.assertFalse(targets.trigger_boundary(s,packet,0,2))
+            s.want[1][i] ^= 64
+        s.uids[-1] = 7
+        self.assertFalse(targets.trigger_boundary(s,packet,0,2))
+
+    def test_my_grave_trigger_can_stay_and_be_promoted(self):
+        s = self.group()
+        self.grave(s,[90,94],[94,90])
+        for q in s.asked:
+            b = q["said"][0]["frame"]["board"]
+            b["counts"][0][4] = 0
+            b["cards"].pop(0)
+        s.asked[0]["said"][0]["frame"]["choices"][0]["candidate_slot"] = [0,16,0]
+        s.want[1:3] = [["CardHappen",16480,90,11<<16,90],["ChainSet",0,16,1,90]]
+        self.facts.update(log=s.want[1:],pile_refs=[[1,10],[3,9]])
+        self.facts["happened"][0]["zone"] = 16
+        self.facts["chain"][0].update(zone=16,now=[0,16,1])
+        s.arrivals.by_row[1] = s.seat.stays[6]
+        self.assertEqual(targets.pending_sources(s),(5,7))
+        self.facts["chain"][0]["now"] = [0,16,0]
+        self.assertFalse(targets.pending_sources(s))
+
+    def test_hand_cost_is_banished_without_naming_an_older_back(self):
+        s = self.group(target=True)
+        engine,card = s.e.side_effect,s.card
+        s.e.side_effect = lambda op,p,z,*a:(int(op=="DuelGetCardNum") if z==17 else engine(op,p,z,*a))
+        s.pile = lambda p,z:[13] if (p,z)==(1,17) else []
+        def public(uid):
+            self.assertNotEqual(uid,13)
+            return card(uid)
+        s.card = public
+        s.want[5] = ["CardMove",1<<24,27,16483,92]
+        self.facts["log"] = s.want[2:]
+        self.end["board"]["counts"][1][16] = 0
+        self.end["board"]["cards"][2].update(locate=17,index=1)
+        for step in s.asked:
+            b = step["said"][0]["frame"]["board"]
+            b["counts"][1][17] = 2 if b is self.end["board"] else 1
+            b["cards"].append(dict(player=1,locate=17,index=0,face_up=False,card_id=0))
+        self.assertEqual(targets.pending_sources(s),(7,))
+        for step in s.asked:
+            old = step["said"][0]["frame"]["board"]["cards"][-1]
+            for key,bad in (("face_up",True),("card_id",93)):
+                with patch.dict(old,{key:bad}):
+                    self.assertFalse(targets.pending_sources(s))
+        s.arrivals.entered[10] += 1
+        self.assertFalse(targets.pending_sources(s))
+        s.arrivals.entered[10] -= 1
+        s.card = lambda uid:93 if uid==13 else card(uid)
+        s.e.side_effect = lambda op,p,z,*a:1 if z==17 else engine(op,p,z,*a)
+        s.seat.stays[13] = (8,1,17,93)
+        s.seat.pile_entry = {13:6}
+        s.arrivals.movement[8] = 6
+        for step in s.asked:
+            view = step["said"][0]
+            view["frame"]["board"]["cards"][-1].update(face_up=True,card_id=93)
+            view["facts"]["pile_names"] = [[1,17,0,93,94,6]]
+        self.assertEqual(targets.pending_sources(s),(7,))
+        with patch.dict(s.seat.pile_entry,{13:7}):
+            self.assertFalse(targets.pending_sources(s))
+        with patch.dict(self.facts,pile_names=[[1,17,0,93,94,7]]):
+            self.assertFalse(targets.pending_sources(s))

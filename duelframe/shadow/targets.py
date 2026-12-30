@@ -475,6 +475,39 @@ def disabled_response(s,before,after,prior,end):
         ["ChainStep",257*s.me,lower["zone"],0,lower["card"]]]
 
 
+def trigger_boundary(s,packet,base,at):
+    """Spells and traps may finish moving to their owners' graveyards
+    after the last link, before the engine builds its trigger menu."""
+    end = at
+    while at>base and s.want[at-1][:2]==["CardMove",12<<16]:
+        at-=1
+    if at<=base or s.want[at-1][0]!="ChainEnd" or s.want[at-1][3]!=1:
+        return False
+    if at==end:
+        return True
+    board = packet["frame"]["board"]
+    seen = set()
+    for n in reversed(range(at,end)):
+        _,_,old,new,mid = s.want[n]
+        p,z,i = place(old)
+        q,zone,index = place(new)
+        count = board["counts"][q][GRAVE]
+        if (not mid or i or not 7<=z<HAND or old>>14!=1 or new>>14!=1 or zone!=GRAVE
+                or (p,z) in seen or board["counts"][p][z] or s.e("DuelGetCardNum",p,z)
+                or any((x["player"],x["locate"])==(p,z) for x in board["cards"])
+                or index!=count-1-sum(place(r[3])[0]==q for r in s.want[n+1:end])
+                or count!=s.e("DuelGetCardNum",q,GRAVE) or not open_copy(board,place(new),mid)
+                or not (uid:=s.uids[n]) or uid&1!=q or uid!=s.uid(*place(new)) or s.card(uid)!=mid
+                or not (stay:=s.seat.stays.get(uid)) or stay[1:]!=(q,GRAVE,mid)
+                or s.arrivals.entered.get(stay[0])!=n+1
+                or not (mark:=s.arrivals.movement.get(stay[0]))
+                or getattr(s.seat,"pile_entry",{}).get(uid)!=mark
+                or not visible_order(s,packet,q,GRAVE,s.pile(q,GRAVE))):
+            return False
+        seen.add((p,z))
+    return True
+
+
 def pending_sources(s):
     """Replaying a simultaneous trigger group may start at our optional
     list. Its opponent links become evidence only once this same seat
@@ -483,7 +516,6 @@ def pending_sources(s):
     """
     at,p = s.cursor,s.him
     if (not getattr(s,"pushed",None) or not at or s.next+1>=len(s.asked) or at>=len(s.want)
-            or s.want[at-1][0]!="ChainEnd" or s.want[at-1][3]!=1
             or s.public.chain or s.public.resolving or s.public.activating or s.public.locked):
         return ()
     current_question = s.asked[s.next]
@@ -499,7 +531,8 @@ def pending_sources(s):
             or facts.get("activating") is not None or facts.get("resolving") is not None or facts.get("locked")!=[]
             or facts.get("said")!=dict(text=403,mix=[]) or frame.get("window")!="RunList"
             or frame.get("subtype")!=39 or frame["board"].get("my_player")!=s.me
-            or not any(row.get("api")=="pass" for row in frame["choices"])):
+            or not any(row.get("api")=="pass" for row in frame["choices"])
+            or not trigger_boundary(s,packet,base,at)):
         return ()
     choices = frame["choices"]
     before = [packet]
@@ -571,12 +604,15 @@ def pending_sources(s):
             return ()
         payment = None
         if owner==s.me and z==GRAVE:
-            source = own_grave_visit(s,n,before,after,leaves=True)
+            leaves = s.want[n+1][0]=="CardMove"
+            source = own_grave_visit(s,n,before,after,leaves=leaves)
             if (start!=at or not source or source.name!=mid or source.published!=slot
-                    or not (payment:=grave_payment(s,n+1,source,before,after))):
+                    or leaves and not (payment:=grave_payment(s,n+1,source,before,after))):
                 return ()
             prior_slot,uid = source.slot,source.uid
-            refs.extend([[k,s.arrivals.by_row[k][0]] for k in (n,n+1)])
+            refs.append([n,s.arrivals.by_row[n][0]])
+            if leaves:
+                refs.append([n+1,s.arrivals.by_row[n+1][0]])
         elif z==GRAVE:
             uid = current(s,n)
             pile = s.pile(owner,z)
@@ -649,13 +685,16 @@ def pending_sources(s):
             return ()
         if n<end and s.want[n][0]=="CardMove":
             _,cost,old,new,price = s.want[n]
-            size = s.e("DuelGetCardNum",p,GRAVE)
+            dest = place(new)[1]
+            if (cost,dest) not in ((1<<24 | 10<<16,GRAVE),(1<<24,OUT)):
+                return ()
+            size = s.e("DuelGetCardNum",p,dest)
             hand = s.e("DuelGetCardNum",p,HAND)
-            if (paid or owner!=p or not price or cost!=1<<24|10<<16 or place(old)[:2]!=(p,HAND)
+            if (paid or owner!=p or not price or place(old)[:2]!=(p,HAND)
                     or old>>14 or place(old)[2]>=hand or board["counts"][p][HAND]!=hand-1
-                    or new!=p | GRAVE<<1 | size<<6 | 1<<14 or board["counts"][p][GRAVE]!=size+1
+                    or new!=p | dest<<1 | size<<6 | 1<<14 or board["counts"][p][dest]!=size+1
                     or not open_copy(board,place(new),price)
-                    or not confirmed_discard(s,before,after,n,hand,size,place(old)[2],price)):
+                    or not confirmed_hand_cost(s,before,after,n,hand,dest,size,place(old)[2],price)):
                 return ()
             paid = True
             n+=1
@@ -670,25 +709,47 @@ def pending_sources(s):
     return tuple(allow)
 
 
-def confirmed_discard(s,before,after,n,hand,size,index,price):
+def confirmed_hand_cost(s,before,after,n,hand,zone,size,index,price):
     p = s.him
     for packet in before:
         board = packet["frame"]["board"]
         counts = board["counts"][p]
-        if (counts[HAND]!=hand or counts[GRAVE]!=size
+        if (counts[HAND]!=hand or counts[zone]!=size
                 or any(i==index and name and name!=price for i,name in packet["facts"].get("hand",()))
                 or any(c["card_id"] and c["card_id"]!=price for c in board["cards"]
                        if (c["player"],c["locate"],c["index"])==(p,HAND,index))):
             return False
-    shown = s.arrival_board(after,p,GRAVE,size+1,require_marks=False)
+    closed = set()
+    if zone==OUT:
+        # The identities of backs are not part of this evidence.
+        pile = s.pile(p,OUT)
+        if len(pile)!=size or not all(pile) or len(set(pile))!=size:
+            return False
+        closed = {i for i in range(size) if not s.e("DuelGetCardFace",p,OUT,i)&255}
+        backs = {pile[i] for i in closed}
+        if not all(visible_order(s,v,p,OUT,pile,backs=backs) for v in before):
+            return False
+    shown = s.arrival_board(after,p,zone,size+1,require_marks=False,closed=closed)
     if not shown:
         return False
+    if zone==OUT:
+        for i,u in enumerate(pile):
+            if i in closed:
+                continue
+            if shown[0][i]!=s.card(u):
+                return False
+            if i in shown[1]:
+                stay = s.seat.stays.get(u)
+                if (not stay or stay[1:]!=(p,OUT,shown[0][i])
+                        or s.arrivals.movement.get(stay[0])!=shown[1][i]
+                        or getattr(s.seat,"pile_entry",{}).get(u)!=shown[1][i]):
+                    return False
     mark = shown[1].get(size)
-    if mark is None:
+    if mark is None and zone==GRAVE:
         return True
     entry = s.seat.stay_count+1
-    return (mark==s.seat.pile_serial+1 and s.arrivals.entered.get(entry)==n+1
-            and s.arrivals.movement.get(entry)==mark)
+    return (mark in (None,s.seat.pile_serial+1) and s.arrivals.entered.get(entry)==n+1
+            and s.arrivals.movement.get(entry)==s.seat.pile_serial+1)
 
 
 def open_copy(board,slot,mid):
