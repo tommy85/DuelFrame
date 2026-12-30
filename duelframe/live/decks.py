@@ -170,15 +170,14 @@ def artwork(deck, owned, cards):
     """Prefer an owned alternate print, then the requested or ordinary
     print. All copies of the same artwork draw from one inventory."""
     by_code = defaultdict(list)
-    for mid, code in sorted(cards.md.items()):
-        by_code[cards.art.get(code, code)].append(mid)
+    for mid in sorted(cards.md):
+        by_code[cards.name_code(mid)].append(mid)
     left = Counter(owned)
     missing = Counter()
     selected = {"m": [], "e": []}
     for part in selected:
         for original in deck[part]["ids"]:
-            code = cards.md[original]
-            base = cards.art.get(code, code)
+            base = cards.name_code(original)
             def order(x):
                 alternate = x in cards.md_artworks or cards.md[x] in cards.art
                 return not alternate, x != original, x

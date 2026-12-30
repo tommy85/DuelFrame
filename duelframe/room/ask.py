@@ -784,7 +784,7 @@ class Question:
                 raise ValueError("incomplete declaration menu")
             indices, seen = {}, set()
             for k, (action, row) in enumerate(zip(self.actions, self.now.semantic)):
-                code = self.base(self.tell.cards.md[action["card_id"]])
+                code = self.tell.cards.name_code(action["card_id"])
                 if self.base(row[2]) != code or code in seen:
                     raise ValueError("declaration code differs from its action")
                 seen.add(code)

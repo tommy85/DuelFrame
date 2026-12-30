@@ -29,7 +29,7 @@ def load_recipe(path, cards=None):
     if path.suffix.lower() == ".ydk":
         turn = turn_of(text)
         cards = cards or Cards.load()
-        numbers = {code: mid for mid, code in sorted(cards.md.items(), reverse=True)}
+        numbers = {code: cards.original_id(mid) for mid, code in sorted(cards.md.items(), reverse=True)}
         ids = {"m": [], "e": [], "s": []}
         zone = "m"
         for line in text.splitlines():
@@ -66,10 +66,6 @@ def opening_artwork(deck, board, me, cards):
     if me != board["my_player"]:
         raise OutOfSync("the opening board belongs to another player")
 
-    def original(mid):
-        code = cards.md[mid]
-        return cards.art.get(code, code)
-
     out = {k: dict(ids=list(deck[k]["ids"])) for k in "mes"}
     for part, zone in (("e", engine.EXTRA), ("m", engine.HAND)):
         visible = sorted(
@@ -77,7 +73,7 @@ def opening_artwork(deck, board, me, cards):
         )
         remaining = list(out[part]["ids"])
         for _, mid in visible:
-            match = mid if mid in remaining else next((i for i in remaining if original(i) == original(mid)), None)
+            match = mid if mid in remaining else next((i for i in remaining if cards.name_code(i) == cards.name_code(mid)), None)
             if match is None:
                 raise OutOfSync(f"the selected YDK does not contain a visible {part} card {mid}")
             remaining.remove(match)

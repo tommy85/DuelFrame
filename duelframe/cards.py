@@ -38,6 +38,13 @@ def monster_names():
 
 
 @lru_cache(maxsize=1)
+def declaration_prints():
+    """MD illustration to YGOPro passcode for card-name declarations."""
+    cards = Cards.load()
+    return {mid: cards.name_code(mid) for mid, code in cards.md.items() if code}
+
+
+@lru_cache(maxsize=1)
 def previous_monster_names():
     """Exact older 143 enumeration, before excluding names changed by rule."""
     cards = Cards.load()
@@ -102,6 +109,17 @@ class Cards:
         """The number of the card with this passcode, 0 for one that is not in the table."""
         return self.numbers.get(self.art.get(code, code), 0)
 
+    def original_id(self, mid):
+        """The MD catalogue's original artwork. An illustration can have a lower ID."""
+        return self.md_artworks.get(mid,mid)
+
+    def name_code(self, mid):
+        """Resolve a physical MD illustration to the original YGOPro name.
+        Do not use a name to identify a physical instance or slot.
+        """
+        code = self.md[self.original_id(mid)]
+        return self.art.get(code,code)
+
     def deck(self, codes):
         """A deck list with each card by the passcode it has here, whatever artwork the list names. A card that is not in the
         table is an error: what is left in the deck would not be known."""
@@ -118,4 +136,4 @@ class Cards:
         return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode("ascii")).hexdigest()
 
     def md_key(self, deck):
-        return self.deck_key(*[[self.md[mid] for mid in deck[section]["ids"]] for section in ("m", "e")])
+        return self.deck_key(*[[self.name_code(mid) for mid in deck[section]["ids"]] for section in ("m", "e")])

@@ -10,6 +10,22 @@ from duelframe.room.step_check import check_receipt, compare
 
 @unittest.skipUnless(importlib.util.find_spec("ladder_sdk"), "requires Agent Ladder SDK 1.9")
 class Trace(unittest.TestCase):
+    def test_artwork_receipt_is_scoped_to_the_posted_typed_declaration(self):
+        actual,expected = [RESULT,[4041]],[RESULT,[3863]]
+        ask = ["RunList",0,147,0]
+        choice = dict(api="list",args=[1],card_id=3863)
+        request = dict(frame=dict(window="RunList",subtype=147,choices=[choice]),facts=dict(ask=ask))
+        receipt = dict(ask=ask,command=RESULT,frame=8,frames=[8],expected=expected,actual=actual,
+                       observed=True,advanced=False,matched=True)
+        entry = dict(seq=8,frames=[8],data=dict(seq=8,frames=[8],expected=expected,actual=actual,status="matched"))
+        self.assertTrue(check_receipt(entry,receipt,{8:(request,0)}))
+        for invalid in (dict(receipt,ask=["RunList",1,147,0]),dict(receipt,ask=["RunList",0,145,0])):
+            with self.assertRaisesRegex(ValueError,"unconfirmed"):
+                check_receipt(entry,invalid,{8:(request,0)})
+        choice["card_id"] = 3801
+        with self.assertRaisesRegex(ValueError,"unconfirmed"):
+            check_receipt(entry,receipt,{8:(request,0)})
+
     def setUp(self):
         self.questions = []
         self.entries = []

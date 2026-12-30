@@ -13,6 +13,7 @@ from secrets import randbelow
 import time
 
 from ..shadow import engine as d, needs
+from ..cards import NAME_SEARCHES, declaration_prints
 from ..shadow import token_placement
 from ..shadow.client import FAILURES, OutOfSync
 from ..shadow import display
@@ -42,7 +43,7 @@ def sends(view, kind, row):
     return LIST, dict(multi=api == "multi", res=args if api == "multi" else args[0])
 
 
-def fits(want, got):
+def fits(want, got, ask=None):
     """Whether a message of the client's is the one that was to be sent."""
     (cmd, value), (sent, body) = want, got
     if cmd is None:
@@ -55,6 +56,19 @@ def fits(want, got):
         return False
     if value is None:
         return True
+    if (cmd == RESULT and isinstance(ask,(tuple,list)) and len(ask)==4 and ask[0]=="RunList"
+            and type(ask[2]) is int and ask[2] in NAME_SEARCHES):
+        # The name catalogue and the search UI can use different art.
+        # Leave ordinary dialogs and instance selections byte-exact.
+        if (not isinstance(value,list) or not isinstance(body,list) or len(value)!=1 or len(body)!=1
+                or type(value[0]) is not int or type(body[0]) is not int
+                or type(ask[1]) is not int or ask[1] not in (0,1) or ask[3] != 0):
+            return False
+        if value == body:
+            return True
+        prints = declaration_prints()
+        return bool(prints.get(value[0]) and prints[value[0]] == prints.get(body[0])
+                    and value[0] in d.declaration_menu(ask[2])[1])
     if cmd == COMMAND and value[1] == d.NOWHERE:
         return [int(x) for x in body][1:] == value[1:]  # the client names the player whose card it is about
     return [int(x) for x in body] == value if isinstance(value, list) else body == value
@@ -556,8 +570,9 @@ class Player:
                             or got[1]["multi"] is not False or type(got[1]["res"]) is not int
                             or not 0 <= got[1]["res"] < len(rows)):
             raise OutOfSync("no confirmed response for the local blind selection")
+        matched = fits(want,got,ask) if got and want is not None else None
         status = ("advanced" if got == () else "automatic" if want is None else
-                  "matched" if got and fits(want, got) else "different")
+                  "matched" if matched else "different")
         self.say("receipt", dict(seq=seq, frames=submitted, status=status, ms=round((time.monotonic() - start) * 1000),
                                  expected=want, actual=got))
         seat = self.t.seat
@@ -566,14 +581,14 @@ class Player:
                 frame=seq, frames=submitted, ask=list(ask), observed=bool(got),
                 command=got[0] if got else None, advanced=got == (),
                 expected=want, actual=got,
-                matched=fits(want, got) if got and want is not None else None,
+                matched=matched,
             ))
         if want is None:
             self.say("a question without a row that we know", ask, got)
             self.owed.append(("answer", said, dict(unoffered=list(ask), calls=self.calls(got))))
         elif got == ():
             self.say("client advanced before a local receipt was visible", ask)
-        elif got is None or not fits(want, got):
+        elif not matched:
             if self.planned:
                 raise OutOfSync("the client submitted a different hand summon step")
             self.changed += 1
@@ -620,7 +635,7 @@ class Player:
     def real(self, said, ask, got):
         """The answer by what was sent: its row, else the calls it stands for."""
         rows, kind = said["frame"]["choices"], said["frame"]["subtype"]
-        k = next((k for k, r in enumerate(rows) if got and r["api"] != "pick" and fits(sends(ask[0], kind, r), got)), None)
+        k = next((k for k, r in enumerate(rows) if got and r["api"] != "pick" and fits(sends(ask[0], kind, r), got, ask)), None)
         return dict(row=k) if k is not None else dict(unoffered=list(ask), calls=self.calls(got))
 
     def calls(self, got):

@@ -15,7 +15,6 @@ import math
 import sys
 import time
 from dataclasses import dataclass, field
-from functools import lru_cache
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .constants import (
@@ -34,17 +33,10 @@ from .il2cpp import OwnedContext, OwnedRef
 from .reader import MasterDuelReader, selection_button as _extract_selection_button
 from .state import DuelSnapshot, PendingPrompt, PromptOption
 from .ui_tree import UISnapshot
-from ..cards import Cards
+from ..cards import NAME_SEARCHES, declaration_prints as _declaration_prints
 from ..live.focus import Suspended
 
 IS_WINDOWS = sys.platform == "win32"
-
-
-@lru_cache(maxsize=1)
-def _declaration_prints():
-    """Public catalogue identities, independent of both decks and display language."""
-    cards = Cards.load()
-    return {mid: cards.art.get(code, code) for mid, code in cards.md.items() if code}
 
 
 if IS_WINDOWS:
@@ -1312,6 +1304,8 @@ class MasterDuelActuator:
     @staticmethod
     def _declaration_index(panel, card_id, names=(), data=None):
         """A typed name must be unique. An enumerated name can have several copies."""
+        if type(card_id) is not int or card_id <= 0:
+            return None
         grouped = panel.try_get("m_GroupedDataList")
         if not isinstance(grouped, OwnedRef):
             return None
@@ -1331,7 +1325,12 @@ class MasterDuelActuator:
                 return None
             rows[pos] = cid
         if not names:
-            matches = [pos for pos, cid in rows.items() if cid == card_id]
+            # A typed search returns the client's display illustration.
+            # Only a unique name is selectable, even across artworks.
+            prints = _declaration_prints()
+            code = prints.get(card_id)
+            matches = [pos for pos, cid in rows.items()
+                       if cid == card_id or code and prints.get(cid) == code]
             return matches[0] if len(matches) == 1 else None
         # The HUD can show the owned artwork while the engine offers
         # another printing. Bind each displayed row to its own engine
@@ -1364,6 +1363,7 @@ class MasterDuelActuator:
         work, _ = self.reader._get_engine_work(engine)
         data = work and work.try_get("currentListData")
         if (not source or MasterDuelReader.declaration_source(panel, data) != source
+                or (typing or not source[5]) and source[2] not in NAME_SEARCHES
                 or worker.try_get("duelOver", False)):
             raise RuntimeError(tr("act.prompt_changed"))
         status = self.reader.declaration_status(worker, panel, data)

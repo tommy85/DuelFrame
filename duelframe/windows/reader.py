@@ -238,6 +238,10 @@ class MasterDuelReader:
             return bool(status["search"] and (status["visible"] or status["confirm"])
                         or status["visible"] and status["confirm"] and type(status.get("grouped")) is int
                         and status["grouped"] > 0 and MasterDuelReader.declaration_type(source[3], source[2]))
+        # A still visible previous list is not an input until the
+        # current enumerated request supplies its own complete rows.
+        if len(source) != 6 or not source[5] or len(source[5]) != status.get("items"):
+            return False
         listed = status["view"] == 56 and status["items"] > 0
         # CardUpdate can be the most recent view while the name
         # selector is still open. A cached list alone cannot prove it.

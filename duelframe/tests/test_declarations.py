@@ -9,6 +9,8 @@ from unittest.mock import Mock, patch
 from duelframe.cards import Cards, declarations, monster_names, previous_monster_names
 from duelframe.shadow.base import plain
 from duelframe.live.clicks import Clicks
+from duelframe.live.player import fits, sends
+from duelframe.live.packets import RESULT
 from duelframe.live.focus import Suspended
 from duelframe.live.session import Service
 from duelframe.live.solo import exchange
@@ -58,6 +60,43 @@ def names_menu(kind=143, low=1, high=0, multi=False, items=()):
 
 
 class Declare(unittest.TestCase):
+    def test_typed_search_and_receipt_use_the_original_name(self):
+        cards = Cards.load()
+        for typed in (140,141,143,147):
+            ask = ("RunList",0,typed,0)
+            names = declarations()[0][typed][1]
+            self.assertEqual(len(names),len({cards.name_code(mid) for mid in names}))
+            for mid in names:
+                original = cards.original_id(mid)
+                if original == mid:
+                    continue
+                self.assertEqual(cards.name_code(mid),cards.name_code(original))
+                self.assertTrue(fits((RESULT,[mid]),(RESULT,[original]),ask))
+                panel = ref(m_GroupedDataList=group([ref(cardid=original,dataindex=9)]))
+                self.assertEqual(MasterDuelActuator._declaration_index(panel,mid),9)
+        # A lower alternate ID was previously used as the catalogue row.
+        self.assertEqual(cards.original_id(3863),4041)
+        self.assertEqual(cards.name_code(3863),46986414)
+        want = sends("RunList",147,dict(api="list",args=[1],card_id=3863))
+        self.assertEqual(want,(RESULT,[3863]))
+        got = (RESULT,[4041])
+        self.assertTrue(fits(want,got,("RunList",0,147,0)))
+        for ask in (None,("RunList",0,145,0),("RunList",2,147,0),("RunDialog",147,1,0)):
+            self.assertFalse(fits(want,got,ask))
+        for bad in ([3801],[4041,4041],[4041.0],[None]):
+            self.assertFalse(fits(want,(RESULT,bad),("RunList",0,147,0)))
+        self.assertFalse(fits(got,want,("RunList",0,147,0)))
+
+    @patch("duelframe.windows.actuator._declaration_prints",return_value={17:71,18:81,117:71})
+    def test_typed_card_requires_one_unambiguous_result_even_for_an_exact_id(self,_):
+        def index(ids):
+            entries = [ref(cardid=mid,dataindex=i) for i,mid in enumerate(ids)]
+            return MasterDuelActuator._declaration_index(ref(m_GroupedDataList=group(entries)),17)
+        self.assertEqual(index([18,117]),1)
+        self.assertIsNone(index([117,17]))
+        self.assertIsNone(index([117,117]))
+        self.assertIsNone(index([81,71]))
+
     def test_typed_public_filters_and_opposing_declarations(self):
         cards = Cards.load()
         for kind, label, packet in [(140, "card", "8e000101000000"),
@@ -605,6 +644,20 @@ class Window(unittest.TestCase):
         self.after.side_effect = self.tick
         self.assertTrue(self.choose()[0])
         self.assertEqual(self.steps, ["ListItem[2:17]", "ListDecide"])
+
+    def test_empty_enumerated_request_never_types_or_clicks_a_cached_name(self):
+        data = self.work.try_get("currentListData")
+        for kind in (145,148):
+            data.fields.update(listType=kind,itemMax=0,itemIds=array([]))
+            source = MasterDuelReader.declaration_source(self.panel,data)
+            self.prompt.raw_data.update(declaration_source=source)
+            status = self.actor.reader.declaration_status(self.worker,self.panel,data)
+            self.assertFalse(MasterDuelReader.declaration_ready(source,status))
+            with patch("duelframe.windows.screen.replace_text") as typed, self.assertRaises(RuntimeError):
+                self.choose()
+            typed.assert_not_called()
+            self.before.assert_not_called()
+            self.assertFalse(self.steps)
 
     def test_a_stale_list_without_visible_controls_is_not_an_input(self):
         self.panel.fields.update(m_IsWaitInput=False, m_Open=False)

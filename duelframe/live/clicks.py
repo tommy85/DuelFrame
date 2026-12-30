@@ -8,7 +8,7 @@ import time
 from collections import Counter
 from functools import lru_cache
 from types import SimpleNamespace
-from ..cards import Cards
+from ..cards import Cards, NAME_SEARCHES
 from ..shadow import engine as d
 from ..windows.notices import ACKNOWLEDGEMENTS
 from .events import QUEUES, ROOM, SOLO, RoomEnded, local_mode
@@ -1524,7 +1524,8 @@ class Clicks:
                 if (not p.raw_data.get("is_card_declare") or api != "list" or not row["card_id"]
                         or not source or source[2] != b or a != me):
                     return None
-                return dict(declare_cid=row["card_id"])
+                cid = row["card_id"]
+                return dict(declare_cid=artwork_names().get(cid,cid) if b in NAME_SEARCHES else cid)
             if api in ("list", "multi"):
                 at = [next((x.index for x in o if x.meta.get("eng_idx") == i), None) for i in args]
                 if None in at:

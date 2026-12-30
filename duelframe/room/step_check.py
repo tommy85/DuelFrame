@@ -87,8 +87,18 @@ def check_receipt(entry, receipt, pending):
                     and ask[2] == frame["subtype"] and row["api"] in ("pass", "multi") and row["args"] == [],
                     "invalid legacy selection")
             expected = sends("RunList", ask[2], row)
+        ask = None
+        if len(frames)==1 and actual and expected != actual and receipt.get("ask",[])[:1] == ["RunList"]:
+            request,index = pending[frames[0]]
+            frame = request["frame"]
+            shown = request["facts"]["ask"]
+            if (shown == receipt.get("ask") and shown[0] == frame["window"] == "RunList"
+                    and shown[2] == frame["subtype"] and frame["choices"][index]["api"] == "list"):
+                command,value = sends("RunList",shown[2],frame["choices"][index])
+                if expected == [command,value]:
+                    ask = shown
         require(data["status"] == "matched" and receipt["matched"] is True and receipt["observed"]
-                and actual and fits(expected, actual), "unconfirmed client input")
+                and actual and fits(expected, actual, ask), "unconfirmed client input")
     for seq in frames:
         del pending[seq]
     return "actual" in receipt and receipt["observed"]
