@@ -2159,6 +2159,11 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             # two private checks. Bind its anonymous class before that
             # transition, then discard it before the first disclosure.
             comparison = eligibility.comparison_payment(self,calls)
+            if (self.waiting and self.waiting[:3] == ("RunDialog",3,351)
+                    and calls == [("DuelDlgSetResult",1)]):
+                comparison = eligibility.anonymous_before_disclosure(self)
+                if comparison:
+                    self.stats["hand names deferred across public disclosure"] += len(comparison)
             eligibility.evaluate(self,comparison,lambda:e.respond(self.waiting,calls))
         self.waiting = None
         self.due = None

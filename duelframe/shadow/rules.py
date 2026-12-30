@@ -4683,6 +4683,8 @@ class Rules:
                         and (shown := eligibility.shown_cost(self))
                         and e.dialog()["mix"] == [[1,595],[5,shown[2]]]):
                     return [say(1)]
+                if b == 351 and eligibility.anonymous_before_disclosure(self):
+                    return [say(1)]
                 if (b == 1 and rows and rows[0][0] == "LifeDamage" and self.waiting[-1] == him
                         and (uid := eligibility.field_response(self,self.cursor,paid=True))
                         and c & 0xffff == uid and c >> 24

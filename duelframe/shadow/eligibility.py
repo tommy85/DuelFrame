@@ -1544,6 +1544,80 @@ def grave_branches(s, at, end):
     return dict(zip(slots,required)) if len(slots) >= len(required) else {}
 
 
+def anonymous_before_disclosure(s):
+    """A later disclosure after a hand shuffle cannot make that name
+    eligible at an earlier reveal. Restore anonymity for this public
+    cost only. Do not exchange the two instances or change the ledger.
+    """
+    p,at = s.him,s.cursor
+    if (s.waiting != ("RunDialog",3,351,0,p) or s.e.waiting != s.waiting
+            or at < 1 or s.next >= len(s.asked) or not s.public.activating
+            or s.public.chain or s.public.resolving or s.public.locked):
+        return {}
+    q = s.asked[s.next]
+    if (not at+5 <= q["end"] <= len(s.want) or not q.get("said")
+            or s.next and s.asked[s.next-1]["end"] > at-1):
+        return {}
+    facts = q["said"][0]["facts"]
+    base = facts.get("log_at")
+    if (type(base) is not int or not 0 <= base <= at-1 or facts.get("log") != s.want[base:q["end"]]):
+        return {}
+    active = s.public.activating
+    z,uid,mid,effect = (active[k] for k in ("zone","uid","card","effect"))
+    action,show,link,shuffle,run,step = s.want[at-1:at+5]
+    if (active["player"] != p or not 7 <= z < HAND or not mid or not effect or not uid or uid&1 != p
+            or s.uids[at-1] != uid or s.uid(p,z,0) != uid or s.card(uid) != mid
+            or not s.e("DuelGetCardFace",p,z,0)&255 or s.e.dialog()["mix"] != [[1,595],[5,mid]]
+            or action != ["CardHappen",1<<14|z<<1|p,mid,effect<<16,mid]
+            or show[:2] != ["CardLockon",p] or show[2]&255 != HAND or show[3] != 2 or not show[4]
+            or link != ["ChainSet",257*p,z,1,mid] or shuffle != ["HandShuffle",p,0,0,0]
+            or run != ["ChainRun",257*p,z,1,mid] or step != ["ChainStep",257*p,z,0,mid]):
+        return {}
+    hand,slot,name = s.pile(p,HAND),show[2]>>8,show[4]
+    if (not 0 <= slot < len(hand) or not all(hand) or len(hand) != len(set(hand)) or uid in hand
+            or len(hand) != s.e("DuelGetCardNum",p,HAND) or s.public.showing
+            or any(u&1 != p or s.e("DuelGetHandCardOpen",p,i)&255
+                   or s.e("DuelGetCardFace",p,HAND,i)&255 for i,u in enumerate(hand))
+            or s.card(hand[slot]) != name or name == MONSTER):
+        return {}
+    b = s.book
+    revealed = b.about[at]
+    if (not revealed or b.name[revealed] != name or s.owner(b.of[revealed]) != hand[slot]
+            or s.way(hand[slot]) != b.of[revealed] or (at,hand[slot]) in s.excluded
+            or not b.sound(b.ways[b.of[revealed]][:b.ways[b.of[revealed]].index(revealed)+1])):
+        return {}
+    unknown = {}
+    for u in hand[:slot]:
+        if s.card(u) != name:
+            continue
+        w = s.way(u)
+        if (not w or u in s.held or u in s.shown or s.stay.get(u,-1) >= at or (at,u) in s.excluded
+                or s.owner(w) != u or b.of[revealed] == w):
+            return {}
+        # A card can have several stays already. All of them must
+        # still be anonymous before the post-disclosure shuffle.
+        prior = [t for t in b.ways[w] if b.mixed[t] is None or b.shuffles[b.mixed[t]][0] <= at]
+        if (not prior or any(b.name[t] or b.kind[t] or b.never.get(t) for t in prior)
+                or any(x[0] == "CardLockon" and x[4] and s.uids[i] == u for i,x in enumerate(s.want[:at]))):
+            return {}
+        # The other name must originate in a separate public reveal
+        # already delivered in this interval, after this very shuffle.
+        later = next((i for i in range(at+5,q["end"]) if s.want[i][:2] == ["CardLockon",p]
+                      and s.want[i][2]&255 == HAND and s.want[i][3:] == [2,name]
+                      and b.about[i] and b.of[b.about[i]] == w),None)
+        if later is None or b.name[b.about[later]] != name:
+            return {}
+        history = b.ways[w][:b.ways[w].index(b.about[later])+1]
+        extension = history[len(prior):]
+        if (not extension or b.shuffles[b.mixed[extension[0]]][0] != at+2
+                or not b.sound(history) or any(b.mixed[t] is None
+                    or not at < b.shuffles[b.mixed[t]][0] < later
+                    or s.want[b.shuffles[b.mixed[t]][0]] != shuffle for t in extension)):
+            return {}
+        unknown[u] = MONSTER
+    return unknown
+
+
 def shown_cost(s):
     """The hand cost itself, the confirmed field effect and the
     subsequent shuffle have all been announced before the next prompt."""

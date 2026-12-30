@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock,patch
 
 from duelframe.shadow import eligibility
-from duelframe.shadow.base import HAND
+from duelframe.shadow.base import HAND, MONSTER
 from duelframe.shadow.ledger import Ledger
 from duelframe.shadow.shadow import Shadow
 
@@ -82,6 +82,65 @@ class ShownCost(unittest.TestCase):
             self.assertEqual(self.hand,[5,7])
             s.book.name[stay] = 99
         self.assertTrue(eligibility.align_shown_cost(s,self.word))
+
+    def delayed_copy(self):
+        s = self.s
+        s.want.extend([["ChainRun",257,9,1,77],["ChainStep",257,9,0,77],
+                       ["ChainEnd",257,9,1,77],["CardLockon",1,13,2,99]])
+        self.facts.update(log_at=0,log=s.want[:])
+        s.asked[0]["end"] = len(s.want)
+        s.e.waiting = s.waiting
+        s.public.showing = None
+        s.shown,s.excluded = {},{}
+        s.e.side_effect = lambda fn,*args:{"DuelGetCardNum":2,"DuelGetCardFace":int(args[1]!=HAND)
+                                             if len(args)>1 else 0,"DuelGetHandCardOpen":0}[fn]
+        s.book.name[1] = 0
+        earlier = s.book.shuffles[0][1]
+        later = s.book.mix(4,earlier)
+        s.book.name[later[0]] = 99
+        s.book.about += [0,0,0,later[0]]
+        s.uids.extend([0]*4)
+        return s
+
+    def test_copy_only_identified_after_a_shuffle_does_not_preempt_the_reveal(self):
+        s = self.delayed_copy()
+        snapshot = s.book.of[:],s.book.name[:]
+        self.assertEqual(eligibility.anonymous_before_disclosure(s),{5:MONSTER})
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+        self.assertEqual((s.book.of,s.book.name),snapshot)
+        self.assertEqual(self.hand,[5,7])
+        s.book.name[1] = 99
+        self.assertFalse(eligibility.anonymous_before_disclosure(s))
+
+    def test_never_suppress_a_known_or_reserved_printing(self):
+        s = self.delayed_copy()
+        for attr,value in (("held",{5}),("shown",{5:99}),("stay",{5:2}),
+                           ("excluded",{(2,5):{99}}),("excluded",{(2,7):{99}})):
+            with patch.object(s,attr,value):
+                self.assertFalse(eligibility.anonymous_before_disclosure(s))
+        for obj,entry in ((s.asked[0],dict(end=6)),(self.facts,dict(log_at=1)),
+                          (vars(s.public),dict(locked=[1])),(s.public.activating,dict(effect=13))):
+            with patch.dict(obj,entry):
+                self.assertFalse(eligibility.anonymous_before_disclosure(s))
+        for i,j,value in ((1,1,16405),(2,2,13),(3,3,2),(4,1,0),(5,2,8),(6,4,79)):
+            row = s.want[i]
+            old,row[j] = row[j],value
+            self.assertFalse(eligibility.anonymous_before_disclosure(s))
+            row[j] = old
+        self.assertEqual(eligibility.anonymous_before_disclosure(s),{5:MONSTER})
+
+    def test_requires_the_later_printing_and_its_separate_public_reveal(self):
+        s = self.delayed_copy()
+        b = s.book
+        with patch.dict(b.never,{1:{98}}):
+            self.assertFalse(eligibility.anonymous_before_disclosure(s))
+        with patch.dict(s.asked[0],end=8),patch.dict(self.facts,log=s.want[:8]):
+            self.assertFalse(eligibility.anonymous_before_disclosure(s))
+        t = b.about[8]
+        b.name[t] = 98
+        self.assertFalse(eligibility.anonymous_before_disclosure(s))
+        b.name[t] = 99
+        self.assertEqual(eligibility.anonymous_before_disclosure(s),{5:MONSTER})
 
     def test_require_the_callback_answer_complete_chain_and_same_shuffle(self):
         s = self.s
