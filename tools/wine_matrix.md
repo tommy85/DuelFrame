@@ -26,6 +26,30 @@ python -m duelframe.regression list out/wine150 --added
 
 `--added` 可用于 list、generate 和 replay，选出涉及最近一批新增牌表的 12,500 局。`--smoke` 会从各阶段的首轮取样，让每副牌在两席都至少出现一次。再次追加时，用完整配对表作为 `--from` 的输入。
 
+## 从 150 副扩到 200 副
+
+```sh
+python -m duelframe.regression extend out/wine200 --from out/wine150 --ydk more-decks-2
+python -m duelframe.regression list out/wine200 --added
+```
+
+前 22,500 局保留原种子和座次。新增的 17,500 局覆盖至少一席使用新牌表的配对，合计 40,000 局。固定种子可复现起手，策略改变仍可能产生新的走法。验证修复时要保留原始录像，另建目录重打。
+
+## 每份构筑配一个不同对手
+
+如果有几千份牌表，可以用 `prepare-pairs` 生成局数等于牌表数的清单。以 6,400 份为例，使用 6,100,000 到 6,106,399 号种子，来源牌表在相邻局交替先后攻。每份牌表各当一次来源和一次对手，合计先后攻各一次。每一对文件只相遇一次。
+
+```sh
+python -m duelframe.regression prepare-pairs out/sample6400 --ydk collection
+python -m duelframe.regression list out/sample6400
+```
+
+文件按文件名排序，首份编号为 `d0000`。清单每行依次给出种子、来源、对手和来源是否先攻。两组轮转分别使用偶数和奇数序号。每组至少三份，才能避免反向重赛。配对时会排除忽略顺序和异画后相同的构筑。
+
+可以另外提供 `--metadata entries.json`。该文件为按相同顺序排列的 JSON 数组，每项带有唯一字符串 `sourceID` 和主题字符串 `label`，例如 `{"sourceID":"build-7","label":"theme-a"}`。提供主题时还会排除同主题内战。省略时用文件名去掉扩展名作为这两项。复现旧清单需保留原始文件名顺序和这两项。程序按来源标识确定固定的插入顺序。若有一份无法插入两份均可对战的构筑之间，会在创建输出目录前报错。
+
+两种清单都使用下面的 `generate` 和 `replay`。单对手模式的 `--smoke` 包含整份清单，`--pair` 按来源、对手筛选。只需抽查时可指定 `--seed 6100000 --seed 6100001`。此模式没有追加阶段，`extend` 和 `--added` 只用于完整矩阵。生成过程仅使用本地牌表，不下载或提交测试集。
+
 ## 在本机生成记录
 
 先用示例策略验证环境。将路径换成自己的本地目录。Linux 示例假定 Wine 的 Z 盘映射到宿主机根目录。
@@ -65,7 +89,7 @@ python -m duelframe.regression replay out/sample --check both \
 | `--smoke` | 各阶段的第一组，完整配对表中每副牌至少各先后攻一次 |
 | `--added` | 最近一批新增牌表参与的所有配对 |
 | `--seed 6000052` | 单局，可重复指定 |
-| `--pair d052 d002` | 指定先攻方和后攻方 |
+| `--pair d052 d002` | 指定第一份和第二份牌表，矩阵里第一份先攻 |
 | `--deck d052` | 该卡组参与的所有配对 |
 | `--history` | 当前目录标记过的历史失败种子 |
 | `--failed out/replay.jsonl` | 上一次报告中失败的种子 |

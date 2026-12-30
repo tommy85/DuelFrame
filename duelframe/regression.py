@@ -26,7 +26,9 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / "tools" / "mf_runtime_md_engine.py"
 FORMAT = "duelframe.wine100/1"
 EXTENDED = "duelframe.wine-matrix/2"
+PAIRED = "duelframe.wine-pairs/1"
 FIRST_SEED = 6_000_000
+PAIRED_SEED = 6_100_000
 CHOICE_OFFSET = 1753
 
 
@@ -78,13 +80,64 @@ def ydk_paths(source):
                   key=lambda p: (p.name.casefold(),p.name))
 
 
-def prepare(source, dest, size=100, base=FIRST_SEED, *, previous=None):
+def one_each(decks,base=PAIRED_SEED):
+    """One source game and one opponent game per input, on opposite turns.
+    Independent cycles for even and odd sources prevent first-player bias."""
+    size = len(decks)
+    if size<6 or type(base) is not int or not 1<=base<=2**31-size-CHOICE_OFFSET:
+        raise ValueError("two cycles of at least three decks and valid driver seeds are required")
+    if (any(not isinstance(d,dict) or not all(isinstance(d.get(k),str) and d[k].strip()
+            for k in ("key","sourceID","label")) for d in decks)
+            or len({d["sourceID"] for d in decks})!=size):
+        raise ValueError("expected one unique sourceID, label and deck key per input")
+
+    def order(i,purpose):
+        # Keep the original 6400-game fixture salt independent of size.
+        tag = "duelframe.6400.1/"+purpose+"/"+decks[i]["sourceID"]
+        return int.from_bytes(hashlib.sha256(tag.encode()).digest(),"big")
+
+    def distinct(i,j):
+        return all(decks[i][k]!=decks[j][k] for k in ("key","label"))
+
+    rivals = {}
+    for parity in (0,1):
+        indices = sorted(range(parity,size,2),key=lambda i:order(i,"cycle"))
+        a = indices[0]
+        b = next((i for i in indices[1:] if distinct(a,i)),None)
+        if b is None:
+            raise ValueError("no distinct opponent in the same turn group")
+        cycle = [a,b]
+        for i in indices[1:]:
+            if i==b:
+                continue
+            offset = order(i,"insert") % len(cycle)
+            for delta in range(len(cycle)):
+                slot = (offset+delta) % len(cycle)
+                if distinct(cycle[slot-1],i) and distinct(cycle[slot],i):
+                    cycle.insert(slot,i)
+                    break
+            else:
+                raise ValueError(f"cannot insert deck {i} between two distinct opponents")
+        rivals.update(zip(cycle,cycle[1:]+cycle[:1]))
+    for i in range(size):
+        yield dict(seed=base+i,decks=[f"d{i:04}",f"d{rivals[i]:04}"],first=i%2==0)
+
+
+def prepare(source, dest, size=100, base=FIRST_SEED, *, previous=None,paired=False,metadata=None):
     from .cards import Cards, TABLE, check_md_sections
     from .live.session import load_recipe
 
     paths = ydk_paths(source)
     prior, stages = [], []
-    if previous is None:
+    if paired:
+        if previous is not None:
+            raise ValueError("paired schedules do not extend earlier matrices")
+        size = len(paths)
+        if metadata is None:
+            metadata = [dict(sourceID=p.stem,label=p.stem) for p in paths]
+        if not isinstance(metadata,list) or len(metadata)!=size:
+            raise ValueError("expected one metadata record per YDK in filename order")
+    elif previous is None:
         if len(paths) != size:
             raise ValueError(f"expected {size} YDKs in {source}, found {len(paths)}")
     else:
@@ -94,9 +147,9 @@ def prepare(source, dest, size=100, base=FIRST_SEED, *, previous=None):
             raise ValueError("extension needs a complete schedule and new YDKs")
         stages = old.get("stages",[len(prior)])
         base, size = old.get("base",FIRST_SEED),len(prior)+len(paths)
-    pairs = list(staged_pairs([*stages,size],base))
+    pairs = [] if paired else list(staged_pairs([*stages,size],base))
     cards = Cards.load()
-    known, snapshots = set(), []
+    known, snapshots, inputs = set(), [], []
     for entry in prior:
         key = entry["id"]
         deck = load_recipe(previous/"ydk"/(key+".ydk"),cards)[0]
@@ -104,15 +157,24 @@ def prepare(source, dest, size=100, base=FIRST_SEED, *, previous=None):
         if load_recipe(previous/"library"/(key+".json"))[0] != deck:
             raise ValueError(f"card mapping changed for {key}, prepare a new schedule")
         known.add(cards.md_key(deck))
-    for path in paths:
+    for i,path in enumerate(paths):
         snapshots.append(sha(path))
         deck = load_recipe(path,cards)[0]
         check_md_sections(cards,deck)
+        if paired:
+            tag = metadata[i]
+            identity = cards.md_key(deck)
+            if (not isinstance(tag,dict) or tag.get("slot",i)!=i or tag.get("id",f"d{i:04}")!=f"d{i:04}"
+                    or tag.get("key",identity)!=identity):
+                raise ValueError(f"metadata does not match {path.name}")
+            inputs.append(dict(key=identity,sourceID=tag.get("sourceID"),label=tag.get("label")))
         if prior:
             identity = cards.md_key(deck)
             if identity in known:
                 raise ValueError(f"duplicate deck in extension: {path.name}")
             known.add(identity)
+    if paired:
+        pairs = list(one_each(inputs,base))
     dest.mkdir(parents=True, exist_ok=False)
     (dest/".gitignore").write_text("*\n",encoding="ascii")
     for sub in ("ydk", "library"):
@@ -125,7 +187,7 @@ def prepare(source, dest, size=100, base=FIRST_SEED, *, previous=None):
             if sha(dest/kind/name) != entry[kind]:
                 raise ValueError("a previous deck changed during preparation")
     for i, path in enumerate(paths,len(prior)):
-        key = f"d{i:03}"
+        key = f"d{i:04}" if paired else f"d{i:03}"
         ydk, library = dest/"ydk"/(key+".ydk"), dest/"library"/(key+".json")
         shutil.copyfile(path, ydk)
         if sha(ydk) != snapshots[i-len(prior)]:
@@ -135,9 +197,13 @@ def prepare(source, dest, size=100, base=FIRST_SEED, *, previous=None):
         store_json(library, deck)
         decks.append(dict(id=key, name=path.stem, library=sha(library), ydk=sha(ydk),
                           main=len(deck["m"]["ids"]), extra=len(deck["e"]["ids"])))
+        if paired:
+            decks[-1].update(inputs[i])
     result = dict(schema=FORMAT, base=base, decks=decks, cases=pairs, environment=dict(cards=sha(TABLE)))
     if stages:
         result.update(schema=EXTENDED,stages=[*stages,size])
+    elif paired:
+        result.update(schema=PAIRED)
     store_json(dest/"matrix.json", result)
     return result
 
@@ -146,30 +212,38 @@ def load(folder):
     manifest = json.loads((folder/"matrix.json").read_bytes())
     size = len(manifest["decks"])
     base = manifest.get("base", FIRST_SEED)
+    paired = manifest["schema"]==PAIRED
     if manifest["schema"] == FORMAT and "stages" not in manifest:
         stages = [size]
     elif manifest["schema"] == EXTENDED:
         stages = manifest.get("stages")
         if "base" not in manifest or not isinstance(stages,list) or len(stages) < 2 or stages[-1] != size:
             raise ValueError("incomplete matrix stages")
+    elif paired and "base" in manifest and "stages" not in manifest:
+        stages = []
     else:
         raise ValueError("unknown matrix schema")
-    expected = {case["seed"]: case["decks"] for case in staged_pairs(stages,base)}
+    schedule = one_each(manifest["decks"],base) if paired else staged_pairs(stages,base)
+    expected = {case["seed"]:case for case in schedule}
     seen = set()
     for case in manifest["cases"]:
         seed = case["seed"]
-        if type(seed) is not int or seed in seen or seed not in expected or case["decks"] != expected[seed]:
+        if (type(seed) is not int or seed in seen or seed not in expected or case["decks"]!=expected[seed]["decks"]
+                or paired and case.get("first") is not expected[seed]["first"]
+                or not paired and case.get("first",True) is not True):
             raise ValueError(f"invalid or duplicate ordered pair at {seed}")
         seen.add(seed)
     if not seen or (manifest.get("subset") is not True and len(seen) != len(expected)):
         raise ValueError("incomplete matrix")
     for i, entry in enumerate(manifest["decks"]):
-        key = f"d{i:03}"
+        key = f"d{i:04}" if paired else f"d{i:03}"
         if entry["id"] != key:
             raise ValueError("deck ordering changed")
         for kind, ext in (("library","json"), ("ydk","ydk")):
             if sha(folder/kind/f"{key}.{ext}") != entry[kind]:
                 raise ValueError(f"{kind} changed for {key}")
+        if paired and catalogue().md_key(json.loads((folder/"library"/f"{key}.json").read_bytes()))!=entry["key"]:
+            raise ValueError(f"paired deck key does not match {key}")
     return manifest
 
 
@@ -178,6 +252,8 @@ def input_digest(manifest):
                 [(d["id"],d["ydk"],d["library"]) for d in manifest["decks"]]]
     if "stages" in manifest:
         material.append(manifest["stages"])
+    if manifest["schema"]==PAIRED:
+        material.extend([PAIRED,[(d["sourceID"],d["label"],d["key"]) for d in manifest["decks"]]])
     return hashlib.sha256(json.dumps(material,separators=(",",":")).encode()).hexdigest()
 
 
@@ -188,10 +264,12 @@ def select(manifest, args):
     elif args.failed:
         rows = [json.loads(line) for line in args.failed.read_bytes().splitlines()]
         by_seed = {c["seed"]:c["decks"] for c in cases}
+        first = {c["seed"]:c.get("first",True) for c in cases}
         digest = input_digest(manifest)
         if (len({x["seed"] for x in rows}) != len(rows) or any(
                 x.get("inputs") != digest or type(x["ok"]) is not bool or type(x["seed"]) is not int
-                or x["decks"] != by_seed.get(x["seed"]) for x in rows)):
+                or x["decks"] != by_seed.get(x["seed"])
+                or "first" in x and x["first"] is not first.get(x["seed"]) for x in rows)):
             raise ValueError("report does not match this schedule")
         requested = {r["seed"] for r in rows if r["ok"] is False}
     else:
@@ -210,7 +288,7 @@ def select(manifest, args):
             raise ValueError("--added requires an extended schedule")
         start = manifest["base"] + manifest["stages"][-2]**2
         cases = [c for c in cases if c["seed"] >= start]
-    elif args.smoke:
+    elif args.smoke and manifest["schema"]!=PAIRED:
         base = manifest.get("base",FIRST_SEED)
         first, old = set(), 0
         for size in manifest.get("stages",[len(manifest["decks"])]):
@@ -389,7 +467,7 @@ def replay_case(args, case):
     game = folder/"games"/f"{case['seed']}.jsonl.gz"
     if not case.get("native") or sha(game) != case["native"]:
         raise ValueError("missing or changed engine recording")
-    original = result_of(game, case)
+    original = result_of(game, case, first=case.get("first",True))
     if any(case.get(k) != v for k,v in original.items()):
         raise ValueError("recorded terminal does not match manifest")
     if args.check == "files" and "sdk" in case:
@@ -428,7 +506,7 @@ def run_driver(args, case, game, port):
     seed = case["seed"]
     a,b = (args.out/"library"/f"{key}.json" for key in case["decks"])
     cmd = command(args) + [win(DRIVER),win(args.game),win(a),win(b),str(seed),str(seed+CHOICE_OFFSET),
-                           "True",win(game),str(port) if port else "-","room"]
+                           str(case.get("first",True)),win(game),str(port) if port else "-","room"]
     with (args.out/"logs"/f"{seed}.engine.log").open("xb") as log:
         process = subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT)
     if process.returncode:
@@ -502,12 +580,12 @@ def generate_case(args, case):
     else:
         run_driver(args,case,game,None)
     data["native"] = sha(game)
-    data.update(result_of(game,case))
+    data.update(result_of(game,case,first=case.get("first",True)))
     # Keep a complete failing recording available to the next revision.
     case.update(data)
     if args.agent:
         data["sdk_questions"] = check_sdk(args.out,case)
-    result_of(game,case,generated=True)
+    result_of(game,case,generated=True,first=case.get("first",True))
     return data
 
 
@@ -561,7 +639,8 @@ def run(args, source, selected):
         if args.agent:
             import ladder_sdk
             env.update(sdk=ladder_sdk.__version__,database=sha(args.cards))
-        selected = [dict(seed=c["seed"],decks=c["decks"],history=c.get("history",[])) for c in selected]
+        selected = [dict(seed=c["seed"],decks=c["decks"],history=c.get("history",[]),
+                         **({"first":c["first"]} if source["schema"]==PAIRED else {})) for c in selected]
     else:
         report.parent.mkdir(parents=True,exist_ok=True)
     failed = 0
@@ -596,6 +675,8 @@ def run(args, source, selected):
                 result = dict(seed=case["seed"],decks=case["decks"],ok=False,
                               failure=f"worker {type(error).__name__}: {error}"[:800])
             result["inputs"] = inputs
+            if source["schema"]==PAIRED:
+                result["first"] = case["first"]
             if generate:
                 case["original_pass"] = result["ok"]
             print(json.dumps(result,separators=(",",":")),file=stream,flush=True)
@@ -605,8 +686,10 @@ def run(args, source, selected):
             if done % 100 == 0:
                 print(f"{done}/{len(selected)} checked, {failed} failed",flush=True)
     if generate:
+        size = len(source["decks"])
+        expected = size if source["schema"]==PAIRED else size**2
         output = dict(schema=source["schema"],base=source.get("base",FIRST_SEED),decks=source["decks"],
-                      environment=env,cases=selected,subset=len(selected) != len(source["decks"])**2)
+                      environment=env,cases=selected,subset=len(selected)!=expected)
         if "stages" in source:
             output["stages"] = source["stages"]
         store_json(args.out/"matrix.json",output)
@@ -623,6 +706,11 @@ def main(argv=None):
     prep.add_argument("--ydk",required=True,type=Path)
     prep.add_argument("--size",type=int,default=100)
     prep.add_argument("--base",type=int,default=FIRST_SEED)
+    paired = actions.add_parser("prepare-pairs",help="one distinct opponent per source, alternating who starts")
+    paired.add_argument("folder",type=Path)
+    paired.add_argument("--ydk",required=True,type=Path)
+    paired.add_argument("--base",type=int,default=PAIRED_SEED)
+    paired.add_argument("--metadata",type=Path,help="optional JSON array of sourceID and label per input")
     extend = actions.add_parser("extend",help="append new YDKs without changing earlier seeds")
     extend.add_argument("folder",type=Path)
     extend.add_argument("--from",dest="previous",type=Path,required=True)
@@ -632,7 +720,7 @@ def main(argv=None):
         command_parser.add_argument("folder",type=Path)
         group = command_parser.add_mutually_exclusive_group()
         group.add_argument("--seed",dest="seeds",type=int,action="append")
-        group.add_argument("--pair",nargs=2,metavar=("FIRST","SECOND"))
+        group.add_argument("--pair",nargs=2,metavar=("SOURCE","OPPONENT"))
         group.add_argument("--deck")
         group.add_argument("--history",action="store_true")
         group.add_argument("--smoke",action="store_true")
@@ -654,6 +742,13 @@ def main(argv=None):
             command_parser.add_argument("--check",choices=("shadow","sdk","both","files"),default="shadow")
     args = parser.parse_args(argv)
     try:
+        if args.action=="prepare-pairs":
+            tags = json.loads(args.metadata.read_bytes()) if args.metadata else None
+            if args.metadata and not isinstance(tags,list):
+                raise ValueError("metadata must be a JSON array")
+            plan = prepare(args.ydk,args.folder,base=args.base,paired=True,metadata=tags)
+            print(f"{len(plan['decks'])} decks, {len(plan['cases'])} games in {args.folder}")
+            return 0
         if args.action in ("prepare","extend"):
             plan = (prepare(args.ydk,args.folder,args.size,args.base) if args.action == "prepare"
                     else prepare(args.ydk,args.folder,previous=args.previous))
@@ -663,7 +758,7 @@ def main(argv=None):
         selected = select(source,args)
         if args.action == "list":
             for case in selected:
-                print(case["seed"],*case["decks"],"True")
+                print(case["seed"],*case["decks"],case.get("first",True))
             return 0
         if args.jobs < 1:
             raise ValueError("--jobs must be positive")
