@@ -150,3 +150,101 @@ class Payment(unittest.TestCase):
         self.assertFalse(s.book.swaps)
         self.assertEqual(self.hand,[2,4,6,8])
         s.e.list.assert_not_called()
+
+    def hand_summon(self):
+        s = self.s
+        # Two unassigned backs, one previously revealed card assigned to
+        # the anonymous payment, and a known caller after the payment.
+        self.names[4] = MONSTER
+        s.real = lambda u:0 if u in (2,4) else s.card(u)
+        s.loose = lambda u:u in (2,4)
+        s.book.name[s.book.ways[s.book.of[self.stays[1]]][0]] = 0
+        self.names[8] = 71
+        s.book.name[s.book.ways[s.book.of[self.stays[3]]][0]] = 71
+        s.book.name[self.stays[3]] = 71
+        s.whose = lambda n:8 if n==9 else 0
+        s.book.about[4:12] = [0,self.stays[2],0,self.stays[2],0,self.stays[3],self.stays[3],0]
+        s.want[4:] = [["CardLockon",0,784,1,0],["CardLockon",0,525,1,0],
+                      ["CardMove",0,slot(GRAVE,3),slot(DECK,up=False),72],
+                      ["CardMove",0,slot(HAND,2),slot(DECK,up=False),0],
+                      ["DeckShuffle",0,0,0,0],["CardMove",3<<16,slot(HAND,2,False),slot(3),71],
+                      ["RunSpSummon",slot(3),0,0,71],["CutinSuccess",0,0,0x4005,71]]
+        s.arrivals.by_row = {6:s.seat.stays[16]}
+        s.arrivals.raised = {4:s.seat.stays[16]}
+        before = [[0]*18 for _ in range(2)]
+        before[0][HAND] = len(self.hand)
+        self.before = dict(my_player=1,counts=before,cards=[])
+        s.asked[0]["said"] = [dict(frame=dict(board=self.before),facts=dict(hand=[]))]
+        s.asked[1]["end"] = 12
+        self.facts["pile_refs"] = [[6,4]]
+        self.board["counts"][0][GRAVE] = 3
+        self.board["counts"][0][DECK] = 22
+        self.board["cards"] = [dict(player=0,locate=z,index=i,card_id=code,face_up=True)
+                                for z,i,code in ((3,0,71),(GRAVE,0,91),(GRAVE,1,95),(GRAVE,2,73))]
+        s.stack[0].ways = [[("DuelComDoCommand",0,HAND,3,2)]]
+        self.menu[:] = [[MONSTER,2,HAND]]
+        self.first_pick = SimpleNamespace(cursor=4,next=1,n=1,waiting=s.waiting,offer=[2,16],why="RunList 0 39",
+                                          ways=[[("DuelDlgSetResult",1),("DuelListSetCardExData",1,1),("DuelListSetIndex",1)]])
+        return s
+
+    def test_eligibility_precedes_the_grave_pick_and_only_the_last_menu_binds(self):
+        s = self.hand_summon()
+        self.assertEqual(piles.pending_material(s,4)[0],2)
+        self.assertFalse(piles.bind_anonymous_material(s))
+        self.assertFalse(s.book.swaps)
+        s.stack.append(self.first_pick)
+        self.assertTrue(piles.bind_remaining_material(s))
+        self.assertEqual(self.hand,[6,4,2,8])
+        self.assertEqual([s.owner(s.book.of[t]) for t in self.stays],self.hand)
+        self.assertEqual([s.book.label(s.book.of[t]) for t in self.stays],[81,0,0,71])
+        self.assertFalse(piles.bind_remaining_material(s))
+        self.assertEqual(s.book.swaps,1)
+
+    def test_only_a_back_with_compatible_histories_can_pay(self):
+        s = self.hand_summon()
+        s.stack.append(self.first_pick)
+        s.excluded.add((4,2))
+        self.assertEqual(piles.pending_material(s,4)[0],4)
+        self.assertFalse(piles.bind_remaining_material(s))
+        s.excluded.add((4,4))
+        self.assertFalse(piles.pending_material(s,4))
+        s.excluded.clear()
+        s.book.name[self.stays[2]] = 81
+        self.assertFalse(piles.pending_material(s,4))
+        s.book.name[self.stays[2]] = 0
+        for i,j in ((3,1),(4,2),(5,2),(6,4),(7,2),(8,1),(9,2),(10,1),(11,1)):
+            s.want[i][j] ^= 1
+            self.assertFalse(piles.bind_remaining_material(s),(i,j))
+            s.want[i][j] ^= 1
+        for table,change in ((self.facts,dict(pile_refs=[])),(self.board["cards"][1],dict(card_id=72)),
+                             (s.e.list.return_value,dict(items=[[MONSTER,2,HAND],[MONSTER,4,HAND]]))):
+            with patch.dict(table,change):
+                self.assertFalse(piles.bind_remaining_material(s))
+        for offer in ([16,2],[4,16],[2,16,6],[2,16,8],[2,16,999]):
+            with patch.object(self.first_pick,"offer",offer):
+                self.assertFalse(piles.bind_remaining_material(s))
+        s.stack[0].ways = [[("DuelComDoCommand",0,HAND,2,2)]]
+        self.assertFalse(piles.bind_remaining_material(s))
+        self.assertEqual(self.hand,[2,4,6,8])
+        self.assertFalse(s.book.swaps)
+
+    def test_prior_and_final_packets_must_agree_that_no_hand_slot_is_public(self):
+        s = self.hand_summon()
+        s.stack.append(self.first_pick)
+        for board in (self.before,self.board):
+            for change in (dict(my_player=0),dict(cards=board["cards"]+[
+                    dict(player=0,locate=HAND,index=0,card_id=81,face_up=True)]),
+                    dict(cards=board["cards"]+[dict(player=0,locate=HAND,index=0,card_id=0,face_up=True)])):
+                with patch.dict(board,change):
+                    self.assertFalse(piles.bind_remaining_material(s))
+        read = s.e.side_effect
+        with patch.object(s.e,"side_effect",lambda fn,*a:1 if fn=="DuelGetCardFace" else read(fn,*a)):
+            self.assertFalse(piles.bind_remaining_material(s))
+        s.asked[0]["said"].append(dict(frame=dict(board=self.before),facts=dict(hand=[])))
+        for i in (0,2):
+            with patch.dict(s.asked[0]["said"][0]["facts"],hand=[[i,81]]):
+                self.assertFalse(piles.bind_remaining_material(s))
+        self.before["counts"][0][HAND] -= 1
+        self.assertFalse(piles.bind_remaining_material(s))
+        self.assertEqual(self.hand,[2,4,6,8])
+        self.assertFalse(s.book.swaps)
