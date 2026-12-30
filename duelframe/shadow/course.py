@@ -10,14 +10,14 @@ import traceback
 from contextlib import contextmanager
 
 from ..cards import RACES
-from . import engine as d, extra, eligibility, coin, display, token_placement, battle
+from . import engine as d, extra, eligibility, coin, display, token_placement, battle, registration
 from .base import ERRORS, EXTRA, HAND, OUT, PENDING_PHASE, Drawn, Fail, Lost, Off, Point, differ
 from .land import ASKED
 from .ledger import orders, place
 
 STAY = 66, 96  # "Do you want to go on with this phase?"
 VALUES = {"frame.board.cards[].%s" % k for k in ("level", "rank", "atk", "def")}
-HERE = """book uids binds told waive turned stay lots shown held held_by_row bad here pushed widened blind missing due habit next early sure known released pairs ordered_locks excluded absent_nominations""".split()
+HERE = """book uids binds told waive turned stay lots shown held held_by_row bad here pushed widened blind missing due habit next early sure known released pairs ordered_locks excluded absent_nominations registrations""".split()
 # what is known of a duel, but for the engine's memory and the ways gone
 
 
@@ -448,6 +448,8 @@ class Course:
 
         def went(text, off=None, fail=True):
             nonlocal far, best
+            if fail and off:
+                registration.remember(self,off)
             if self.cursor >= far:
                 far, best = self.cursor, text
             if fail:

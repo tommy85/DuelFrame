@@ -14,7 +14,7 @@ from ..cards import matches_listing, same_declared_name
 from ..md_prompts import order_menu, order_size
 
 from . import engine as d
-from . import eligibility, extra, pending, piles, reciprocal, display, targets
+from . import eligibility, extra, pending, piles, reciprocal, display, targets, registration
 from .base import (
     BATTLE_DESTINATION,
     BATTLE_EXIT_FLAG,
@@ -122,6 +122,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         self.pairs = {}
         self.ordered_locks = set()
         self.absent_nominations = set()
+        self.registrations = {}
         self.lots = {}  # the unique remaining coin result in older recordings that omitted it
         self.serial = itertools.count()  # each state kept has a number of its own: the address of one that is gone is used again
         self.known = 0  # counts what was learned: ways that led nowhere may lead on after that
@@ -1610,6 +1611,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         needs none until it is used: the first of its effects would be taken for it."""
         out, now, first = [], self.cursor, 0
         if group:=targets.pending_sources(self):
+            return 0,[uid for uid in group if uid!=able]
+        if group:=registration.replay(self):
             return 0,[uid for uid in group if uid!=able]
         if (source := piles.just_banished(self)) is not None:
             # Only this link is observed. Even when revisiting a pushed
