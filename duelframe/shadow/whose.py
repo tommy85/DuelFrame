@@ -787,6 +787,13 @@ class Whose:
                     # ordinary return to a shuffled deck has no such pin.
                     owner,source,_ = place(b)
                     visible = owner == self.me or source == GRAVE or source != HAND and b >> 14 & 1
+                    # Returning a concealed hand card does not name it.
+                    # A subsequent public display of that very instance
+                    # can do so before the next ordered inspection.
+                    if (not visible and not mid and owner==p and source==HAND and not b>>14
+                            and a==1<<25 and k+1<point.cursor and k+1<self.cursor
+                            and self.uids[k+1]==u and self.want[k+1]==["CardLockon",p,DECK,2,self.card(u)]):
+                        mid,visible = self.want[k+1][4],True
                     if (a & 1<<26 or not mid or c != p | DECK<<1 or not visible or source == DECK or source > OUT
                             or u in bottom or u in retained or u in top or mid != self.card(u)
                             or departed.get(u) and departed[u] != mid):
@@ -961,14 +968,21 @@ class Whose:
                    and (self.cursor,u) not in self.excluded}
         fixed = (movable & proven) - pinned
         pinned.update(u for u,mid in zip(deck,names) if u in movable and self.card(u)==mid and u not in free)
-        if not set(deck[:n]) <= fixed|free|pinned:
+        # A temporary role or reservation is not a known depth. Move it
+        # out of this prefix intact. Never rename it to fill a display,
+        # consume a proven bottom, or break an earlier order.
+        later = {u for k,u in getattr(self,"held_by_row",{}).items() if self.cursor<=k<len(self.want)}
+        displaced = {u for u in deck[:n] if u not in proven|pinned|free
+                     and (u in movable or u in self.held and u in later)
+                     and self.stay.get(u,-1)<self.cursor and (self.cursor,u) not in self.excluded}
+        if not set(deck[:n]) <= fixed|free|pinned|displaced:
             return False
         # Reserve existing matches first, then use unbound slots for
         # missing names. Commit only after the whole group is feasible.
         plan = [None]*n
         used = set()
         for i,mid in enumerate(names):
-            if self.card(deck[i])==mid and deck[i] not in free:
+            if self.card(deck[i])==mid and deck[i] not in free and deck[i] not in displaced:
                 plan[i]=deck[i]
                 used.add(deck[i])
         for i,mid in enumerate(names):

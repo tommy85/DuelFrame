@@ -303,6 +303,53 @@ class OrderedView(unittest.TestCase):
         self.assertEqual(self.deck[1],4)
         self.assertEqual(self.names[4],99)
 
+    def test_concealed_return_only_pins_the_immediately_disclosed_instance(self):
+        s = self.s
+        s.want[1] = ["CardMove",1<<25,26,30,0]
+        s.uids[1] = 2
+        self.names[2] = self.items[0][0] = 91
+        self.assertFalse(s.ordered_top(self.q,self.items))
+        self.insert([["CardLockon",0,15,2,91]],[2])
+        s.public.shown[15][0][2] = 0
+        for seq,k,v in ((s.uids,2,4),(s.want[2],4,92),(s.want[2],3,1),(s.want[1],2,27),
+                        (s.want[1],1,3<<25),(s.want[1],3,94)):
+            prev,seq[k] = seq[k],v
+            self.assertFalse(s.ordered_top(self.q,self.items))
+            seq[k] = prev
+        self.rows[0]["card_id"] = 92
+        self.assertFalse(s.ordered_top(self.q,self.items))
+        self.rows[0]["card_id"] = 91
+        self.assertTrue(s.ordered_top(self.q,self.items))
+        self.assertEqual(self.deck[0],2)
+
+    def test_an_unlocated_class_moves_as_one_instance_without_changing_its_name(self):
+        s = self.s
+        self.names[2] = self.items[0][0] = 100
+        self.assertFalse(s.ordered_top(self.q,self.items))  # no spare slot
+        self.rows[1]["card_id"] = 99
+        s.excluded[s.cursor,2] = True
+        self.assertFalse(s.ordered_top(self.q,self.items))
+        s.excluded.clear()
+        self.assertTrue(s.ordered_top(self.q,self.items))
+        self.assertEqual(self.deck,[6,4,8,2,12])
+        self.assertEqual(self.names[2],100)
+        self.assertNotIn(2,s.shown)
+
+    def test_a_reserved_exit_can_move_but_cannot_pay_for_a_display(self):
+        s = self.s
+        self.names[2] = self.items[0][0] = 100
+        self.rows[1]["card_id"] = 99
+        s.held.add(2)
+        s.held_by_row = {s.cursor:2}
+        self.assertFalse(s.ordered_top(self.q,self.items))
+        s.want.append(["CardMove",0,30,16416,100])
+        self.assertTrue(s.ordered_top(self.q,self.items))
+        self.assertEqual(self.deck,[6,4,8,2,12])
+        self.assertEqual(s.held_by_row,{s.cursor:2})
+        self.assertEqual(s.held,{2})
+        self.assertEqual(self.names[2],100)
+        self.assertNotIn(2,s.shown)
+
     def test_prior_view_or_overlapping_reservation_cannot_be_replaced(self):
         s = self.s
         self.names[2] = self.items[0][0] = 91
