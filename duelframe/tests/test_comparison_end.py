@@ -1,10 +1,11 @@
 """The observed end of a private comparison must not add another question."""
+from copy import deepcopy
 from types import SimpleNamespace as Obj
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from duelframe.shadow.base import CARD_TYPES,DECK,GRAVE,MONSTER,TRAP
-from duelframe.shadow.eligibility import comparison_over, empty_deck_check
+from duelframe.shadow.eligibility import absent_nomination, comparison_over, empty_deck_check
 
 
 class EndOfInspection(unittest.TestCase):
@@ -47,6 +48,28 @@ class EndOfInspection(unittest.TestCase):
         s,at,end = self.example(False)
         s.want[3] = ["CardMove",11<<16,16415,27,64]
         self.assertFalse(comparison_over(s,at,end))
+
+    def test_declarations_and_shuffles_use_the_activator_order_on_both_seats(self):
+        s,at,end = self.example()
+        s.me,s.him = 1,0
+        self.assertTrue(comparison_over(s,at,end))
+        s.public.chain[0]["player"] = 1
+        self.assertFalse(comparison_over(s,at,end))
+        s.public.chain[0]["player"] = 0
+        s.want[at],s.want[at+1] = s.want[at+1],s.want[at]
+        self.assertFalse(comparison_over(s,at,end))
+
+    def test_player_one_started_and_only_the_other_deck_needs_shuffling(self):
+        s,at,end = self.example()
+        s.public.chain[0]["player"] = 1
+        s.want[0],s.want[1] = s.want[1],s.want[0]
+        s.uids[:2] = s.uids[1::-1]
+        s.want[-1][1] = 257
+        del s.want[at+1]
+        s.e = lambda op,p,z:1 if p else 5
+        self.assertTrue(comparison_over(s,at,end-1))
+        s.e = lambda *a:5
+        self.assertFalse(comparison_over(s,at,end-1))
 
     def test_anonymous_hand_move_needs_the_same_revealed_instance_and_monster_type(self):
         s,at,end = self.example(False)
@@ -129,3 +152,67 @@ class EndOfInspection(unittest.TestCase):
                 s.want[4][4] += 1
             with self.subTest(fault=fault):
                 self.assertEqual(empty_deck_check(s,3,5),{})
+
+    def direct(self):
+        s = self.empty()
+        s.public.said = dict(text=59,mix=[])
+        s.public.chain[0]["effect"] = 11
+        s.want[:0] = [["CardMove",4<<16,26,16406,71],["CardHappen",16406,71,11<<16,71]]
+        s.uids[:0] = [8,8]
+        s.cursor,s.absent_nominations = 5,set()
+        s.pile = lambda p,z:[11,13] if p else [2,4]
+        s.card = lambda u:{8:71,2:43,4:64}.get(u,MONSTER)
+        engine = s.e
+        s.e = Mock(side_effect=lambda op,*a:0 if op=="DuelGetCardNum" and a==(0,13) else engine(op,*a))
+        s.e.list.return_value = dict(multi=0,min=1,max=1,items=[[43,2,15,0,0,0],[64,4,15,0,0,0]])
+        ask = ["WaitInput",2,0,2]
+        s.asked[0].update(ask=ask,end=len(s.want))
+        self.packet["frame"].update(window="WaitInput",subtype=2)
+        self.packet["facts"].update(ask=ask,log_at=0,log=[r.copy() for r in s.want],said=dict(text=275,mix=[]),
+                                   happened=[dict(turn=2,player=0,zone=11,card=71,effect=11)])
+        self.packet["frame"]["board"]["counts"][0][DECK] = 2
+        prior = deepcopy(self.packet["frame"]["board"])
+        prior["counts"][0][13] = 1
+        prior["counts"][0][GRAVE] = 0
+        prior["cards"] = [dict(player=0,locate=13,index=0,card_id=71)]
+        previous = dict(frame=dict(board=prior),facts=dict(placing=dict(card=71,at=[0,13,0])))
+        s.asked.insert(0,dict(end=0,said=[previous]))
+        s.next = 1
+        return s
+
+    def test_no_public_choice_requires_an_actual_conflicting_deck_list(self):
+        s = self.direct()
+        self.assertEqual(empty_deck_check(s,5,7),{})
+        self.assertTrue(absent_nomination(s))
+        self.assertFalse(absent_nomination(s))
+        self.assertEqual(empty_deck_check(s,4,7),{11:TRAP,13:TRAP})
+        self.assertEqual(empty_deck_check(s,5,7),{11:TRAP,13:TRAP})
+        s.absent_nominations = {(5,20)}
+        self.assertEqual(empty_deck_check(s,5,7),{})
+
+    def test_optional_wrong_pile_or_changed_source_cannot_exclude_a_candidate(self):
+        s = self.direct()
+        f,menu = self.packet["facts"],s.e.list.return_value
+        for obj,key,bad in ((menu,"min",0),(menu,"max",2),(menu,"multi",1),(menu,"items",[]),
+                            (menu,"items",[menu["items"][0]]*2),(menu,"items",[[43,2,16,0,0,0]]),
+                            (menu,"items",[[43,4,15,0,0,0]]),(menu,"items",[[43,12,15,0,0,0]]),
+                            (f["happened"][0],"effect",12),(f,"log_at",1),(f,"log",s.want[1:]),
+                            (self.packet["frame"],"subtype",3),(s.asked[1],"end",6),(s.asked[0],"end",1)):
+            with patch.dict(obj,{key:bad}):
+                self.assertFalse(absent_nomination(s))
+                self.assertFalse(s.absent_nominations)
+        s.uids[0]=12
+        self.assertFalse(absent_nomination(s))
+
+    def test_direct_finish_requires_the_same_hand_and_deck_counts(self):
+        for j in (0,1):
+            for z in (DECK,13):
+                s = self.direct()
+                s.asked[j]["said"][0]["frame"]["board"]["counts"][0][z] += 1
+                self.assertFalse(absent_nomination(s))
+        s = self.direct()
+        s.want[0][2] = self.packet["facts"]["log"][0][2] = 26 | 7<<6
+        self.assertFalse(absent_nomination(s))
+        s = self.direct()
+        s.pile = lambda p,z:[8,4] if not p else [11,13]
+        self.assertFalse(absent_nomination(s))

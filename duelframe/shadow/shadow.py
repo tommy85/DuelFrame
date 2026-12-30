@@ -121,6 +121,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         self.force.him = self.him
         self.pairs = {}
         self.ordered_locks = set()
+        self.absent_nominations = set()
         self.lots = {}  # the unique remaining coin result in older recordings that omitted it
         self.serial = itertools.count()  # each state kept has a number of its own: the address of one that is gone is used again
         self.known = 0  # counts what was learned: ways that led nowhere may lead on after that

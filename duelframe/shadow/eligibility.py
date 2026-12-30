@@ -342,17 +342,20 @@ def comparison_over(s, at, end):
     Damage may be prevented. A deck with at most one card does not
     require a shuffle. The same link must end without another choice.
     """
-    if at < 4 or at + 2 > end or not s.public.resolving:
+    if at < 4 or at >= end or not s.public.resolving or s.want[at][0] not in ("DeckShuffle","ChainEnd"):
         return False
-    if s.want[at] != ["DeckShuffle",s.me,0,0,0]:
+    active = piles.resolving_link(s.public,s.me) or piles.resolving_link(s.public,s.him)
+    if not active:
         return False
-    last = at+1
-    if s.want[last] == ["DeckShuffle",s.him,0,0,0]:
-        last += 1
-    elif s.e("DuelGetCardNum",s.him,DECK) not in (0,1):
-        return False
-    active = piles.resolving_link(s.public,s.me)
-    if not active or last >= end or s.want[last] != ["ChainEnd",*active]:
+    # The resolving player shows and shuffles first on both seats.
+    actor,last = active[0]&1,at
+    peer = 1-actor
+    for p in (actor,peer):
+        if last < end and s.want[last] == ["DeckShuffle",p,0,0,0]:
+            last += 1
+        elif s.e("DuelGetCardNum",p,DECK) not in (0,1):
+            return False
+    if last >= end or s.want[last] != ["ChainEnd",*active]:
         return False
     stop,damage = at,None
     if s.want[at-1][0] == "LifeDamage":
@@ -361,16 +364,16 @@ def comparison_over(s, at, end):
                 or start[3:] != [1,0] or done != [*start[:3],0,0]):
             return False
         stop,damage = at-2,start[1]
-    mine, other, a, b = s.want[stop-4:stop]
-    if (mine[:4] != ["CardLockon", s.me, DECK, 2] or other[:4] != ["CardLockon", s.him, DECK, 2]
-            or not mine[4] or not other[4]):
+    first, second, a, b = s.want[stop-4:stop]
+    if (first[:4] != ["CardLockon", actor, DECK, 2] or second[:4] != ["CardLockon", peer, DECK, 2]
+            or not first[4] or not second[4]):
         return False
     # Adjacent equal names still refer to separate instances.
     source = s.uids[stop-4:stop-2]
     if len(source) != 2 or any(not uid or uid&1 != player or s.card(uid) != name
-            or CARD_TYPES.get(name) != 1 for uid,player,name in zip(source,(s.me,s.him),(mine[4],other[4]))):
+            or CARD_TYPES.get(name) != 1 for uid,player,name in zip(source,(actor,peer),(first[4],second[4]))):
         return False
-    shown = {s.me: (mine[4],source[0]), s.him: (other[4],source[1])}
+    shown = {actor: (first[4],source[0]), peer: (second[4],source[1])}
     destroyed = None
     for n,(view, reason, origin, dest, name) in enumerate((a,b),stop-2):
         player, zone, index = place(origin)
@@ -393,8 +396,35 @@ def unobserved_monsters(s):
             and u not in s.seat.visible and not s.way(u)]
 
 
-def empty_deck_check(s,at,end):
-    """Our untargeted activation finished with the no-card notice.
+def placed_from_hand(s,base,uid,placement,packet):
+    """The seat saw the card in hand before placing it. No draw, deck
+    payment or further hand movement intervenes in this transaction."""
+    if not s.next or s.asked[s.next-1]["end"]!=base or not s.asked[s.next-1].get("said"):
+        return False
+    previous = s.asked[s.next-1]["said"][-1]
+    prior = previous["frame"]["board"]
+    board = packet["frame"]["board"]
+    p = s.me
+    hand = s.e("DuelGetCardNum",p,HAND)
+    deck = s.pile(p,DECK)
+    origin = place(placement[2])
+    if (origin[:2]!=(p,HAND) or origin[2]>hand or not deck or uid in deck
+            or len(set(deck))!=len(deck) or not all(deck)
+            or s.e("DuelGetCardNum",p,DECK)!=len(deck) or not open_hand(prior,origin,placement[4])
+            or prior["counts"][p][HAND]!=hand+1 or board["counts"][p][HAND]!=hand
+            or any(b["counts"][p][DECK]!=len(deck) for b in (prior,board))
+            or any(prior.get(k)!=board.get(k) for k in ("turn","turn_player","phase","my_player"))):
+        return False
+    placing = previous["facts"].get("placing")
+    return not placing or (placing.get("at")==list(origin) and placing.get("card")==placement[4])
+
+
+def open_hand(board,slot,mid):
+    return [x["card_id"] for x in board["cards"] if (x["player"],x["locate"],x["index"])==slot]==[mid]
+
+
+def empty_deck_check(s,at,end,*,nomination=False):
+    """Our untargeted activation finished without taking any card.
     While checking this link, a deck made entirely of anonymous normal
     placeholders cannot establish the presence of a matching monster.
     Do not infer the opposing deck list or change any persistent name.
@@ -416,15 +446,36 @@ def empty_deck_check(s,at,end):
             or not move[3]>>14&1 or place(move[3])[:2] != (s.me,GRAVE) or s.uids[end-4] != uid):
         return {}
     q = s.asked[s.next]
-    if not q.get("said") or q["ask"] != ["RunDialog",4,1,1]:
+    if not q.get("said"):
         return {}
     packet = q["said"][0]
     f,board = packet["facts"],packet["frame"]["board"]
+    direct = q["ask"]==["WaitInput",2,0,2]
+    base = end-4
+    if direct:
+        # Without an explicit no-card notice, first require the engine
+        # to have raised a conflicting mandatory nomination. A silent
+        # link by itself says nothing about the opposing deck.
+        base -= 3
+        effect = s.public.chain[0].get("effect")
+        if (base<0 or not effect or not nomination and (end-2,uid) not in s.absent_nominations
+                or packet["frame"].get("window")!="WaitInput" or packet["frame"].get("subtype")!=2
+                or f.get("said")!=dict(text=275,mix=[]) or board["turn_player"]!=s.me
+                or board["phase"] not in (2,4) or s.uids[base:end-3]!=[uid]*4):
+            return {}
+        placement,announce,start = s.want[base:end-4]
+        if (placement!=["CardMove",4<<16,placement[2],move[2],card] or placement[2]>>14
+                or not placed_from_hand(s,base,uid,placement,packet) or start!=["ChainSet",*active]
+                or announce!=["CardHappen",move[2],card,effect<<16,card]
+                or f.get("happened",[])[-1:]!=[dict(player=s.me,zone=z,card=card,effect=effect,turn=board["turn"])]):
+            return {}
+    elif nomination or q["ask"]!=["RunDialog",4,1,1] or f.get("said")!=dict(text=13,mix=[]):
+        return {}
     count = s.e("DuelGetCardNum",s.me,GRAVE)
-    if (f.get("said") != dict(text=13,mix=[]) or f.get("ask") != q["ask"]
+    if (f.get("ask") != q["ask"]
             or f.get("chain") != [] or f.get("resolving") is not None or f.get("activating") is not None
             or f.get("locked") != [] or f.get("hand") != []
-            or f.get("log_at") != end-4 or f.get("log") != s.want[end-4:end]
+            or f.get("log_at") != base or f.get("log") != s.want[base:end]
             or board.get("my_player") != s.me or board.get("turn") != s.e("DuelGetTurnNum")
             or board.get("phase") != s.e("DuelGetCurrentPhase") or board.get("turn_player") != s.e("DuelWhichTurnNow")
             or board["counts"][s.me][z] or board["counts"][s.me][GRAVE] != count+1
@@ -437,6 +488,28 @@ def empty_deck_check(s,at,end):
             or deck != unobserved_monsters(s) or uid in deck):
         return {}
     return dict.fromkeys(deck,TRAP)
+
+
+def absent_nomination(s):
+    """Our next public window already follows the end of the link.
+    Correct a false existence check, never answer a fabricated menu."""
+    at = s.cursor
+    if (s.next>=len(s.asked) or at+2!=s.asked[s.next]["end"] or s.public.said!=dict(text=59,mix=[])
+            or not empty_deck_check(s,at,at+2,nomination=True)):
+        return False
+    marker = at,s.public.chain[0]["uid"]
+    if marker in s.absent_nominations:
+        return False
+    menu = s.e.list()
+    items = menu["items"]
+    pile = s.pile(s.me,DECK)
+    if (menu["multi"] or menu["min"]!=1 or menu["max"]!=1 or not items
+            or len({row[1] for row in items})!=len(items)
+            or any(row[2]!=DECK or not row[1] or row[1] not in pile or s.card(row[1])!=row[0]
+                   or CARD_TYPES.get(row[0])!=1 for row in items)):
+        return False
+    s.absent_nominations.add(marker)
+    return True
 
 
 def after_equips(s, start, end, cost):

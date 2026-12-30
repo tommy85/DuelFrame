@@ -17,7 +17,7 @@ from .ledger import orders, place
 
 STAY = 66, 96  # "Do you want to go on with this phase?"
 VALUES = {"frame.board.cards[].%s" % k for k in ("level", "rank", "atk", "def")}
-HERE = """book uids binds told waive turned stay lots shown held held_by_row bad here pushed widened blind missing due habit next early sure known released pairs ordered_locks excluded""".split()
+HERE = """book uids binds told waive turned stay lots shown held held_by_row bad here pushed widened blind missing due habit next early sure known released pairs ordered_locks excluded absent_nominations""".split()
 # what is known of a duel, but for the engine's memory and the ways gone
 
 
@@ -734,6 +734,13 @@ class Course:
                     went("no answer to %s" % (asked,))
                 if p.cursor == top.cursor:
                     push(top.cost)
+                continue
+            if (asked==("RunList",self.me,6,0,self.me) and self.waiting==self.e.waiting==asked
+                    and eligibility.absent_nomination(self)):
+                self.stats["mandatory nomination excluded by public resolution"] += 1
+                self.known += 1
+                self.again(len(stack)-1)
+                renew()
                 continue
             try:
                 answered = self.reply(asked, goal)
