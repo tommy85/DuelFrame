@@ -1261,6 +1261,116 @@ class Teller:
             raise ValueError("inconsistent surviving grave prints")
         return True
 
+    def highlight_chain(self, events, first, highlight):
+        """Validate each declaration and the order of all resolutions
+        before attributing a re-highlight to a higher link."""
+        links = self.facts.get("chain",())
+        if (not 1 <= first < len(links) or self.resolving or self.running_link
+                or set(self.chain_cards) != set(range(1,first))
+                or any(x.get("number")!=i for i,x in enumerate(links,1))):
+            return False
+        for i,source in self.chain_cards.items():
+            x = links[i-1]
+            if source[:3] != (x["player"],x["zone"],self.code(x["card"])):
+                return False
+        top, running, stepped, closing = first-1, 0, False, False
+        for i,(view,a,b,c,mid) in enumerate(events):
+            if i == highlight:
+                if running <= first or not stepped:
+                    return False
+            if view not in ("ChainSet","ChainRun","ChainStep","ChainEnd"):
+                continue
+            if view == "ChainSet":
+                if closing or c != top+1:
+                    return False
+                top = c
+            elif view == "ChainRun":
+                if top != len(links) and not closing or running or c != top:
+                    return False
+                closing,running,stepped = True,c,False
+            elif view == "ChainStep":
+                if not running or c or stepped:
+                    return False
+                stepped = True
+            elif not running or c != running:
+                return False
+            if not 1 <= top <= len(links):
+                return False
+            x = links[top-1]
+            if (a,b,mid) != (x["player"]*257,x["zone"],x["card"]):
+                return False
+            if view == "ChainEnd":
+                running,top = 0,top-1
+        return (closing and (self.facts.get("resolving") or 0) == running
+                and all(x.get("state") == (1 if i==running else 2 if i>top else 0)
+                        for i,x in enumerate(links,1)))
+
+    def raised_target_group(self, p, ns, events, final, serials, shown, chain):
+        """A higher link can highlight a previous target in the grave.
+        Walk the numbered targets forward, then require the one observed
+        promotion to explain the complete surviving order. Later link
+        metadata alone need not list every previously selected target."""
+        link = shown.get(ns[0])
+        if not link or any(shown.get(i) != link for i in ns):
+            return False
+        pile = self.field.pile(p,GRAVE)
+        if not pile or len(pile) != len(final):
+            return False
+        top = GRAVE | (len(pile)-1)<<8
+        locks = [events[i] for i in ns]
+        if any(r != ["CardLockon",p,top,0,0] or not getattr(r,"target_entry",0)
+               or not getattr(r,"prior_card",0) for r in locks):
+            return False
+        raised = None
+        for i,row in enumerate(events):
+            view,a,b,c,name = row
+            if view == "CardMove" and (p,GRAVE) in (place(b)[:2],place(c)[:2]):
+                return False
+            if (view in ("CardHappen","Begins","CardFlipTurn") and place(a)[:2] == (p,GRAVE)
+                    or view in ("PhaseChange","TurnChange","Ended")):
+                return False
+            if view != "CardLockon" or (a&1,b&255) != (p,GRAVE) or i in ns:
+                continue
+            if (raised is not None or row != ["CardLockon",p,top,1,0]
+                    or not getattr(row,"grave_order",()) or getattr(row,"target_entry",0)
+                    or i <= ns[-1]+2 or i+1 >= len(events)):
+                return False
+            previous,after = events[i-1],events[i+1]
+            if (previous[0] != "ChainStep" or previous[3] or after[0] != "ChainEnd"
+                    or previous[1:3] != after[1:3] or previous[4] != after[4]
+                    or after[3] <= link or after[3] not in chain):
+                return False
+            if not self.highlight_chain(events,link,i):
+                raise ValueError("inconsistent chain history for a later grave highlight")
+            raised = row
+        if raised is None:
+            return False
+        order = list(self.observed_order(p,GRAVE))
+        visible = tuple((name,serials.get((p,GRAVE,i),0)) for i,name in enumerate(final))
+        exposed = [x for x in self.board["cards"] if (x["player"],x["locate"]) == (p,GRAVE)]
+        if (raised.grave_order != visible or len(order) != len(pile) or set(order)!=set(pile)
+                or len({x.arrival for x in order}) != len(order)
+                or len(exposed) != len(final) or {c["index"] for c in exposed} != set(range(len(final)))
+                or any(c["face_up"] is not True for c in exposed) or any(not mid for mid in final)):
+            raise ValueError("inconsistent grave evidence for a later highlight")
+        targets = []
+        for r in locks:
+            obj = next((x for x in order if x.arrival == r.target_entry),None)
+            if not obj or obj in targets or obj.code != self.code(r.prior_card):
+                raise ValueError("conflicting original grave targets")
+            targets.append(obj)
+        order = [x for x in order if x not in targets] + targets
+        result = self.highlight_order(order,visible)
+        if (not result or result[-1] not in targets
+                or any(final[result.index(x)] != r.prior_card for x,r in zip(targets,locks))):
+            raise ValueError("inconsistent surviving grave targets")
+        indices = [i for side,z,i in chain[link] if (side,z)==(p,GRAVE)]
+        # A surviving target retains its original registered slot. Only
+        # the one now back on top can still occupy that exact position.
+        if indices != [len(result)-1]:
+            raise ValueError("conflicting grave targets after promotion")
+        return True
+
     def repeated_targets(self, k, rows):
         """Project the public suffix after successive promotions onto the original SDK pile."""
         groups = {}
@@ -1296,7 +1406,8 @@ class Teller:
         for (p,slot),ns in groups.items():
             if (len(ns)>1 and slot&255==GRAVE
                     and all(q!=p or other&255!=GRAVE or other==slot for q,other in groups)
-                    and self.departed_grave_group(p,[rows[n] for n in ns],events,end[p,GRAVE],serials)):
+                    and (self.departed_grave_group(p,[rows[n] for n in ns],events,end[p,GRAVE],serials)
+                         or self.raised_target_group(p,ns,events,end[p,GRAVE],serials,shown,chain))):
                 resolved.add((p,GRAVE))
         watched -= resolved
         aimed = aims(events, {key:end[key] for key in watched}, (), faces, shown, chain,
@@ -1519,15 +1630,13 @@ class Teller:
             self.say(wire.CONFIRM_CARDS,"3B"+"I3B"*len(deck),self.player(self.me),0,len(deck),*body)
         self.skip = k+n
 
-    def raised_grave(self, p, visible):
+    def highlight_order(self, order, visible):
         """A move to the last slot preserves both the preceding prefix
         and the following suffix. Only a unique alignment identifies a
         physical copy, even when several copies have the same name.
         """
-        pile = self.field.pile(p,GRAVE)
-        order = self.observed_order(p,GRAVE)
         n = len(visible)
-        if (len(order) != n or len(pile) != n or set(order) != set(pile)
+        if (not n or len(order) != n
                 or len({x.arrival for x in order}) != n
                 or any(not x.position & OPEN or not x.code or x.arrival<=0 for x in order)):
             return
@@ -1539,7 +1648,14 @@ class Teller:
         eligible = [i for i in range(lo,hi+1) if matches(order[i],n-1)]
         if len(eligible) == 1:
             i, = eligible
-            self.field.promoted[self.player(p),wire.GRAVE] = [*order[:i],*order[i+1:],order[i]]
+            return [*order[:i],*order[i+1:],order[i]]
+
+    def raised_grave(self, p, visible):
+        pile = self.field.pile(p,GRAVE)
+        order = self.observed_order(p,GRAVE)
+        if len(order) == len(pile) and set(order) == set(pile):
+            if raised := self.highlight_order(order,visible):
+                self.field.promoted[self.player(p),wire.GRAVE] = raised
 
     def CardLockon(self, k, a, b, c, card):
         """c: 0 a card that is aimed at, or chosen by an effect, 2 one both players are shown."""

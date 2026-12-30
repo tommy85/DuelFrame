@@ -197,6 +197,91 @@ class Departures(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"inconsistent public target printing"):
             aims(rows,{(0,GRAVE):[9,7,8,7]},(),shown=shown,chain=chain,departures={})
 
+    def highlighted(self, duplicate=False):
+        t = self.fixture()
+        t.cards.md[9] = 90
+        second = 7 if duplicate else 8
+        a = Card(70,wire.OPEN,arrival=1,status=8)
+        b = Card(t.code(second),wire.OPEN,arrival=2)
+        c = Card(90,wire.OPEN,arrival=3)
+        t.field.pile(0,GRAVE).extend((b,a,c))
+        t.field.promoted[0,wire.GRAVE] = [a,b,c]
+        t.board["counts"][0][GRAVE] = 3
+        t.board["cards"] = [dict(player=0,locate=GRAVE,index=i,face_up=True,card_id=mid)
+                            for i,mid in enumerate([9,second,7])]
+        top = GRAVE | 2<<8
+        x,y = (PublicMove(["CardLockon",0,top,0,0]) for _ in range(2))
+        x.target_entry,x.prior_card = 1,7
+        y.target_entry,y.prior_card = 2,second
+        later = PublicMove(["CardLockon",0,top,1,0])
+        later.grave_order = ((9,0),(second,2 if duplicate else 0),(7,1 if duplicate else 0))
+        t.rows = [x,y,["ChainSet",257,2,1,30],["CardLockon",1,2,0,0],
+                  ["ChainSet",0,10,2,31],["ChainRun",0,10,2,31],["ChainStep",0,10,0,31],
+                  later,["ChainEnd",0,10,2,31],["ChainRun",257,2,1,30],["CardDisable",0,0,1,30]]
+        t.facts["chain"] = [dict(number=1,zone=2,player=1,card=30,state=1,targets=[[0,GRAVE,2]]),
+                            dict(number=2,zone=10,player=0,card=31,state=2,targets=[[1,2,0]])]
+        t.facts["resolving"] = 1
+        if duplicate:
+            t.facts["pile_names"] = [[0,GRAVE,1,7,17,2],[0,GRAVE,2,7,17,1]]
+        t.out = []
+        return t,a,b,c
+
+    def test_a_higher_link_can_raise_the_first_of_two_targets_again(self):
+        for duplicate in (False,True):
+            t,a,b,c = self.highlighted(duplicate)
+            t.CardLockon(0,*t.rows[0][1:])
+            self.assertEqual(t.observed_order(0,GRAVE),[c,a,b])
+            self.assertEqual([x[4] for x in t.out],[1,0])
+            t.CardLockon(7,*t.rows[7][1:])
+            self.assertEqual(t.observed_order(0,GRAVE),[c,b,a])
+            self.assertEqual(t.field.pile(0,GRAVE),[b,a,c])
+            self.assertEqual(a.status,8)
+            self.assertEqual(len(t.out),2)
+
+    def test_highlight_requires_contiguous_chain_and_the_surviving_original_slot(self):
+        for issue in ("jump","repeat run","repeat end","missing declaration","wrong state","wrong layer",
+                      "wrong slot","extra slot","missing slot","double step"):
+            with self.subTest(issue=issue):
+                t,a,b,c = self.highlighted()
+                chain = t.facts["chain"]
+                if issue == "jump":
+                    chain[1]["number"] = 3
+                    for n in (4,5,8):
+                        t.rows[n][3] = 3
+                if issue == "repeat run": t.rows.insert(5,t.rows[5])
+                if issue == "repeat end": t.rows.insert(8,t.rows[8])
+                if issue == "double step": t.rows.insert(6,t.rows[6])
+                if issue == "missing declaration": del t.rows[4]
+                if issue == "wrong state": chain[1]["state"] = 1
+                if issue == "wrong layer": t.facts["resolving"] = 2
+                if issue == "wrong slot": chain[0]["targets"] = [[0,GRAVE,1]]
+                if issue == "extra slot": chain[0]["targets"].append([0,GRAVE,1])
+                if issue == "missing slot": chain[0]["targets"].clear()
+                with self.assertRaises(ValueError):
+                    t.CardLockon(0,*t.rows[0][1:])
+                self.assertFalse(t.out)
+
+    def test_repeated_raise_requires_all_live_stays_and_the_matching_link(self):
+        for issue in ("name","entry","slot","target","missing","another","run","end","face","ambiguous"):
+            with self.subTest(issue=issue):
+                t,a,b,c = self.highlighted(issue=="ambiguous")
+                if issue == "name": t.rows[1].prior_card = 7
+                if issue == "entry": t.rows[1].target_entry = 1
+                if issue == "slot": t.rows[7].grave_order = ((9,0),(7,0),(8,0))
+                if issue == "target": t.facts["chain"][0]["targets"] = [[0,GRAVE,0]]
+                if issue == "missing": t.rows[7].grave_order = ()
+                if issue == "another": t.rows.insert(8,["CardLockon",0,528,1,0])
+                if issue == "run": t.rows[5][3] += 1
+                if issue == "end": t.rows[8][2] += 1
+                if issue == "face": t.board["cards"][1]["face_up"] = False
+                if issue == "ambiguous":
+                    t.facts["pile_names"] = []
+                    t.rows[7].grave_order = ((9,0),(7,0),(7,0))
+                with self.assertRaises(ValueError):
+                    t.CardLockon(0,*t.rows[0][1:])
+                self.assertEqual(t.field.pile(0,GRAVE),[b,a,c])
+                self.assertFalse(t.out)
+
     def test_resolution_can_light_the_already_promoted_top_card(self):
         t = self.fixture()
         a,b = Card(70,wire.OPEN,arrival=1),Card(80,wire.OPEN,arrival=2)
