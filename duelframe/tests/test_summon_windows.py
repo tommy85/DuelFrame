@@ -51,6 +51,49 @@ class Windows(unittest.TestCase):
         self.assertEqual(self.extra,[11,13,15])
         self.assertEqual(s.stats["pendulum candidates bound by summon group"],2)
 
+    def test_the_attempt_can_be_answered_before_any_summon_succeeds(self):
+        s = self.s
+        counts = [[0]*18 for _ in range(2)]
+        counts[1][HAND],counts[1][EXTRA],counts[1][0] = 2,2,1
+        board = dict(my_player=0,turn_player=1,turn=3,phase=2,counts=counts,
+                     cards=[dict(player=1,locate=0,index=0,card_id=91,face_up=True)])
+        frame = dict(board=board,window="RunDialog",subtype=4)
+        ask = ["RunDialog",4,1,3]
+        facts = dict(asking=dict(text=1,mix=[[1,174],[2,0],[1,269]]),
+                     ask=ask,locked=[],chain=[],activating=None,resolving=None)
+        s.asked[1] = dict(end=6,said=[dict(frame=frame,facts=facts)],ask=ask)
+        original = s.whose
+        def observed(n):
+            self.assertLess(n,s.asked[s.next]["end"])
+            return original(n)
+        s.whose = observed
+        def read(fn,*args):
+            if fn=="DuelGetCardNum":
+                return {HAND:2,EXTRA:3}.get(args[1],0)
+            return {"DuelWhichTurnNow":1,"DuelGetCurrentPhase":2,"DuelGetTurnNum":3}.get(fn,1)
+        s.e.side_effect = read
+        only = [[("DuelDlgSetResult",1),("DuelListSetCardExData",1,1),("DuelListSetIndex",1)]]
+        for next_row in (["CardFlipTurn",16403,1,0,41],["CutinSuccess",1,0,68,91]):
+            s.want[6] = next_row
+            self.assertEqual(s.ways(),only)
+        for table,change in ((board,dict(turn=2)),(board,dict(my_player=1)),
+                             (facts["asking"],dict(mix=[[1,183],[2,0],[1,269]])),
+                             (facts,dict(chain=[{}])),(board["cards"][0],dict(face_up=False)),
+                             (board["cards"][0],dict(card_id=92)),(frame,dict(subtype=6))):
+            with patch.dict(table,change):
+                self.assertEqual(s.ways(),[],change)
+        counts[1][EXTRA] += 1
+        self.assertEqual(s.ways(),[])
+        counts[1][EXTRA] -= 1
+        with patch.dict(facts,extra=[[1,1,92]],hand=[[1,94]]):
+            self.assertEqual(s.ways(),only)
+        with patch.dict(facts,extra=[[1,1,91]]):
+            self.assertEqual(s.ways(),[])
+        with patch.dict(facts,hand=[[2,94]]):
+            self.assertEqual(s.ways(),[])
+        s.want[5][4] = 99
+        self.assertEqual(s.ways(),[])
+
     def test_inconsistent_receipts_do_not_select_a_namesake(self):
         s = self.s
         for i,j in ((4,2),(5,4),(6,2),(6,3),(8,2),(9,3),(10,1),(11,4)):

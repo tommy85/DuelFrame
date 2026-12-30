@@ -4342,9 +4342,10 @@ class Rules:
                 [] if last.why == "RunDialog 4 1" and last.ways[last.n - 1] == say(1) else [[("DuelComCancelCommand2", 0)]]
             )  # after "respond?" a cancel only asks that again
         if (view == "RunList" and getattr(self,"asked",None) and self.next < len(self.asked)
-                and (getattr(self.public,"said",None) or {}).get("text") == 403):
+                and (b in (106,107,108) or (getattr(self.public,"said",None) or {}).get("text") == 403)):
             # A deferred catch-up can hold several of our questions.
-            # Events after the next one cannot explain this trigger.
+            # Events after the next one cannot identify the current
+            # trigger or supply a missing summon receipt.
             end = self.asked[self.next]["end"]
             if not self.cursor <= end <= len(self.want):
                 return []

@@ -386,6 +386,41 @@ def extra_source(s, n):
         return uid
 
 
+def pending_summon(s, moves):
+    """A response to the summon itself precedes any success callback.
+    Its public board already contains the attempted group, even if the
+    summon will subsequently be negated."""
+    q,p = s.asked[s.next],s.him
+    if (not q.get("said") or q.get("ask") != ["RunDialog",4,1,3]
+            or not moves or q["end"] != moves[-1]+2
+            or s.next and s.asked[s.next-1]["end"] > moves[0]):
+        return False
+    packet = q["said"][0]
+    facts,frame = packet["facts"],packet["frame"]
+    board = frame["board"]
+    if (facts.get("ask") != q["ask"] or (facts.get("asking") or {}).get("text") != 1
+            or facts["asking"].get("mix") != [[1,174],[2,0],[1,269]]
+            or frame.get("window") != "RunDialog" or frame.get("subtype") != 4
+            or board.get("my_player") != s.me or board.get("turn_player") != p or p != s.e("DuelWhichTurnNow")
+            or board.get("turn") != s.e("DuelGetTurnNum") or board.get("phase") not in (2,4)
+            or board["phase"] != s.e("DuelGetCurrentPhase")
+            or facts.get("chain") != [] or facts.get("locked") != []
+            or facts.get("activating") is not None or facts.get("resolving") is not None):
+        return False
+    for z in (HAND,EXTRA):
+        count = sum(place(s.want[k][2])[:2] == (p,z) for k in moves)
+        if board["counts"][p][z] != s.e("DuelGetCardNum",p,z)-count:
+            return False
+    for k in moves:
+        _,_,_,new,mid = s.want[k]
+        _,zone,_ = place(new)
+        if (zone >= 7 or board["counts"][p][zone] != 1
+                or [(c["index"],c["card_id"],c["face_up"] is True) for c in board["cards"]
+                    if (c["player"],c["locate"]) == (p,zone)] != [(0,mid,True)]):
+            return False
+    return True
+
+
 def pendulum_selection(s,items,low,high):
     """Match only the simultaneous summon closed by its success rows.
     Indices in both piles shrink as the earlier monsters leave. A new
@@ -409,7 +444,8 @@ def pendulum_selection(s,items,low,high):
     # take its missing summon receipt from the following interval.
     recorded = (any(extra_receipt(s,k) for k in moves)
                 or n < end and s.want[n][:2] == ["CardMove",3<<16] and extra_receipt(s,n))
-    if not count or n+count > end or s.want[n][0] != "CutinSuccess" or not s.want[n][3] & 0x40:
+    pending = n == end and recorded and pending_summon(s,moves)
+    if not pending and (not count or n+count > end or s.want[n][0] != "CutinSuccess" or not s.want[n][3] & 0x40):
         return False if recorded else None
     if any(place(s.want[k][2])[1] not in (HAND,EXTRA) for k in moves):
         return False if recorded else None
@@ -433,12 +469,14 @@ def pendulum_selection(s,items,low,high):
         _,_,old,new,mid = s.want[k]
         owner,z,i = place(old)
         player,slot,sub = place(new)
-        success = s.want[n+j]
         if (not mid or owner != p or i >= len(order[z]) or player != p or slot >= 7 or sub or slot in targets
                 or s.e("DuelGetCardNum",p,slot)
-                or new>>14 not in (1,3) or s.want[k+1] != ["RunSpSummon",new,0,0,mid]
-                or success[:3] != ["CutinSuccess",p,0] or not success[3]&0x40 or success[4] != mid):
+                or new>>14 not in (1,3) or s.want[k+1] != ["RunSpSummon",new,0,0,mid]):
             return False
+        if not pending:
+            success = s.want[n+j]
+            if success[:3] != ["CutinSuccess",p,0] or not success[3]&0x40 or success[4] != mid:
+                return False
         uid = order[z].pop(i)
         if uid & 1 != p or s.card(uid) != mid:
             return False
@@ -454,6 +492,18 @@ def pendulum_selection(s,items,low,high):
             if uid not in offered:
                 return False
             taken.append(offered[uid])
+    if pending:
+        # Only the remaining cards explicitly exposed to this seat can
+        # supply names. A hidden hand or Extra Deck offers no evidence.
+        facts = s.asked[s.next]["said"][0]["facts"]
+        for z,shown in ((HAND,facts.get("hand",())),
+                        (EXTRA,[(i,mid) for owner,i,mid in facts.get("extra",()) if owner==p])):
+            seen = set()
+            for i,mid in shown:
+                if (type(i) is not int or i in seen or not 0 <= i < len(order[z])
+                        or not mid or s.card(order[z][i]) != mid):
+                    return False
+                seen.add(i)
     return taken if low <= len(taken) <= high else False
 
 
