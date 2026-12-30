@@ -18,6 +18,32 @@ def slot(z,i=0,up=True):
 
 
 class PublicCopies(unittest.TestCase):
+    def test_overlay_and_summon_use_the_same_hidden_host(self):
+        for me in (0,1):
+            for first in (0,1):
+                with self.subTest(me=me,first=first):
+                    t = Teller(SimpleNamespace(md={7:70,8:80},art={},stats={}))
+                    t.me,t.field,t.out,t.slots = me,Field(first),[],{}
+                    p = 1-me
+                    side = p ^ first
+                    pile = t.field.pile(p,EXTRA)
+                    closed = Card(0,8)
+                    open_copy = Card(70,wire.OPEN,extra_stay=33)
+                    pile.extend([closed,Card(0,8),open_copy])
+                    material = Card(80,1)
+                    t.field.zones[side,wire.MZONE,2] = material
+                    t.rows = [["CardMove",0,16388+p,16448+p,8],
+                              ["CardMove",3<<16,28+p,16384+p,7]]
+                    for k,row in enumerate(t.rows):
+                        t.skip = k+1
+                        t.CardMove(k,*row[1:])
+                    self.assertEqual(t.out[0][9:13],bytes([side,wire.EXTRA|wire.OVERLAY,0,0]))
+                    self.assertEqual(t.out[1][5:9],bytes([side,wire.EXTRA,0,8]))
+                    self.assertIs(t.field.on(p,0),closed)
+                    self.assertEqual(closed.under,[material])
+                    self.assertEqual(open_copy.under,[])
+                    self.assertIs(t.extra_copy(p,EXTRA,1,70,33),open_copy)
+
     def test_a_closed_departure_cannot_consume_a_face_up_namesake(self):
         for me in (0,1):
             for first in (0,1):
@@ -82,6 +108,59 @@ class PublicCopies(unittest.TestCase):
         with self.assertRaises(ValueError):
             t.leaving(29,70)
         self.assertEqual(pile,[a,b,public])
+
+    def test_the_confirmed_second_copy_survives_only_its_consecutive_materials(self):
+        for public in (True,False):
+            for interrupted in ("other","prior",None):
+                t = Teller(SimpleNamespace(md={7:70,8:80,9:90},art={},stats={}))
+                t.me,t.field,t.out,t.slots = 0,Field(0),[],{}
+                a,b = Card(70,8),Card(70,8,status=8)
+                pile = t.field.pile(1,EXTRA)
+                pile.extend([a,b])
+                if public:
+                    pile.append(Card(70,wire.OPEN,extra_stay=7))
+                t.resolving = t.applied_link = 1
+                t.running_link = (0,8,33)
+                t.extra_group = 1,1,[(0,0,a,70),(1,1,b,70)]
+                t.field.extra_shown[1].update({0:a,1:b})
+                t.extra_choice = b
+                t.field.zones[0,wire.MZONE,1] = x = Card(80,1)
+                t.field.zones[0,wire.MZONE,2] = y = Card(90,1)
+                t.rows = [["CardMove",0,16386,16448,8],
+                          ["CardMove",0,16388,16512,9],
+                          ["CardMove",3<<16,29,16384,7]]
+                if interrupted == "other":
+                    t.rows[1][3] += 2
+                if interrupted == "prior":
+                    previous = Card(90,wire.OPEN)
+                    x.under.append(previous)
+                    t.rows[1] = ["CardMove",0,16450,16416,9]
+                t.skip = 1
+                if interrupted:
+                    prior = list(pile)
+                    with self.assertRaisesRegex(ValueError,"interrupted attachment"):
+                        t.CardMove(0,*t.rows[0][1:])
+                    self.assertEqual(pile,prior)
+                    self.assertEqual((a.under,b.under,t.out),([],[],[]))
+                    self.assertIs(t.field.on(0,1),x)
+                    self.assertIs(t.field.on(0,2),y)
+                    if interrupted == "prior":
+                        self.assertEqual(x.under,[previous])
+                        self.assertFalse(t.field.pile(0,GRAVE))
+                    continue
+                t.CardMove(0,*t.rows[0][1:])
+                self.assertIs(t.extra_choice,b)
+                self.assertEqual(b.under,[x])
+                for i in (1,2):
+                    t.skip = i+1
+                    t.CardMove(i,*t.rows[i][1:])
+                self.assertIs(t.field.on(0,0),b)
+                self.assertEqual(b.under,[x,y])
+                self.assertEqual(a.under,[])
+                self.assertEqual([m[11] for m in t.out[:2]],[1,1])
+                self.assertEqual(t.out[2][7],1)
+                self.assertIsNone(t.extra_group)
+                self.assertIsNone(t.extra_choice)
 
     def test_other_player_picks_a_disclosed_face_up_copy_from_my_pile(self):
         receipt = (4,1,EXTRA,77)

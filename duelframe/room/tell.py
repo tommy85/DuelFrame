@@ -410,8 +410,8 @@ class Teller:
                 return shown
         obj = self.field.find(p, z, i, code)
         if (z == EXTRA_DECK and p != self.me and source == (p | EXTRA_DECK<<1)
-                and code and any(x.code == code and x.position & OPEN
-                                 for x in self.field.pile(p,z))):
+                and code and (any(x.code == code and x.position & OPEN for x in self.field.pile(p,z))
+                              or any(x.code == code for x in self.confirmed_extra(p)))):
             # A face-down departure carries no public pile index.
             # Matching its print must not consume an established face-up
             # stay. Resolve it from the closed part of this seat's view.
@@ -539,8 +539,9 @@ class Teller:
     def CardMove(self, k, a, b, c, card, *, top=None):
         if self.empty_relocation(k, a, b, c, card):
             return
-        self.move_card(k, a, b, c, card, top=top)
-        self.extra_group = self.extra_choice = None
+        attaching_confirmed = self.move_card(k, a, b, c, card, top=top)
+        if not attaching_confirmed:
+            self.extra_group = self.extra_choice = None
         for player,zone,_ in (place(b),place(c)):
             if zone == EXTRA_DECK:
                 self.field.extra_shown[player].clear()
@@ -689,6 +690,24 @@ class Teller:
         old = place(source)
         if old[:2] in self.attached:
             return
+        prepared = None
+        contiguous = old[1] != EXTRA_DECK
+        for step in self.rows[k+1:]:
+            view,flags,b,c,card = step
+            if view != "CardMove":
+                break
+            if place(b)[1] == EXTRA_DECK and place(c) == (*new[:2], 0):
+                # YGOPro attaches materials before the summon. Resolve
+                # this source with exactly the same face and arrival
+                # rules used by the following move of the host.
+                confirmed = self.confirmed_extra(place(b)[0])
+                if ((not contiguous or flags>>16 != SPECIAL)
+                        and any(x.code == self.code(card) for x in confirmed)):
+                    raise ValueError("interrupted attachment to a disclosed Extra Deck card")
+                prepared = step,confirmed,contiguous
+                break
+            contiguous = (contiguous and place(b)[1] != EXTRA_DECK
+                          and place(c)[:2] == new[:2] and place(c)[2] > 0)
         while self.skip < len(self.rows):  # what was under it and goes elsewhere goes first
             view, *move = self.rows[self.skip]
             at = place(move[1])
@@ -697,14 +716,20 @@ class Teller:
             self.skip += 1
             self.CardMove(self.skip - 1, *move)
         host = self.field.on(*new[:2])
-        for view, _, b, c, card in self.rows[k + 1:]:
-            if view != "CardMove":
-                break
-            if place(b)[1] == EXTRA_DECK and place(c) == (*new[:2], 0):
-                host = self.field.find(*place(b), self.code(card)) or host
-                if host:
-                    host.code = self.code(card) or host.code
-                break
+        retain = False
+        if prepared:
+            step,confirmed,contiguous = prepared
+            _,flags,b,_,card = step
+            if confirmed and self.confirmed_extra(place(b)[0]) != confirmed:
+                raise ValueError("Extra Deck selection changed while detaching materials")
+            host = self.leaving(b,self.code(card),extra=getattr(step,"extra_entry",0),
+                                summon=flags>>16==SPECIAL and new[0]==self.me) or host
+            if host:
+                host.code = self.code(card) or host.code
+                # The first material is sent before the host moves.
+                # Keep only this verified selection, only across
+                # consecutive materials for this exact destination.
+                retain = contiguous and flags>>16 == SPECIAL and host in confirmed
         if host:
             from .covered import attached
             selected = attached(self,getattr(self.rows[k],"covered_pick",None),k,source,new,code,host)
@@ -716,6 +741,7 @@ class Teller:
                     raise ValueError("blind attachment differs from the selected back")
                 selected = actual
             self.under(selected or Card(code), host, code)
+        return retain
 
     def under(self, x, host, code=0):
         for y in list(x.under):  # what was under it goes along
