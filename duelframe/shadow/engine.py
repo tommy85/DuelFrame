@@ -491,6 +491,7 @@ class Public:
     def __init__(self, e):
         self.e, self.chain, self.locked, self.happened, self.turn = e, [], [], [], None
         self.said = self.notice = self.resolving = self.activating = self.showing = None
+        self.single_hand = self.hand_notice = None
         self.placed = None  # the place where the row of the log before this one put a card or turned it up
         self.told = []  # the rows of the log that an event tells both seats
         self.equips = {}  # the card an equip is on, by unique id, while both stay on the field
@@ -502,15 +503,26 @@ class Public:
         (ChainStep), and each open link whose card has its effects negated (CardDisable)."""
         showing, self.told = self.showing, []
         self.showing = (a & 1, b & 255, b >> 8) if view == "CardLockon" and c == 2 else None
+        opened, self.single_hand = self.single_hand, None
+        notice, self.hand_notice = self.hand_notice, None
+        if opened and self.showing == opened[:3]:
+            self.hand_notice = opened
         shown = lambda p, z, i, uid: self.told.append(["CardLockon", p, i << 8 | z, 2, self.e.card(uid)])
         if view == "RunDialog" and a == 2 and showing:  # the notice names the card: in a deck its place is not its index
             uid, (p, z, at) = c & 0xFFFF, showing
             n = self.e("DuelGetCardNum", p, z) if z >= HAND else 0
             if z in self.shown:  # each card is put on top as it is shown: its number among those shown stands for its place
                 at, n = self.shown[z][p].setdefault(uid, len(self.shown[z][p])), 0
-            shown(p, z, next((i for i in range(n) if self.e("DuelGetCardUniqueID", p, z, i) == uid), at), uid)
+            index = next((i for i in range(n) if self.e("DuelGetCardUniqueID", p, z, i) == uid), None)
+            # Some single-card displays also get a confirmation panel.
+            # Fold only its immediately adjacent lock + notice, and
+            # only for the same instance, place and public printing.
+            if notice and b == 590 and c >> 16 == p and notice == (p,z,index,uid,self.e.card(uid)):
+                return
+            shown(p,z,index if index is not None else at,uid)
         elif view == "HandOpen" and b == 3:
             if row := shown_hand_card(self.e,a,c):
+                self.single_hand = a,HAND,row[2]>>8,c,row[4]
                 self.told.append(row)
         elif view == "HandOpen" and b > 0 and not c:  # a whole hand
             for i in range(self.e("DuelGetCardNum", a & 1, HAND)):

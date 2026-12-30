@@ -52,6 +52,27 @@ internal static class PublicEvents
         t.Event("HandOpen", 0, 3, 102, null);
         Require(Traced.Missed.Count == 0);
         Require(Tail(t).GetProperty("log").GetRawText() == "[[\"CardLockon\",0,269,2,71]]");
+        Set(100, "DuelGetCardUniqueID", 0, 13, 0);
+        t.Event("CardLockon", 0, 269, 2, null);
+        t.Event("RunDialog", 2, 590, 102, null);
+        Require(Tail(t).GetProperty("log").GetArrayLength() == 1);
+        t.Event("CardLockon", 0, 269, 2, null);
+        t.Event("RunDialog", 2, 590, 102, null);
+        Require(Tail(t).GetProperty("log").GetArrayLength() == 2);
+        t.Event("HandOpen", 0, 3, 102, null);
+        t.Event("CardUpdate", 0, 0, 0, null);
+        t.Event("CardLockon", 0, 269, 2, null);
+        t.Event("RunDialog", 2, 590, 102, null);
+        Require(Tail(t).GetProperty("log").GetArrayLength() == 4);
+        t.Event("HandOpen", 0, 3, 102, null);
+        t.Event("CardLockon", 0, 269, 2, null);
+        t.Event("RunDialog", 2, 590, 1 << 16 | 102, null);
+        Require(Tail(t).GetProperty("log").GetArrayLength() == 6);
+        t.Event("HandOpen", 0, 3, 102, null);
+        t.Event("CardLockon", 0, 269, 2, null);
+        t.Event("RunDialog", 2, 1, 102, null);
+        Require(Tail(t).GetProperty("log").GetArrayLength() == 8);
+        Require(Traced.Missed.Count == 0);
         Traced.Calls.Clear();
     }
 

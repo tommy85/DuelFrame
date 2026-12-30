@@ -65,6 +65,7 @@ internal sealed partial class Told
     int? resolving;
     Act? activating;
     (int p, int z, int at)? showing;
+    (int p, int z, int at, int uid, int mid)? singleHand, handNotice;
     int? put;  // the place where the row of the log before this one put a card or turned it up
     List<object[]> told = new();  // the rows of the log that an event tells both seats
     readonly List<(int equip, int host)> equips = new();  // the card an equip is on, by unique id
@@ -151,6 +152,9 @@ internal sealed partial class Told
         var showed = showing;
         told = new();
         showing = view == "CardLockon" && c == 2 ? (a & 1, b & 255, b >> 8) : null;
+        var notice = handNotice;
+        handNotice = singleHand is { } open && showing == (open.p, open.z, open.at) ? open : null;
+        singleHand = null;
         void Shown(int p, int z, int i, int uid) =>
             told.Add(new object[] { "CardLockon", p, i << 8 | z, 2, game.CardOf(uid) });
         if (view == "RunDialog" && a == 2 && showed is var (sp, sz, sat))
@@ -164,8 +168,11 @@ internal sealed partial class Told
                 n = 0;
             }
             int at = sat;
+            bool located = false;
             for (int i = 0; i < n; i++)
-                if (Uid(sp, sz, i) == uid) { at = i; break; }
+                if (Uid(sp, sz, i) == uid) { at = i; located = true; break; }
+            if (located && notice.HasValue && b == 590 && c >> 16 == sp
+                    && notice.Value == (sp, sz, at, uid, game.CardOf(uid))) return;
             Shown(sp, sz, at, uid);
         }
         else if (view == "HandOpen" && b == 3)
@@ -184,7 +191,11 @@ internal sealed partial class Told
                 }
                 if (index < 0) return;
                 int card = game.CardOf(c);
-                if (card > 0) told.Add(new object[] { "CardLockon", a, index << 8 | Hand, 2, card });
+                if (card > 0)
+                {
+                    singleHand = (a, Hand, index, c, card);
+                    told.Add(new object[] { "CardLockon", a, index << 8 | Hand, 2, card });
+                }
             }
         }
         else if (view == "HandOpen" && b > 0 && c == 0)  // a whole hand

@@ -45,6 +45,37 @@ class OpenHandCard(unittest.TestCase):
         public.event("HandOpen",0,3,94)
         self.assertEqual(public.told,[])
 
+    def test_single_open_and_its_immediate_confirmation_name_the_same_instance_once(self):
+        for gap,change,expected in ((False,None,1),(True,None,2),(False,"uid",2),
+                                    (False,"slot",2),(False,"printing",2),(False,"player",2),
+                                    (False,"notice",2)):
+            handles = [92,94]
+            def read(op,p,*args):
+                if op == "DuelGetCardNum":
+                    return 2
+                if op == "DuelGetCardUniqueID":
+                    return handles[args[1]]
+                return 1
+            e = Mock(side_effect=read)
+            e.card.return_value = 71
+            public = rule.d.Public(e)
+            public.event("HandOpen",1,3,94)
+            seen = public.told.copy()
+            if gap:
+                public.event("CardUpdate",0,0,0)
+            if change == "uid":
+                handles[1] = 96
+            if change == "printing":
+                e.card.return_value = 72
+            public.event("CardLockon",1,13 if change=="slot" else 269,2)
+            public.event("RunDialog",2,1 if change=="notice" else 590,
+                         handles[1] if change=="player" else 1<<16 | handles[1])
+            seen += public.told
+            self.assertEqual(len(seen),expected,(gap,change))
+            public.event("CardLockon",1,269,2)
+            public.event("RunDialog",2,590,1<<16 | handles[1])
+            self.assertEqual(len(public.told),1)
+
     def test_only_the_old_unreported_display_can_be_local_to_the_simulator(self):
         s = Shadow.__new__(Shadow)
         s.public = SimpleNamespace(resolving=1,chain=[dict(number=1,state=1,player=0,zone=7,card=42)])
