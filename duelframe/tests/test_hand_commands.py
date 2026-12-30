@@ -2,6 +2,7 @@
 from collections import Counter
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock,patch
 
 from duelframe.shadow.ledger import HAND, Ledger
 from duelframe.shadow.shadow import Shadow
@@ -143,6 +144,48 @@ class HandCommands(unittest.TestCase):
     def test_unrelated_timing_callback_is_not_a_binding(self):
         self.s.waiting = ("WaitInput", 5, 0, 2, 1)
         self.unchanged()
+
+    def test_new_copy_can_respond_after_a_public_field_trigger(self):
+        s = self.s
+        s.cursor,s.next = 6,2
+        s.want += [["CardHappen",16394,44,12<<16,44],["ChainSet",0,5,1,44]]
+        s.uids = [0]*4+[12,12]
+        s.waiting = ("WaitInput",5,0,2,1)
+        s.uid = lambda p,z,i:12 if (p,z,i)==(0,5,0) else 0
+        self.names[12] = 44
+        counts = [[0]*18 for _ in range(2)]
+        counts[1][HAND],counts[0][5]=3,1
+        self.board["counts"] = counts
+        self.board["cards"].append(dict(player=0,locate=5,index=0,face_up=True,card_id=44))
+        previous = s.e
+        def engine(key,p,z,*args):
+            if key=="DuelGetCardNum":
+                return 1 if p==0 else 3
+            return 1 if p==0 else previous(key,p,z,*args)
+        s.e = Mock(waiting=s.waiting,side_effect=engine)
+        active = dict(player=0,zone=5,card=44,effect=12,state=0,number=1,targets=[])
+        chain = [dict(active,now=[0,5,0])]
+        s.public = SimpleNamespace(chain=[dict(active,uid=12)],activating=None,locked=[],resolving=None)
+        self.request["frame"].update(subtype=5)
+        self.request["facts"].update(ask=list(s.waiting[:4]),chain=chain,locked=[],log_at=6,log=[])
+        ask = ["RunDialog",4,1,3]
+        dialog = dict(frame=dict(board=self.board),facts=dict(ask=ask,log_at=3,log=s.want[3:],chain=chain,locked=[]))
+        s.asked = [dict(end=6,ask=ask,said=[dialog]),{}]
+        s.stack = [SimpleNamespace(why="mine",next=1,cursor=6,waiting=(*ask,1),n=1,
+                                   ways=[[("DuelDlgSetResult",1)]])]
+        for obj,change in ((chain[0],dict(targets=[[1,HAND,2]])),(chain[0],dict(now=[0,4,0])),
+                           (chain[0],dict(effect=11)),(s.public.chain[0],dict(uid=11)),
+                           (dialog["facts"],dict(chain=[])),(dialog["facts"],dict(log_at=4)),
+                           (self.board["cards"][-1],dict(face_up=False)),(self.request["facts"],dict(locked=[1]))):
+            with patch.dict(obj,change):
+                self.unchanged()
+        s.uids[-1] = 11
+        self.unchanged()
+        s.uids[-1] = 12
+        counts[1][HAND] += 1
+        self.unchanged()
+        counts[1][HAND] -= 1
+        self.test_exact_command_aligns_the_engine_and_ledger_once()
 
     def unchanged(self):
         self.s.own_hand_commands(self.request)

@@ -717,7 +717,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         self.stats["revealed draw bound by open hand instance"] += 1
         return True
 
-    def cleanup_window(self, q, at):
+    def cleanup_window(self, q, at, chain=None):
         """A completed cleanup belongs to this timing prompt, or to its
         immediately preceding yes/no dialog on the same public board."""
         facts = q["facts"]
@@ -734,10 +734,40 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             dialog = previous["said"][0]
             facts = dialog["facts"]
             if (facts.get("ask") != previous["ask"] or dialog["frame"]["board"] != q["frame"]["board"]
-                    or facts.get("chain") or facts.get("activating") or facts.get("locked")):
+                    or (facts.get("chain") or []) != (chain or []) or facts.get("activating") or facts.get("locked")
+                    or chain and (facts.get("resolving") or previous["ask"] != ["RunDialog",4,1,3])):
                 return False
         start = facts.get("log_at")
         return type(start) is int and 0 <= start <= at and facts.get("log") == self.want[start:self.cursor]
+
+    def first_hand_response(self, q, at):
+        """The other player's face-up effect can start the chain before
+        our newly added copy gets its first response window. Neither
+        a cost nor a target nor any later link can cross the shuffle.
+        """
+        facts,board = q["facts"],q["frame"]["board"]
+        chain = facts.get("chain")
+        if (at < 0 or self.cursor != at+3 or self.want[at] != ["HandShuffle",self.me,0,0,0]
+                or self.waiting != ("WaitInput",5,0,2,self.me) or self.e.waiting != self.waiting
+                or len(self.public.chain)!=1 or not chain or len(chain)!=1
+                or facts.get("resolving") or self.public.resolving or facts.get("locked") != [] or self.public.locked):
+            return False
+        visible,live = chain[0],self.public.chain[0]
+        z,mid,effect,uid = (live.get(k) for k in ("zone","card","effect","uid"))
+        p = 1-self.me
+        if (not mid or not effect or not uid or type(z) is not int or not 0 <= z < HAND
+                or self.uids[at+1:at+3] != [uid,uid] or self.uid(p,z,0)!=uid or self.card(uid)!=mid
+                or not self.e("DuelGetCardFace",p,z,0)&255 or board["counts"][p][z]!=self.e("DuelGetCardNum",p,z)
+                or board["counts"][self.me][HAND]!=self.e("DuelGetCardNum",self.me,HAND)
+                or self.want[at+1:at+3] != [["CardHappen",p|z<<1|1<<14,mid,effect<<16,mid],
+                                           ["ChainSet",257*p,z,1,mid]]
+                or visible.get("now") != [p,z,0]
+                or [(c["index"],c["card_id"],c["face_up"]) for c in board["cards"]
+                    if (c["player"],c["locate"])==(p,z)] != [(0,mid,True)]):
+            return False
+        expected = dict(player=p,zone=z,card=mid,number=1,effect=effect,targets=[],state=0)
+        return (all(live.get(k)==v==visible.get(k) for k,v in expected.items())
+                and self.cleanup_window(q,at,chain))
 
     def own_hand_commands(self, q):
         """A newly added copy can trigger while the older copy cannot.
@@ -748,7 +778,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             return
         # Resolved spells and traps can go to the grave between the
         # shuffle and the first response window. Only skip their public
-        # cleanup moves. No hand, chain or timing event can be crossed.
+        # cleanup moves. A new link requires its own proof below.
         at = self.cursor-1
         while at > 0 and self.want[at][:2] == ["CardMove",12<<16]:
             _,_,src,dst,mid = self.want[at]
@@ -757,13 +787,17 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                     or place(dst)[:2] != (p,GRAVE)):
                 return
             at -= 1
-        if (self.want[at] != ["HandShuffle",self.me,0,0,0]
-                or at != self.cursor-1 and not self.cleanup_window(q,at)):
-            return
         facts, board = q["facts"], frame["board"]
         if (board["my_player"] != self.me or facts["ask"][:2] != ["WaitInput", frame["subtype"]]
                 or self.waiting != (*facts["ask"], self.me)
-                or self.public.chain or self.public.activating or facts["chain"] or facts.get("activating")):
+                or self.public.activating or facts.get("activating")):
+            return
+        if self.public.chain or facts["chain"]:
+            at = self.cursor-3
+            if not self.first_hand_response(q,at):
+                return
+        elif (self.want[at] != ["HandShuffle",self.me,0,0,0]
+                or at != self.cursor-1 and not self.cleanup_window(q,at)):
             return
         m = next((k for k in range(len(self.book.shuffles)-1, -1, -1)
                   if self.book.shuffles[k][0] == at), None)
