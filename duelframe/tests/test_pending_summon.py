@@ -1,11 +1,12 @@
 """A Tribute selector and destination still belong to the hand command."""
 import unittest
 from collections import Counter
+import pickle
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock
 
 from duelframe.shadow import engine as d
-from duelframe.shadow.base import Lost
+from duelframe.shadow.base import Lost, GRAVE, SLOTS, LOW
 from duelframe.shadow.shadow import Shadow
 
 
@@ -60,7 +61,7 @@ class PendingSummon(unittest.TestCase):
         self.assertEqual(s.entry_before(1),1)
         self.assertEqual(s.entry_before(3),1)
         self.assertEqual(s.ways(),[[("DuelComDoCommand",1,3,0,12)]])
-        with self.assertRaisesRegex(Lost,"pending hand command"):
+        with self.assertRaisesRegex(Lost,"pending summon command"):
             s.run([("DuelComDoCommand",0,3,0,12)])
         s.stack[3].ways = [[("DuelComDoCommand",0,0,0,12)]]
         self.assertEqual(s.entry_before(1),4)
@@ -70,7 +71,7 @@ class PendingSummon(unittest.TestCase):
             self.assertEqual(s.entry_before(1),4)
             self.assertIs(s.tribute_placement(),False)
             self.assertEqual(s.ways(),[])
-            with self.assertRaisesRegex(Lost,"pending hand command"):
+            with self.assertRaisesRegex(Lost,"pending summon command"):
                 s.run([("DuelComDoCommand",1,3,0,12)])
             s.e.respond.assert_not_called()
 
@@ -96,9 +97,79 @@ class PendingSummon(unittest.TestCase):
             s.want[i][k] ^= 1
         s.asked[0]["end"] = 6
         self.assertEqual(s.ways(),[])
-        with self.assertRaisesRegex(Lost,"pending hand command"):
+        with self.assertRaisesRegex(Lost,"pending summon command"):
             s.run([("DuelComDoCommand",1,3,0,12)])
         s.e.respond.assert_not_called()
+
+    def grave(self):
+        s = self.scenario()
+        s.want = [["CardMove",0,26,16416,55],["CardMove",8<<16,16384,16480,43],
+                  ["CardMove",3<<16,16416,49158,55],["RunSpSummon",49158,0,0,55],["CutinSuccess",0,0,5,55]]
+        s.uids = [18,34,18,18,18]
+        s.cursor = 2
+        s.pile = lambda p,z:[18,34] if (p,z)==(0,GRAVE) else []
+        s.uid = lambda p,z,i:[18,34][i] if (p,z)==(0,GRAVE) else 0
+        s.e.side_effect = lambda fn,p,z,*args:d.TARGET if fn=="DuelComGetCommandMask" else 2 if z==GRAVE else 0
+        stay = (1,0,GRAVE,55)
+        s.seat.stays = {18:stay}
+        s.arrivals = Obj(entered={1:1},by_row={2:stay})
+        ask = ["RunDialog",4,1,3]
+        f = dict(log=s.want,log_at=0,ask=ask,pile_refs=[[2,1]])
+        s.asked = [dict(end=5,ask=ask,said=[dict(frame=dict(board=dict(my_player=1)),facts=f)])]
+        s.stack[1:] = [point(1,("WaitInput",2,0,2,0),("DuelComDoCommand",0,GRAVE,1,2)),
+                       point(1,("WaitInput",8,55,2,0),("DuelComDoCommand",0,0,0,12)),
+                       point(1,("RunDialog",10,247,65536|18,0),("DuelDlgSetResult",1)),
+                       point(2,s.waiting,("DuelComDoCommand",0,3,0,12))]
+        before = s.stack[1]
+        before.came,before.low = [16],bytearray(LOW)
+        addr = SLOTS[GRAVE][0]
+        before.low[addr:addr+4] = bytes((55,0,128,8))
+        before.mind = pickle.dumps(({},dict(stays={16:stay})))
+        return s
+
+    def test_a_grave_summon_rebuilds_the_command_by_stay_across_local_rebindings(self):
+        s = self.grave()
+        self.assertEqual(s.entry_before(1),1)
+        self.assertEqual(s.entry_before(2),1)
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",0,3,0,12)]])
+        with self.assertRaisesRegex(Lost,"pending summon command"):
+            s.run([("DuelComDoCommand",0,4,0,12)])
+        s.seat.stays[18] = (2,0,GRAVE,55)
+        self.assertEqual(s.ways(),[])
+
+    def test_live_grave_slot_and_pending_handle_must_both_match_the_arrival(self):
+        s = self.grave()
+        s.pile = lambda p,z:[18,20] if (p,z)==(0,GRAVE) else []
+        s.seat.stays[20] = (2,0,GRAVE,55)
+        s.uid = lambda p,z,i:[18,20][i] if (p,z)==(0,GRAVE) else 0
+        s.want[2][2] += 64
+        s.waiting = s.e.waiting = ("WaitInput",7,20,-1,0)
+        self.assertEqual(s.ways(),[])
+        with self.assertRaisesRegex(Lost,"pending summon command"):
+            s.run([("DuelComDoCommand",0,3,0,12)])
+        s.e.respond.assert_not_called()
+        s = self.grave()
+        s.asked[0]["end"] = 4
+        self.assertEqual(s.ways(),[])
+        with self.assertRaisesRegex(Lost,"pending summon command"):
+            s.run([("DuelComDoCommand",0,3,0,12)])
+        s.e.respond.assert_not_called()
+        s.arrivals.by_row.clear()
+        s.asked[0]["said"][0]["facts"].pop("pile_refs")
+        self.assertIsNone(s.tribute_placement())
+
+    def test_a_different_grave_copy_or_command_is_not_the_same_route(self):
+        for reason in ("saved","slot","entry","address","position","choice","holder","interval"):
+            s = self.grave()
+            if reason=="saved": s.stack[1].mind = pickle.dumps(({},dict(stays={16:(7,0,GRAVE,55)})))
+            if reason=="slot": s.stack[1].low[SLOTS[GRAVE][0]+3] = 7
+            if reason=="entry": s.stack[1].came[0] = 14
+            if reason=="address": s.stack[1].ways = [[("DuelComDoCommand",0,GRAVE,2,2)]]
+            if reason=="position": s.stack[3].ways = [[("DuelDlgSetResult",0)]]
+            if reason=="choice": s.stack[3].waiting = ("RunDialog",10,247,65536|20,0)
+            if reason=="holder": s.uids[3] = 20
+            if reason=="interval": s.asked[0]["end"] = 4
+            self.assertEqual(s.entry_before(1),3,reason)
 
     def test_do_not_cross_a_different_player_command_or_payment(self):
         for wrong in (("DuelComDoCommand",1,13,3,4),("DuelComDoCommand",0,13,3,6),
@@ -126,7 +197,7 @@ class PendingSummon(unittest.TestCase):
         s = self.scenario()
         calls, = s.ways()
         s.e.side_effect = lambda *args:0
-        with self.assertRaisesRegex(Lost,"pending hand command"):
+        with self.assertRaisesRegex(Lost,"pending summon command"):
             s.run(calls)
         s.e.respond.assert_not_called()
         s.e.step.assert_not_called()
@@ -136,14 +207,14 @@ class PendingSummon(unittest.TestCase):
             s = self.scenario(setting)
             s.uid = lambda *args:20
             self.assertEqual(s.ways(),[])
-            with self.assertRaisesRegex(Lost,"pending hand command"):
+            with self.assertRaisesRegex(Lost,"pending summon command"):
                 s.run([("DuelComDoCommand",0,2,0,12)])
             s.e.respond.assert_not_called()
             s.e.step.assert_not_called()
 
     def test_cached_destination_must_still_match_the_current_interval(self):
         s = self.scenario()
-        with self.assertRaisesRegex(Lost,"pending hand command"):
+        with self.assertRaisesRegex(Lost,"pending summon command"):
             s.run([("DuelComDoCommand",0,0,0,12)])
         s.e.respond.assert_not_called()
         s.asked[0]["end"] = 3

@@ -2368,7 +2368,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             if (self.waiting and self.waiting[:2]==("WaitInput",7)
                     and (paid:=self.tribute_placement()) is not None
                     and (not paid or calls!=[("DuelComDoCommand",*paid,12)])):
-                raise Lost("placement contradicts the pending hand command")
+                raise Lost("placement contradicts the pending summon command")
             if self.waiting and self.waiting[:3] == ("RunList", self.him, d.FUSION_DISPLAY):
                 extra.inspected(self)
             if self.waiting and self.waiting[:2] == ("RunList", self.him):

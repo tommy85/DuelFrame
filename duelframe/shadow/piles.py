@@ -201,6 +201,37 @@ def current(shadow, n):
         return possible[0]
 
 
+def paid_grave_action(s,at,question):
+    """A public grave summon paid by releasing a field card. Match
+    the original stay, even if a new grave card has since arrived."""
+    p = s.him
+    if (not at or not at<question["end"]<=len(s.want) or s.want[at-1][:2]!=["CardMove",8<<16]
+            or s.want[at][:2]!=["CardMove",3<<16] or place(s.want[at][2])[:2]!=(p,GRAVE)):
+        return None
+    move = s.want[at]
+    src,dst,mid = place(move[2]),place(move[3]),move[4]
+    receipt = getattr(getattr(s,"arrivals",None),"by_row",{}).get(at)
+    if not receipt:
+        return None
+    if (not mid or move[2]>>14!=1 or dst[0]!=p or dst[1]>=7 or dst[2] or move[3]>>14 not in (1,3)
+            or at+3>question["end"] or not question.get("said")
+            or s.want[at+1:at+3]!=[["RunSpSummon",move[3],0,0,mid],["CutinSuccess",p,0,5,mid]]):
+        return False
+    packet = question["said"][0]
+    facts = packet["facts"]
+    start = facts.get("log_at")
+    if (type(start) is not int or not 0<=start<at or facts.get("log")!=s.want[start:question["end"]]
+            or facts.get("ask")!=question["ask"] or packet["frame"]["board"].get("my_player")!=s.me
+            or receipt[1:]!=(p,GRAVE,mid)
+            or [x for x in facts.get("pile_refs",()) if x[0]==at]!=[[at,receipt[0]]]):
+        return False
+    origin = s.arrivals.entered.get(receipt[0])
+    if (not origin or not 0<origin<at or origin>len(s.uids)
+            or not (uid:=s.uids[origin-1]) or uid&1!=p):
+        return False
+    return src,dst,uid
+
+
 def revival_success(row,p,name):
     """An effect's Special Summon has a separate kind and modifiers.
     The preceding move and RunSpSummon establish origin and destination.

@@ -68,8 +68,8 @@ class Mend:
             stack.append(p)
 
     def tribute_entry(self,row,level):
-        """A hand command owns every following Tribute and placement
-        question. Rebinding its hand cannot resume inside that command:
+        """The summon command owns every following Tribute and placement
+        question. Rebinding cards cannot resume inside that command:
         the pending selector would still hold the previous instance."""
         rows = getattr(self,"want",())
         if not 0<=row<len(rows):
@@ -87,9 +87,17 @@ class Mend:
                 or ask and self.asked[ask-1]["end"]>start):
             return None
         following = rows[end+1:min(end+3,self.asked[ask]["end"])]
-        if not (paid:=paid_hand_action(rows[end],self.him,following)):
+        grave_uid = 0
+        if paid:=paid_hand_action(rows[end],self.him,following):
+            src,dst,action = paid
+        elif grave:=piles.paid_grave_action(self,end,self.asked[ask]):
+            loc,dst,grave_uid = grave
+            src = loc[0],GRAVE,loc[2]+1
+            action = 2
+            if self.uids[end:end+3]!=[grave_uid]*3:
+                return None
+        else:
             return None
-        src,dst,action = paid
         releases = {place(r[2]) for r in rows[start:end]}
         if len(releases)!=end-start or any(z>=7 or i for _,z,i in releases):
             return None
@@ -102,6 +110,21 @@ class Mend:
             calls = point.ways[point.n-1]
             if prompt[:2]==("WaitInput",2):
                 if not releases and point.cursor==start and calls==[("DuelComDoCommand",*src,action)]:
+                    if grave_uid:
+                        # A later hand reassignment can replace a local
+                        # handle. Match the same public stay inside the
+                        # saved command, not a handle from a later state.
+                        receipt = self.arrivals.by_row[end]
+                        arrival = self.arrivals.entered[receipt[0]]-1
+                        if arrival>=len(point.came):
+                            return None
+                        saved = point.came[arrival]
+                        offset = SLOTS[GRAVE][self.him]+4*(src[2]-1)
+                        cell = point.low[offset:offset+4]
+                        if (not saved or saved&1!=self.him or len(cell)!=4 or not any(cell[:2])
+                                or cell[3]*2+(cell[2]&1)!=saved
+                                or pickle.loads(point.mind)[1]["stays"].get(saved)!=receipt):
+                            return None
                     return j
                 break
             if prompt[:2]==("WaitInput",8):
@@ -110,7 +133,12 @@ class Mend:
                     break
                 releases.remove(calls[0][1:4])
             elif prompt[:2]==("WaitInput",7):
-                if point.cursor!=end or calls!=[("DuelComDoCommand",*dst,12)]:
+                if (point.cursor!=end or calls!=[("DuelComDoCommand",*dst,12)]
+                        or grave_uid and prompt[2]!=grave_uid):
+                    break
+            elif prompt[:3]==("RunDialog",10,247) and grave_uid:
+                if (prompt[3]&65535!=grave_uid
+                        or calls!=[("DuelDlgSetResult",int(rows[end][3]>>14==3))]):
                     break
             elif prompt[:2]!=("RunDialog",3) or calls not in ([("DuelDlgSetResult",1)],[("DuelDlgSetResult",0)]):
                 break

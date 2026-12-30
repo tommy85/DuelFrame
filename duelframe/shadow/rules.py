@@ -3180,8 +3180,8 @@ class Rules:
                 return slot
 
     def tribute_placement(self):
-        """A completed Tribute group leaves exactly one hand card to
-        place. Its pending native UID and public hand index must agree."""
+        """The pending placement must still belong to the same hand
+        card or public grave stay that initiated the command."""
         p,at = self.him,self.cursor
         if (not self.waiting or self.waiting[:2]!=("WaitInput",7) or self.waiting[3:]!=(-1,p)
                 or not self.waiting[2] or not 0<at<=len(self.want)
@@ -3190,9 +3190,18 @@ class Rules:
         if self.next>=len(self.asked) or not at<self.asked[self.next]["end"]<=len(self.want):
             return False
         following = self.want[at+1:min(at+3,self.asked[self.next]["end"])]
-        if not (paid:=paid_hand_action(self.want[at],p,following)):
-            return paid
-        src,dst,_ = paid
+        paid = paid_hand_action(self.want[at],p,following)
+        if paid is None:
+            grave = piles.paid_grave_action(self,at,self.asked[self.next])
+            if not grave:
+                return grave
+            src,dst,unit = grave
+            if piles.current(self,at)!=unit or self.uid(*src)!=unit:
+                return False
+        elif paid:
+            src,dst,_ = paid
+        else:
+            return False
         mid = self.want[at][4]
         uid = self.uid(*src)
         if (uid!=self.waiting[2] or mid and self.card(uid)!=mid or self.e.waiting!=self.waiting
@@ -4886,7 +4895,7 @@ class Rules:
                 if (paid:=self.tribute_placement()) is not None:
                     if not paid or paid not in there:
                         return []
-                    self.stats["placement bound to paid hand command"] += 1
+                    self.stats["placement bound to paid summon command"] += 1
                     return [do(*there[paid],12)]
                 if (b and c == -1 and rows and rows[0][:3] == ["CardMove",11<<16,him | DECK<<1]
                         and (named := self.reserved_set()) is not None):
