@@ -5,7 +5,7 @@ from types import SimpleNamespace as Obj
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from duelframe.shadow import pending, reciprocal
+from duelframe.shadow import engine, pending, reciprocal
 from duelframe.shadow.base import DECK, HAND, LOW
 from duelframe.shadow.shadow import Shadow
 
@@ -28,6 +28,8 @@ def scene(me=0,actor=1,submitting=False):
                  said=dict(text=88,mix=[]),shown={DECK:({},{})})
     e = Mock(work=bytearray(LOW),waiting=waiting)
     struct.pack_into("<II",e.work,pending.OPERATION,pending.BLIND_GROUP,2)
+    struct.pack_into("<HHI",e.work,engine.LIST_SEAT,256+actor,138,1)
+    struct.pack_into("<HH",e.work,engine.LIST_COUNT,3,60)
     e.side_effect = lambda fn,*args: counts[args[0]][args[1]] if fn=="DuelGetCardNum" else {
         "DuelGetTurnNum":4,"DuelWhichTurnNow":1,"DuelGetCurrentPhase":2}[fn]
     deck = [[2,4,6],[3,5,7]]
@@ -126,6 +128,7 @@ class PairedBlind(TestCase):
         self.assertEqual(exits,((1,91,22),(0,90,21)))
         work = s.e.work
         struct.pack_into("<I",work,pending.LENGTH,5)
+        struct.pack_into("<H",work,pending.QUEUE+16,0x35)
         struct.pack_into("<2H",work,pending.MEMBER_UIDS,2,3)
         for i,(p,dst,_) in enumerate(exits):
             struct.pack_into("<8H",work,pending.QUEUE+24*i,0x3e,(2+p)<<6|DECK*2|p,dst,0x4000,0x53|p<<15,2+p,0,1)
@@ -144,8 +147,21 @@ class PairedBlind(TestCase):
             self.assertLessEqual(changes,{pending.MEMBER_UIDS+me*2,start+2,start+3,start+10})
             self.assertFalse(reciprocal.settle(s,exits))
 
+    def test_live_menu_owns_the_selection_even_if_the_outer_operation_is_stale(self):
+        s = scene()
+        struct.pack_into("<II",s.e.work,pending.OPERATION,1,10)
+        self.assertEqual(reciprocal.paired(s,self.items),())
+        for off in (engine.LIST_SEAT,engine.LIST_KIND,engine.LIST_COUNT,engine.LIST_SOURCE):
+            s.e.work[off] ^= 1
+            self.assertIsNone(reciprocal.paired(s,self.items))
+            s.e.work[off] ^= 1
+        s,exits = self.queued(1)
+        struct.pack_into("<II",s.e.work,pending.OPERATION,1,10)
+        self.assertTrue(reciprocal.settle(s,exits))
+
     def test_no_partial_repair_after_a_shift_or_conflict(self):
-        for off in (pending.STAGE,pending.LENGTH,pending.MEMBER_UIDS,pending.MEMBER_UIDS+2,
+        for off in (engine.LIST_SEAT,engine.LIST_KIND,engine.LIST_SEAT+4,engine.LIST_COUNT,engine.LIST_SOURCE,
+                    pending.QUEUE+16,pending.LENGTH,pending.MEMBER_UIDS,pending.MEMBER_UIDS+2,
                     *(pending.QUEUE+i*24+j for i in (0,1) for j in (0,2,4,6,8,10,12,14))):
             s,exits = self.queued(0)
             s.e.work[off] ^= 1
@@ -160,11 +176,26 @@ class PairedBlind(TestCase):
             s.way = lambda u:u==bound
             self.assertFalse(reciprocal.settle(s,exits))
 
+    def test_player_zero_starts_and_the_second_confirmation_is_for_player_one(self):
+        s,exits = self.queued(0)
+        s.want[0][1] = s.want[1][1] = 0
+        s.public.chain[0].update(player=0,uid=18)
+        s.uids[0] = 18
+        w = s.e.work
+        struct.pack_into("<H",w,engine.LIST_SEAT,257)
+        at = pending.QUEUE
+        w[at:at+16],w[at+24:at+40] = w[at+24:at+40],w[at:at+16]
+        self.assertFalse(reciprocal.settle(s,exits[::-1]))
+        struct.pack_into("<H",w,at+16,0x8035)
+        with patch.dict(s.public.chain[0],uid=28):
+            self.assertFalse(reciprocal.settle(s,exits[::-1]))
+        self.assertTrue(reciprocal.settle(s,exits[::-1]))
+
     def test_own_return_has_history_even_without_an_opponent_way(self):
         for bound in (2,4,6):
             s,exits = self.queued(0)
             s.card = lambda u:21 if u in (4,6) else 11
-            s.uids[0] = bound
+            s.uids[1] = bound
             self.assertFalse(reciprocal.settle(s,exits))
             s.uids = [19,0,bound]
             self.assertTrue(reciprocal.settle(s,exits))

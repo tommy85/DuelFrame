@@ -5,8 +5,16 @@ button. The buttons have no shared permutation across simulations.
 """
 import struct
 
-from .engine import DECK, HAND, blind_count
-from .pending import BLIND_GROUP, LENGTH, MEMBER_UIDS, OPERATION, QUEUE, STAGE, word
+from .engine import DECK, HAND, LIST_COUNT, LIST_SEAT, blind_count
+from .pending import LENGTH, MEMBER_UIDS, QUEUE, word
+
+
+def same_list(work, owner, n, source):
+    """The outer operation can still describe an earlier activation.
+    Use the live single-selection header and its actual source."""
+    return (len(work) >= MEMBER_UIDS+4 and 2 <= n <= 255 and source
+            and struct.unpack_from("<HHI",work,LIST_SEAT) == (256+owner,138,1)
+            and struct.unpack_from("<HH",work,LIST_COUNT) == (n,source))
 
 
 def paired(s, items, *, submitting=False):
@@ -21,8 +29,7 @@ def paired(s, items, *, submitting=False):
     if (not link or at < 2 or not 2 <= n <= 255 or s.next >= len(s.asked)
             or s.e.waiting != s.waiting or s.public.activating or s.public.locked
             or any(s.public.shown[DECK]) or s.public.said != dict(text=88,mix=[])
-            or items != [[0,0,DECK,0,0x804,0]]*n or len(s.e.work) < MEMBER_UIDS+4
-            or word(s.e.work,OPERATION) != BLIND_GROUP or word(s.e.work,STAGE) != 2):
+            or items != [[0,0,DECK,0,0x804,0]]*n):
         return None
     active = [x for x in s.public.chain if x["number"] == link or x["state"] == 1]
     if len(active) != 1:
@@ -36,7 +43,7 @@ def paired(s, items, *, submitting=False):
     first = s.waiting[1] == p
     actor = p if first else 1-p
     if ((submitting and first) or (not submitting and actor == me)
-            or s.waiting != ("RunList",actor,138,0,actor)):
+            or s.waiting != ("RunList",actor,138,0,actor) or not same_list(s.e.work,actor,n,mid)):
         return None
     # On entry to run(), the current answer has joined the stack.
     count = 2 + int(not first) + int(submitting)
@@ -135,9 +142,19 @@ def settle(s, exits):
     instance references before writing. Never assign the other deck.
     """
     work = s.e.work
-    if (len(exits) != 2 or {x[0] for x in exits} != {0,1} or len(work) < MEMBER_UIDS+4
-            or word(work,OPERATION) != BLIND_GROUP or word(work,STAGE) != 2
-            or word(work,LENGTH) != 5):
+    if (len(exits) != 2 or {x[0] for x in exits} != {0,1} or not 1 <= s.next < len(s.asked)
+            or not 2 <= s.cursor < len(s.want) or not s.asked[s.next-1].get("said")):
+        return False
+    actor = exits[1][0]
+    first,step = s.want[s.cursor-2:s.cursor]
+    count = blind_count(s.asked[s.next-1]["said"][0]["frame"])
+    if (first[:2] != ["ChainRun",257*(1-actor)] or first[3] != s.public.resolving
+            or step != ["ChainStep",first[1],first[2],0,first[4]]
+            or [x.get("uid") for x in s.public.chain if x["number"] == first[3] and x["state"] == 1
+                and (x["player"],x["zone"],x["card"]) == (1-actor,first[2],first[4])] != [s.uids[s.cursor-2]]
+            or not s.uids[s.cursor-2]
+            or not same_list(work,actor,count,first[4])
+            or word(work,LENGTH) != 5 or word(work,QUEUE+16)&65535 != 0x35|actor<<15):
         return False
     group = struct.unpack_from("<2H",work,MEMBER_UIDS)
     for i,(owner,dst,code) in enumerate(exits):
