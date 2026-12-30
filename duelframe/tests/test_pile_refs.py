@@ -186,6 +186,52 @@ class PublicPiles(unittest.TestCase):
         actor.exchange_history(point, 56, 80, 1)
         self.assertEqual(pickle.loads(point.mind)[1]["pile_entry"], {80: 19, 56: 10})
 
+    def test_chain_source_is_fixed_even_when_a_new_hand_binding_moves_a_target(self):
+        public = Public(self.game)
+        public.event("ChainSet",0,4,40<<16|1)
+        public.locked = [dict(slot=(0,4,0),uid=40)]
+        public.event("ChainSet",0,8,56<<16|2)
+        saved = {k:v for k,v in vars(public).items() if k!="e"}
+        point = SimpleNamespace(came=[40,56,0,40,56,56,40],here={},low=[],mind=pickle.dumps([saved,{}]))
+        actor = Mend()
+        actor.want = [["ChainSet",0,4,1,101],["ChainSet",0,8,2,101],["HandShuffle",0,0,0,0],
+                      ["CardMove",0,26,16416,101],["ChainRun",0,8,2,101],["ChainEnd",0,8,2,101],
+                      ["ChainRun",0,4,1,101]]
+        actor.cross = lambda *args:False
+        actor.exchange_history(point,40,56,3)
+        vars(public).update(pickle.loads(point.mind)[0])
+        self.assertEqual(point.came,[40,56,0,56,56,56,40])
+        self.assertEqual([x["uid"] for x in public.chain],[40,56])
+        self.assertEqual(public.chain[1]["targets"][0]["uid"],56)
+        public.event("ChainEnd",0,8,56<<16|2)
+        public.event("ChainRun",0,4,40<<16|1)
+        public.event("CardDisable",0,18,56)
+        self.assertEqual(public.told,[])
+        public.event("CardDisable",0,18,40)
+        self.assertEqual(public.told,[["CardDisable",0,0,1,101]])
+        public.event("ChainEnd",0,4,40<<16|1)
+        public.event("CardDisable",0,18,40)
+        self.assertEqual(public.told,[])
+
+    def test_only_new_links_follow_rebound_activations(self):
+        actor = Mend()
+        actor.want = [["ChainSet",0,4,1,101],["HandShuffle",0,0,0,0],
+                      ["ChainSet",0,9,2,101],["ChainRun",0,9,2,101],
+                      ["ChainEnd",0,9,2,101],["ChainRun",0,4,1,101]]
+        actor.cross = lambda *args:False
+        def saved(uids):
+            chain = [dict(number=i,uid=u,targets=[]) for i,u in enumerate(uids,1)]
+            return pickle.dumps([dict(chain=chain),{}])
+        point = SimpleNamespace(came=[40,0,56,56,56,40],here={},low=[],mind=saved([40,56]))
+        actor.exchange_history(point,40,56,2)
+        self.assertEqual(point.came,[40,0,40,40,40,40])
+        self.assertEqual([l["uid"] for l in pickle.loads(point.mind)[0]["chain"]],[40,40])
+        actor.want.extend([["ChainEnd",0,4,1,101],["ChainSet",0,4,1,101],["ChainRun",0,4,1,101]])
+        point = SimpleNamespace(came=[40,0,56,56,56,40,40,40,40],here={},low=[],mind=saved([40]))
+        actor.exchange_history(point,40,56,2)
+        self.assertEqual(point.came[-3:],[40,56,56])
+        self.assertEqual(pickle.loads(point.mind)[0]["chain"][0]["uid"],56)
+
     def test_late_identity_exchange_updates_both_ends_of_live_equips(self):
         # No pile entry is active for any of these objects.
         public = dict(equips={20:4,10:4,111:55},locked=[dict(uid=4)],

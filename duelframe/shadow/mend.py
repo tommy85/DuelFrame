@@ -389,6 +389,25 @@ class Mend:
         """
         moved_intact = self.cross(point.low, one, two, whole)
         swap = {one: two, two: one}
+        # Only links set inside the exchanged history are rebound
+        # on replay. A pre-existing link can run or end after the
+        # shuffle, still referring to the original engine handle.
+        rebound = set()
+        rows = getattr(self,"want",())
+        for n in range(since,len(point.came)):
+            if n < len(rows):
+                view,_,_,number,_ = rows[n]
+                if view=="ChainSet":
+                    if number==1:
+                        rebound.clear()
+                    rebound.add(number)
+                elif view in ("ChainRun","ChainEnd"):
+                    recorded = number in rebound
+                    if view=="ChainEnd" and number==1:
+                        rebound.clear()
+                    if not recorded:
+                        continue
+            point.came[n] = swap.get(point.came[n],point.came[n])
         # The saved seat belongs to this exact engine snapshot. A later
         # disclosure may have exchanged a hidden UID with one already in
         # a visible pile. Its public stay follows the same exchange.
@@ -427,7 +446,8 @@ class Mend:
                 references = list(public.get("locked", ()))
                 for link in public.get("chain", ()):
                     references.extend(link["targets"])
-                    references.append(link)
+                    if link.get("number") in rebound:
+                        references.append(link)
                 if public.get("activating"):
                     active = public["activating"]
                     references.append(active)
@@ -440,7 +460,6 @@ class Mend:
                 for item in {id(item): item for item in references}.values():
                     item["uid"] = uid(item["uid"])
                 point.mind = pickle.dumps(mind, -1)
-        point.came = [swap.get(u, u) if n >= since else u for n, u in enumerate(point.came)]
         point.here = {w: swap.get(u, u) if self.book.first[w] is not None and self.book.first[w] >= since else u
                       for w, u in point.here.items()}
 
