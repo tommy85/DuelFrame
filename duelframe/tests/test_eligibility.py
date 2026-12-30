@@ -466,6 +466,70 @@ class Conditions(unittest.TestCase):
         s.public.shown[DECK][1][5] = 3
         self.assertFalse(checks.constraints(s))
 
+    def test_public_field_payment_after_an_observed_recovery(self):
+        s = self.s
+        old = slot(1,GRAVE,0,True)
+        recovered = slot(1,HAND,1)
+        self.trace(["ChainRun",257,1,1,450],["ChainStep",257,1,0,450],
+                   ["CardMove",0,old,recovered,451],["CardLockon",1,HAND|1<<8,2,451],
+                   ["ChainEnd",257,1,1,450],["HandShuffle",1,0,0,0],
+                   ["CardHappen",slot(1,1,face=True),450,12<<16,450],
+                   ["CardMove",1<<24,slot(1,12,face=True),old,452],["ChainSet",257,1,1,450])
+        s.uids = [15,0,17,17,15,0,15]
+        s.arrivals = SimpleNamespace(by_row={2:(4,1,GRAVE,451)})
+        s.public.locked = []
+        s.uid = lambda p,z,i:{(1,1,0):15,(1,12,0):21,(1,HAND,0):5,(1,HAND,1):17}.get((p,z,i),0)
+        s.card = {5:MONSTER,15:450,17:451,21:452}.get
+        s.real = {5:0,17:451}.get
+        s.pile = lambda p,z:[5,17] if z==HAND else []
+        s.e.side_effect = lambda op,*args: (dict(DuelGetTurnNum=1,DuelWhichTurnNow=1,DuelGetCurrentPhase=2,
+            DuelGetCardFace=int(len(args)>1 and args[1]!=HAND)).get(op,0)
+            if op!="DuelGetCardNum" else {1:1,HAND:2,12:1}.get(args[1],0))
+        counts = [[0]*18,[0]*18]
+        counts[1][1],counts[1][GRAVE],counts[1][HAND] = 1,1,2
+        cells = [dict(player=1,locate=z,index=0,face_up=True,card_id=m) for z,m in ((1,450),(GRAVE,452))]
+        board = dict(my_player=0,counts=counts,cards=cells,turn=1,turn_player=1,phase=2)
+        link = dict(player=1,zone=1,number=1,card=450,effect=12,now=[1,1,0],targets=[],state=0)
+        ask = ["RunDialog",4,1,3]
+        facts = dict(log_at=6,log=s.want[6:],chain=[link],ask=ask,locked=[],activating=None,resolving=None)
+        s.asked[0].update(ask=ask,said=[dict(frame=dict(board=board),facts=facts)])
+        s.asked.insert(0,dict(end=6))
+        s.cursor,s.next = 6,1
+        values = {450:(33,2,4,3),451:(33,2,4,8),452:(0x80002,0,0,0)}
+        with patch.dict(checks.PRINTED,values),patch.dict(checks.NORMAL_TRAITS,{449:(2,4,2,0,0)},clear=True):
+            self.assertEqual(checks.constraints(s),{5:449})
+            s.cursor = 7
+            s.public.activating = dict(player=1,zone=1,card=450,effect=12,uid=15)
+            s.public.said = dict(text=58,mix=[])
+            s.e.waiting = s.waiting = ("RunList",1,7,0,1)
+            s.e.list.return_value = dict(min=1,max=1,multi=1)
+            s.items = lambda:[[452,23,12,0,1,0],[452,21,12,0,1,0]]
+            s.whose,s.stats,s.stack,s.say = lambda n:0,Counter(),[],None
+            self.assertEqual(checks.constraints(s),{5:449})
+            with patch.object(s,"real",{5:449,17:451}.get):
+                self.assertEqual(checks.constraints(s),{})
+            uid,card,read = s.uid,s.card,s.e.side_effect
+            with patch.object(s,"uid",lambda p,z,i:22 if z==12 else uid(p,z,i)), \
+                    patch.object(s,"card",lambda u:452 if u==22 else card(u)):
+                self.assertIsNone(checks.recovered_field_cost(s,7,9))
+            def visible(u):
+                if u==21:
+                    self.fail("face-down field name read")
+                return card(u)
+            with patch.object(s,"card",visible),patch.object(s.e,"side_effect",
+                    lambda op,*args:0 if op=="DuelGetCardFace" and args[1]==12 else read(op,*args)):
+                self.assertIsNone(checks.recovered_field_cost(s,7,9))
+            s.e.side_effect = read
+            self.assertEqual(s.ways(),[[("DuelListSetCardExData",1,1),("DuelListSetIndex",1)]])
+            s.items = lambda:[[452,23,12,0,1,0]]
+            self.assertEqual(s.ways(),[])
+            for obj,k,v in ((link,"effect",11),(cells[1],"card_id",451),(s.arrivals.by_row,2,(4,0,GRAVE,451)),
+                            (s.asked[0],"end",5),(facts,"log_at",5),(checks.PRINTED,451,(33,2,8,8))):
+                with patch.dict(obj,{k:v}):
+                    self.assertIsNone(checks.recovered_field_cost(s,7,9))
+            s.uids[4] = 23
+            self.assertIsNone(checks.recovered_field_cost(s,7,9))
+
     def test_an_expired_spell_between_the_summon_and_its_payment(self):
         s = self.s
         src = slot(1,1,face=True)

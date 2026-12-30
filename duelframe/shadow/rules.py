@@ -5608,6 +5608,16 @@ class Rules:
                 p.offer[call[1]] for call in p.ways[p.n - 1] if call[0] == "DuelListSetCardExData" and call[2] == 1 and call[1] < len(p.offer)
             ] + taken
         cards = [x[:3] for x in xs]
+        if (b==7 and multi and low==high==1 and not taken and rows and rows[0][:2]==["CardMove",1<<24]
+                and self.next<len(self.asked) and (fixed:=eligibility.recovered_field_cost(
+                    self,self.cursor,self.asked[self.next]["end"]))):
+            uid,mid,_ = fixed
+            paid = [i for i,card in enumerate(cards) if card[1]==uid]
+            if (self.waiting!=("RunList",him,7,0,him) or e.waiting!=self.waiting
+                    or self.public.said!=dict(text=58,mix=[]) or len(paid)!=1 or cards[paid[0]]!=[mid,uid,12]):
+                return []
+            self.stats["field payment bound after recovery"] += 1
+            return [d.submit(e,view,b,dict(api="multi",args=paid))]
         if (b in (6,39) and not multi and low == high == 1 and not taken
                 and rows and rows[0][0] == "CardLockon"
                 and (fixed := declared.selection(self,cards)) is not None):

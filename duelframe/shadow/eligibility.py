@@ -531,6 +531,71 @@ def payment(s, at, end):
     return z, cost, effect[4] if effect[2] == effect[4] else None
 
 
+def recovered_field_cost(s,at,end):
+    """A second activation of the same monster pays the face-up field
+    card after recovering a monster. The public recovery establishes a
+    shared class without disclosing a different hand card."""
+    n,p = end-3,s.him
+    if (n<6 or not n<=at<=n+1 or end>len(s.want) or s.next>=len(s.asked)
+            or s.want[n][0]!="CardHappen" or s.want[n+1][:2]!=["CardMove",1<<24]
+            or place(s.want[n+1][2])!=(p,12,0) or s.public.chain or s.public.resolving or s.public.locked):
+        return None
+    q = s.asked[s.next]
+    if (not q.get("said") or q["end"]!=end or not s.next or s.asked[s.next-1]["end"]!=n):
+        return None
+    action,paid,link = s.want[n:end]
+    z,mid,effect = place(action[1])[1],action[4],action[3]>>16
+    where = 1<<14 | z<<1 | p
+    cost = paid[4]
+    key = [p*257,z,1,mid]
+    if (z>=7 or not effect or mid not in PRINTED or not PRINTED[mid][0]&1
+            or action!=["CardHappen",where,mid,effect<<16,mid] or link!=["ChainSet",*key]
+            or paid[2]!=p | 12<<1 | 1<<14 or PRINTED.get(cost,(0,))[0]&0x80002!=0x80002):
+        return None
+    packet = q["said"][0]
+    facts,board = packet["facts"],packet["frame"]["board"]
+    source,payer = s.uid(p,z,0),s.uid(p,12,0)
+    active = dict(player=p,zone=z,card=mid,effect=effect,uid=source)
+    grave = s.e("DuelGetCardNum",p,GRAVE)
+    if (not source or not payer or source==payer or payer&1!=p
+            or s.e("DuelGetCardNum",p,12)!=1 or not s.e("DuelGetCardFace",p,12,0)&255
+            or s.card(payer)!=cost
+            or s.public.activating!=(active if at>n else None) or at>n and s.uids[n]!=source
+            or facts.get("log_at")!=n or facts.get("log")!=s.want[n:end] or facts.get("ask")!=q["ask"]
+            or facts.get("locked")!=[] or facts.get("resolving") is not None or facts.get("activating") is not None
+            or board.get("turn")!=s.e("DuelGetTurnNum") or board.get("turn_player")!=p
+            or s.e("DuelWhichTurnNow")!=p or board.get("phase") not in (2,4)
+            or board["phase"]!=s.e("DuelGetCurrentPhase")
+            or facts.get("chain")!=[dict(player=p,zone=z,number=1,card=mid,effect=effect,
+                                        now=[p,z,0],state=0,targets=[])]
+            or board.get("my_player")!=s.me or board["counts"][p][12] or board["counts"][p][GRAVE]!=grave+1
+            or visible_object(s,board,(p,z,0),source)!=mid
+            or paid[3]!=p | GRAVE<<1 | grave<<6 | 1<<14):
+        return None
+    received = [x for x in board["cards"] if x["player"]==p and
+                (x["locate"]==12 or x["locate"]==GRAVE and x["index"]==grave)]
+    if len(received)!=1 or received[0]["locate"]!=GRAVE or received[0]["face_up"] is not True or received[0]["card_id"]!=cost:
+        return None
+    run,step,move,show,close,mix = s.want[n-6:n]
+    found,hand = move[4],s.pile(p,HAND)
+    u = s.uids[n-4]
+    i = place(move[3])[2]
+    if (run!=["ChainRun",*key] or step!=["ChainStep",257*p,z,0,mid]
+            or close!=["ChainEnd",*key] or mix!=["HandShuffle",p,0,0,0]
+            or s.uids[n-6]!=source or s.uids[n-2]!=source or s.uids[n-3]!=u
+            or move[:3]!=["CardMove",0,paid[3]]
+            or not (entry:=s.arrivals.by_row.get(n-4)) or entry[1:]!=(p,GRAVE,found)
+            or move[3]!=p | HAND<<1 | i<<6 or show!=["CardLockon",p,HAND | i<<8,2,found]
+            or len(hand)!=s.e("DuelGetCardNum",p,HAND) or len(hand)!=board["counts"][p][HAND]
+            or not all(hand) or len(hand)!=len(set(hand)) or source in hand or payer in hand
+            or i!=len(hand)-1 or u not in hand or u&1!=p or s.card(u)!=found or s.real(u)!=found
+            or found not in PRINTED or not PRINTED[found][0]&1):
+        return None
+    traits = PRINTED[mid][1:3]
+    if all(traits) and traits==PRINTED[found][1:3]:
+        return payer,cost,traits
+
+
 def disclosed_hand_cost(s, at):
     """A publicly completed payment proves this particular slot qualified.
 
@@ -3182,6 +3247,13 @@ def constraints(s):
         return roles
     if roles := public_costs.classes(s,at,end,available):
         return roles
+    if proof := recovered_field_cost(s,at,end):
+        # A candidate must be summonable without a Tribute. Restrict
+        # the temporary role to the observed Attribute and race.
+        samples = {m for m,v in NORMAL_TRAITS.items() if v[:2]==proof[2] and 1<=v[2]<=4}
+        if samples and not any(s.real(u) in samples for u in s.pile(p,HAND)):
+            if MONSTER not in samples and (slots:=anonymous(HAND,MONSTER)):
+                return {slots[0]:min(samples)}
     if roles := detached_search(s,at,end):
         return roles
     if tribute := tribute_level(s,at,end):
