@@ -739,8 +739,8 @@ class Rules:
         return self.resolved_change(offered, race=False)
 
     def summoned_level(self, uid, rows):
-        """A hand effect just summoned its own source. The level prompt
-        refers to the field instance, even though its link is in hand.
+        """The resolving effect just summoned its own source. The level
+        prompt refers to the monster while the link keeps the old zone.
         A later Synchro group can include a new arrival, whose printed
         Level must not be attributed to another earlier occupant.
         """
@@ -754,10 +754,12 @@ class Rules:
         move,summon,success = self.want[at-3:at]
         printed,dst = move[4],move[3]
         slot = place(dst)
-        if (not link or link[1] != HAND or link[3] != printed or not printed or slot[0] != p or slot[1] >= 7 or slot[2]
+        if (not link or not 7 <= link[1] <= HAND or link[3] != printed or not printed
+                or slot[0] != p or slot[1] >= 7 or slot[2]
                 or self.public.chain[link[2]-1]["uid"] != uid or self.uids[at-3:at] != [uid]*3
                 or rows[0] != ["ChainEnd",*link] or self.e.dialog()["mix"] != [[1,463],[5,printed]]
-                or move[:2] != ["CardMove",3<<16] or place(move[2])[:2] != (p,HAND) or not dst>>14&1
+                or move[:2] != ["CardMove",3<<16] or place(move[2])[:2] != (p,link[1]) or not dst>>14&1
+                or link[1] != HAND and move[2] != (1<<14 | link[1]<<1 | p)
                 or summon != ["RunSpSummon",dst,0,0,printed] or success != ["CutinSuccess",p,0,4,printed]
                 or self.uid(*slot) != uid or self.card(uid) != printed or not self.e("DuelGetCardFace",*slot)&255):
             return None
@@ -771,34 +773,43 @@ class Rules:
         with d.aside(self.e):
             seen = []
             d.after(self.e,calls,seen,stop_at="ChainEnd")
-            close = ("ChainEnd",257*p,HAND,uid<<16 | link[2])
+            close = ("ChainEnd",257*p,link[1],uid<<16 | link[2])
             if ([v for v in seen if v[0]!="CardUpdate"] != [close]
                     or self.uid(*slot) != uid or self.card(uid) != printed
                     or not self.e("DuelGetCardFace",*slot)&255 or self.e.basic(*slot)[9] != total):
                 return None
         return calls
 
-    def revived_material(self,rows,k,mid):
-        """A lower link can supply the missing material. Use its
-        already public grave target, even among identical printings."""
+    def lower_material(self,rows,k,mid):
+        """A lower link can supply its own face-up source or its public
+        grave target. Identify the actual instance before the move."""
         p = self.him
         if (k<2 or k+4>len(rows) or not self.public.resolving
                 or not piles.resolving_link(self.public,p)
-                or declared.snapshot(rows[:k+4],self.public.chain[:self.public.resolving]) is None
-                or any(r[0]=="CardMove" and (p,GRAVE) in (place(r[2])[:2],place(r[3])[:2])
-                       for r in rows[:k])):
+                or declared.snapshot(rows[:k+4],self.public.chain[:self.public.resolving]) is None):
             return False
         run,step,move,_,_,close = rows[k-2:k+4]
         old = place(move[2])
         if (run[0]!="ChainRun" or run[1]!=257*p or not 1<=run[3]<self.public.resolving
-                or old[:2]!=(p,GRAVE) or move[2]>>14!=1
+                or old[0]!=p or move[2]>>14!=1
                 or step!=["ChainStep",run[1],run[2],0,run[4]] or close!=["ChainEnd",*run[1:]]):
             return False
         link = self.public.chain[run[3]-1]
+        if (link["state"]!=0 or link["number"]!=run[3] or link["player"]!=p
+                or link["zone"]!=run[2] or link["card"]!=run[4]):
+            return False
+        if 7 <= old[1] < HAND:
+            if (old != (p,run[2],0) or run[4]!=mid or link.get("targets")!=[]
+                    or not self.same_monster(rows[:k],old[:2])):
+                return False
+            uid = self.uid(*old)
+            return (bool(uid) and uid==link.get("uid") and self.card(uid)==mid
+                    and self.e("DuelGetCardFace",*old)&255 != 0)
+        if old[1]!=GRAVE or any(r[0]=="CardMove" and (p,GRAVE) in (place(r[2])[:2],place(r[3])[:2])
+                                for r in rows[:k]):
+            return False
         uid = piles.current(self,self.cursor+k)
         return (bool(uid) and self.card(uid)==mid and self.uid(*old)==uid
-                and link["state"]==0 and link["number"]==run[3] and link["player"]==p
-                and link["zone"]==run[2] and link["card"]==run[4]
                 and link.get("targets")==[dict(slot=old,uid=uid)])
 
     def public_synchro_gap(self,rows,slot,printed):
@@ -831,6 +842,8 @@ class Rules:
             if len(materials) < 2 or materials.get(slot) != printed:
                 return None
             before = rows[:n-len(materials)]
+            if not eligibility.material_timing(self,before):
+                return None
             destination = place(row[3])
             if destination not in materials and (self.uid(*destination) or not self.same_monster(before,destination[:2])):
                 return None
@@ -862,14 +875,13 @@ class Rules:
                         return None
                     level = self.e.basic(*where)[9]
                 else:
-                    # This previously empty slot must have a public
-                    # arrival from the main deck or a verified revival.
+                    # A public arrival from the deck or a lower link.
                     arrivals = [k for k,r in enumerate(before) if r[0] == "CardMove" and place(r[3]) == where]
                     if len(arrivals) != 1:
                         return None
                     k = arrivals[0]
                     origin,cell = before[k][2:4]
-                    if (origin!=p | DECK<<1 and not self.revived_material(before,k,mid)
+                    if (origin!=p | DECK<<1 and not self.lower_material(before,k,mid)
                             or not cell>>14&1 or before[k:k+3] != [["CardMove",3<<16,origin,cell,mid],
                             ["RunSpSummon",cell,0,0,mid],["CutinSuccess",p,0,4,mid]]
                             or not self.same_monster(before[:k]+before[k+1:],where[:2])):
@@ -5275,6 +5287,10 @@ class Rules:
                     self.stats[f"public {stat} change at resolution"] += 1
                     return [change]
                 words = [v for k, v in e.dialog()["mix"] if k == 1][:1] if b == 1 else [b]
+                # Compare levels over the same public interval as shown_.
+                # No extra identity lookups are needed for the later rows.
+                if words == [463] and self.next < len(self.asked):
+                    rows = self.want[self.cursor:self.asked[self.next]["end"]]
                 if b==1 and words==[191] and self.deck_activation(c):
                     self.stats["activation at published spell or trap position"] += 1
                     return [say(1)]
@@ -5297,10 +5313,6 @@ class Rules:
                         return [say(0)]
                 if words and (transfer := self.public_transfer(words[0], rows)) is not None:
                     return [say(transfer)]
-                # Match the interval used by shown_ without expanding
-                # identity searches for unrelated commands.
-                if words and words[0] == 463 and self.next < len(self.asked):
-                    rows = self.want[self.cursor:self.asked[self.next]["end"]]
                 if (said := self.yes(words, rows)) is not None:
                     return [say(said), say(1 - said)]
             if a == 3 and b == 1:

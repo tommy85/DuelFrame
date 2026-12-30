@@ -182,11 +182,12 @@ class SynchroLevel(unittest.TestCase):
         def run(engine,calls,seen,*,stop_at):
             self.assertEqual(stop_at,"ChainEnd")
             self.projecting = True
-            seen.append(("ChainEnd",0,HAND,34<<16 | self.s.public.resolving))
+            source = self.s.public.chain[self.s.public.resolving-1]
+            seen.append(("ChainEnd",0,source["zone"],34<<16 | self.s.public.resolving))
             seen.extend(extra)
         self.projecting = False
         with patch.object(d,"aside",return_value=nullcontext()),patch.object(d,"after",side_effect=run):
-            return self.s.summoned_level(34,self.s.want[3:])
+            return self.s.summoned_level(34,self.s.want[self.s.cursor:])
 
     def test_the_public_group_and_isolated_level_change_must_agree(self):
         self.assertEqual(self.check_level(),[("DuelDlgSetResult",1)])
@@ -212,6 +213,13 @@ class SynchroLevel(unittest.TestCase):
         s.arrivals = Obj(by_row={6:s.seat.stays[44]})
         s.e.side_effect = lambda *args:1
         self.assertEqual(self.check_level(),[("DuelDlgSetResult",1)])
+        s.want.insert(4,["CardDisable",0,0,1,53])
+        s.asked[0]["end"] += 1
+        s.arrivals.by_row[7] = s.seat.stays[44]
+        self.assertIsNone(self.check_level())
+        s.want.pop(4)
+        s.asked[0]["end"] -= 1
+        del s.arrivals.by_row[7]
         for obj,k,v in ((target,"uid",46),(target,"slot",(0,GRAVE,1)),
                         (s.arrivals.by_row,6,(9,0,GRAVE,54)),(s.public.chain[0],"state",2)):
             with patch.dict(obj,{k:v}):
@@ -230,6 +238,70 @@ class SynchroLevel(unittest.TestCase):
         s.asked[0]["end"] = len(s.want)
         s.want[9][4] = 54
         self.assertIsNone(self.check_level())
+
+    def support_links(self):
+        s = self.s
+        s.public.chain[0].update(zone=8,number=2)
+        s.public.resolving = 2
+        s.public.chain.insert(0,dict(number=1,state=0,player=0,zone=10,card=54,uid=44,targets=[]))
+        s.uid = lambda p,z,i:{0:30,3:34,10:44}.get(z,0)
+        s.card = {30:53,34:55,44:54,46:54}.get
+        s.want[0][2] = zone(0,8)
+        s.want[3][2:4] = 8,2
+        s.want[4][2] = zone(0,10)
+        s.want[7:7] = [["ChainEnd",0,10,1,54]]
+        s.want[4:4] = [["ChainRun",0,10,1,54],["ChainStep",0,10,0,54]]
+        s.asked[0]["end"] = len(s.want)
+        return s
+
+    def test_two_face_up_supports_become_materials_on_separate_links(self):
+        s = self.support_links()
+        self.assertEqual(self.check_level(),[("DuelDlgSetResult",1)])
+        for obj,key,value in ((s.public.chain[0],"uid",46),(s.public.chain[0],"zone",8),
+                              (s.public.chain[0],"targets",[dict(uid=34)]),
+                              (s.public.chain[1],"uid",46),(s.uids,2,46),
+                              (s.want[0],2,zone(0,8,0)),(s.want[6],2,zone(0,10)+64),
+                              (s.want[6],2,zone(0,10,0)),(s.want[6],2,zone(1,10)),
+                              (s.want[5],3,1),(s.want[9],3,2),(s.want[10],3,zone(0,GRAVE)+64),
+                              (s.asked[0],"end",len(s.want)-1)):
+            with self.subTest(key=key,value=value):
+                old,obj[key] = obj[key],value
+                self.assertIsNone(self.check_level())
+                obj[key] = old
+
+    def test_support_must_be_the_same_active_instance_until_summon(self):
+        s = self.support_links()
+        for event in (["CardDisable",0,0,1,54],["CardFlipTurn",zone(0,10),1,0,54],
+                      ["CardSwap",0,zone(0,10),zone(0,9),0],
+                      ["CardMove",0,zone(0,10),zone(0,GRAVE),54]):
+            s.want.insert(4,event)
+            s.asked[0]["end"] += 1
+            self.assertIsNone(self.check_level())
+            s.want.pop(4)
+            s.asked[0]["end"] -= 1
+
+    def test_no_materials_while_a_lower_link_is_still_waiting(self):
+        s = self.support_links()
+        s.public.resolving = 3
+        s.public.chain.insert(0,dict(number=1,state=0,player=0,zone=9,card=56,uid=48,targets=[]))
+        s.public.chain[1]["number"],s.public.chain[2]["number"] = 2,3
+        s.want[3][3],s.want[4][3],s.want[9][3] = 3,2,2
+        self.assertIsNone(self.check_level())
+        s.want.insert(10,["ChainRun",0,9,1,56])
+        s.asked[0]["end"] += 1
+        self.assertIsNone(self.check_level())
+        s.want.insert(11,["ChainStep",0,9,0,56])
+        s.asked[0]["end"] += 1
+        self.assertEqual(self.check_level(),[("DuelDlgSetResult",1)])
+        s.want[11] = ["ChainEnd",0,9,1,56]
+        s.want.insert(0,["CardDisable",0,0,1,56])
+        s.cursor += 1
+        s.uids.insert(0,0)
+        s.asked[0]["end"] += 1
+        self.assertEqual(self.check_level(),[("DuelDlgSetResult",1)])
+        for n,mid in ((2,54),(3,55)):
+            s.want[0][3:] = n,mid
+            self.assertIsNone(self.check_level())
 
     def test_the_new_monster_requires_a_free_or_released_zone(self):
         s = self.s

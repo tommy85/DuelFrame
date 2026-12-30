@@ -1467,18 +1467,41 @@ def xyz_options(s, source, target, zone):
 def later_links(rows, chain):
     """A disabled first link may be followed by a different chain before
     this seat is asked. Match all its open links to the next observation."""
-    active, running, stepped, disabled = [], False, False, set()
+    return follow_links(rows, chain, [], set())
+
+
+def material_timing(s, rows):
+    """The current effect has started. The public materials must be
+    used after the chain, or during an effect that actually resolves."""
+    n = s.public.resolving
+    if not n or not piles.resolving_link(s.public,s.him):
+        return False
+    active = [(x["player"],x["zone"],x["number"],x["card"]) for x in s.public.chain[:n]]
+    disabled = set()
+    for view,_,_,number,card in s.want[s.begin(s.cursor):s.cursor]:
+        if view == "CardDisable" and number <= n:
+            if not 1 <= number < n or active[number-1][3] != card:
+                return False
+            disabled.add(number)
+    return follow_links(rows, None, active, disabled)
+
+
+def follow_links(rows, chain, active, disabled):
+    """Consume a public sequence of links, starting either at a chain
+    boundary or inside the current link. A material group can also be
+    the next operation of a running link."""
+    running = stepped = resolving = bool(active)
     for view, a, b, n, card in rows:
         if active and view in ("TurnChange", "PhaseChange", "DuelEnd"):
             return False
         if view == "ChainSet":
-            if running or n != len(active)+1 or not card:
+            if resolving or n != len(active)+1 or not card:
                 return False
             active.append((a & 1, b, n, card))
         elif view == "ChainRun":
             if running or not active or active[-1] != (a & 1, b, n, card):
                 return False
-            running = True
+            running = resolving = True
         elif view == "ChainStep":
             if (not running or stepped or n or len(active) in disabled
                     or active[-1] != (a & 1, b, len(active), card)):
@@ -1493,7 +1516,10 @@ def later_links(rows, chain):
             if not running or active.pop() != (a & 1, b, n, card):
                 return False
             running = stepped = False
+            resolving = bool(active)
             disabled.discard(n)
+    if chain is None:
+        return not active or running and stepped
     return (not running and not disabled and all(x.get("state") == 0 for x in chain)
             and active == [(x["player"], x["zone"], x["number"], x["card"]) for x in chain])
 
