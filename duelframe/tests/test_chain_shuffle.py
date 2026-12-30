@@ -119,3 +119,53 @@ class PendingSource(unittest.TestCase):
 
     def test_unnumbered_spell_activation_still_has_a_matching_link(self):
         self.assertEqual(self.prepare(1, unnumbered=True).book.changed, 1)
+
+
+class PendingTarget(unittest.TestCase):
+    def setUp(self):
+        s = self.s = Shadow.__new__(Shadow)
+        s.want = [
+            ["HandShuffle",1,0,0,0], ["CardMove",5<<16,27,17,0], ["CardSet",1,8,0,0],
+            ["PhaseChange",0,2,0,0], ["CardHappen",32,53,12<<16,53],
+            ["CardLockon",1,8,0,0], ["ChainSet",0,16,1,53],
+            ["CardHappen",15,29,11<<16,29], ["ChainSet",1,7,2,29],
+        ]
+        s.cursor = len(s.want)
+        self.lock = dict(uid=27, slot=(1,8,0))
+        self.link = dict(uid=64, number=1, targets=[self.lock], state=0)
+        s.public = SimpleNamespace(locked=[], chain=[self.link, dict(uid=51, number=2, targets=[], state=0)])
+        s.stack = [SimpleNamespace(cursor=s.cursor, came=[0,27,0,0,64,27,64,51,51], low=[], here={})]
+        s.stats = Counter()
+        s.book = SimpleNamespace(first=[None,0,0], crossed=[(0,1,2)], changed=None)
+        s.crossing_owner = lambda at,w: 27 if w == 1 else 79
+        s.cross = lambda *args: False
+
+    def test_reapply_the_saved_target_before_resolving_a_lower_link(self):
+        s = self.s
+        self.assertTrue(s.turn_about())
+        self.assertEqual(s.book.changed, 4)
+        self.assertEqual(s.stack[-1].came[5], 79)
+        self.assertEqual(s.stats["chain targets rebound at selection"], 1)
+        self.assertFalse(s.turn_about())
+
+    def test_pending_lock_before_chain_set_and_earlier_rebuild(self):
+        s = self.s
+        s.cursor = s.stack[-1].cursor = 6
+        s.public.chain, s.public.locked = [], [self.lock]
+        self.assertEqual(s.rebound_target(0,79,27), 4)
+        s.book.changed = 1
+        self.assertTrue(s.turn_about())
+        self.assertEqual(s.book.changed, 1)
+
+    def test_require_the_unresolved_link_the_original_slot_and_the_recorded_handle(self):
+        s = self.s
+        self.assertIsNone(s.rebound_target(0,79,33))
+        for obj,key,value in ((self.lock,"slot",(1,7,0)), (self.link,"state",2),
+                              (self.link,"uid",63), (self.link,"number",2),
+                              (s.stack[-1].came,5,35), (s.want[5],3,1), (s.want[5],3,2),
+                              (s.want[0],0,"MonstShuffle"), (s.want[6],0,"ChainEnd")):
+            old,obj[key] = obj[key],value
+            self.assertIsNone(s.rebound_target(0,27,79))
+            obj[key] = old
+        s.want[7] = ["HandShuffle",1,0,0,0]
+        self.assertIsNone(s.rebound_target(7,27,79))

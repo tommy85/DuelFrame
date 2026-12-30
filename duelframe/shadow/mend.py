@@ -272,6 +272,10 @@ class Mend:
                 start = self.begin(self.cursor)
                 if row < start or self.activated_after_shuffle(row, active):
                     self.book.changed = start if self.book.changed is None else min(self.book.changed, start)
+            target = self.rebound_target(row, one, two)
+            if target is not None:
+                self.book.changed = target if self.book.changed is None else min(self.book.changed, target)
+                self.stats["chain targets rebound at selection"] += 1
             attack = self.rebound_attack(row,one,two)
             if attack is not None:
                 # The native battle still holds the participants it
@@ -295,6 +299,35 @@ class Mend:
                     self.exchange_history(p, one, two, row + 1, monsters)
             self.stats["cards that lay the other way round"] += 1
         return bool(some)
+
+    def rebound_target(self, shuffle, one, two):
+        """A late hand disclosure can exchange two face-down occupants.
+        The native chain still holds the handle recorded when a target
+        was selected. Reapply the recorded choice before resolving it.
+        An intact field shuffle does not substitute object handles.
+        """
+        if self.want[shuffle][0] != "HandShuffle":
+            return None
+
+        def affected(items):
+            return {(t["uid"], tuple(t["slot"])) for t in items if t["uid"] in (one, two)}
+
+        pending = affected(getattr(self.public, "locked", ()))
+        active = {(link["number"], link["uid"]): affected(link["targets"])
+                  for link in self.public.chain if link.get("targets") and link.get("state") != 2}
+        if not pending and not any(active.values()):
+            return None
+        recorded = self.stack[-1].came
+        start = max(shuffle, self.begin(self.cursor))
+        for n in reversed(range(max(start, shuffle + 1), min(self.cursor, len(recorded)))):
+            event, a, b, c, _ = self.want[n]
+            if event == "ChainSet":
+                pending = active.get((c, recorded[n]), ())
+            elif event == "CardHappen":
+                pending = ()
+            elif event == "CardLockon" and not c and (recorded[n], (a & 1, b & 255, b >> 8)) in pending:
+                return start
+        return None
 
     def rebound_attack(self, shuffle, one, two):
         """Locate an unfinished attack affected by a late disclosure.
