@@ -66,7 +66,7 @@ def next_request(s, current, index, subject, paid):
                     or at[2] or not row.get("card_id") or len(shown) != 1 or not shown[0].get("face_up")
                     or shown[0].get("card_id") != row["card_id"]):
                 return None
-        paid[at] = (row.get("card_id"), s.uid(*at) if at[0] != me else None)
+        paid[at] = (row.get("card_id"), s.uid(*at) if at[0] != me else None, False)
     elif row["api"] not in ("command", "finish", "dialog"):
         return None
     seen = []
@@ -79,7 +79,7 @@ def next_request(s, current, index, subject, paid):
             old, new = place(b), place(c)
             if old not in paid or new[0] != old[0] or new[1] not in (d.GRAVE, d.BANISHED):
                 return None
-            name, uid = paid.pop(old)
+            name, uid, _ = paid.pop(old)
             if old[0] != me:
                 # A hand summon may explicitly Tribute an opposing
                 # face-up monster. Its owner keeps it in a public pile.
@@ -88,6 +88,24 @@ def next_request(s, current, index, subject, paid):
                         or not c >> 14 & 1 or s.card(uid) != name):
                     return None
                 tributes.append((old, new, name))
+        elif view == "TributeSet" and a != me:
+            # The position/zone window can open after a monster is
+            # marked for release, before the actual CardMove. Bind the
+            # native mark to the already selected public instance.
+            pos = (a,b,0)
+            if (a != 1-me or not 0 <= b < 7 or not c or pos not in paid
+                    or row["api"] != "target" or pos != tuple(row["args"][:3])):
+                return None
+            name, uid, marked = paid[pos]
+            if marked or uid != c:
+                return None
+            paid[pos] = name,uid,True
+        elif view == "TributeReset":
+            # The engine can clear the selection before the next
+            # question. A later move still needs its own receipt.
+            for pos,(name,uid,marked) in paid.items():
+                if marked:
+                    paid[pos] = name,uid,False
         elif view in d.LOGGED or view in ("RunDice", "RunCoin"):
             return None
         s.public.event(view, a, b, c)
@@ -103,6 +121,11 @@ def next_request(s, current, index, subject, paid):
     s.said = out = seat.request(True)
     if not out["armed"] or not public_step(current, out, me, tributes):
         return None
+    # after() already advanced through every event in this batch.
+    # CardMove above has consumed any monster that actually left.
+    for pos,(name,uid,marked) in paid.items():
+        if marked and (not uid or s.uid(*pos) != uid or s.card(uid) != name):
+            return None
     if confirmation:
         asking = out["facts"].get("asking") or {}
         if (asking.get("card") or asking.get("at") or any(k not in (1, 8) for k, _ in asking.get("mix", ()))
@@ -119,9 +142,16 @@ def next_request(s, current, index, subject, paid):
         player, zone, slot, action = option["args"]
         if player not in (0, 1) or action != 12 or not 0 <= zone <= d.HAND or kind == 7 and (zone >= 7 or slot):
             return None
-        if player != me and (zone >= 7 or slot or kind == 7 and
-                             (option["card_id"] or out["frame"]["board"]["counts"][player][zone])):
+        if player != me and (zone >= 7 or slot or kind == 7 and option["card_id"]):
             return None
+        if player != me and kind == 7 and (count := out["frame"]["board"]["counts"][player][zone]):
+            pos = player,zone,slot
+            entry = paid.get(pos)
+            if not entry or not entry[2] or count != 1:
+                return None
+            name,uid,_ = entry
+            if (not uid or visible.get(pos) != name or s.uid(*pos) != uid or s.card(uid) != name):
+                return None
         if kind == 8 and (not option["card_id"] or visible.get((player, zone, slot)) != option["card_id"]):
             return None
     return out

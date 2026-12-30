@@ -42,7 +42,7 @@ class TributePlacement(unittest.TestCase):
         self.assertFalse(public_step(self.before,self.after,0,self.tribute*2))
 
     def test_payment_matches_selected_instance_owner_and_tribute_reason(self):
-        for problem in ("", "instance", "reason", "source", "hidden", "owner", "face", "other input",
+        for problem in ("", "mark then move", "instance", "reason", "source", "hidden", "owner", "face", "other input",
                         "hidden target", "named zone", "occupied zone"):
             with self.subTest(problem=problem):
                 before, after = deepcopy(self.before), deepcopy(self.after)
@@ -56,6 +56,8 @@ class TributePlacement(unittest.TestCase):
                 s = SimpleNamespace(me=0,uid=Mock(return_value=23),card=Mock(return_value=71),answer=Mock(),
                                     e=Mock(),public=Mock(),seat=Mock())
                 s.e.waiting = ("WaitInput",7,90,-1,int(problem=="other input"))
+                if problem == "mark then move":
+                    s.uid.side_effect = [23,0]
                 s.seat.prompt = s.e.waiting[:4]
                 s.seat.earlier.return_value = None
                 s.seat.request.return_value = after
@@ -65,11 +67,71 @@ class TributePlacement(unittest.TestCase):
                     new ^= {"owner":1, "face":1 << 14}.get(problem,0)
                     who = (8 << 16) | 23
                     who ^= {"reason":1 << 16, "instance":2}.get(problem,0)
+                    if problem == "mark then move":
+                        seen.append(("TributeSet",1,4,23))
                     seen.append(("CardMove",who,old,new))
                     return s.e.waiting[:4]
                 with patch.object(d,"after",side_effect=play):
                     result = next_request(s,before,0,90,{})
-                if problem:
+                if problem and problem != "mark then move":
                     self.assertIsNone(result)
                 else:
                     self.assertIs(result, after)
+
+    def test_opposing_zone_can_be_reserved_by_a_selected_tribute_before_it_moves(self):
+        for fault in ("","wrong uid","wrong slot","wrong side","no mark","duplicate","reset","replaced","other zone",
+                      "unknown","different printing","new object","named zone","extra occupants"):
+            with self.subTest(fault=fault):
+                before,after = deepcopy(self.before),deepcopy(self.before)
+                after["armed"] = True
+                zone = 3 if fault == "other zone" else 4
+                if fault == "other zone":
+                    for q in (before,after):
+                        q["frame"]["board"]["counts"][1][zone] = 1
+                        q["frame"]["board"]["cards"].append(dict(player=1,locate=zone,index=0,card_id=71,face_up=True))
+                if fault == "unknown":
+                    before["frame"]["board"]["cards"][0]["face_up"] = False
+                if fault == "extra occupants":
+                    for q in (before,after):
+                        q["frame"]["board"]["counts"][1][4] = 2
+                after["frame"]["choices"] = [dict(api="target",args=[1,zone,0,12],
+                                                  card_id=71 if fault=="named zone" else 0)]
+                slots = [23,24 if fault=="replaced" else 23,25 if fault=="new object" else 23]
+                s = SimpleNamespace(me=0,uid=Mock(side_effect=slots),answer=Mock(),e=Mock(),public=Mock(),seat=Mock(),
+                                    card=Mock(return_value=72 if fault=="different printing" else 71))
+                s.e.waiting = ("RunDialog",10,247,65536+90,0)
+                s.seat.earlier.return_value = ("WaitInput",7,90,-1)
+                s.seat.request.return_value = after
+                def play(engine,calls,seen):
+                    mark = ("TributeSet",0 if fault=="wrong side" else 1,
+                            3 if fault=="wrong slot" else 4,24 if fault=="wrong uid" else 23)
+                    if fault != "no mark":
+                        seen.append(mark)
+                    if fault == "duplicate":
+                        seen.append(mark)
+                    if fault == "reset":
+                        seen.append(("TributeReset",1,4,23))
+                    return s.e.waiting[:4]
+                with patch.object(d,"after",side_effect=play):
+                    result = next_request(s,before,0,90,{})
+                self.assertIs(result,None if fault else after)
+
+    def test_reset_during_a_later_payment_retires_the_earlier_reservation(self):
+        for reset in (False,True):
+            before = deepcopy(self.before)
+            before["frame"]["choices"] = [dict(api="dialog",args=[1])]
+            after = deepcopy(before)
+            after["armed"] = True
+            after["frame"]["choices"] = [dict(api="target",args=[1,4,0,12],card_id=0)]
+            s = SimpleNamespace(me=0,uid=Mock(return_value=23),answer=Mock(),card=Mock(return_value=71),
+                                e=Mock(),public=Mock(),seat=Mock())
+            s.e.waiting = ("WaitInput",7,90,-1,0)
+            s.seat.earlier.return_value = s.e.waiting[:4]
+            s.seat.request.return_value = after
+            def play(engine,calls,seen):
+                if reset:
+                    seen.append(("TributeReset",1,4,23))
+                return s.e.waiting[:4]
+            with patch.object(d,"after",side_effect=play):
+                result = next_request(s,before,0,90,{(1,4,0):(71,23,True)})
+            self.assertIs(result,None if reset else after)
