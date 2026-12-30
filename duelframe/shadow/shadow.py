@@ -2301,6 +2301,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 u for z in (HAND, DECK) for u in self.pile(self.him, z)
                 if u in taken or self.free(u) and (at, u) not in self.excluded
             )
+            if unresolved:=piles.ambiguous_last_hand(self,at):
+                self.force.unknown |= {unresolved}
         elif cost := self.anonymous_hand_cost(at):
             self.force.wild.value = 1
             self.force.unknown = frozenset((cost,))

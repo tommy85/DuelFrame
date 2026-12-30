@@ -1883,6 +1883,84 @@ def pending_material(s, at):
     return shuffled_payment(s,at,caller,group,slots,hand,old)
 
 
+def ambiguous_last_hand(s,at):
+    """One concealed hand slot and one Set can still be interchanged
+    after their common shuffle. The announced monster effect proves
+    eligibility, not which name stayed in the hand. Do not exchange or
+    name them until a later observation disambiguates the locations."""
+    p = s.him
+    if (s.next>=len(s.asked) or at>=len(s.want) or s.want[at][0] not in ("CutinSuccess","CardHappen")
+            or s.public.chain or s.public.resolving or s.public.activating or s.public.locked):
+        return 0
+    q = s.asked[s.next]
+    end = q["end"]
+    if (not 8<=end<=len(s.want) or end-at not in (2,3) or not q.get("said")
+            or not s.next or s.asked[s.next-1]["end"]!=end-5):
+        return 0
+    shuffle = end-8
+    mixed,covered,mark,move,placed,success,active,link = s.want[shuffle:end]
+    source,z = move[4],place(move[3])[1]
+    area = place(covered[3])[1]
+    effect = active[3]>>16
+    old,played = place(covered[2])[2],place(move[2])[2]
+    if (not source or not effect or z>=5 or not 7<=area<=11 or old>=3 or played>=2
+            or mixed!=["HandShuffle",p,0,0,0] or covered!=["CardMove",5<<16,p|HAND<<1|old<<6,p|area<<1,0]
+            or mark!=["CardSet",p,area,0,0] or move!=["CardMove",2<<16,p|HAND<<1|played<<6,p|z<<1|1<<14,source]
+            or placed!=["RunSummon",move[3],0,0,source] or success!=["CutinSuccess",p,0,0,source]
+            or active!=["CardHappen",move[3],source,effect<<16,source] or link!=["ChainSet",257*p,z,1,source]):
+        return 0
+    packet = q["said"][0]
+    board,facts = packet["frame"]["board"],packet["facts"]
+    expected = dict(player=p,zone=z,card=source,effect=effect,number=1,state=0,now=[p,z,0],targets=[])
+    if (facts.get("log_at")!=end-5 or facts.get("log")!=s.want[end-5:end] or facts.get("ask")!=q["ask"]
+            or facts.get("chain")!=[expected] or facts.get("locked")!=[] or facts.get("activating") is not None
+            or facts.get("resolving") is not None or not concealed_hand(s,q,1)
+            or board["turn"]!=s.e("DuelGetTurnNum") or board["turn_player"]!=p or s.e("DuelWhichTurnNow")!=p
+            or board["phase"] not in (2,4) or s.e("DuelGetCurrentPhase")!=board["phase"]):
+        return 0
+    for prior in reversed(s.asked[:s.next]):
+        if prior["end"]<=shuffle:
+            break
+        if prior["end"] not in (shuffle+1,shuffle+3) or not concealed_hand(s,prior,3 if prior["end"]==shuffle+1 else 2):
+            return 0
+    hand = s.pile(p,HAND)
+    if (len(hand)!=1 or s.e("DuelGetCardNum",p,HAND)!=1 or s.e("DuelGetHandCardOpen",p,0)&255
+            or s.e("DuelGetCardFace",p,HAND,0)&255 or s.e("DuelGetCardNum",p,area)!=1
+            or board["counts"][p][area]!=1 or s.e("DuelGetCardFace",p,area,0)&255
+            or [(c["index"],c["card_id"],c["face_up"]) for c in board["cards"]
+                if (c["player"],c["locate"])==(p,area)]!=[(0,0,False)]):
+        return 0
+    u,v,actor = hand[0],s.uid(p,area,0),s.uid(p,z,0)
+    if (not u or not v or not actor or len({u,v,actor})!=3 or any(i&1!=p for i in (u,v,actor))
+            or s.uid(p,HAND,0)!=u or s.e("DuelGetCardNum",p,z)!=1
+            or s.uids[shuffle+1]!=v or s.uids[shuffle+3:shuffle+5]!=[actor,actor]
+            or at==end-2 and s.uids[at-1]!=actor or not s.real(u) or s.real(v)
+            or not s.free(v) or (at,u) in s.excluded or (at,v) in s.excluded
+            or board["counts"][p][z]!=1 or not s.e("DuelGetCardFace",p,z,0)&255 or s.card(actor)!=source
+            or [(c["index"],c["card_id"],c["face_up"]) for c in board["cards"]
+                if (c["player"],c["locate"])==(p,z)]!=[(0,source,True)]):
+        return 0
+    book = s.book
+    x,y = s.way(u),s.way(v)
+    m = s.mixed(x,y)
+    if m is None or book.shuffles[m][0]!=shuffle:
+        return 0
+    stays = list(book.shuffles[m][1])
+    if len(stays)!=3 or len(set(stays))!=3 or book.about[shuffle+1]!=stays.pop(old):
+        return 0
+    if (book.about[shuffle+3]!=stays.pop(played) or book.of[stays[0]]!=x or book.of[book.about[shuffle+1]]!=y
+            or s.owner(x)!=u or s.owner(y)!=v or s.owner(book.of[book.about[shuffle+3]])!=actor):
+        return 0
+    i,j = book.cut(x,m),book.cut(y,m)
+    a,b = book.ways[x],book.ways[y]
+    anonymous = b[:j]+a[i:]
+    if (any(book.name[k] or k in book.confirmed_names for k in a[i:]+b[j:])
+            or any(book.kind[k] or book.never.get(k) or k in book.confirmed_names for k in anonymous)
+            or not book.sound(a[:i]+b[j:]) or not book.sound(anonymous)):
+        return 0
+    return u
+
+
 def continuous_hand(s,shuffle,at,size):
     """Prove this hand remained concealed, at the same addresses,
     through intervening responses by either player."""

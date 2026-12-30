@@ -14,6 +14,93 @@ def slot(zone,index=0,up=True):
     return zone<<1 | index<<6 | int(up)<<14
 
 
+class UnresolvedHand(unittest.TestCase):
+    def setUp(self):
+        s = self.s = Shadow.__new__(Shadow)
+        s.me,s.him,s.cursor,s.next = 1,0,6,2
+        s.public = SimpleNamespace(activating=None,resolving=None,chain=[],locked=[])
+        s.want = [["HandShuffle",0,0,0,0],["CardMove",5<<16,90,14,0],["CardSet",0,7,0,0],
+                  ["CardMove",2<<16,90,16388,71],["RunSummon",16388,0,0,71],["CutinSuccess",0,0,0,71],
+                  ["CardHappen",16388,71,11<<16,71],["ChainSet",0,2,1,71]]
+        s.uids = [0,4,0,6,6,6]
+        book = s.book = Ledger(lambda *args:True)
+        origin = [book.new(None) for _ in range(3)]
+        book.name[origin[0]] = 72
+        self.stays = book.mix(0,origin)
+        book.about = [0,self.stays[1],0,self.stays[2],self.stays[2],0,0,0]
+        book.kind[self.stays[1]] = "b"
+        s.owner = {1:2,2:4,3:6}.get
+        s.way = {2:1,4:2,6:3}.get
+        s.uid = lambda p,z,i:{HAND:2,7:4,2:6}[z]
+        s.pile = lambda p,z:[2] if z==HAND else []
+        s.free = lambda u:u==4
+        s.real = lambda u:book.label(s.way(u))
+        s.card = lambda u:71 if u==6 else self.fail("a concealed name is not a receipt")
+        s.excluded = set()
+        s.e = Mock(side_effect=lambda op,*a:dict(DuelWhichTurnNow=0,DuelGetCurrentPhase=2,
+            DuelGetTurnNum=3,DuelGetCardNum=1,DuelGetCardFace=int(len(a)>1 and a[1]==2)).get(op,0))
+        def question(end,number):
+            counts = [[0]*18,[0]*18]
+            counts[0][HAND] = number
+            board = dict(my_player=1,turn_player=0,turn=3,phase=2,counts=counts,cards=[])
+            return dict(end=end,said=[dict(frame=dict(board=board),facts=dict(hand=[]))])
+        s.asked = [question(1,3),question(3,2),question(8,1)]
+        q = s.asked[2]
+        q["ask"] = ["RunDialog",4,1,3]
+        packet = q["said"][0]
+        packet["facts"].update(ask=q["ask"],log=s.want[3:],log_at=3,locked=[],activating=None,
+            resolving=None,chain=[dict(player=0,zone=2,number=1,card=71,effect=11,state=0,now=[0,2,0],targets=[])])
+        board = packet["frame"]["board"]
+        board["counts"][0][7] = board["counts"][0][2] = 1
+        board["cards"] = [dict(player=0,locate=7,index=0,face_up=False,card_id=0),
+                          dict(player=0,locate=2,index=0,face_up=True,card_id=71)]
+
+    def test_interchangeable_before_the_trigger_but_no_permanent_name_or_swap(self):
+        s = self.s
+        self.assertEqual(piles.ambiguous_last_hand(s,5),2)
+        self.assertEqual(piles.ambiguous_last_hand(s,6),2)
+        self.assertEqual(s.book.swaps,0)
+        self.assertEqual((s.real(2),s.real(4)),(72,0))
+        s.book.name[self.stays[0]] = 72
+        self.assertFalse(piles.ambiguous_last_hand(s,6))
+
+    def test_unresolved_hand_never_replaces_the_existing_deck_options(self):
+        s = self.s
+        s.pile = lambda p,z:{HAND:[2],DECK:[8,10]}.get(z,[])
+        s.free = lambda u:u in (4,8,10)
+        s.excluded.add((6,10))
+        s.force = SimpleNamespace(wild=SimpleNamespace(value=0),unknown=frozenset())
+        s.eligibility_at(6,True)
+        self.assertEqual(s.force.unknown,frozenset((2,8)))
+        prior = s.book.ways[2][0]
+        s.book.kind[prior] = "b"
+        s.eligibility_at(6,True)
+        self.assertEqual(s.force.unknown,frozenset((8,)))
+        s.book.kind[prior] = None
+        s.book.never[prior].add(72)
+        s.eligibility_at(6,True)
+        self.assertEqual(s.force.unknown,frozenset((8,)))
+        s.book.never[prior].clear()
+        with patch.dict(s.book.confirmed_names,{prior:72}):
+            s.eligibility_at(6,True)
+            self.assertEqual(s.force.unknown,frozenset((8,)))
+        s.eligibility_at(6,True)
+        self.assertEqual(s.force.unknown,frozenset((2,8)))
+
+    def test_no_eligibility_from_a_different_stay_or_an_old_menu(self):
+        s = self.s
+        for n,k in ((0,1),(1,2),(1,3),(2,2),(3,2),(3,3),(4,4),(5,4),(6,1),(7,3)):
+            s.want[n][k] ^= 1
+            self.assertFalse(piles.ambiguous_last_hand(s,6),(n,k))
+            s.want[n][k] ^= 1
+        for prior in s.asked:
+            with patch.dict(prior["said"][0]["facts"],hand=[[0,72]]):
+                self.assertFalse(piles.ambiguous_last_hand(s,6))
+        for u in (2,4):
+            s.excluded = {(6,u)}
+            self.assertFalse(piles.ambiguous_last_hand(s,6))
+
+
 class Payment(unittest.TestCase):
     def setUp(self):
         s = self.s = Shadow.__new__(Shadow)
