@@ -238,10 +238,37 @@ def align_hidden_hand_summon(s):
     return True
 
 
+def anonymous_companions(s, hand, possible, m):
+    """An older recording can omit a single hand disclosure. Several
+    copies are one anonymous choice only if exchanging them changes no
+    observed history or constraint through any subsequent shuffle.
+    No identity is inferred from the position of a simulator placeholder.
+    """
+    book = s.book
+    blocked = set(book.excluded)
+    for prior in book.excluded.values():
+        blocked.update(prior)
+    # During a replay the ledger may already contain later observations.
+    # They can disprove interchangeability, never supply a private name.
+    seen = set(book.about[book.shuffles[m][0]+1:])
+    reserved = {u for row,u in s.excluded if row >= s.cursor}
+    shuffles = set()
+    for j,w in possible:
+        u = hand[j]
+        path = book.ways[w]
+        suffix = path[book.cut(w,m):]
+        if (u in reserved or s.real(u) or not s.loose(u) or s.card(u) != MONSTER or seen.intersection(suffix)
+                or any(book.name[k] or book.kind[k] or book.never.get(k) or k in blocked
+                       or k in book.confirmed_names or k in book.entries or k in book.meant for k in path)):
+            return False
+        shuffles.add(tuple(book.mixed[k] for k in suffix))
+    return len(shuffles) == 1
+
+
 def shuffled_comparison(s):
     """A previously shown card can be incompatible with the first
-    disclosure. Swap its hand position only when exactly one companion
-    from the same shuffle fits the public history on both sides."""
+    disclosure. Require one compatible history or a single class of
+    indistinguishable anonymous companions from the same shuffle."""
     at,p = s.cursor,s.him
     if (s.next >= len(s.asked) or s.public.said != dict(text=341,mix=[])
             or not (proof := two_disclosures(s,at,s.asked[s.next]["end"]))
@@ -254,7 +281,7 @@ def shuffled_comparison(s):
     if (not x or not stay or m is None or not 0 <= book.shuffles[m][0] < at
             or s.want[book.shuffles[m][0]][:2] != ["HandShuffle",p] or book.of[stay] != x
             or s.owner(x) != old or old in s.held or s.stay.get(old,-1) >= at
-            or s.e("DuelGetHandCardOpen",p,i) & 255 or not s.e("DuelComGetCommandMask",p,HAND,i) & d.TARGET
+            or s.e("DuelGetHandCardOpen",p,i) & 255 or s.e("DuelGetCardFace",p,HAND,i) & 255
             or s.real(old) != s.card(old) or s.real(old) not in MONSTER_TRAITS
             or one_trait(MONSTER_TRAITS[s.real(old)],MONSTER_TRAITS[one])):
         return False
@@ -263,10 +290,13 @@ def shuffled_comparison(s):
     if not any(book.name[k] for k in a[:left]) or any(book.name[k] for k in a[left:]):
         return False
     possible = []
-    for j,u in enumerate(s.pile(p,HAND)):
+    hand = s.pile(p,HAND)
+    for j,u in enumerate(hand):
         if (i == j or u & 1 != p or not (y := s.way(u)) or s.mixed(x,y) != m or s.owner(y) != u
                 or u in s.held or s.stay.get(u,-1) >= at or (at,u) in s.excluded
-                or s.e("DuelGetHandCardOpen",p,j) & 255 or not s.e("DuelComGetCommandMask",p,HAND,j) & d.TARGET):
+                or s.e("DuelGetHandCardOpen",p,j) & 255 or s.e("DuelGetCardFace",p,HAND,j) & 255
+                or u in s.seat.visible or u in s.seat.stays
+                or not s.e("DuelComGetCommandMask",p,HAND,j) & d.TARGET):
             continue
         right,b = book.cut(y,m),book.ways[y]
         if not book.sound(a[:left]+b[right:]) or not book.sound(b[:right]+a[left:]):
@@ -275,15 +305,34 @@ def shuffled_comparison(s):
             if (s.real(u) != s.card(u) or s.real(u) not in MONSTER_TRAITS
                     or not one_trait(MONSTER_TRAITS[s.real(u)],MONSTER_TRAITS[one])):
                 continue
-        elif (not s.loose(u) or s.card(u) != MONSTER or not comparison_class(MONSTER_TRAITS[one])
+        elif (u in s.seat.met or u in s.told or u in s.shown
+              or not s.loose(u) or s.card(u) != MONSTER or not comparison_class(MONSTER_TRAITS[one])
               or any(book.kind[k] or book.never.get(k) for k in b[:right]+a[left:])):
             continue
         possible.append((j,y))
-    if len(possible) != 1:
+    if not possible or len(possible) > 1 and not anonymous_companions(s,hand,possible,m):
         return False
     j,y = possible[0]
-    book.trade(m,x,y)
+    if any(k >= at and u in (old,hand[j]) for k,u in s.excluded):
+        return False
+    # The old slot can be unselectable. Validate the command on the
+    # actual replacement before committing either side of the exchange.
+    expected = hand.copy()
+    expected[i],expected[j] = expected[j],expected[i]
+    stats = s.stats.copy()
     s.exchange(p,HAND,i,j)
+    committed = False
+    try:
+        if (s.pile(p,HAND) != expected or s.uid(p,HAND,i) != expected[i]
+                or not s.e("DuelComGetCommandMask",p,HAND,i) & d.TARGET):
+            return False
+        book.trade(m,x,y)
+        committed = True
+    finally:
+        if not committed:
+            s.exchange(p,HAND,i,j)
+            s.stats.clear()
+            s.stats.update(stats)
     s.stats["hand comparison bound at prior shuffle"] += 1
     return True
 

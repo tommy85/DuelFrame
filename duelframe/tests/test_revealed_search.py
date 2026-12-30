@@ -108,7 +108,7 @@ class RevealedSearch(unittest.TestCase):
         s.up = lambda p,i:True
         self.assertIsNone(rule.disclosed_index(s,menu))
 
-    def test_only_a_unique_companion_of_the_same_shuffle_can_replace_a_bad_slot(self):
+    def companions(self):
         s = self.s
         book = s.book = Ledger(lambda *args:True)
         first,second,third = book.new(None),book.new(None),book.new(None)
@@ -122,7 +122,17 @@ class RevealedSearch(unittest.TestCase):
         by_uid = {10:1,12:2,18:3}
         s.way,s.owner = by_uid.get, {1:10,2:12,3:18}.get
         s.real = lambda u:book.label(s.way(u))
-        s.exchange = Mock()
+        s.shown,s.told = {},set()
+        s.seat = SimpleNamespace(visible={},met=set(),stays={})
+        def exchange(p,z,i,j):
+            pile = self.zones[z]
+            pile[i],pile[j] = pile[j],pile[i]
+        s.exchange = Mock(side_effect=exchange)
+        return s,book,a,b,c
+
+    def test_only_a_unique_companion_of_the_same_shuffle_can_replace_a_bad_slot(self):
+        s,book,a,b,c = self.companions()
+        book.never[c].add(500)
         self.assertFalse(rule.shuffled_comparison(s))
         self.assertFalse(rule.eligible_comparison(s,rule.two_disclosures(s,3,10)))
         book.never[c].add(101)
@@ -134,3 +144,61 @@ class RevealedSearch(unittest.TestCase):
         self.assertEqual([book.of[k] for k in (a,b,c)],[2,1,3])
         self.assertEqual(book.name[b],0)
         s.exchange.assert_called_once_with(0,HAND,1,0)
+
+    def test_indistinguishable_slots_share_a_single_anonymous_payment(self):
+        s,book,a,b,c = self.companions()
+        s.e = lambda op,p,z,i=0: rule.d.TARGET if op=="DuelComGetCommandMask" and self.zones[z][i]!=12 else 0
+        self.assertTrue(rule.shuffled_comparison(s))
+        self.assertEqual(self.zones[HAND],[12,10,18])
+        self.assertEqual([book.of[k] for k in (a,b,c)],[2,1,3])
+        self.assertEqual((book.label(book.of[b]),self.rows[4][4],s.real(10)),(0,0,0))
+        self.assertEqual(rule.comparison_payment(s,self.calls),{10:103})
+        s.exchange.assert_called_once_with(0,HAND,1,0)
+
+    def test_a_later_disclosure_or_a_public_instance_breaks_the_symmetry(self):
+        s,book,a,b,c = self.companions()
+        book.confirmed_names[c] = 101
+        self.assertFalse(rule.shuffled_comparison(s))
+        book.confirmed_names.clear()
+        book.excluded[99] = {c}
+        self.assertFalse(rule.shuffled_comparison(s))
+        book.excluded.clear()
+        s.excluded[4,10] = {102}
+        self.assertFalse(rule.shuffled_comparison(s))
+        s.excluded.clear()
+        book.about[7] = c
+        self.assertFalse(rule.shuffled_comparison(s))
+        book.about[7] = 0
+        book.mix(8,[c])
+        self.assertFalse(rule.shuffled_comparison(s))
+        s.exchange.assert_not_called()
+        self.assertEqual(book.swaps,0)
+
+    def test_a_unique_candidate_must_still_be_concealed_and_unreserved(self):
+        s,book,a,b,c = self.companions()
+        book.never[c].add(101)
+        def command(op,p,z,i=0):
+            return rule.d.TARGET if op=="DuelComGetCommandMask" and self.zones[z][i]!=12 else 0
+        s.e = command
+        for facts in (s.seat.visible,s.seat.stays,s.shown):
+            with patch.dict(facts,{10:15}):
+                self.assertFalse(rule.shuffled_comparison(s))
+        for facts in (s.seat.met,s.told,s.held):
+            facts.add(10)
+            self.assertFalse(rule.shuffled_comparison(s))
+            facts.remove(10)
+        for call in ("DuelGetCardFace","DuelGetHandCardOpen"):
+            s.e = lambda op,*args: int(args[-1]==0) if op==call else command(op,*args)
+            self.assertFalse(rule.shuffled_comparison(s))
+        s.exchange.assert_not_called()
+        self.assertEqual(book.swaps,0)
+        s.e = command
+        self.assertTrue(rule.shuffled_comparison(s))
+
+    def test_a_rejected_command_restores_the_hand_and_leaves_the_ledger_untouched(self):
+        s,book,a,b,c = self.companions()
+        s.e = lambda op,p,z,i=0: rule.d.TARGET if op=="DuelComGetCommandMask" and i!=1 else 0
+        self.assertFalse(rule.shuffled_comparison(s))
+        self.assertEqual(self.zones[HAND],[10,12,18])
+        self.assertEqual(book.swaps,0)
+        self.assertEqual(s.stats,Counter())
