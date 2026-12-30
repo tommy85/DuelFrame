@@ -3,7 +3,7 @@
 import pickle
 import struct
 
-from . import eligibility, engine as d, piles
+from . import eligibility, engine as d, pending, piles
 from .base import (
     DECK, EXTRA, FILLER, FUSIONS, GRAVE, HAND, IDS, LARGE, LEVEL_CLASSES, LEVELS, MATERIAL_ZONES, MONSTER,
     NODES, OUT, PLACEMENT, SLOTS, TRAP, Lost, card_slots,
@@ -144,12 +144,68 @@ class Mend:
                 break
         return None
 
+    def stale_pile_link(self,point):
+        """A corrected shuffle can rebind a grave or banished stay
+        inside a saved link while its native continuation still owns
+        the original handle. Rebuild from the arrival, without changing
+        that continuation or granting another activation."""
+        memory = getattr(point,"low",None)
+        if (not memory or len(memory)<pending.LINKED+4 or not getattr(point,"mind",None)
+                or not getattr(self,"arrivals",None)):
+            return None
+        level = pending.word(memory,pending.LINKED-12)
+        count = pending.word(memory,pending.LINKED)
+        if not 1<=level<=count<=pending.LINK_CAPACITY:
+            return None
+        mid,p,z,native = struct.unpack_from("<3H16xH",memory,pending.LINKS+pending.LINK_SIZE*(level-1))
+        if not native or not mid or p!=self.him or z not in (GRAVE,OUT):
+            return None
+        public,seat = pickle.loads(point.mind)
+        chain = public.get("chain",())
+        if (len(chain)!=count or public.get("resolving")!=level
+                or any(link.get("number")!=i or link.get("state")!=(0 if i<level else 1 if i==level else 2)
+                       for i,link in enumerate(chain,1))):
+            return None
+        link = chain[level-1]
+        uid = link.get("uid")
+        stay = seat.get("stays",{}).get(uid)
+        if (not uid or uid==native or uid&1!=p or native&1!=p
+                or (link.get("player"),link.get("zone"),link.get("card"))!=(p,z,mid)
+                or not link.get("effect") or not stay or stay[1:]!=(p,z,mid)):
+            return None
+        arrival = self.arrivals.entered.get(stay[0],0)-1
+        start = self.begin(point.cursor)
+        if not 0<=arrival<start<point.cursor<=len(point.came):
+            return None
+        move = self.want[arrival]
+        if (move[0]!="CardMove" or place(move[3])[:2]!=(p,z) or not move[3]>>14&1
+                or move[4]!=mid or point.came[arrival]!=uid):
+            return None
+        key = [257*p,z,level,mid]
+        set_at = next((n for n in range(start,point.cursor) if self.want[n]==["ChainSet",*key]),None)
+        if (set_at is None or point.came[set_at]!=uid or not any(
+                self.want[n]==["ChainRun",*key] and point.came[n]==uid for n in range(set_at+1,point.cursor))):
+            return None
+        for n in range(set_at-1,start-1,-1):
+            row = self.want[n]
+            if row[0]=="ChainSet":
+                break
+            if (row[0]=="CardHappen" and row[2:]==[mid,link["effect"]<<16,mid]
+                    and place(row[1])[:2]==(p,z) and row[1]>>14&1
+                    and self.arrivals.by_row.get(n)==stay and point.came[n]==uid):
+                return self.begin(arrival)
+        return None
+
     def entry_before(self, row):
         """A hand command can already own a pending zone prompt at
         the first changed log row. Rebind the command to the new UID
         before the private engine opens that zone prompt.
         """
         level = max((i for i, point in enumerate(self.stack) if point.cursor <= row), default=0)
+        while level and (start:=self.stale_pile_link(self.stack[level])) is not None:
+            # Each iteration moves strictly before this link's arrival.
+            level = max((i for i in range(level) if self.stack[i].cursor<=start),default=0)
+            row = start
         if (command:=self.tribute_entry(row,level)) is not None:
             return command
         if level:

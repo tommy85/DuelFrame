@@ -1,12 +1,83 @@
 """A later hand disclosure must not change an unresolved chain's source."""
 from collections import Counter
+import pickle
+import struct
 from types import SimpleNamespace
 import unittest
 
+from duelframe.shadow import pending
 from duelframe.shadow.shadow import Shadow
 
 
 class PendingSource(unittest.TestCase):
+    def saved_link(self,z=16):
+        s = Shadow.__new__(Shadow)
+        s.me,s.him = 1,0
+        address = 1<<14 | z<<1
+        s.want = [["PhaseChange",0,2,0,0],["CardHappen",16402,55,11<<16,55],
+                  ["CardMove",1<<24,26,address,77],["ChainSet",0,9,1,55],
+                  ["ChainRun",0,9,1,55],["ChainEnd",0,9,1,55],
+                  ["CardHappen",address,77,12<<16,77],["ChainSet",0,z,1,77],
+                  ["ChainRun",0,z,1,77],["ChainStep",0,z,0,77],["DeckShuffle",0,0,0,0],
+                  ["ChainEnd",0,z,1,77],["HandShuffle",0,0,0,0]]
+        receipt = (8,0,z,77)
+        s.arrivals = SimpleNamespace(entered={8:3},by_row={6:receipt})
+        chain = [dict(number=1,state=1,player=0,zone=z,card=77,uid=18,effect=12)]
+        low = bytearray(pending.LINKED+4)
+        struct.pack_into("<I",low,pending.LINKED,1)
+        struct.pack_into("<I",low,pending.LINKED-12,1)
+        struct.pack_into("<3H16xH",low,pending.LINKS,77,0,z,24)
+        self.point = SimpleNamespace(cursor=10,low=low,waiting=("RunDialog",2,1,34,0),
+            came=[0,4,18,4,4,4,18,18,18,0],
+            mind=pickle.dumps((dict(chain=chain,resolving=1),dict(stays={18:receipt}))))
+        s.stack = [SimpleNamespace(cursor=i,waiting=None) for i in (0,1,6)]+[self.point]
+        return s
+
+    def test_native_link_and_rebound_pile_disagree_on_the_same_public_stay(self):
+        for z in (16,17):
+            s = self.saved_link(z)
+            before = bytes(self.point.low),self.point.mind,list(self.point.came)
+            self.assertEqual(s.entry_before(12),1)
+            self.assertEqual(before,(self.point.low,self.point.mind,self.point.came))
+            struct.pack_into("<H",self.point.low,pending.LINKS+22,18)
+            self.assertEqual(s.entry_before(12),3)
+
+    def test_only_the_resolving_layer_can_rebind_a_same_name_source(self):
+        s = self.saved_link()
+        point = self.point
+        public,seat = pickle.loads(point.mind)
+        active = public["chain"][0]
+        public["resolving"] = active["number"] = 2
+        public["chain"].insert(0,dict(active,number=1,state=0,uid=24))
+        point.mind = pickle.dumps((public,seat))
+        s.want[7][3] = s.want[8][3] = s.want[11][3] = 2
+        s.want[6:6] = [["CardHappen",16416,77,12<<16,77],["ChainSet",0,16,1,77]]
+        s.arrivals.by_row[8] = s.arrivals.by_row.pop(6)
+        point.came[6:6] = [24,24]
+        point.cursor += 2
+        for offset in (0,-12):
+            struct.pack_into("<I",point.low,pending.LINKED+offset,2)
+        start = pending.LINKS+pending.LINK_SIZE
+        struct.pack_into("<3H16xH",point.low,start,77,0,16,26)
+        self.assertEqual(s.entry_before(13),1)
+        struct.pack_into("<H",point.low,start+22,18)
+        struct.pack_into("<H",point.low,pending.LINKS+22,26)
+        self.assertEqual(s.entry_before(13),3)
+
+    def test_unrelated_or_incomplete_arrivals_do_not_rewind_an_active_link(self):
+        for why in ("name","step","arrival","copy","set","level","pending","closed","zone"):
+            s = self.saved_link()
+            if why=="name": s.want[2][4] = 78
+            if why=="step": s.want[8][3] = 2
+            if why=="arrival": s.arrivals.entered[8] = 7
+            if why=="copy": s.arrivals.by_row[6] = (9,0,16,77)
+            if why=="set": self.point.came[7] = 24
+            if why=="level": struct.pack_into("<I",self.point.low,pending.LINKED-12,2)
+            if why=="pending": self.point.came[2] = 24
+            if why=="closed": self.point.mind = pickle.dumps((dict(chain=[]),{}))
+            if why=="zone": struct.pack_into("<H",self.point.low,pending.LINKS+4,17)
+            self.assertEqual(s.entry_before(12),3,why)
+
     def attack(self, *, direct=False):
         s = Shadow.__new__(Shadow)
         s.want = [["HandShuffle",1,0,0,0],["CardMove",5<<16,27,32777,0],
