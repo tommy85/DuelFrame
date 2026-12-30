@@ -286,6 +286,7 @@ class Point:
         "cost",
         "done",
         "offer",
+        "nomination",
         "disclosure",
         "rigged",
         "no",
@@ -295,6 +296,7 @@ class Point:
 
     def __init__(self):
         self.applied = None
+        self.nomination = None
         self.disclosure = None
 
     def count_response(self, calls, stats):

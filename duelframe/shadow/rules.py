@@ -4944,6 +4944,13 @@ class Rules:
             # indices or exposing the permutation to the SDK.
             if multi or not xs:
                 return []
+            if low == high == 1 and not any(self.public.shown[DECK]):
+                from .reciprocal import paired
+                if paired(self,xs) is not None:
+                    # One representative of a fully anonymous menu.
+                    # Only the received exits determine the cards.
+                    self.stats["paired anonymous selections"] += 1
+                    return [d.submit(e,view,b,dict(api="blind",args=[0]))]
             if (self.cursor >= len(xs) and self.next < len(self.asked)
                     and self.asked[self.next]["end"] == self.cursor):
                 player, zone = self.me, DECK

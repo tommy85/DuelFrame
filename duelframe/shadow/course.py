@@ -29,6 +29,14 @@ class Course:
         p = self.keep("mine")
         p.ways = [calls]
         p.offer, self.blind = self.blind, None
+        if (p.waiting and p.waiting[:3] == ("RunList",self.me,6) and self.public.resolving
+                and self.public.said == dict(text=59,mix=[]) and self.e.waiting == p.waiting):
+            # A unique nomination has no ambiguous-copy offer. Keep the
+            # private cells separately, including the index after any
+            # later disambiguation of equivalent copies.
+            menu = self.e.list()
+            if menu["min"] == menu["max"] == 1 and not menu["multi"]:
+                p.nomination = tuple((x[1],x[2]) for x in menu["items"])
         self.stack.append(p)
 
     def identify_picks(self, p):

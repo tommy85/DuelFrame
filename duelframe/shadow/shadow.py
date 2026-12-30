@@ -11,7 +11,7 @@ import itertools
 import pickle
 
 from . import engine as d
-from . import eligibility, extra, pending, piles
+from . import eligibility, extra, pending, piles, reciprocal
 from .base import (
     BATTLE_DESTINATION,
     BATTLE_EXIT_FLAG,
@@ -1973,6 +1973,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         ended_externally = False
         prior_draw = None
         payment_at,comparison = self.cursor,{}
+        pair = None
         if calls is None:
             # Our SDK may have picked a zone before a position or one
             # card of a multi-pick. No complete command left that panel.
@@ -1997,6 +1998,10 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             if self.waiting and (self.waiting[0] == "RunList" and self.waiting[2] == 138
                                  or self.waiting[:2] == ("RunDialog", 10)):
                 calls = self.blind_summon(calls)
+                if self.waiting[0] == "RunList" and not any(public.shown[DECK]):
+                    menu = e.list()
+                    if menu["min"] == menu["max"] == 1 and not menu["multi"]:
+                        pair = reciprocal.paired(self,menu["items"],submitting=True)
             if pending.empty_cost(self):
                 if not pending.observed_payment(self,calls):
                     raise Lost("unconfirmed numeric cost")
@@ -2069,6 +2074,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 if self.say and uids:
                     self.say("       let use", [(u, self.card(u)) for u in uids], "at", at, "hits", self.force.hits.value, "able", able)
             results = self.throws.get(at) or self.scripted_rolls.get(at)
+            if pair and at == payment_at and reciprocal.settle(self,pair):
+                self.stats["paired exits bound by public confirmations"] += 1
+                pair = None
             if results and queued[at] < len(results) and delivered[at] == queued[at]:
                 count = pending.rolls(e.work, results[queued[at]:])
                 if count:
