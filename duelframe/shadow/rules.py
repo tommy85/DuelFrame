@@ -61,6 +61,63 @@ class Rules:
                 return False
         return False
 
+    def placed_before_priority(self,facts,board):
+        """A face-up placement while resolving a link can report a
+        zero-effect CardHappen. It does not start an optional link."""
+        active = self.public.activating
+        seen = facts.get("activating")
+        if not active:
+            return seen is None
+        p,z,uid,mid,effect = (active.get(k) for k in ("player","zone","uid","card","effect"))
+        start = facts.get("log_at")
+        if (p!=self.me or not 7<=z<=11 or not uid or not mid or effect!=0 or self.public.chain
+                or not self.next or type(start) is not int or not 2<=start<=self.cursor-3
+                or facts.get("log")!=self.want[start:self.cursor]
+                or seen not in (None,dict(player=p,zone=z,card=mid,effect=0,now=[p,z,0]))
+                or eligibility.visible_object(self,board,(p,z,0),uid)!=mid):
+            return False
+        previous = self.asked[self.next-1]
+        if (previous["end"]!=start or previous.get("ask",[])[:2]!=["WaitInput",7]
+                or not previous.get("said")):
+            return False
+        packet = previous["said"][0]
+        proof,frame = packet["facts"],packet["frame"]
+        chain,level = proof.get("chain",()),proof.get("resolving")
+        options = [i for i,x in enumerate(frame["choices"])
+                   if x["api"]=="target" and x["args"]==[p,z,0,12]]
+        if (type(level) is not int or not 1<=level<=len(chain)
+                or any(c["number"]!=i or c["state"]!=(0 if i<level else 1 if i==level else 2)
+                       for i,c in enumerate(chain,1))
+                or proof.get("ask")!=previous["ask"] or frame["board"]["my_player"]!=p
+                or len(options)!=1 or "row" in packet and (type(packet["row"]) is not int or options!=[packet["row"]])):
+            return False
+        link = chain[level-1]
+        slot = p | z<<1 | 1<<14
+        zone,source = link["zone"],link["card"]
+        log = facts["log"]
+        end = next((i+1 for i,r in enumerate(log) if r[0]=="ChainEnd" and r[3]==1),None)
+        if end is None or declared.snapshot(log[:end],chain[:level])!=[]:
+            return False
+        # Used spells may leave the field after ChainEnd. Check their
+        # particular movement and final public grave stay separately.
+        gone = set()
+        for n,(view,flags,old,new,name) in enumerate(log[end:],start+end):
+            owner,zone_id,index = place(old)
+            dst = place(new)
+            if (view!="CardMove" or flags!=12<<16 or not name or old>>14!=1 or index
+                    or not 7<=zone_id<HAND or new>>14!=1 or dst[:2]!=(owner,GRAVE)
+                    or n>=len(self.uids) or not (moved:=self.uids[n]) or moved in gone
+                    or not any(r[0]=="ChainEnd" and r[1:3]==[257*owner,zone_id] and r[4]==name
+                               and self.uids[k]==moved for k,r in enumerate(log[:end],start))
+                    or eligibility.visible_object(self,board,dst,moved)!=name):
+                return False
+            gone.add(moved)
+        return (link["player"]==p and self.want[start-2:start+2]==[
+                    ["ChainRun",257*p,zone,level,source],["ChainStep",257*p,zone,0,source],
+                    ["CardMove",0,p | DECK<<1,slot,mid],["CardHappen",slot,mid,0,mid]]
+                and self.uids[start:start+2]==[uid,uid]
+                and self.same_monster(self.want[start+2:self.cursor],(p,z)))
+
     def published_priority(self, q):
         """Has this seat already received priority without another
         activation on the current interval? Never read its answer."""
@@ -74,8 +131,8 @@ class Rules:
                 or board.get("my_player") != self.me or board.get("turn") != self.e("DuelGetTurnNum")
                 or board.get("turn_player") != self.e("DuelWhichTurnNow")
                 or board.get("phase") != self.e("DuelGetCurrentPhase")
-                or self.public.resolving or self.public.activating or facts.get("locked") != []
-                or facts.get("activating") is not None or facts.get("resolving") is not None):
+                or self.public.resolving or facts.get("locked") != []
+                or not self.placed_before_priority(facts,board) or facts.get("resolving") is not None):
             return False
         # An optional trigger list can close on a response to an
         # existing link. Check that there is no additional link. Any
@@ -91,6 +148,37 @@ class Rules:
             return not chain and board["phase"] == 3 and board["turn_player"] == self.me
         return (ask[:3] == ["RunDialog",4,1] and ask[3] in (0,1,2,3,4)
                 and (facts.get("asking") or {}).get("text")==1)
+
+    def attack_target_prompt(self,q,declaration):
+        """The attacking seat can receive a target list immediately
+        after the declaration, with no separate replay confirmation."""
+        if (q.get("ask")!=["WaitInput",8,49,-1] or not q.get("said")
+                or q["end"]!=self.cursor+1 or declaration[1]&255!=self.me):
+            return False
+        packet = q["said"][0]
+        frame,facts = packet["frame"],packet["facts"]
+        board = frame["board"]
+        p,z = self.me,declaration[1]>>8
+        start = facts.get("log_at")
+        if (facts.get("ask")!=q["ask"] or facts.get("said")!=dict(text=222,mix=[])
+                or type(start) is not int or not 0<=start<=self.cursor or facts.get("log")!=self.want[start:q["end"]]
+                or frame.get("window")!="WaitInput" or frame.get("subtype")!=8
+                or board.get("my_player")!=p or board.get("turn_player")!=p or board.get("phase")!=3
+                or board.get("turn")!=self.e("DuelGetTurnNum") or not frame["choices"]
+                or facts.get("chain")!=[] or facts.get("locked")!=[]
+                or facts.get("activating") is not None or facts.get("resolving") is not None
+                or not eligibility.visible_object(self,board,(p,z,0),self.uid(p,z,0))):
+            return False
+        seen = {self.uid(p,z,0)}
+        for item in frame["choices"]:
+            args = item.get("args",())
+            if (item.get("api")!="target" or len(args)!=4 or args[0]!=self.him or not 0<=args[1]<7
+                    or args[2:]!=[0,12] or not item.get("card_id")
+                    or (uid:=self.uid(*args[:3])) in seen
+                    or eligibility.visible_object(self,board,args[:3],uid)!=item["card_id"]):
+                return False
+            seen.add(uid)
+        return True
 
     def public_card_type(self, rows):
         """A type declaration can be followed by sending a whole group
@@ -5372,6 +5460,9 @@ class Rules:
                     # A replay asks whether to continue the attack
                     # before the target can be selected again.
                     q = self.asked[self.next]
+                    if self.attack_target_prompt(q,rows[0]):
+                        self.stats["optional trigger closed by attack target prompt"] += 1
+                        return [d.submit(e,view,b,dict(api="pass",args=[]))]
                     if player != self.me or q.get("ask") != ["RunDialog",3,223,0] or not q.get("said"):
                         return []
                     packet = q["said"][0]
@@ -5421,6 +5512,12 @@ class Rules:
                 ),
                 None,
             )
+            stop = [d.submit(e,view,b,dict(api="pass",args=[]))] if optional and can_pass else []
+            # A later Extra Deck receipt belongs to the next timing
+            # window if battle calculation or a summon already began.
+            if stop and any(r[0] in ("BattleRun","RunSummon","RunSpSummon")
+                            for r in itertools.takewhile(lambda r:r[0] not in ("CardHappen","ChainSet"),rows)):
+                return stop if self.waiting==e.waiting==("RunList",him,b,0,him) else []
             r = rows[n] if n is not None and rows[n][0] == "CardHappen" else None
             if r and piles.extra_receipt(self,self.cursor+n):
                 k = piles.extra_trigger(self,self.cursor+n,xs)
@@ -5439,10 +5536,6 @@ class Rules:
                 None,
             )
             give = lambda k: d.submit(e, view, b, dict(api="list", args=[k]))
-            stop = [d.submit(e, view, b, dict(api="pass", args=[]))] if optional and can_pass else []
-            if stop and rows and any(r[0] in ("BattleRun", "RunSummon", "RunSpSummon")
-                                     for r in itertools.takewhile(lambda r: r[0] not in ("CardHappen", "ChainSet"), rows)):
-                return stop  # calculation or a summon began without a new link
             if self.public.said["text"] == 276:
                 # A copied effect is identified by its displayed effect
                 # text. Its physical source can be a different card.

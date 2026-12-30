@@ -228,6 +228,106 @@ class Windows(unittest.TestCase):
         s.waiting = s.e.waiting = ("RunList",1,6,0,1)
         self.assertEqual(s.ways(),[])
 
+    def test_placement_during_resolution_is_not_an_extra_trigger(self):
+        s = self.trigger()
+        s.want[:4] = [["ChainRun",0,10,1,92],["ChainStep",0,10,0,92],
+                      ["CardMove",0,30,16402,91],["CardHappen",16402,91,0,91],
+                      ["DeckShuffle",0,0,0,0],["ChainEnd",0,10,1,92]]
+        s.uids = [15,0,13,13,0,15]
+        s.cursor = 6
+        previous = ["WaitInput",7,13,-1]
+        link = dict(player=0,number=1,state=1,zone=10,card=92)
+        prior = dict(facts=dict(ask=previous,chain=[link],resolving=1),
+                     frame=dict(board=dict(my_player=0),choices=[dict(api="target",args=[0,9,0,12])]))
+        s.asked[0] = dict(end=2,ask=previous,said=[prior])
+        s.uid = lambda p,z,i:13 if (p,z,i)==(0,9,0) else 0
+        ask = ["RunDialog",4,1,3]
+        counts = [[0]*18 for _ in range(2)]
+        counts[0][9] = 1
+        board = dict(my_player=0,turn_player=0,turn=1,phase=3,counts=counts,
+                     cards=[dict(player=0,locate=9,index=0,card_id=91,face_up=True)])
+        active = dict(player=0,zone=9,card=91,effect=0)
+        s.public.activating = dict(active,uid=13)
+        facts = dict(log_at=2,log=s.want[2:6],ask=ask,asking=dict(text=1),chain=[],locked=[],
+                     activating=dict(active,now=[0,9,0]),resolving=None)
+        frame = dict(board=board,window="RunDialog",subtype=4)
+        s.asked[1] = dict(end=6,ask=ask,said=[dict(frame=frame,facts=facts)])
+        stop = [[("DuelDlgSetResult",0),("DuelListSetIndex",0)]]
+        self.assertEqual(s.ways(),stop)
+        facts["activating"] = None
+        self.assertEqual(s.ways(),stop)
+        with patch.dict(prior,row=1):
+            self.assertEqual(s.ways(),[])
+        prior["row"] = 0
+        for obj,change in ((s.public.activating,dict(effect=11)),(s.public.activating,dict(uid=15)),
+                            (facts,dict(log_at=1)),(facts,dict(activating=dict(active,now=[0,8,0]))),
+                            (board["cards"][0],dict(card_id=92)),(s.asked[0],dict(end=6)),
+                            (link,dict(card=91)),(link,dict(state=0))):
+            with patch.dict(obj,change):
+                self.assertEqual(s.ways(),[])
+        s.want[5][3] = 2
+        self.assertEqual(s.ways(),[])
+        s.want[5][3] = 1
+        s.uid = lambda p,z,i:{(0,9,0):13,(0,16,0):15}.get((p,z,i),0)
+        s.uids.append(15)
+        counts[0][16] = 1
+        board["cards"].append(dict(player=0,locate=16,index=0,card_id=92,face_up=True))
+        s.want[6] = ["CardMove",12<<16,16404,16416,92]
+        facts["log"] = s.want[2:7]
+        s.asked[1]["end"] = s.cursor = 7
+        self.assertEqual(s.ways(),stop)
+        for k,v in ((2,26),(2,16406),(3,30),(3,16480),(4,0)):
+            old,s.want[6][k] = s.want[6][k],v
+            self.assertEqual(s.ways(),[])
+            s.want[6][k] = old
+        s.uids[6] = 13
+        self.assertEqual(s.ways(),[])
+        s.uids[6] = 17
+        with patch.object(s,"uid",lambda p,z,i:{(0,9,0):13,(0,16,0):17}.get((p,z,i),0)):
+            self.assertEqual(s.ways(),[])
+        s.uids[6] = 15
+        s.want[6][1] = 0
+        self.assertEqual(s.ways(),[])
+
+    def test_target_prompt_after_a_declaration_also_closes_an_optional_list(self):
+        s = self.trigger()
+        s.uid = lambda p,z,i:13 if p else 14
+        self.names[14] = 91
+        ask = ["WaitInput",8,49,-1]
+        counts = [[0]*18 for _ in range(2)]
+        counts[0][2] = counts[1][4] = 1
+        board = dict(my_player=0,turn_player=0,turn=1,phase=3,counts=counts,
+                     cards=[dict(player=p,locate=z,index=0,card_id=91,face_up=True) for p,z in ((0,2),(1,4))])
+        facts = dict(ask=ask,said=dict(text=222,mix=[]),chain=[],locked=[],activating=None,resolving=None,
+                     log_at=4,log=s.want[4:5])
+        target = dict(api="target",args=[1,4,0,12],card_id=91)
+        frame = dict(board=board,window="WaitInput",subtype=8,choices=[target])
+        s.asked[1] = dict(end=5,ask=ask,said=[dict(frame=frame,facts=facts)])
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",0),("DuelListSetIndex",0)]])
+        for table,change in ((board,dict(turn=2)),(board,dict(turn_player=1)),(target,dict(card_id=92)),
+                             (target,dict(args=[0,2,0,12])),(facts,dict(said=dict(text=221,mix=[]))),
+                             (facts,dict(log_at=3)),(facts,dict(chain=[{}])),(frame,dict(choices=[])),
+                             (frame,dict(choices=[target,target]))):
+            with patch.dict(table,change):
+                self.assertEqual(s.ways(),[],change)
+        s.uid = lambda *args:13
+        self.assertEqual(s.ways(),[])
+
+    def test_damage_before_a_new_extra_deck_activation_ends_the_previous_window(self):
+        s = self.trigger()
+        s.cursor = 6
+        s.asked[1]["end"] = 8
+        with patch.object(piles,"extra_trigger",side_effect=AssertionError):
+            for view in ("BattleRun","RunSummon","RunSpSummon"):
+                s.want[6][0] = view
+                self.assertEqual(s.ways(),[[("DuelDlgSetResult",0),("DuelListSetIndex",0)]])
+                with patch.object(s.e,"waiting",None):
+                    self.assertEqual(s.ways(),[])
+                with patch.object(s,"waiting",("RunList",1,39,0,0)):
+                    self.assertEqual(s.ways(),[])
+        s.cursor = 7
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",1),("DuelListSetCardExData",0,1),("DuelListSetIndex",0)]])
+
     def test_attack_replay_confirmation_precedes_the_new_target(self):
         s = self.trigger()
         ask = ["RunDialog",3,223,0]
