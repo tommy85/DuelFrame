@@ -8,6 +8,7 @@ from . import engine as d
 from . import pending as queued
 from . import targets as declared
 from . import values as observed_values
+from . import control
 from . import piles, eligibility, payments, coin, continuation, extra, display, battle
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, FIRST, GRAVE, HAND, OUT, RITUAL_MONSTERS, SYNCHROS, SYSTEM, TUNERS
 from .ledger import paid_hand_action, place, returned_top
@@ -5336,6 +5337,9 @@ class Rules:
             if a == 3:
                 return [say(0), say(1)] if rows and rows[0][0] == "ChainEnd" else [say(1), say(0)]  # what he agrees to is mostly seen
             if a == 4 and b == 1:  # the engine says with the question whether he can use anything: 1 a card, 2 what the time itself offers
+                if c==1 and control.expires_first(self):
+                    self.stats["earlier control change expired without a move"] += 1
+                    return [say(1)]
                 if (c & 1 and self.waiting[-1] == him and rows and rows[0][0] == "CardFlipTurn"
                         and eligibility.field_response(self,self.cursor,paid=True)):
                     return [say(1)]
