@@ -14,7 +14,7 @@ from ..cards import matches_listing, same_declared_name
 from ..md_prompts import order_menu, order_size
 
 from . import engine as d
-from . import eligibility, extra, pending, piles, reciprocal, display
+from . import eligibility, extra, pending, piles, reciprocal, display, targets
 from .base import (
     BATTLE_DESTINATION,
     BATTLE_EXIT_FLAG,
@@ -1608,6 +1608,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         before it is used, and there may be several. First the one that is used next, then those that are let. able: the card the engine lets him use
         needs none until it is used: the first of its effects would be taken for it."""
         out, now, first = [], self.cursor, 0
+        if group:=targets.pending_sources(self):
+            return 0,[uid for uid in group if uid!=able]
         if (source := piles.just_banished(self)) is not None:
             # Only this link is observed. Even when revisiting a pushed
             # row, its published post-activation slot can still be occupied

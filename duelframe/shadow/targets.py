@@ -321,6 +321,184 @@ def equip_host(s,offered):
     return host if host in offered else False
 
 
+def pending_sources(s):
+    """Replaying a simultaneous trigger group may start at our optional
+    list. Its opponent links become evidence only once this same seat
+    has actually received their declarations and the open chain.
+    Never use the chosen row or proceed into resolution.
+    """
+    at,p = s.cursor,s.him
+    if (not getattr(s,"pushed",None) or not at or s.next+1>=len(s.asked) or at>=len(s.want)
+            or s.want[at-1][0]!="ChainEnd" or s.want[at-1][3]!=1
+            or s.public.chain or s.public.resolving or s.public.activating or s.public.locked):
+        return ()
+    current_question = s.asked[s.next]
+    if (current_question["end"]!=at or current_question.get("ask")!=["RunList",s.me,39,0]
+            or not current_question.get("said")):
+        return ()
+    packet = current_question["said"][0]
+    facts,frame = packet["facts"],packet["frame"]
+    base = facts.get("log_at")
+    if (type(base) is not int or not 0<=base<at or facts.get("log")!=s.want[base:at]
+            or s.next and s.asked[s.next-1]["end"]!=base
+            or facts.get("ask")!=current_question["ask"] or facts.get("chain")!=[]
+            or facts.get("activating") is not None or facts.get("resolving") is not None or facts.get("locked")!=[]
+            or facts.get("said")!=dict(text=403,mix=[]) or frame.get("window")!="RunList"
+            or frame.get("subtype")!=39 or frame["board"].get("my_player")!=s.me
+            or not any(row.get("api")=="pass" for row in frame["choices"])):
+        return ()
+    choices = frame["choices"]
+    before = [packet]
+    start = at
+    j = s.next+1
+    # Our target prompt can split the declaration of our own first
+    # link. Any other seat question ends the group.
+    target = s.asked[j]
+    if target.get("ask",[])[:2]==["WaitInput",9]:
+        if (not target.get("said") or target["end"]!=at+1 or j+1>=len(s.asked)):
+            return ()
+        part = target["said"][0]
+        f = part["facts"]
+        if (f.get("log_at")!=at or f.get("log")!=s.want[at:at+1]
+                or f.get("ask")!=target["ask"] or f.get("chain")!=[]
+                or f.get("resolving") is not None or f.get("locked")!=[]
+                or part["frame"].get("window")!="WaitInput" or part["frame"].get("subtype")!=9
+                or part["frame"]["board"].get("my_player")!=s.me):
+            return ()
+        before.append(part)
+        start,j = at+1,j+1
+    q = s.asked[j]
+    end = q["end"]
+    if (not at<end<=len(s.want) or not q.get("said") or q.get("ask")!=["RunDialog",4,1,3]):
+        return ()
+    after = q["said"][0]
+    log,board = after["facts"],after["frame"]["board"]
+    if (log.get("log_at")!=start or log.get("log")!=s.want[start:end] or log.get("ask")!=q["ask"]
+            or board.get("my_player")!=s.me or after["frame"].get("window")!="RunDialog"
+            or after["frame"].get("subtype")!=4 or log.get("resolving") is not None
+            or log.get("activating") is not None or log.get("locked")!=[] or not log.get("chain")):
+        return ()
+    for key in ("turn","turn_player","phase"):
+        if key not in board or any(board[key]!=prior["frame"]["board"].get(key) for prior in before):
+            return ()
+    history = [dict(player=x["player"],zone=x["zone"],card=x["card"],effect=x["effect"],turn=board["turn"])
+               for x in log["chain"]]
+    if log.get("happened",[])[-len(history):]!=history:
+        return ()
+    n,allow,refs,seen = at,[],[],set()
+    paid = False
+    for number,link in enumerate(log["chain"],1):
+        if n+2>end:
+            return ()
+        announce = s.want[n]
+        owner,z,i = slot = place(announce[1])
+        mid,effect = announce[4],announce[3]>>16
+        if (not mid or not effect or announce[1]>>14!=1
+                or announce!=["CardHappen",announce[1],mid,effect<<16,mid]
+                or owner==s.me and number!=1 or z not in (*range(HAND),GRAVE)):
+            return ()
+        if owner==s.me:
+            if not any(r.get("api")=="list" and r.get("card_id")==mid
+                       and r.get("text_id")==((effect-1)<<16|mid) and r.get("candidate_slot")==list(slot) for r in choices):
+                return ()
+            if start!=at:
+                f = target["said"][0]["facts"]
+                if (target["ask"]!=["WaitInput",9,mid,0]
+                        or f.get("activating")!=dict(player=owner,zone=z,card=mid,effect=effect,now=list(slot))):
+                    return ()
+        elif start!=at and number==1:
+            return ()
+        uid = 0
+        if z==GRAVE:
+            uid = current(s,n)
+            pile = s.pile(owner,z)
+            if (not uid or i!=len(pile)-1 or len(set(pile))!=len(pile)
+                    or s.arrivals.by_row[n][1:]!=(owner,z,mid)):
+                return ()
+            prior_slot = owner,z,pile.index(uid)
+            entry = s.arrivals.by_row[n][0]
+            stamp = s.arrivals.movement.get(entry)
+            for view in (*before,after):
+                size = view["frame"]["board"]["counts"][owner][z]
+                shown = s.arrival_board(view,owner,z,size,require_marks=False)
+                pos = i if view is after else prior_slot[2]
+                if not shown or shown[1].get(pos,stamp)!=stamp:
+                    return ()
+            refs.append([n,entry])
+        else:
+            prior_slot = slot
+            uid = s.uid(*slot)
+            if i or not uid or not s.e("DuelGetCardFace",*slot)&255:
+                return ()
+        if (uid in seen or s.card(uid)!=mid or not open_copy(board,slot,mid)
+                or any(not open_copy(prev["frame"]["board"],prior_slot,mid)
+                       or prev["frame"]["board"]["counts"][owner][z]!=s.e("DuelGetCardNum",owner,z)
+                       for prev in before)):
+            return ()
+        seen.add(uid)
+        if owner==p and n in s.pushed:
+            allow.append(uid)
+        n+=1
+        locks = []
+        if n<end and s.want[n][0]=="CardLockon":
+            lock = s.want[n]
+            if (owner!=s.me or start==at or lock[1]!=p or not 0<=lock[2]<HAND or lock[3:]!=[0,0]
+                    or not any(r["api"]=="target" and r["args"]==[p,lock[2],0,12]
+                               for r in target["said"][0]["frame"]["choices"])):
+                return ()
+            locks.append([p,lock[2],0])
+            n+=1
+        if owner==s.me and start!=at and not locks:
+            return ()
+        if n<end and s.want[n][0]=="CardMove":
+            _,cost,old,new,price = s.want[n]
+            size = s.e("DuelGetCardNum",p,GRAVE)
+            hand = s.e("DuelGetCardNum",p,HAND)
+            if (paid or owner!=p or not price or cost!=1<<24|10<<16 or place(old)[:2]!=(p,HAND)
+                    or old>>14 or place(old)[2]>=hand or board["counts"][p][HAND]!=hand-1
+                    or new!=p | GRAVE<<1 | size<<6 | 1<<14 or board["counts"][p][GRAVE]!=size+1
+                    or not open_copy(board,place(new),price)
+                    or not confirmed_discard(s,before,after,n,hand,size,place(old)[2],price)):
+                return ()
+            paid = True
+            n+=1
+        if (n>=end or s.want[n]!=["ChainSet",257*owner,z,number,mid]
+                or link!=dict(player=owner,zone=z,number=number,card=mid,effect=effect,state=0,
+                              now=list(slot),targets=locks)):
+            return ()
+        n+=1
+    if n!=end or [r for r in log.get("pile_refs",()) if at<=r[0]<end]!=refs:
+        return ()
+    return tuple(allow)
+
+
+def confirmed_discard(s,before,after,n,hand,size,index,price):
+    p = s.him
+    for packet in before:
+        board = packet["frame"]["board"]
+        counts = board["counts"][p]
+        if (counts[HAND]!=hand or counts[GRAVE]!=size
+                or any(i==index and name and name!=price for i,name in packet["facts"].get("hand",()))
+                or any(c["card_id"] and c["card_id"]!=price for c in board["cards"]
+                       if (c["player"],c["locate"],c["index"])==(p,HAND,index))):
+            return False
+    shown = s.arrival_board(after,p,GRAVE,size+1,require_marks=False)
+    if not shown:
+        return False
+    mark = shown[1].get(size)
+    if mark is None:
+        return True
+    entry = s.seat.stay_count+1
+    return (mark==s.seat.pile_serial+1 and s.arrivals.entered.get(entry)==n+1
+            and s.arrivals.movement.get(entry)==mark)
+
+
+def open_copy(board,slot,mid):
+    p,z,i = slot
+    return (0<=i<board["counts"][p][z] and [(x["card_id"],x["face_up"]) for x in board["cards"]
+            if (x["player"],x["locate"],x["index"])==slot]==[(mid,True)])
+
+
 def products(s,link):
     """Derive possible classes from public levels, types, ranks and
     printed references. Never treat a representative as a revealed name."""
