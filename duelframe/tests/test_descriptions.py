@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import unittest
 
 from duelframe import Cards
-from duelframe.md.view import ACTIVATE, UNUSED, Converter, tables
+from duelframe.md.view import ACTIVATE, CANCEL, UNUSED, Converter, tables
 from duelframe.room.ask import Question, Step
 from duelframe.room.field import Card, Field
 from duelframe.room.tell import Teller
@@ -138,6 +138,58 @@ class NativeDescriptions(unittest.TestCase):
                         [UNUSED, 10 << 16 | self.mid[67159705]], [mid, UNUSED]):
             q.facts["opens"]["6"] = offered
             self.assertEqual(q.lines(0), [(0, ())])
+
+    def test_a_pair_of_unnamed_triggers_has_two_wire_indices(self):
+        # A Link Summon's material can trigger on going to the grave,
+        # then on another monster being tributed to negate that summon.
+        code, slot = 1855886, (1,16,5)
+        mid = self.mid[code]
+        v = Converter(self.cards, *tables())
+        v.window = False
+        rows = [dict(api="list",args=[k],card_id=mid,text_id=(10+k)<<16 | mid,
+                     candidate_slot=list(slot)) for k in (0,1)]
+        rows.append(dict(api="pass",args=[],card_id=0,text_id=0))
+        semantic = [(16,ACTIVATE,code,slot,None,"list",(k,)) for k in (0,1)]
+        semantic.append((16,CANCEL,0,None,None,"pass",()))
+        data = dict(prompt="RunList",subtype=39,me=1,actions=rows)
+        seen = [0,1,2]
+        def valid():
+            return v.unlabelled_triggers(data,semantic,[("same",),("same",),("pass",)],seen)
+        self.assertTrue(valid())
+        t = self.teller
+        t.me, t.slots = 1,{slot:(1,16,5,5)}
+        now = SimpleNamespace(semantic=semantic,seen=seen,data=data,same={},menu=[[0]*6 for _ in rows])
+        q = Question(t,v,now,dict(msg=16,menu_aux=[[0]*7 for _ in rows]),dict(texts=[[0] for _ in rows]),{})
+        # The two action records from the native core are byte-identical.
+        native = bytes.fromhex("1001027f0000880000000000" + "00008e511c000110050500000000"*2)
+        message, = q.messages
+        self.assertEqual(message[:4],native[:4])
+        self.assertEqual(message[12:],native[12:])
+        for index,selection in ((0,0),(1,1),(-1,2)):
+            self.assertEqual(q.read(index.to_bytes(4,"little",signed=True)),(selection,()))
+        # The two original buttons have different consequences. The
+        # first searches the deck and the second pays a graveyard cost.
+        self.assertEqual([rows[q.read(k.to_bytes(4,"little"))[0]]["text_id"]>>16
+                          for k in (0,1)],[10,11])
+        rows[0]["text_id"],rows[1]["text_id"] = rows[1]["text_id"],rows[0]["text_id"]
+        self.assertFalse(valid())
+        rows[0]["text_id"],rows[1]["text_id"] = rows[1]["text_id"],rows[0]["text_id"]
+        for key,value in (("text_id",rows[0]["text_id"]),("text_id",15<<16|mid),
+                          ("text_id",11<<16|mid+1),("candidate_slot",[1,16,4]),
+                          ("args",[0]),("api","command")):
+            saved = rows[1][key]
+            rows[1][key] = value
+            self.assertFalse(valid(),key)
+            rows[1][key] = saved
+        seen[1] = 0
+        self.assertFalse(valid())
+        seen[1] = 1
+        data["prompt"] = "WaitInput"
+        self.assertFalse(valid())
+        data["prompt"] = "RunList"
+        rows[1]["candidate_slot"] = [1,16,4]
+        semantic[1] = (16,ACTIVATE,code,(1,16,4),None,"list",(1,))
+        self.assertFalse(valid())
 
     def test_plain_activation_and_the_face_up_effect_remain_distinct(self):
         t, code = self.teller, 80604091

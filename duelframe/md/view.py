@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..cards import matches_listing
 from ..layout import MESSAGES
 from ..strings import NUMBERS
 from ..traits import OPTION_LINES, PAID, SCRIPTED, SHOWN, SOURCE, SPOKEN, WHOLE
@@ -997,6 +998,38 @@ class Converter(State):
         """The cards that lie face-up in the extra decks. One that is no Pendulum Monster is only shown there, as for a cost."""
         return {(p, i): cid for p, i, cid in facts["extra"] if self.kind(cid) & PENDULUM}
 
+    def unlabelled_triggers(self, data, semantic, keys, seen):
+        """A native chain can offer two different effects from one
+        instance with description zero. Their response indices still
+        differ. Preserve those rows only for explicit script entries
+        without a description, never for missing effect mappings."""
+        rows = data["actions"]
+        if data["prompt"] != "RunList" or not len(rows) == len(semantic) == len(keys) == len(seen):
+            return False
+        duplicates = Counter(keys)
+        sources, positions, last = {}, set(), {}
+        for key, action, entry, position in zip(keys, rows, semantic, seen):
+            if duplicates[key] == 1:
+                continue
+            msg, op, code, slot, _, api, args = entry
+            mid, word = action.get("card_id"), action.get("text_id")
+            if ((msg,op,api) != (16,ACTIVATE,"list") or action.get("api") != api
+                    or not slot or len(slot) != 3 or any(type(v) is not int for v in slot)
+                    or slot[0] != data["me"] or not 0 <= slot[1] <= BANISHED or slot[2] < 0
+                    or tuple(action.get("candidate_slot") or ()) != tuple(slot)
+                    or not code or self.catalog.md.get(mid) != code
+                    or type(word) is not int or not matches_listing(mid,word & 0xffff)
+                    or not NUMBERED <= word>>16 <= 0xffff
+                    or self.effects.get(str(code),{}).get(str((word>>16)+1),-1) is not None
+                    or len(args) != 1 or type(args[0]) is not int or args[0] < 0 or args[0] != position
+                    or list(args) != action.get("args") or position in positions
+                    or sources.setdefault(key,(code,slot,mid)) != (code,slot,mid)
+                    or word>>16 <= last.get(tuple(slot),-1)):
+                return False
+            positions.add(args[0])
+            last[tuple(slot)] = word>>16
+        return bool(positions)
+
     def frame(self, facts, data, board, menu, groups, semantic, chosen, seen):
         self.me, me, aux = board.me, board.me, np.zeros(AUX, np.uint8)
         given = alone(facts, data)
@@ -1134,7 +1167,8 @@ class Converter(State):
                     text = self.asked[0] or self.catalog.idx(self.actor or 0), i + 2
                     m[26:29], x[3:6], x[6] = (*split16(text[0]), text[1]), (*split16(text[0]), text[1]), x[6] & 253 | 4
             self.notes["options told apart by their order alone"] += 1
-        if msg != 15 and len(set(said())) < len(menu):
+        if (msg != 15 and len(set(labels := said())) < len(menu)
+                and not (msg == 16 and self.unlabelled_triggers(data,semantic,labels,seen))):
             raise Unclear("rows that say the same")
         glob = board.global_.copy()
         glob[57:121] = links.ravel()
