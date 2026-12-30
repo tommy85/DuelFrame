@@ -1939,6 +1939,60 @@ def disabled_classes(s, at, end):
     return {slots[0]:sample} if sample and slots and sample!=MONSTER else {}
 
 
+def empty_grave_resolution(s,at,end):
+    """An announced grave effect can finish without any selection.
+    A normal placeholder with its own Type can falsely guarantee a
+    recruit. Only remove this accidental match from fully anonymous
+    hands and decks during the observed empty resolution."""
+    p = s.him
+    start = end-5
+    if (start<0 or at not in (end-2,end-1) or s.public.resolving!=1
+            or len(s.public.chain)!=1 or s.next and start<s.asked[s.next-1]["end"]
+            or not s.asked[s.next].get("said") or not getattr(s,"arrivals",None)):
+        return {}
+    action,link,run,step,finish = s.want[start:end]
+    active = s.public.chain[0]
+    mid,uid = active.get("card"),active.get("uid")
+    if (not uid or uid&1!=p or not mid or not active.get("effect") or active.get("targets")!=[]
+            or piles.resolving_link(s.public,p)!=[257*p,GRAVE,1,mid]
+            or s.public.activating or s.public.locked
+            or action!=["CardHappen",action[1],mid,active["effect"]<<16,mid]
+            or action[1]>>14!=1 or place(action[1])[:2]!=(p,GRAVE)
+            or place(action[1])[2]>=s.e("DuelGetCardNum",p,GRAVE) or s.uid(*place(action[1]))!=uid
+            or link!=["ChainSet",257*p,GRAVE,1,mid] or run!=["ChainRun",*link[1:]]
+            or step!=["ChainStep",257*p,GRAVE,0,mid] or finish!=["ChainEnd",*link[1:]]
+            or s.uids[start:start+3]!=[uid]*3 or piles.current(s,start)!=uid):
+        return {}
+    race = PRINTED.get(mid,(0,0,0))[2]
+    if not race or CARD_TYPES.get(mid)!=1 or race!=MONSTER_TRAITS[MONSTER][1]:
+        return {}
+    packet = s.asked[s.next]["said"][0]
+    board,facts = packet["frame"]["board"],packet["facts"]
+    if (board.get("my_player")!=s.me or not board.get("counts") or facts.get("chain")!=[]
+            or board.get("turn") != s.e("DuelGetTurnNum") or board.get("turn_player") != s.e("DuelWhichTurnNow")
+            or board.get("phase") != s.e("DuelGetCurrentPhase")
+            or facts.get("resolving") is not None or facts.get("activating") is not None
+            or facts.get("locked")!=[] or facts.get("hand")!=[]
+            or any(x["player"]==p and x["locate"] in (HAND,DECK)
+                   and (x.get("face_up") is not False or x.get("card_id")!=0) for x in board["cards"])
+            or [r for r in facts.get("pile_refs",()) if start<=r[0]<end]!=[[start,s.arrivals.by_row[start][0]]]
+            or not facts.get("happened") or facts["happened"][-1]!=dict(turn=board["turn"],
+                 player=p,zone=GRAVE,card=mid,effect=active["effect"])
+            or not piles.visible_order(s,packet,p,GRAVE,s.pile(p,GRAVE))):
+        return {}
+    roles = {}
+    for z in (HAND,DECK):
+        group = s.pile(p,z)
+        if len(group)!=board["counts"][p][z] or len(group)!=s.e("DuelGetCardNum",p,z):
+            return {}
+        slots = available(s,z,MONSTER)
+        if (len(slots)!=len(group) or set(slots)!=set(group) or roles.keys() & set(slots)
+                or any(u&1!=p or u==uid or u in s.seat.stays or u in getattr(s.seat,"visible",{}) for u in slots)):
+            return {}
+        roles.update(dict.fromkeys(slots,TRAP))
+    return roles
+
+
 def constraints(s):
     """Return local witness classes only for the current public event."""
     if s.next >= len(s.asked):
@@ -1971,6 +2025,8 @@ def constraints(s):
         if comparison_over(s, at, end):
             # A default monster cannot start another mandatory comparison.
             return {u: TRAP for u in anonymous(DECK, MONSTER)}
+        if s.want[at][0] in ("ChainStep","ChainEnd"):
+            return empty_grave_resolution(s,at,end)
         return {}
     if s.want[at][0] == "ManaSet" and (amount := s.counter_quantity(offered=False)):
         # The number can be limited by the Level of an eligible

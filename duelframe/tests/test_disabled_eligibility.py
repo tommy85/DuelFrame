@@ -164,6 +164,71 @@ class Disabled(unittest.TestCase):
                 self.facts["pile_refs"] = [[3,4],[8,s.seat.stays[u][0]]]
                 self.assertEqual(checks.constraints(s),{15:91,17:92} if u==9 else {})
 
+    def empty_grave(self):
+        s = self.s
+        s.public.resolving = 1
+        s.public.chain = [dict(uid=9,zone=GRAVE,player=1,number=1,card=54,effect=11,state=1,targets=[])]
+        s.want = [["CardHappen",at(1,GRAVE),54,11<<16,54],["ChainSet",257,GRAVE,1,54],
+                  ["ChainRun",257,GRAVE,1,54],["ChainStep",257,GRAVE,0,54],["ChainEnd",257,GRAVE,1,54]]
+        s.uids = [9,9,9,0,0]
+        s.cursor,s.asked[0]["end"] = 3,5
+        self.fields[1,GRAVE,0] = 9
+        query = s.e.side_effect
+        state = {"DuelGetTurnNum":5,"DuelGetCurrentPhase":3,"DuelWhichTurnNow":0}
+        s.e.side_effect = lambda op,*args:state[op] if op in state else query(op,*args)
+        self.board.update(turn=5,turn_player=0,phase=3,
+                          cards=[dict(player=1,locate=GRAVE,index=0,face_up=True,card_id=54)])
+        self.board["counts"][1][HAND] = self.board["counts"][1][DECK] = self.board["counts"][1][GRAVE] = 1
+        self.facts.update(happened=[dict(turn=5,player=1,zone=GRAVE,card=54,effect=11)],
+                          pile_refs=[[0,4]],locked=[],resolving=None,activating=None)
+        s.arrivals.by_row[0] = s.seat.stays[9]
+        maps = patch.multiple(checks,PRINTED={54:(33,4,2,3)},CARD_TYPES={54:1},
+                              MONSTER_TRAITS={MONSTER:(2,2,3,0,0)})
+        maps.start()
+        self.addCleanup(maps.stop)
+
+    def test_a_proved_empty_resolution_cannot_require_an_anonymous_monster(self):
+        self.empty_grave()
+        s = self.s
+        for s.cursor in (3,4):
+            self.assertEqual(checks.constraints(s),{11:checks.TRAP,13:checks.TRAP})
+        s.cursor = 2
+        self.assertFalse(checks.constraints(s))
+        self.assertEqual([self.cards[u] for u in (11,13)],[MONSTER,MONSTER])
+
+    def test_no_empty_resolution_if_target_move_disclosure_or_binding_conflicts(self):
+        self.empty_grave()
+        s = self.s
+        for zone in (DECK,HAND):
+            for up,mid in ((True,66),(False,66),(True,0)):
+                self.board["cards"].append(dict(player=1,locate=zone,index=0,face_up=up,card_id=mid))
+                self.assertFalse(checks.constraints(s))
+                self.board["cards"].pop()
+        s.seat.visible = {11:dict(card_id=51)}
+        self.assertFalse(checks.constraints(s))
+        s.seat.visible.clear()
+        s.want[0][1] += 64
+        self.assertFalse(checks.constraints(s))
+        s.want[0][1] -= 64
+        with patch.dict(self.board,turn=6),patch.dict(self.facts["happened"][0],turn=6):
+            self.assertFalse(checks.constraints(s))
+        for state in (dict(phase=4),dict(turn_player=1)):
+            with patch.dict(self.board,state):
+                self.assertFalse(checks.constraints(s))
+        for mapping,fields in ((self.facts,dict(hand=[[0,66]])),(self.facts,dict(pile_refs=[[0,5]])),
+                               (s.public.chain[0],dict(targets=[dict(uid=3)])),
+                               (s.seat.stays,{9:(8,1,GRAVE,54)}),(self.cards,{11:52}),
+                               (s.excluded,{(3,13):True}),(s.public.shown[DECK][1],{11:0}),
+                               (checks.PRINTED,{54:(33,4,8,3)})):
+            with patch.dict(mapping,fields):
+                self.assertFalse(checks.constraints(s))
+        s.uids[2] = 19
+        self.assertFalse(checks.constraints(s))
+        s.uids[2] = 9
+        s.want.insert(4,["CardMove",0,31,27,0])
+        s.asked[0]["end"] = 6
+        self.assertFalse(checks.constraints(s))
+
     def test_rank_and_fusion_use_the_exact_public_grave_stay(self):
         s = self.s
         lock = ["CardLockon",1,GRAVE,0,0]
