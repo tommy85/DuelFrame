@@ -269,8 +269,7 @@ def equipment_count(s, calls=None):
             or prompt != s.e.waiting or prompt[3]&0xffff != 331):
         return None
     work = s.e.work
-    if (len(work) < COST_MASK+4 or word(work,DIALOG_KIND) != 13 or word(work,DIALOG_PLAYER) != s.him
-            or (word(work,OPERATION),word(work,STAGE)) not in ((13,2),(20,3),(1,10),(6,6),(4,3))):
+    if len(work) < COST_MASK+4 or word(work,DIALOG_KIND) != 13 or word(work,DIALOG_PLAYER) != s.him:
         return None
     mask = word(work,COST_MASK)
     low,step,high = prompt[3]>>16&15,prompt[3]>>20&15,prompt[3]>>24
@@ -285,6 +284,14 @@ def equipment_count(s, calls=None):
     elif (low,step,high) != (0,1,0):
         return None
     paid = amount(s)
+    # A live single-choice dialog and a complete public payment agree
+    # independently of the preceding operation. Submit that exact native
+    # choice without altering any mask. Further intervention still
+    # requires a verified operation and stage.
+    if paid and mask == 1<<paid and prompt is s.e.waiting:
+        return paid if calls is None or calls == [("DuelDlgSetResult",paid)] else None
+    if (word(work,OPERATION),word(work,STAGE)) not in ((13,2),(20,3),(1,10),(6,6),(4,3)):
+        return None
     if not paid or calls is None:
         return paid
     if calls != [("DuelDlgSetResult",paid)]:

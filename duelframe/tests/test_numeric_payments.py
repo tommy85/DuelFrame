@@ -132,6 +132,31 @@ class Numeric(unittest.TestCase):
         s.want[1][4] = 0
         self.assertIsNone(pending.equipment_count(s))
 
+    def test_a_live_single_number_and_public_payment_do_not_need_a_mask_override(self):
+        s = self.prepare()
+        s.e.waiting = s.waiting = ("RunDialog",13,330,2<<24|1<<20|2<<16|331,0)
+        struct.pack_into("<II",s.e.work,pending.OPERATION,7,3)
+        struct.pack_into("<I",s.e.work,pending.COST_MASK,1<<2)
+        original = s.e.work.copy()
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",2)]])
+        self.assertEqual(pending.equipment_count(s,[("DuelDlgSetResult",2)]),2)
+        self.assertIsNone(pending.equipment_count(s,[("DuelDlgSetResult",1)]))
+        self.assertEqual(s.e.work,original)
+        s.e.waiting = tuple(list(s.waiting))
+        self.assertIsNone(pending.equipment_count(s))
+        s.e.waiting = s.waiting
+        single = s.waiting
+        s.e.waiting = s.waiting = ("RunDialog",13,330,2<<24|1<<20|1<<16|331,0)
+        struct.pack_into("<I",s.e.work,pending.COST_MASK,6)
+        self.assertEqual(s.ways(),[])
+        self.assertIsNone(pending.equipment_count(s,[("DuelDlgSetResult",2)]))
+        self.assertEqual(pending.word(s.e.work,pending.COST_MASK),6)
+        s.e.waiting = s.waiting = single
+        struct.pack_into("<I",s.e.work,pending.COST_MASK,4)
+        s.want[1][4] = 102
+        self.assertEqual(s.ways(),[])
+        self.assertEqual(s.e.work,original)
+
     def test_stale_equipment_count_and_incomplete_receipt_are_rejected(self):
         s = self.prepare()
         s.e.waiting = s.waiting = ("RunDialog",13,330,3<<24|1<<20|1<<16|331,0)
