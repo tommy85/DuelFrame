@@ -281,7 +281,7 @@ internal sealed partial class Game
     internal void ObserveHand(string view, int a, int b, int c, int me)
     {
         if (view == "HandOpen")
-            openHandPlayer = (a & 1) == 1 - me && b > 0 && c == 0 ? 1 - me : -1;
+            openHandPlayer = (a & 1) == 1 - me && b > 0 && b != 3 && c == 0 ? 1 - me : -1;
         else if (view is "DuelStart" or "DuelEnd" or "TurnChange" or "PhaseChange" or "ChainEnd" or "HandShuffle"
                  || view == "CardMove" && ((b >> 1 & 31) == 13 || (c >> 1 & 31) == 13))
             ResetHand();

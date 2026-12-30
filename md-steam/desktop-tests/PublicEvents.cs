@@ -26,6 +26,35 @@ internal static class PublicEvents
 
     static JsonElement Tail(Told told) => JsonSerializer.SerializeToElement(told.Tail());
 
+    static void SingleHandDisplay()
+    {
+        var game = new Game(typeof(Traced));
+        var t = new Told(game, 1);
+        game.ObserveHand("HandOpen", 0, 3, 0, 1);
+        Require(!game.HasOpenHand);
+        t.Event("HandOpen", 0, 3, 0, null);
+        t.Event("HandOpen", 2, 3, 100, null);
+        Set(2, "DuelGetCardNum", 0, 13);
+        Set(0, "DuelGetHandCardOpen", 0, 0);
+        Set(1, "DuelGetHandCardOpen", 0, 1);
+        Set(0, "DuelGetCardFace", 0, 13, 1);
+        t.Event("HandOpen", 0, 3, 100, null);
+        At(13, 1, 102, true);
+        t.Event("HandOpen", 0, 3, 100, null);
+        Set(1, "DuelGetHandCardOpen", 0, 0);
+        Set(1, "DuelGetCardFace", 0, 13, 0);
+        Set(102, "DuelGetCardUniqueID", 0, 13, 0);
+        t.Event("HandOpen", 0, 3, 102, null);
+        Require(Traced.Missed.Count == 0);
+        Require(Tail(t).GetProperty("log").GetArrayLength() == 0);
+        Set(0, "DuelGetHandCardOpen", 0, 0);
+        Set(71, "DuelGetCardIDByUniqueID2", 102);
+        t.Event("HandOpen", 0, 3, 102, null);
+        Require(Traced.Missed.Count == 0);
+        Require(Tail(t).GetProperty("log").GetRawText() == "[[\"CardLockon\",0,269,2,71]]");
+        Traced.Calls.Clear();
+    }
+
     static void Piles()
     {
         var t = new Told(new Game(typeof(Traced)), 1);
@@ -566,6 +595,7 @@ internal static class PublicEvents
         Traced.Strict = true;
         Traced.Missed.Clear();
         Traced.Calls.Clear();
+        SingleHandDisplay();
         Piles();
         GravePromotion();
         Receipt();

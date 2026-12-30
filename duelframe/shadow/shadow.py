@@ -2265,6 +2265,29 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             )
             self.force.wild.value = bool(self.force.unknown)
 
+    def legacy_hand_display(self, reveal):
+        """Older observers omitted the first display before selecting a
+        card from the deck. Never put our simulator's substitute on the
+        wire. An explicit hand reveal must always match in full.
+        """
+        at = self.cursor
+        if self.next >= len(self.asked) or not self.public.resolving:
+            return False
+        q = self.asked[self.next]
+        p,index = reveal[1],reveal[2]>>8
+        link = piles.resolving_link(self.public,p)
+        if (not link or at < 2 or self.want[at-2:at] != [
+                ["ChainRun",*link],["ChainStep",257*p,link[1],0,link[3]]]):
+            return False
+        if p == self.me:
+            return q["end"] == at and q["ask"] == ["RunList",p,6,0]
+        if at+2 > q["end"]:
+            return False
+        shown,paid = self.want[at:at+2]
+        return (shown[:4] == ["CardLockon",p,DECK,2] and shown[4] > 0
+                and paid == ["CardMove",0,p | HAND<<1 | index<<6 | 1<<14,paid[3],0]
+                and place(paid[3])[:2] == (p,OUT) and not paid[3]>>14)
+
     def run(self, calls):
         e, seat, public = self.e, self.seat, self.public
         self.stats["runs"] += 1
@@ -2462,6 +2485,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 if view == "RunDialog" and (a,b,who) == (2,590,0):
                     eligibility.align_shown_cost(self,c)
                 public.event(view, a, b, c)
+                if view == "HandOpen" and b == 3 and c and public.told:
+                    if self.legacy_hand_display(public.told[0]):
+                        public.told.clear()
                 n = len(seat.log)
                 seat.event(view, a, b, c, who)
                 self.trail.append((view, a, b, c))

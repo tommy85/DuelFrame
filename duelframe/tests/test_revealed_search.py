@@ -10,6 +10,67 @@ from duelframe.shadow.ledger import Ledger
 from duelframe.shadow.shadow import Shadow
 
 
+class OpenHandCard(unittest.TestCase):
+    def test_the_open_flag_face_and_handle_must_all_agree_before_reading_a_name(self):
+        opened,faces,handles = [0,1],[0,0],[92,94]
+        def read(op,p,*args):
+            if op == "DuelGetCardNum":
+                return len(handles)
+            if op == "DuelGetHandCardOpen":
+                return opened[args[0]]
+            self.assertEqual(opened[args[1]],1)
+            if op == "DuelGetCardFace":
+                return faces[args[1]]
+            self.assertEqual((op,faces[args[1]]),("DuelGetCardUniqueID",1))
+            return handles[args[1]]
+        e = Mock(side_effect=read)
+        e.card.return_value = 71
+        public = rule.d.Public(e)
+        for owner,mode,uid in ((0,3,0),(2,3,94),(0,3,94),(0,2,94),(0,4,94)):
+            public.event("HandOpen",owner,mode,uid)
+            self.assertEqual(public.told,[])
+        faces[1] = 1
+        public.event("HandOpen",0,3,92)
+        self.assertEqual(public.told,[])
+        handles[0],opened[0],faces[0] = 94,1,1
+        public.event("HandOpen",0,3,94)
+        self.assertEqual(public.told,[])
+        e.card.assert_not_called()
+        opened[0] = 0
+        public.event("HandOpen",0,3,94)
+        e.card.assert_called_once_with(94)
+        self.assertEqual(public.told,[["CardLockon",0,269,2,71]])
+        self.assertEqual(Shadow.about(("HandOpen",0,3,94)),94)
+        e.card.return_value = 0
+        public.event("HandOpen",0,3,94)
+        self.assertEqual(public.told,[])
+
+    def test_only_the_old_unreported_display_can_be_local_to_the_simulator(self):
+        s = Shadow.__new__(Shadow)
+        s.public = SimpleNamespace(resolving=1,chain=[dict(number=1,state=1,player=0,zone=7,card=42)])
+        s.cursor,s.next,s.me = 2,0,1
+        reveal = ["CardLockon",0,269,2,71]
+        s.want = [["ChainRun",0,7,1,42],["ChainStep",0,7,0,42],
+                  ["CardLockon",0,15,2,51],["CardMove",0,16474,34,0]]
+        s.asked = [dict(end=4,ask=["RunDialog",4,1,1])]
+        self.assertTrue(s.legacy_hand_display(reveal))
+        s.want[3][2] = 16410
+        self.assertFalse(s.legacy_hand_display(reveal))
+        s.want[3][2] = 16474
+        s.want[2] = ["CardLockon",0,269,2,52]
+        self.assertFalse(s.legacy_hand_display(reveal))
+        s.me = 0
+        s.asked[0] = dict(end=2,ask=["RunList",0,6,0])
+        self.assertTrue(s.legacy_hand_display(reveal))
+        for bad in (["RunList",0,6,1],["RunDialog",0,6,0],["RunList",1,6,0]):
+            with patch.dict(s.asked[0],ask=bad):
+                self.assertFalse(s.legacy_hand_display(reveal))
+        with patch.dict(s.public.chain[0],card=43):
+            self.assertFalse(s.legacy_hand_display(reveal))
+        s.asked[0]["end"] = 3
+        self.assertFalse(s.legacy_hand_display(reveal))
+
+
 class RevealedSearch(unittest.TestCase):
     def setUp(self):
         self.names = {10:MONSTER,12:MONSTER,14:101,16:102}

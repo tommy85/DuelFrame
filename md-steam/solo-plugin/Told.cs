@@ -168,6 +168,25 @@ internal sealed partial class Told
                 if (Uid(sp, sz, i) == uid) { at = i; break; }
             Shown(sp, sz, at, uid);
         }
+        else if (view == "HandOpen" && b == 3)
+        {
+            // A single card is shown without a separate confirmation dialog.
+            // Match the local handle to an explicitly open, face-up slot first.
+            if (a is 0 or 1 && c > 0)
+            {
+                int index = -1, count = game.Number("GetCardNum", a, Hand);
+                for (int i = 0; i < count; i++)
+                {
+                    if (!game.HandOpen(a, i) || (game.Number("GetCardFace", a, Hand, i) & 255) == 0
+                            || Uid(a, Hand, i) != c) continue;
+                    if (index >= 0) return;
+                    index = i;
+                }
+                if (index < 0) return;
+                int card = game.CardOf(c);
+                if (card > 0) told.Add(new object[] { "CardLockon", a, index << 8 | Hand, 2, card });
+            }
+        }
         else if (view == "HandOpen" && b > 0 && c == 0)  // a whole hand
         {
             int n = game.Number("GetCardNum", a & 1, Hand);

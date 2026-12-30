@@ -980,6 +980,8 @@ class Mend:
     @staticmethod
     def about(raw):
         """The unique id an event names."""
+        if raw[0] == "HandOpen" and raw[2] == 3:
+            return raw[3]
         if raw[0] == "RunDialog" and raw[1] == 2:
             return raw[3] & 0xFFFF
         k, half = d.LOGGED.get(raw[0]) or (0, None)

@@ -472,6 +472,19 @@ def observed_uid(e,p,z,i):
     return e("DuelGetCardUniqueID",p,z,i)
 
 
+def shown_hand_card(e, player, uid):
+    """One explicit hand display. A raw handle alone never identifies
+    a visible card. Read its name only after locating its open face."""
+    if player not in (0,1) or uid <= 0:
+        return None
+    indices = [i for i in range(e("DuelGetCardNum",player,HAND))
+               if e("DuelGetHandCardOpen",player,i) & 255
+               and e("DuelGetCardFace",player,HAND,i) & 255
+               and e("DuelGetCardUniqueID",player,HAND,i) == uid]
+    if len(indices) == 1 and (card := e.card(uid)) > 0:
+        return ["CardLockon",player,indices[0]<<8 | HAND,2,card]
+
+
 class Public:
     """What both players are told as the duel runs: the chain with its targets, activations, the text of the last message."""
 
@@ -496,6 +509,9 @@ class Public:
             if z in self.shown:  # each card is put on top as it is shown: its number among those shown stands for its place
                 at, n = self.shown[z][p].setdefault(uid, len(self.shown[z][p])), 0
             shown(p, z, next((i for i in range(n) if self.e("DuelGetCardUniqueID", p, z, i) == uid), at), uid)
+        elif view == "HandOpen" and b == 3:
+            if row := shown_hand_card(self.e,a,c):
+                self.told.append(row)
         elif view == "HandOpen" and b > 0 and not c:  # a whole hand
             for i in range(self.e("DuelGetCardNum", a & 1, HAND)):
                 shown(a & 1, HAND, i, self.e("DuelGetCardUniqueID", a & 1, HAND, i))
