@@ -13,7 +13,7 @@ import ctypes as C
 import hashlib
 from contextlib import contextmanager
 
-from ..cards import NAME_SEARCHES, RACES, declarations
+from ..cards import NAME_SEARCHES, RACES, declarations, name_catalogue, declaration_prints
 from . import coin
 
 VIEWS = """Null DuelStart DuelEnd WaitFrame WaitInput PhaseChange TurnChange FieldChange CursorSet BgmUpdate BattleInit
@@ -152,6 +152,21 @@ def declaration_menu(kind):
     if kind not in NAME_SEARCHES or not menu or menu[0] != NAME_SEARCHES[kind] or not menu[1]:
         raise ValueError("invalid declaration catalogue")
     return menu
+
+
+def declaration_result(kind, mid):
+    """Use the original MD printing in a free-text name declaration.
+    A different art of the same name must satisfy the same predicate.
+    Leave the numbered menu intact for existing recorded actions.
+    """
+    if type(mid) is not int or mid <= 0:
+        return None
+    names = declaration_menu(kind)[1]
+    prints = declaration_prints()
+    code = prints.get(mid)
+    if not code or mid not in names and not any(prints.get(item)==code for item in names):
+        return None
+    return name_catalogue().original_id(mid)
 
 
 def closing_interval(at, rows, refs=(), *, prefix_at=None, prefix=(), prefix_refs=(),
@@ -1509,7 +1524,12 @@ def submit(e, view, kind, row):
     if api == "pass":
         return [("DuelDlgSetResult", 0), ("DuelListSetIndex", 0)]
     if kind >= 140:
-        return [("DuelDlgSetResult", row["card_id"])]
+        mid = row["card_id"]
+        if kind in NAME_SEARCHES:
+            mid = declaration_result(kind,mid)
+            if not mid:
+                raise ValueError("unavailable declaration name")
+        return [("DuelDlgSetResult", mid)]
     # A list that is decided (its kind from 39) takes as many of its cards as the result says, in the order marked: 0, or the
     # last dialog's 0 left there, cancels; with 1 the engine takes the first card marked alone where the number is the seat's
     # to choose (kinds from 72: k10 game-100 forked at seat 0's request 2057, game-147 at seat 1's 263, game-108 at seat 0's 201).

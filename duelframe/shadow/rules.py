@@ -4385,6 +4385,18 @@ class Rules:
             return [[]]
         do = lambda *x: [("DuelComDoCommand", *x)]
         say = lambda v: [("DuelDlgSetResult", v)]
+        if view == "RunList" and b in d.NAME_SEARCHES:
+            # Only the immediate public notice within this interval
+            # can answer the other seat's current name search.
+            end = self.asked[self.next]["end"] if self.next < len(self.asked) else len(self.want)
+            if (self.waiting != ("RunList",him,b,0,him) or e.waiting != self.waiting
+                    or not 0 <= self.cursor < end <= len(self.want)):
+                return []
+            event = self.want[self.cursor]
+            if len(event) == 5 and event[:4] == ["RunDialog",him,5,0]:
+                if name := d.declaration_result(b,event[4]):
+                    return [say(name)]
+            return []
         if view == "RunDialog" and a == 11 and b == 56 and (mark := coin.choice(self)) is not None:
             self.stats["coin choice bound to public field status"] += 1
             return [say(mark)]
@@ -5017,13 +5029,6 @@ class Rules:
             if a in (11, 12):
                 return [say(k) for k in range(2)]
             return [d.unoffered(e, view, a, b, c, FIRST)]
-        if b in d.NAME_SEARCHES:
-            menu = d.declaration_menu(b)
-            if rows and rows[0][:3] == ["RunDialog", him, 5]:
-                name = rows[0][4]
-                if name and (name in menu[1] or self.first(name) in menu[1]):
-                    return [say(name)]
-            return []
         items = e.list()
         low, high, multi = items["min"], items["max"], bool(items["multi"])
         if (b in (6,39) and not multi and low==high==1 and rows and rows[0][:2]==["CardMove",0]

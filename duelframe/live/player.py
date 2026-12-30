@@ -13,7 +13,7 @@ from secrets import randbelow
 import time
 
 from ..shadow import engine as d, needs
-from ..cards import NAME_SEARCHES, declaration_prints
+from ..cards import NAME_SEARCHES, same_declared_name
 from ..shadow import token_placement
 from ..shadow.client import FAILURES, OutOfSync
 from ..shadow import display
@@ -66,8 +66,7 @@ def fits(want, got, ask=None):
             return False
         if value == body:
             return True
-        prints = declaration_prints()
-        return bool(prints.get(value[0]) and prints[value[0]] == prints.get(body[0])
+        return bool(same_declared_name(value[0],body[0])
                     and value[0] in d.declaration_menu(ask[2])[1])
     if cmd == COMMAND and value[1] == d.NOWHERE:
         return [int(x) for x in body][1:] == value[1:]  # the client names the player whose card it is about

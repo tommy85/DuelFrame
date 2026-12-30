@@ -20,6 +20,9 @@ from duelframe.room.ask import Question
 from duelframe.room.field import Card, Field
 from duelframe.room.tell import Teller
 from duelframe.shadow.engine import Seat, unoffered
+from duelframe.shadow import engine
+from duelframe.shadow.base import Off
+from duelframe.shadow.shadow import Shadow
 from duelframe.windows.actuator import MasterDuelActuator
 from duelframe.windows.il2cpp import OwnedRef
 from duelframe.windows.reader import MasterDuelReader
@@ -86,6 +89,52 @@ class Declare(unittest.TestCase):
         for bad in ([3801],[4041,4041],[4041.0],[None]):
             self.assertFalse(fits(want,(RESULT,bad),("RunList",0,147,0)))
         self.assertFalse(fits(got,want,("RunList",0,147,0)))
+
+    def test_shadow_declares_the_same_original_for_either_seat(self):
+        s = Shadow.__new__(Shadow)
+        s.e,s.him,s.cursor,s.next,s.asked = Mock(),1,0,0,[dict(end=1)]
+        s.e.waiting = s.waiting = ("RunList",1,147,0,1)
+        for art in (3863,4041,3880):
+            s.want = [["RunDialog",1,5,0,art]]
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",4041)]])
+            choice = dict(api="list",args=[1],card_id=art)
+            self.assertEqual(engine.submit(None,"RunList",147,choice),[("DuelDlgSetResult",4041)])
+            self.assertEqual(engine.submit(None,"RunList",145,choice),[("DuelDlgSetResult",art)])
+        for bad in (0,True,13631,9999999):
+            s.want = [["RunDialog",1,5,0,bad]]
+            self.assertEqual(s.ways(),[])
+            with self.assertRaises(ValueError):
+                engine.submit(None,"RunList",147,dict(api="list",args=[1],card_id=bad))
+        for notice in (["RunDialog",1,5,1,4041],["RunDialog",0,5,0,4041],
+                       ["RunDialog",1,5,0,4041,0],["RunDialog",1,6,0,4041]):
+            s.want = [notice]
+            self.assertEqual(s.ways(),[])
+        s.want = [["RunDialog",1,5,0,4041]]
+        s.asked[0]["end"] = 0
+        self.assertEqual(s.ways(),[])
+        s.asked[0]["end"] = 1
+        s.e.waiting = None
+        self.assertEqual(s.ways(),[])
+        for bad in (("RunList",0,147,0,1),("RunList",1,147,0,0),("RunList",1,147,1,1)):
+            s.e.waiting = s.waiting = bad
+            self.assertEqual(s.ways(),[])
+
+    def test_only_name_notices_ignore_the_illustration(self):
+        s = Shadow.__new__(Shadow)
+        s.room,s.me,s.him = True,0,1
+        s.uids,s.next,s.asked,s.about = [0],0,[],lambda raw:0
+        for source,observed in ((3863,4041),(4041,3863)):
+            s.cursor = 0
+            s.want = [["RunDialog",0,5,0,observed]]
+            s.check(["RunDialog",0,5,0,source],("RunDialog",5,0,0))
+            self.assertEqual(s.cursor,1)
+            self.assertEqual(s.want[0][-1],observed)
+        for view,p,kind,other in (("RunDialog",1,5,4041),("RunDialog",0,5,3801),
+                                  ("RunDialog",0,6,4041),("CardLockon",0,5,4041)):
+            s.cursor = 0
+            s.want = [[view,0,kind,0,other]]
+            with self.assertRaises(Off):
+                s.check([view,p,kind,0,3863],(view,kind,0,0))
 
     @patch("duelframe.windows.actuator._declaration_prints",return_value={17:71,18:81,117:71})
     def test_typed_card_requires_one_unambiguous_result_even_for_an_exact_id(self,_):

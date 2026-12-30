@@ -38,10 +38,23 @@ def monster_names():
 
 
 @lru_cache(maxsize=1)
+def name_catalogue():
+    return Cards.load()
+
+
+@lru_cache(maxsize=1)
 def declaration_prints():
     """MD illustration to YGOPro passcode for card-name declarations."""
-    cards = Cards.load()
+    cards = name_catalogue()
     return {mid: cards.name_code(mid) for mid, code in cards.md.items() if code}
+
+
+def same_declared_name(left, right):
+    """Only compare declared names, never card instances or their locations."""
+    if type(left) is not int or type(right) is not int:
+        return False
+    prints = declaration_prints()
+    return bool(prints.get(left) and prints[left] == prints.get(right))
 
 
 @lru_cache(maxsize=1)

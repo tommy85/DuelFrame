@@ -10,6 +10,8 @@ import ctypes as C
 import itertools
 import pickle
 
+from ..cards import same_declared_name
+
 from . import engine as d
 from . import eligibility, extra, pending, piles, reciprocal
 from .base import (
@@ -1299,6 +1301,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                     and (self.hidden(*place(row[1])) or self.room and 0 in (row[4], want[4]))
                     or row[0] == "CardEquip"
                     and 0 in (row[4], want[4])
+                    or row[0] == "RunDialog" and row[2:4] == [5,0]
+                    and row[1] in (0,1) and same_declared_name(row[4],want[4])
                 )
                 or row[0] == "ManaSet"
                 and row[:3] == want[:3]
