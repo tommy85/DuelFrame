@@ -409,6 +409,30 @@ class Teller:
                     and not shown.position & OPEN):
                 return shown
         obj = self.field.find(p, z, i, code)
+        if (z == EXTRA_DECK and p != self.me and source == (p | EXTRA_DECK<<1)
+                and code and any(x.code == code and x.position & OPEN
+                                 for x in self.field.pile(p,z))):
+            # A face-down departure carries no public pile index.
+            # Matching its print must not consume an established face-up
+            # stay. Resolve it from the closed part of this seat's view.
+            closed = [x for x in self.field.pile(p,z) if x.position & CLOSED and not x.position & OPEN and not x.extra_stay]
+            named = [x for x in closed if x.code == code]
+            group = [x for x in self.confirmed_extra(p) if x in named]
+            if self.extra_choice in group:
+                return self.extra_choice
+            if len(group) == 1:
+                return group[0]
+            if len(named) == 1:
+                return named[0]
+            if named:
+                raise ValueError("ambiguous concealed Extra Deck departure")
+            disclosed = set(self.field.extra_shown[p].values())
+            for candidate in closed:
+                if (not candidate.code and candidate not in disclosed and not candidate.status
+                        and not candidate.pile_name and not candidate.arrival and not candidate.under
+                        and not candidate.back and not candidate.counters):
+                    return candidate
+            raise ValueError("no compatible concealed Extra Deck card")
         if z not in (GRAVE, BANISHED) or not obj:
             return obj
         up = z == GRAVE or bool(source & (1 << 14))

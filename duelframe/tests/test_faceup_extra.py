@@ -18,6 +18,71 @@ def slot(z,i=0,up=True):
 
 
 class PublicCopies(unittest.TestCase):
+    def test_a_closed_departure_cannot_consume_a_face_up_namesake(self):
+        for me in (0,1):
+            for first in (0,1):
+                p = 1-me
+                t = Teller(SimpleNamespace(md={7:70,8:80},art={},stats={}))
+                t.me,t.field,t.out,t.slots = me,Field(first),[],{}
+                pile = t.field.pile(p,EXTRA)
+                concealed,another = Card(0,8),Card(0,8)
+                older,public = Card(80,wire.OPEN,extra_stay=4),Card(70,wire.OPEN,extra_stay=5)
+                pile.extend([concealed,another,older,public])
+                t.rows = [["CardMove",3<<16,p|28,p|16384,7]]
+                t.CardMove(0,*t.rows[0][1:])
+                self.assertIs(t.field.on(p,0),concealed)
+                self.assertEqual(t.out[-1][5:9],bytes([p^first,wire.EXTRA,0,8]))
+                self.assertEqual(pile,[another,older,public])
+                self.assertEqual(public.extra_stay,5)
+                self.assertIs(t.leaving(p|28|64|16384,80,extra=4),older)
+                self.assertIs(t.leaving(p|28|128|16384,70,extra=5),public)
+
+    def test_a_face_up_arrival_is_never_a_spare_hidden_slot(self):
+        t = Teller(SimpleNamespace(md={7:70},art={},stats={}))
+        t.me,t.field = 0,Field(0)
+        pile = t.field.pile(1,EXTRA)
+        known = Card(70,wire.OPEN,extra_stay=3)
+        pile.append(known)
+        for blocked in (Card(0,8,status=8),Card(0,8,extra_stay=4),Card(0,8,arrival=3),Card(99,8)):
+            pile.insert(0,blocked)
+            with self.assertRaises(ValueError):
+                t.leaving(29,70)
+            self.assertEqual(pile,[blocked,known])
+            pile.pop(0)
+        held = Card(0,8)
+        pile.insert(0,held)
+        t.field.extra_shown[1][0] = held
+        with self.assertRaises(ValueError):
+            t.leaving(29,70)
+        self.assertIs(t.leaving(29|64|16384,70,extra=3),known)
+        known.extra_stay = 0
+        t.field.extra_shown[1].clear()
+        self.assertIs(t.leaving(29,70),held)
+
+    def test_an_earlier_closed_namesake_is_not_a_selection_receipt(self):
+        t = Teller(SimpleNamespace(md={7:70},art={},stats={}))
+        t.me,t.field = 0,Field(0)
+        a,b = Card(70,8),Card(70,8,status=8)
+        public = Card(70,wire.OPEN,extra_stay=7)
+        pile = t.field.pile(1,EXTRA)
+        pile.extend([a,b,public])
+        t.extra_choice = a
+        with self.assertRaises(ValueError):
+            t.leaving(29,70)
+        t.resolving = t.applied_link = 1
+        t.running_link = (0,8,33)
+        t.extra_group = 1,1,[(0,1,b,70)]
+        t.field.extra_shown[1][0] = b
+        self.assertIs(t.leaving(29,70),b)
+        t.extra_group = 1,1,[(0,1,b,70),(1,0,a,70)]
+        t.field.extra_shown[1][1] = a
+        t.extra_choice = b
+        self.assertIs(t.leaving(29,70),b)
+        t.extra_choice = None
+        with self.assertRaises(ValueError):
+            t.leaving(29,70)
+        self.assertEqual(pile,[a,b,public])
+
     def test_other_player_picks_a_disclosed_face_up_copy_from_my_pile(self):
         receipt = (4,1,EXTRA,77)
         s = SimpleNamespace(him=0, me=1, next=0, cursor=6, asked=[dict(end=8)],
