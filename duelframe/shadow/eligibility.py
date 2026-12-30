@@ -8,7 +8,7 @@ import ctypes as C
 from functools import lru_cache
 
 from ..cards import RACES
-from . import engine as d, piles, public_costs
+from . import engine as d, piles, public_costs, targets
 from .base import (
     COUNTER_SAMPLE, COUNTER_TYPES,
     CARD_TYPES, DECK, DISTINCT_MONSTER, EXTRA, FUSION_LEVELS, GRAVE, HAND, LARGE, LOW, MONSTER,
@@ -2985,6 +2985,8 @@ def constraints(s):
         return available(s, zone, default)
 
     if role := final_replacement(s,at,end):
+        return role
+    if role := targets.eligibility(s,available):
         return role
     if role := copied_xyz(s,at,end):
         return role

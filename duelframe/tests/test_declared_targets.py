@@ -1,0 +1,205 @@
+"""Bind a submitted lock to an instance before consulting hidden classes."""
+from collections import Counter
+from types import SimpleNamespace as Obj
+import unittest
+from unittest.mock import Mock, patch
+
+from duelframe.shadow import engine as d, targets
+from duelframe.shadow.shadow import Shadow
+
+
+class DeclaredTargets(unittest.TestCase):
+    def setUp(self):
+        s = self.s = Shadow.__new__(Shadow)
+        s.me,s.him,s.cursor,s.next = 1,0,1,0
+        self.pile = [2,4,6]
+        self.names = {2:41,4:41,6:43,8:50,10:60,12:70,14:71}
+        self.cells = {(0,4,0):8,(0,3,0):10,(0,8,0):12}
+        s.pile = lambda p,z:self.pile if (p,z)==(0,16) else [14] if (p,z)==(0,14) else []
+        s.uid = lambda p,z,i:self.pile[i] if (p,z)==(0,16) else self.cells.get((p,z,i),0)
+        s.card,s.first = self.names.get,lambda m:41 if m==42 else m
+        s.seat = Obj(stays={u:(u+10,0,16,self.names[u]) for u in self.pile})
+        s.arrivals = Obj(by_row={1:s.seat.stays[4]})
+        active = dict(player=0,zone=4,uid=8,card=50,effect=12)
+        s.public = Obj(chain=[],locked=[],resolving=None,activating=active,said=dict(text=94,mix=[]))
+        s.e = Mock()
+        s.e.side_effect = lambda fn,p,z,*a: (d.TARGET if fn=="DuelComGetCommandMask"
+            else len(self.pile) if fn=="DuelGetCardNum" and z==16 else 1)
+        s.e.basic.side_effect = lambda p,z,i:[0]*9+[3,4]
+        s.waiting = s.e.waiting = ("RunList",0,6,0,0)
+        s.e.list.return_value = dict(min=1,max=1,multi=False)
+        self.cards = [[41,2,16],[42,4,16]]
+        s.items = lambda:[[*x,0,8,0] for x in self.cards]
+        s.whose,s.say,s.stack,s.stats = lambda n:0,None,[],Counter()
+        s.pairs,s.ordered_locks = {},set()
+        s.want = [["CardHappen",16392,50,12<<16,50],["CardLockon",0,528,0,0],["ChainSet",0,4,1,50]]
+        s.uids = [8]
+        link = dict(number=1,player=0,zone=4,card=50,effect=12,state=0,now=[0,4,0],targets=[[0,16,2]])
+        ask = ["RunDialog",4,1,3]
+        self.f = dict(log_at=0,log=s.want,ask=ask,chain=[link],pile_refs=[[1,14]])
+        self.board = dict(my_player=1)
+        s.asked = [dict(end=3,ask=ask,said=[dict(frame=dict(board=self.board),facts=self.f)])]
+
+    def test_one_answer_even_when_no_product_class_matches(self):
+        s = self.s
+        with patch.object(targets,"products",side_effect=AssertionError):
+            self.assertEqual(s.ways(),[d.submit(s.e,"RunList",6,dict(api="list",args=[1]))])
+            self.cards.reverse()
+            self.assertEqual(targets.selection(s,self.cards),[0])
+        self.assertEqual(s.stats["list bound to declared target"],1)
+
+    def test_no_other_copy_or_duplicate_uid_can_substitute(self):
+        s = self.s
+        for items in ([[41,2,16]],[[41,4,3]],[[43,4,16]],[[41,4,16],[42,4,16]]):
+            self.cards[:] = items
+            self.assertEqual(s.ways(),[])
+
+    def test_pile_header_is_only_an_intermediate_step(self):
+        s = self.s
+        s.waiting = s.e.waiting = ("WaitInput",8,50,0,0)
+        s.e.slots.return_value = [(0,16,0),(0,16,1)]
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",0,16,0,12)]])
+        s.e.slots.return_value = [(0,16,1)]
+        self.assertEqual(s.ways(),[])
+        s.e.slots.return_value = [(0,16,1),(0,16,2)]
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",0,16,2,12)]])
+
+    def test_wrong_link_interval_or_arrival_is_no_evidence(self):
+        s = self.s
+        for obj,k,v in ((s.asked[0],"end",2),(self.f,"log",s.want[1:]),(self.f,"log_at",1),
+                        (self.f,"pile_refs",[[1,12]]),(self.board,"my_player",0),
+                        (self.f["chain"][0],"targets",[[0,16,1]]),(self.f["chain"][0],"effect",13),
+                        (s.public.activating,"uid",10),(s.arrivals.by_row,1,s.seat.stays[2])):
+            with patch.dict(obj,{k:v}):
+                self.assertIsNone(targets.observed(s),k)
+        s.public.resolving = 1
+        self.assertIsNone(targets.observed(s))
+        s.public.resolving = None
+        s.uids[0] = 10
+        self.assertIsNone(targets.observed(s))
+
+    def test_an_idle_or_higher_link_cannot_hide_a_contradiction(self):
+        s = self.s
+        s.want.append(["Idle",0,0,0,0])
+        s.asked[0]["end"] += 1
+        self.assertEqual(targets.selection(s,self.cards),[1])
+        for event in ("PhaseChange","TurnChange"):
+            s.want[-1][0] = event
+            self.assertIsNone(targets.observed(s))
+        s.want[-1][0] = "Idle"
+        self.f["chain"][0]["effect"] = 13
+        self.assertIsNone(targets.observed(s))
+        s.want.append(["ChainSet",257,3,2,51])
+        s.asked[0]["end"] += 1
+        self.f["chain"].append(dict(number=2,player=1,zone=3,card=51,effect=11,state=0))
+        self.assertIsNone(targets.observed(s))
+        self.f["chain"][0]["effect"] = 12
+        self.assertEqual(targets.selection(s,self.cards),[1])
+        s.want.extend([["ChainRun",257,3,2,51],["ChainEnd",257,3,2,51]])
+        s.asked[0]["end"] += 2
+        self.f["chain"][1]["state"] = 2
+        self.assertEqual(targets.selection(s,self.cards),[1])
+        for k,view in ((-2,"ChainEnd"),(-1,"ChainRun")):
+            prev,s.want[k][0] = s.want[k][0],view
+            self.assertIsNone(targets.observed(s))
+            s.want[k][0] = prev
+        self.f["chain"][1]["state"] = 1
+        self.assertIsNone(targets.observed(s))
+
+    def test_owning_link_stays_visible_after_resolving_above_another(self):
+        s = self.s
+        lower = dict(player=1,zone=3,card=51,state=0,number=1)
+        s.public.chain.append(lower.copy())
+        self.f["chain"][0].update(state=2,number=2)
+        self.f["chain"].insert(0,lower)
+        s.want[-1][3] = 2
+        s.want.extend([["ChainRun",0,4,2,50],["ChainEnd",0,4,2,50]])
+        s.asked[0]["end"] += 2
+        self.assertEqual(targets.selection(s,self.cards),[1])
+        self.f["chain"].pop()
+        self.assertIsNone(targets.observed(s))
+        s.want.extend([["ChainRun",257,3,1,51],["ChainEnd",257,3,1,51]])
+        s.asked[0]["end"] += 2
+        self.f["chain"].clear()
+        self.assertEqual(targets.selection(s,self.cards),[1])
+
+    def test_closed_link_needs_its_own_run_and_end(self):
+        s = self.s
+        s.want.extend([["ChainRun",0,4,1,50],["ChainEnd",0,4,1,50]])
+        s.asked[0]["end"] += 2
+        self.assertIsNone(targets.observed(s))
+        self.f["chain"].clear()
+        self.assertEqual(targets.selection(s,self.cards),[1])
+        for n in (3,4):
+            s.want[n][4] = 51
+            self.assertIsNone(targets.observed(s))
+            s.want[n][4] = 50
+        s.want[3][0] = "Idle"
+        self.assertIsNone(targets.observed(s))
+
+    def test_unrelated_question_and_unknown_stay_do_not_bind(self):
+        s = self.s
+        s.public.said["text"] = 88
+        self.assertIsNone(targets.selection(s,self.cards))
+        s.public.said["text"] = 94
+        s.e.waiting = ("RunList",0,8,0,0)
+        self.assertIsNone(targets.selection(s,self.cards))
+        s.e.waiting = s.waiting
+        s.seat.stays[4] = (15,0,16,41)
+        self.assertIsNone(targets.selection(s,self.cards))
+
+    def test_mixed_group_keeps_distinct_stays_after_grave_promotions(self):
+        s = self.s
+        s.want[:] = [["CardHappen",16400,70,11<<16,70],["CardLockon",0,3,0,0],
+                     ["CardLockon",0,528,0,0],["CardLockon",0,528,0,0],["ChainSet",0,8,1,70]]
+        s.asked[0]["end"] = 5
+        self.f["chain"][0].update(zone=8,card=70,effect=11,now=[0,8,0],targets=[[0,3,0],[0,16,2]])
+        self.f["pile_refs"] = [[2,14],[3,12]]
+        s.arrivals.by_row = {2:s.seat.stays[4],3:s.seat.stays[2]}
+        s.uids = [12]
+        s.public.activating.update(zone=8,card=70,uid=12,effect=11)
+        options = [[41,2,16],[60,10,3],[41,4,16]]
+        for u,i in ((10,1),(4,2),(2,0)):
+            if u==2:
+                self.pile[:] = [2,4,6]
+                self.assertIsNone(targets.observed(s))
+                self.pile[:] = [2,6,4]
+            proof = targets.observed(s)
+            self.assertEqual(targets.selection(s,options),[i])
+            s.public.locked.append(dict(slot=proof.next_target(s.cursor).published,uid=u))
+            if u!=10:
+                self.pile.remove(u)
+                self.pile.append(u)
+            s.uids.append(u)
+            s.cursor += 1
+        proof = targets.observed(s)
+        self.assertIsNone(proof.next_target(s.cursor))
+        self.pile[:] = [6,2,4]
+        self.assertIsNone(targets.observed(s))
+        self.pile[:] = [6,4,2]
+        with patch.object(targets,"SERIES",{70:{7},41:{7},60:{7}}), \
+                patch.object(targets,"XYZ_RANKS",{41:3,60:1}), \
+                patch.object(targets,"XYZ_PRODUCTS",{(7,10):[88]}):
+            self.assertEqual(targets.products(s,proof),[88])
+            self.assertEqual(targets.eligibility(s,lambda *_:[14]),{14:88})
+        s.public.locked[1]["uid"] = 2
+        self.assertIsNone(targets.observed(s))
+
+    def test_class_only_for_anonymous_extra_until_accepted(self):
+        s = self.s
+        with patch.object(targets,"TUNERS",{50}), patch.object(targets,"SYNCHROS",{90,91}), \
+                patch.object(targets,"PRINTED",{50:(4097,0,1,2),41:(1,0,1,4),
+                                                 90:(8193,0,1,7),91:(8193,0,1,6)}):
+            self.assertEqual(targets.eligibility(s,lambda *_:[14]),{14:90})
+            self.assertEqual(targets.eligibility(s,lambda *_:[]),{})
+            self.names[14] = 90
+            self.assertEqual(targets.eligibility(s,lambda *_:[14]),{})
+            self.names[14] = 71
+            s.cursor = s.asked[0]["end"]
+            self.assertEqual(targets.eligibility(s,lambda *_:[14]),{})
+
+    def test_public_spell_reference_is_limited_to_shared_group(self):
+        with patch.object(targets,"TUNERS",set()), patch.object(targets,"PRINTED",{41:(2,0,0,0)}), \
+                patch.object(targets,"SERIES",{50:{13},41:{13,14},90:{13},91:{14}}), \
+                patch.object(targets,"XYZ_LISTED",{41:{90,91}}):
+            self.assertEqual(targets.products(self.s,targets.observed(self.s)),[90])

@@ -6,6 +6,7 @@ import itertools
 from ..md_prompts import SHOW_CARDS
 from . import engine as d
 from . import pending as queued
+from . import targets as declared
 from . import piles, eligibility, payments, coin, continuation, extra, display, battle
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, FIRST, GRAVE, HAND, OUT, RITUAL_MONSTERS, SYNCHROS, SYSTEM, TUNERS
 from .ledger import place, returned_top
@@ -4761,6 +4762,12 @@ class Rules:
                 self.stats["counter target from public removals"] += 1
                 return [do(*cost, 12)]
             left = [s for s in there if there[s] not in taken]
+            if (a == 8 and not taken and rows and rows[0][0] == "CardLockon"
+                    and (target := declared.command(self,there)) is not None):
+                if not target:
+                    return []
+                self.stats["command bound to declared target"] += 1
+                return [do(*there[target],12)]
             if (a==8 and not taken and len(rows)>=4 and rows[0][:2]==["CardMove",8<<16]
                     and (released:=self.single_tribute(left))):
                 self.stats["tribute bound to normal summon"] += 1
@@ -5473,6 +5480,13 @@ class Rules:
                 p.offer[call[1]] for call in p.ways[p.n - 1] if call[0] == "DuelListSetCardExData" and call[2] == 1 and call[1] < len(p.offer)
             ] + taken
         cards = [x[:3] for x in xs]
+        if (b in (6,39) and not multi and low == high == 1 and not taken
+                and rows and rows[0][0] == "CardLockon"
+                and (fixed := declared.selection(self,cards)) is not None):
+            if not fixed:
+                return []
+            self.stats["list bound to declared target"] += 1
+            return [d.submit(e,view,b,dict(api="list",args=fixed))]
         if (multi and not taken and low == high == len(cards)
                 and rows and rows[0][0] == "ChainEnd" and all(x[2]==DECK for x in cards)
                 and (order := self.repeated_display_order(xs)) is not None):
