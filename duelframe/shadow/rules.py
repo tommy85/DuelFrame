@@ -812,6 +812,30 @@ class Rules:
         return (bool(uid) and self.card(uid)==mid and self.uid(*old)==uid
                 and link.get("targets")==[dict(slot=old,uid=uid)])
 
+    def material_arrival(self, rows, k, slot, mid):
+        """Verify the original summon into a previously empty cell.
+        A Normal Summon publishes the monster. Its hand position can
+        confirm the count but cannot establish a hidden identity."""
+        p = self.him
+        if k+3 > len(rows) or not self.same_monster(rows[:k]+rows[k+1:],slot[:2]):
+            return False
+        move,summon,success = rows[k:k+3]
+        origin,cell = move[2:4]
+        if not cell>>14&1 or place(cell)!=slot or move[4]!=mid:
+            return False
+        if move[:2] == ["CardMove",2<<16]:
+            player,zone,index = place(origin)
+            return ((player,zone)==(p,HAND) and not origin>>14 and slot[1]<5 and cell>>14==1
+                    and index < self.e("DuelGetCardNum",p,HAND)
+                    and not any(r[0]=="CardMove" and (p,HAND) in (place(r[2])[:2],place(r[3])[:2])
+                                for r in rows[:k])
+                    and k>0 and rows[k-1][0]=="ChainEnd" and rows[k-1][3]==1
+                    and summon==["RunSummon",cell,0,0,mid]
+                    and success==["CutinSuccess",p,0,0,mid])
+        return (move[:2] == ["CardMove",3<<16] and summon==["RunSpSummon",cell,0,0,mid]
+                and success==["CutinSuccess",p,0,4,mid]
+                and (origin==p | DECK<<1 or self.lower_material(rows,k,mid)))
+
     def public_synchro_gap(self,rows,slot,printed):
         """Return the one required Level for this still-present source.
         Require a complete contiguous group and the actual summon, all
@@ -875,16 +899,8 @@ class Rules:
                         return None
                     level = self.e.basic(*where)[9]
                 else:
-                    # A public arrival from the deck or a lower link.
                     arrivals = [k for k,r in enumerate(before) if r[0] == "CardMove" and place(r[3]) == where]
-                    if len(arrivals) != 1:
-                        return None
-                    k = arrivals[0]
-                    origin,cell = before[k][2:4]
-                    if (origin!=p | DECK<<1 and not self.lower_material(before,k,mid)
-                            or not cell>>14&1 or before[k:k+3] != [["CardMove",3<<16,origin,cell,mid],
-                            ["RunSpSummon",cell,0,0,mid],["CutinSuccess",p,0,4,mid]]
-                            or not self.same_monster(before[:k]+before[k+1:],where[:2])):
+                    if len(arrivals) != 1 or not self.material_arrival(before,arrivals[0],where,mid):
                         return None
                     level = self.e.d.DLL_CardGetLevel(mid)
                 if not 1 <= level <= 255:
@@ -5326,7 +5342,10 @@ class Rules:
                     return [say(1)]
                 if b == 1 and c and words == [463] and (change := self.summoned_level(c,rows)):
                     self.stats["summoned level confirmed by public materials"] += 1
-                    return [change]
+                    # A later activation can change a new material's
+                    # printed Level. Retain the other answer in that case.
+                    before = itertools.takewhile(lambda r:r[:3]!=["CardMove",3<<16,him|EXTRA<<1],rows)
+                    return [change,say(0)] if any(r[0]=="ChainSet" for r in before) else [change]
                 if b == 96 and self.end_step_announced():
                     return [say(0)]
                 if b == 125 and self.stack and self.stack[-1].cursor == self.cursor:

@@ -178,7 +178,7 @@ class SynchroLevel(unittest.TestCase):
         guard.start()
         self.addCleanup(guard.stop)
 
-    def check_level(self,extra=()):
+    def check_level(self,extra=(),*,menu=False):
         def run(engine,calls,seen,*,stop_at):
             self.assertEqual(stop_at,"ChainEnd")
             self.projecting = True
@@ -187,6 +187,8 @@ class SynchroLevel(unittest.TestCase):
             seen.extend(extra)
         self.projecting = False
         with patch.object(d,"aside",return_value=nullcontext()),patch.object(d,"after",side_effect=run):
+            if menu:
+                return self.s.ways()
             return self.s.summoned_level(34,self.s.want[self.s.cursor:])
 
     def test_the_public_group_and_isolated_level_change_must_agree(self):
@@ -268,6 +270,33 @@ class SynchroLevel(unittest.TestCase):
                 old,obj[key] = obj[key],value
                 self.assertIsNone(self.check_level())
                 obj[key] = old
+
+    def test_a_later_normal_summon_names_the_material_only_on_arrival(self):
+        s = self.s
+        s.e.side_effect = lambda name,*args: (4 if args[-1]==HAND else 0) if name=="DuelGetCardNum" else 1
+        cell = zone(0,1)
+        origin = zone(0,HAND,0) | 3<<6
+        s.want[4:7] = [["CardMove",2<<16,origin,cell,54],["RunSummon",cell,0,0,54],
+                       ["CutinSuccess",0,0,0,54]]
+        s.want[7:7] = [["CardHappen",cell,54,11<<16,54],["ChainSet",0,1,1,54],
+                       ["ChainRun",0,1,1,54],["ChainStep",0,1,0,54],["ChainEnd",0,1,1,54]]
+        s.asked[0]["end"] = len(s.want)
+        self.assertEqual(self.check_level(),[("DuelDlgSetResult",1)])
+        s.stats,s.room = {"summoned level confirmed by public materials":0},True
+        s.public.activating,s.public.locked = None,[]
+        s.whose = lambda i:0
+        s.shown_draw_slot = lambda:None
+        s.own_activation_cost = lambda *args:None
+        self.assertEqual(self.check_level(menu=True),[[("DuelDlgSetResult",1)],[("DuelDlgSetResult",0)]])
+        for i,k,value in ((4,2,origin+64),(4,2,origin+1),(4,2,30),(4,4,56),(5,0,"RunSpSummon"),
+                          (5,1,zone(0,2)),(6,3,4),(6,4,55),(11,3,2),(13,4,55)):
+            with self.subTest(i=i,k=k):
+                old,s.want[i][k] = s.want[i][k],value
+                self.assertIsNone(self.check_level())
+                s.want[i][k] = old
+        s.want.insert(12,["CardFlipTurn",cell,1,0,54])
+        s.asked[0]["end"] += 1
+        self.assertIsNone(self.check_level())
 
     def test_support_must_be_the_same_active_instance_until_summon(self):
         s = self.support_links()
