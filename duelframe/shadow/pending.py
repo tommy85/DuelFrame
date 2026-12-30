@@ -409,6 +409,19 @@ def blind_summon(work, disclosed, names, selected=None):
     return index
 
 
+def hand_destruction(work,player):
+    """Read the single pending hand-to-grave destruction. The local
+    instance is available one callback before its slot is consumed."""
+    from .base import GRAVE,HAND
+    if player not in (0,1) or len(work) < LENGTH+4 or word(work,LENGTH) != 1:
+        return None
+    command,data = struct.unpack_from("<II",work,QUEUE)
+    uid = data>>16
+    if (command == ((2*HAND+player)<<15 | 0x30) and data&65535 == (1<<14 | 6<<7 | GRAVE)
+            and uid and uid&1 == player):
+        return uid
+
+
 def reveal_count(work):
     """The grouped reveal command precedes each individual display.
     Only the pending list of instance numbers is mutable at this stage.

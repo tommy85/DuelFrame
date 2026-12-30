@@ -411,11 +411,90 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         """Commit a swap only if the identities before and after this
         shuffle agree with both histories."""
         x, y = self.book.of[stays[i]], self.book.of[stays[j]]
-        self.book.trade(m, x, y)
-        if not self.book.sound(self.book.ways[x]) or not self.book.sound(self.book.ways[y]):
-            self.book.trade(m, x, y)
+        if not x or not y or x == y:
             return False
+        a,b = self.book.ways[x],self.book.ways[y]
+        left,right = self.book.cut(x,m),self.book.cut(y,m)
+        if not self.book.sound(a[:left]+b[right:]) or not self.book.sound(b[:right]+a[left:]):
+            return False
+        self.book.trade(m, x, y)
         want[i], want[j] = want[j], want[i]
+        return True
+
+    def shuffled_hand_exit(self, at):
+        """Bind the local object, before the engine moves it, to the
+        public exit of one of our identically printed hand copies.
+        Never infer an object from an opponent's private hand.
+        """
+        p = self.me
+        if (at != self.cursor or self.next >= len(self.asked) or self.e.waiting
+                or not self.public.resolving or self.public.activating or self.public.locked
+                or at < 5 or at+2 > len(self.want)):
+            return False
+        q = self.asked[self.next]
+        lower = self.asked[self.next-1]["end"] if self.next else 0
+        if q["end"] != at+2 or lower > at-5 or not q.get("said"):
+            return False
+        old,dest,mid = self.want[at][2:]
+        owner,z,i = place(old)
+        if ((owner,z) != (p,HAND) or old>>14 or not mid
+                or self.want[at][:2] != ["CardMove",6<<16] or dest>>14 != 1
+                or not (uid := pending.hand_destruction(self.e.work,p))):
+            return False
+        link = piles.resolving_link(self.public,self.him)
+        activation = self.want[at-4]
+        if (not link or link[2] != 1 or len(self.public.chain) != 1 or not 0 <= link[1] < HAND
+                or self.public.chain[0]["targets"] or self.want[at+1] != ["ChainEnd",*link]
+                or self.want[at-5] != ["HandShuffle",p,0,0,0]
+                or activation[1]>>14 not in (1,3)
+                or activation != ["CardHappen", self.him | link[1]<<1 | (activation[1]>>14)<<14,
+                                  link[3], self.public.chain[0]["effect"]<<16, link[3]]
+                or self.want[at-3:at] != [["ChainSet",*link],["ChainRun",*link],
+                                            ["ChainStep",link[0],link[1],0,link[3]]]
+                or not self.public.chain[0]["uid"]
+                or self.uids[at-4:at-1] != [self.public.chain[0]["uid"]]*3):
+            return False
+        hand,grave = self.pile(p,HAND),self.pile(p,GRAVE)
+        if (uid not in hand or i >= len(hand) or hand[i] == uid or hand[i]&1 != p
+                or not all(hand+grave) or len(set(hand+grave)) != len(hand)+len(grave)
+                or self.card(uid) != mid or self.card(hand[i]) != mid
+                or place(dest) != (p,GRAVE,len(grave))):
+            return False
+        j = hand.index(uid)
+        if any(self.e("DuelGetCardFace",p,HAND,k)&255 or self.e("DuelGetHandCardOpen",p,k)&255 for k in (i,j)):
+            return False
+        book = self.book
+        stay = book.about[at]
+        m = book.mixed[stay] if stay else None
+        if m is None:
+            return False
+        row,stays = book.shuffles[m]
+        if (row != at-5 or len(stays) != len(hand) or stays[i] != stay or not all(stays)
+                or len(set(stays)) != len(stays)
+                or [self.owner(book.of[t]) for t in stays] != hand
+                or any(book.label(book.of[stays[k]]) != mid for k in (i,j))):
+            return False
+        packet = q["said"][0]
+        board,facts = packet["frame"]["board"],packet["facts"]
+        source = self.public.chain[0]["uid"]
+        if (board["my_player"] != p or board["turn"] != self.e("DuelGetTurnNum")
+                or board["turn_player"] != self.e("DuelWhichTurnNow")
+                or board["phase"] != self.e("DuelGetCurrentPhase")
+                or facts.get("chain") != [] or facts.get("locked") != []
+                or facts.get("activating") is not None or facts.get("resolving") is not None
+                or source in hand+grave or source & 1 != self.him
+                or not eligibility.visible_source(self,board,(self.him,link[1],0),source,link[3])):
+            return False
+        for zone,expected in ((HAND,hand[:i]+hand[i+1:]),(GRAVE,grave+[uid])):
+            cards = sorted((x["index"],x["card_id"],x["face_up"]) for x in board["cards"]
+                           if (x["player"],x["locate"]) == (p,zone))
+            if (board["counts"][p][zone] != len(expected)
+                    or cards != [(k,self.card(u),zone==GRAVE) for k,u in enumerate(expected)]):
+                return False
+        if not self.hand_swap(m,stays,hand,i,j):
+            return False
+        self.exchange(p,HAND,i,j)
+        self.stats["own hand exit bound to queued instance"] += 1
         return True
 
     def hand_disclosures(self, m, p, have, want):
@@ -2012,6 +2091,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             if not ended_externally and len(self.want) == self.cursor + 2 and self.public_forfeit(self.cursor):
                 self.stats["public forfeits"] += 1
                 ended_externally = True
+            if (at < len(self.want) and self.want[at][:2] == ["CardMove",6<<16]
+                    and place(self.want[at][2])[:2] == (self.me,HAND)):
+                self.shuffled_hand_exit(at)
             classes = comparison if comparison and at == payment_at else eligibility.constraints(self)
             over = eligibility.evaluate(self, classes, self.act_) > 0
             new, e.events = e.events, []
