@@ -1747,6 +1747,7 @@ import duelframe.shadow
             with self.subTest(face=face, earlier=earlier):
                 s = Shadow.__new__(Shadow)
                 s.book, s.stats = Ledger(lambda card, kind: True), collections.Counter()
+                s.me,s.him = 1,0
                 sources = [s.book.new(0), s.book.new(1)]
                 for stay in sources:
                     s.book.learn(stay, 39)

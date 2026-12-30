@@ -748,11 +748,111 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             if i is None or not card or self.card(want[i]) != card or up[want[i]] == face:
                 continue
             matches = [j for j in slots.values() if self.card(want[j]) == card and up[want[j]] == face]
+            if not face and want[i] in sources and a == 3<<16 and p == self.him:
+                # A guessed name on an anonymous object does not make it
+                # an already known copy. Only the pre-shuffle history
+                # can identify a namesake without a new disclosure.
+                if self.next >= len(self.asked) or n >= self.asked[self.next]["end"]:
+                    return
+                proven = []
+                for j in matches:
+                    way = self.book.of[stays[j]]
+                    before = self.book.ways[way][:self.book.cut(way,m)]
+                    if any(self.book.name[t] == card for t in before):
+                        proven.append(j)
+                if not proven:
+                    self.closed_hand_summon(m,have,want,i,n)
+                    return
+                matches = proven
+                if len(matches) != 1:
+                    return
+                u = want[matches[0]]
+                if ((n,u) in self.excluded or any(link["uid"] == u or
+                        any(t["uid"] == u for t in link["targets"]) for link in self.public.chain)):
+                    return
             if len(matches) != 1 or not sources.intersection((want[i],want[matches[0]])):
                 continue
             j, = matches
             if self.hand_swap(m, stays, want, i, j):
                 self.stats["hand copies identified by exit face"] += 1
+
+    def closed_hand_summon(self, m, have, want, i, at):
+        """A hand effect is still open. A face-down copy summoned from
+        the shuffled hand must be a different instance. Only that exit
+        acquires a name. Keep every other known card and target fixed."""
+        p = self.him
+        start,stays = self.book.shuffles[m]
+        if (self.cursor != start+1 or self.next >= len(self.asked)
+                or len(want) != len(stays) or sorted(have) != sorted(want)
+                or len(set(have)) != len(have) or any(not u or u&1 != p for u in have)
+                or self.want[start] != ["HandShuffle",p,0,0,0]):
+            return False
+        q = self.asked[self.next]
+        if (not start+2 < at or not at+4 <= q["end"] <= len(self.want) or not q.get("said")
+                or self.next and self.asked[self.next-1]["end"] > start):
+            return False
+        packet = q["said"][0]
+        facts,board = packet["facts"],packet["frame"]["board"]
+        base = facts.get("log_at")
+        if (type(base) is not int or not 0 <= base <= start or facts.get("log") != self.want[base:q["end"]]
+                or board["my_player"] != self.me or facts.get("hand")):
+            return False
+        caller = want[i]
+        active = [x for x in self.public.chain if x["uid"] == caller]
+        if len(active) != 1:
+            return False
+        link, = active
+        mid,num = link["card"],link["number"]
+        if (link["player"] != p or link["zone"] != HAND or link["state"] != 0
+                or not mid or not num or self.card(caller) != mid or self.real(caller) != mid
+                or self.public.resolving or self.public.activating
+                or any(x["number"] != k or x["state"] != (2 if k > num else 0)
+                       for k,x in enumerate(self.public.chain,1))
+                or not self.e("DuelGetCardFace",p,HAND,have.index(caller)) & 255):
+            return False
+        # The first hand departure must resolve this link. Cleanup of
+        # another hand or a move involving neither hand cannot reorder it.
+        rows = self.want[start+1:at]
+        runs = [k for k,r in enumerate(rows) if r == ["ChainRun",257*p,HAND,num,mid]]
+        if len(runs) != 1:
+            return False
+        run, = runs
+        if (any(r != ["HandShuffle",1-p,0,0,0] for r in rows[:run])
+                or rows[run+1:run+2] != [["ChainStep",257*p,HAND,0,mid]]
+                or any(r[0] != "CardMove" or (p,HAND) in (place(r[2])[:2],place(r[3])[:2])
+                       for r in rows[run+2:])):
+            return False
+        move,summon,success,finish = self.want[at:at+4]
+        dst = move[3]
+        side,zone,index = place(dst)
+        if (move != ["CardMove",3<<16,p|HAND<<1|i<<6,dst,mid]
+                or side != p or zone >= 7 or index or dst>>14 not in (1,3)
+                or summon != ["RunSpSummon",dst,0,0,mid] or success != ["CutinSuccess",p,0,0x84,mid]
+                or finish != ["ChainEnd",257*p,HAND,num,mid]
+                or self.book.about[at] != stays[i] or self.book.name[stays[i]] != mid):
+            return False
+        if (board["counts"][p][HAND] != len(have)-1 or board["counts"][p][zone] < 1
+                or not self.same_monster(self.want[at+4:q["end"]],(p,zone))
+                or any(c["player"] == p and c["locate"] == HAND and c["card_id"] for c in board["cards"])
+                or [c["card_id"] for c in board["cards"] if c["player"] == p and c["locate"] == zone
+                    and not c["index"] and c["face_up"]] != [mid]):
+            return False
+        ways = [self.book.of[t] for t in stays]
+        if len(set(ways)) != len(ways) or [self.owner(w) for w in ways] != want:
+            return False
+        linked = {x["uid"] for x in self.public.chain}
+        linked.update(t["uid"] for x in self.public.chain for t in x["targets"])
+        anonymous = {j for j,u in enumerate(want) if u not in linked and self.loose(u)
+                     and not self.book.label(ways[j]) and not self.book.must(ways[j])
+                     and (at,u) not in self.excluded and not self.e("DuelGetCardFace",p,HAND,have.index(u)) & 255
+                     and not self.e("DuelGetHandCardOpen",p,have.index(u)) & 255}
+        fixed = {stay for j,stay in enumerate(stays) if j != i and j not in anonymous}
+        if not anonymous or not self.book.retain_targets(m,{stays[i]:{ways[i]}},fixed=fixed):
+            return False
+        want[:] = [self.owner(self.book.of[t]) for t in stays]
+        self.name(want[i],mid)
+        self.stats["anonymous summon separated from open hand effect"] += 1
+        return True
 
     def shuffled_targets(self, m, player, zones, stays, want):
         """A chain target remains in the public frame exactly when the
