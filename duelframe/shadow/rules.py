@@ -774,6 +774,29 @@ class Rules:
                 return None
         return calls
 
+    def revived_material(self,rows,k,mid):
+        """A lower link can supply the missing material. Use its
+        already public grave target, even among identical printings."""
+        p = self.him
+        if (k<2 or k+4>len(rows) or not self.public.resolving
+                or not piles.resolving_link(self.public,p)
+                or declared.snapshot(rows[:k+4],self.public.chain[:self.public.resolving]) is None
+                or any(r[0]=="CardMove" and (p,GRAVE) in (place(r[2])[:2],place(r[3])[:2])
+                       for r in rows[:k])):
+            return False
+        run,step,move,_,_,close = rows[k-2:k+4]
+        old = place(move[2])
+        if (run[0]!="ChainRun" or run[1]!=257*p or not 1<=run[3]<self.public.resolving
+                or old[:2]!=(p,GRAVE) or move[2]>>14!=1
+                or step!=["ChainStep",run[1],run[2],0,run[4]] or close!=["ChainEnd",*run[1:]]):
+            return False
+        link = self.public.chain[run[3]-1]
+        uid = piles.current(self,self.cursor+k)
+        return (bool(uid) and self.card(uid)==mid and self.uid(*old)==uid
+                and link["state"]==0 and link["number"]==run[3] and link["player"]==p
+                and link["zone"]==run[2] and link["card"]==run[4]
+                and link.get("targets")==[dict(slot=old,uid=uid)])
+
     def public_synchro_gap(self,rows,slot,printed):
         """Return the one required Level for this still-present source.
         Require a complete contiguous group and the actual summon, all
@@ -835,14 +858,15 @@ class Rules:
                         return None
                     level = self.e.basic(*where)[9]
                 else:
-                    # The only evidence for this previously empty slot
-                    # must be a public summon from the main deck.
+                    # This previously empty slot must have a public
+                    # arrival from the main deck or a verified revival.
                     arrivals = [k for k,r in enumerate(before) if r[0] == "CardMove" and place(r[3]) == where]
                     if len(arrivals) != 1:
                         return None
                     k = arrivals[0]
-                    cell = before[k][3]
-                    if (not cell>>14&1 or before[k:k+3] != [["CardMove",3<<16,p | DECK<<1,cell,mid],
+                    origin,cell = before[k][2:4]
+                    if (origin!=p | DECK<<1 and not self.revived_material(before,k,mid)
+                            or not cell>>14&1 or before[k:k+3] != [["CardMove",3<<16,origin,cell,mid],
                             ["RunSpSummon",cell,0,0,mid],["CutinSuccess",p,0,4,mid]]
                             or not self.same_monster(before[:k]+before[k+1:],where[:2])):
                         return None
@@ -1352,10 +1376,39 @@ class Rules:
                     return False
         return True
 
+    def paid_flip_timing(self,at):
+        """A face-up monster's continuous tax can be announced between a
+        trap's flip and its activation. Both public steps must agree."""
+        if (self.next>=len(self.asked) or at<0 or not at+6<=self.asked[self.next]["end"]<=len(self.want)
+                or self.next and self.asked[self.next-1]["end"]>at
+                or self.public.chain or self.public.resolving):
+            return None
+        flip,mark,charge,paid,action = self.want[at:at+5]
+        timing = self.battle_steps.get(at+1)
+        if (flip[0]!="CardFlipTurn" or timing is None or timing!=self.battle_steps.get(at+4)):
+            return None
+        p,z,i = place(flip[1])
+        owner,zone,index = place(mark[1])
+        uid = self.uid(owner,zone,0) if owner==self.me and zone<7 else 0
+        if (p!=self.him or not 7<=z<=11 or i or not flip[4] or flip[1]>>14!=1 or flip[2:4]!=[1,0]
+                or not (trap:=self.uid(p,z,0)) or trap==uid or self.card(trap)!=flip[4]
+                or self.e("DuelGetCardFace",p,z,0)&255
+                or not uid or index or mark!=["CardHappen",owner | zone<<1,mark[4],0,mark[4]]
+                or not mark[4] or not self.e("DuelGetCardFace",owner,zone,0)&255 or self.card(uid)!=mark[4]
+                or charge[:2]!=["LifeDamage",p] or charge[2]>=0 or charge[3:]!=[513,0]
+                or self.e("DuelGetLP",p)<=-charge[2] or paid!=["LifeDamage",p,charge[2],512,0]
+                or action[1]!=flip[1] or action[2]!=flip[4] or action[4]!=flip[4]
+                or not self.visible_activation(at+4,1,same_zone=True)):
+            return None
+        return timing
+
     def later_battle_window(self, at):
         """An effect used in the Damage or End Step may already be
         legal at attack declaration. The Battle Step can recur."""
         target = self.battle_steps.get(self.activation_at(at))
+        if (not target and at<len(self.want) and self.want[at][0]=="CardFlipTurn"
+                and at+1 in self.battle_steps):
+            target = self.paid_flip_timing(at)
         if not target:
             return False
         now = d.battle_step(self.e)

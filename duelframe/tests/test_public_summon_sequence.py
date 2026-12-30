@@ -77,6 +77,34 @@ class FlipResponse(unittest.TestCase):
                 obj[key] = old
 
 
+class PaidBattleTiming(unittest.TestCase):
+    def test_tax_between_flip_and_action_does_not_start_an_earlier_window(self):
+        s = Shadow.__new__(Shadow)
+        s.him,s.me,s.cursor,s.next = 1,0,0,0
+        s.public = Obj(chain=[],resolving=None)
+        s.uid = lambda p,z,i:{(0,3):14,(1,10):17}.get((p,z))
+        s.card = {14:75,17:76}.get
+        s.e = Mock(side_effect=lambda op,*args: int(args[0]==0) if op=="DuelGetCardFace" else 1000)
+        s.want = [["CardFlipTurn",zone(1,10),1,0,76],["CardHappen",6,75,0,75],
+                  ["LifeDamage",1,-300,513,0],["LifeDamage",1,-300,512,0],
+                  ["CardHappen",zone(1,10),76,11<<16,76],["CardLockon",0,3,0,0],
+                  ["ChainSet",257,10,1,76]]
+        s.asked = [dict(end=7)]
+        s.battle_steps = {1:(3,1),4:(3,1)}
+        with patch.object(d,"battle_step",return_value=(2,0)):
+            self.assertTrue(s.later_battle_window(0))
+            for i,k in ((0,4),(1,2),(2,2),(3,1),(4,2),(6,2)):
+                s.want[i][k] ^= 1
+                self.assertFalse(s.later_battle_window(0))
+                s.want[i][k] ^= 1
+            with patch.dict(s.battle_steps,{4:(3,2)}):
+                self.assertFalse(s.later_battle_window(0))
+            with patch.dict(s.asked[0],end=6):
+                self.assertFalse(s.later_battle_window(0))
+        with patch.object(d,"battle_step",return_value=(3,1)):
+            self.assertFalse(s.later_battle_window(0))
+
+
 class SynchroLevel(unittest.TestCase):
     def setUp(self):
         s = self.s = Shadow.__new__(Shadow)
@@ -111,7 +139,7 @@ class SynchroLevel(unittest.TestCase):
         def run(engine,calls,seen,*,stop_at):
             self.assertEqual(stop_at,"ChainEnd")
             self.projecting = True
-            seen.append(("ChainEnd",0,HAND,34<<16 | 1))
+            seen.append(("ChainEnd",0,HAND,34<<16 | self.s.public.resolving))
             seen.extend(extra)
         self.projecting = False
         with patch.object(d,"aside",return_value=nullcontext()),patch.object(d,"after",side_effect=run):
@@ -122,6 +150,42 @@ class SynchroLevel(unittest.TestCase):
         for event in (("CardHappen",0,54,0),("ChainStep",0,0,53),("CardMove",34,16390,16416)):
             self.assertIsNone(self.check_level([event]))
         self.changed = 5
+        self.assertIsNone(self.check_level())
+
+    def test_a_lower_link_supplies_its_public_grave_target_as_material(self):
+        s = self.s
+        old = zone(0,GRAVE)
+        s.public.chain[0]["number"] = s.public.resolving = s.want[3][3] = 2
+        target = dict(slot=(0,GRAVE,0),uid=44)
+        s.public.chain.insert(0,dict(number=1,state=0,player=0,zone=0,card=53,uid=30,effect=11,targets=[target]))
+        s.want[4][2] = old
+        s.want[7:7] = [["ChainEnd",0,0,1,53]]
+        s.want[4:4] = [["ChainRun",0,0,1,53],["ChainStep",0,0,0,53]]
+        s.asked[0]["end"] = len(s.want)
+        s.pile = lambda p,z:[44] if (p,z)==(0,GRAVE) else []
+        s.uid = lambda p,z,i:{0:30,3:34,GRAVE:44}.get(z,0)
+        s.card = {30:53,34:55,44:54,46:54}.get
+        s.seat = Obj(stays={44:(7,0,GRAVE,54)})
+        s.arrivals = Obj(by_row={6:s.seat.stays[44]})
+        s.e.side_effect = lambda *args:1
+        self.assertEqual(self.check_level(),[("DuelDlgSetResult",1)])
+        for obj,k,v in ((target,"uid",46),(target,"slot",(0,GRAVE,1)),
+                        (s.arrivals.by_row,6,(9,0,GRAVE,54)),(s.public.chain[0],"state",2)):
+            with patch.dict(obj,{k:v}):
+                self.assertIsNone(self.check_level())
+        s.public.chain.insert(1,dict(number=2,state=0,player=1,zone=3,card=57,uid=39))
+        s.public.chain[-1]["number"] = s.public.resolving = s.want[3][3] = 3
+        self.assertIsNone(self.check_level())
+        s.public.chain.pop(1)
+        s.public.chain[-1]["number"] = s.public.resolving = s.want[3][3] = 2
+        previous = s.want[:]
+        s.want[4:4] = [["ChainRun",0,0,1,53],["ChainEnd",0,0,1,53],["ChainSet",0,0,1,53]]
+        s.asked[0]["end"] = len(s.want)
+        s.arrivals.by_row[9] = s.seat.stays[44]
+        self.assertIsNone(self.check_level())
+        s.want = previous
+        s.asked[0]["end"] = len(s.want)
+        s.want[9][4] = 54
         self.assertIsNone(self.check_level())
 
     def test_the_new_monster_requires_a_free_or_released_zone(self):
