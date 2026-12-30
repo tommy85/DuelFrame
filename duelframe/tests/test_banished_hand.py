@@ -69,6 +69,83 @@ class BanishedHand(unittest.TestCase):
         self.assertEqual(payments.banished_hand(s),3)
         self.assertEqual(s.ways(),[[("DuelDlgSetResult",3)]])
 
+    def test_open_hand_exit_stays_anonymous_when_banished_face_down(self):
+        s = self.s
+        original = s.e.side_effect
+        s.want[4][2] |= 1<<14
+        s.e.side_effect = lambda fn,*a:0 if fn=="DuelGetHandCardOpen" else original(fn,*a)
+        self.assertIsNone(payments.banished_hand(s))
+        s.e.side_effect = lambda fn,*a:int(a==(1,2)) if fn=="DuelGetHandCardOpen" else original(fn,*a)
+        self.assertEqual(payments.banished_hand(s),3)
+        self.advance([("DuelDlgSetResult",3)])
+        self.advance([("DuelComDoCommand",1,HAND,3,12)])
+        self.advance([("DuelComDoCommand",1,HAND,0,12)])
+        self.assertIsNone(payments.banished_hand(s,choosing=True))
+        s.e.side_effect = lambda fn,*a:int(a==(1,1)) if fn=="DuelGetHandCardOpen" else original(fn,*a)
+        self.assertEqual(payments.banished_hand(s,choosing=True),(1,HAND,1))
+        s.want[4][4] = 30
+        self.assertIsNone(payments.banished_hand(s,choosing=True))
+
+    def prefix(self, events, uids, upper):
+        s = self.s
+        s.want[:0] = events
+        s.uids[:0] = uids
+        before = s.whose
+        s.whose = lambda i:before(i-len(events))
+        s.cursor += len(events)
+        s.asked[1]["end"] = len(s.want)
+        s.public.chain.append(dict(upper,number=2,state=2))
+
+    def test_an_upper_links_face_up_placement_is_not_a_new_activation(self):
+        s = self.s
+        self.prefix([["ChainRun",0,2,2,90],["ChainStep",0,2,0,90],
+                     ["CardMove",0,30,16400,93],["CardHappen",16400,93,0,93],
+                     ["DeckShuffle",0,0,0,0],["ChainEnd",0,2,2,90]],
+                    [20,0,22,22,0,20],dict(player=0,zone=2,uid=20,card=90))
+        s.public.activating = dict(player=0,zone=8,uid=22,card=93,effect=0)
+        s.uid = lambda *slot:{(1,8,0):13,(0,8,0):22}.get(slot,0)
+        s.card = {13:92,22:93}.get
+        self.assertEqual(payments.banished_hand(s),3)
+        for zone in (HAND,OUT):
+            self.piles[zone].append(22)
+            self.assertIsNone(payments.banished_hand(s))
+            self.piles[zone].pop()
+        s.public.activating["uid"] = 23
+        self.assertIsNone(payments.banished_hand(s))
+        s.public.activating["uid"] = 22
+        for i in (0,2,3,5):
+            s.uids[i] += 2
+            self.assertIsNone(payments.banished_hand(s))
+            s.uids[i] -= 2
+        for n,k in ((0,3),(1,2),(2,3),(3,1),(4,1),(5,4)):
+            s.want[n][k] ^= 1
+            self.assertIsNone(payments.banished_hand(s))
+            s.want[n][k] ^= 1
+        s.public.activating["effect"] = 12
+        self.assertIsNone(payments.banished_hand(s))
+
+    def test_source_was_itself_paid_for_the_next_link(self):
+        s = self.s
+        self.prefix([["ChainSet",257,8,1,92],["CardHappen",16403,94,11<<16,94],
+                     ["CardMove",1<<24,16401,16417,92],["ChainSet",257,9,2,94],
+                     ["ChainRun",257,9,2,94],["ChainStep",257,9,0,94],["ChainEnd",257,9,2,94]],
+                    [13,15,13,15,15,0,15],dict(player=1,zone=9,uid=15,card=94,effect=11))
+        s.seat = SimpleNamespace(stays={13:(1,1,16,92)})
+        s.arrivals = SimpleNamespace(entered={1:3})
+        s.uid = lambda *slot:{(1,16,0):13,(1,9,0):15}.get(slot,0)
+        self.assertEqual(payments.banished_hand(s),3)
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",3)]])
+        for i in (0,1,2,3,4,6,7):
+            s.uids[i] += 2
+            self.assertIsNone(payments.banished_hand(s))
+            s.uids[i] -= 2
+        for n,k in ((0,3),(1,1),(1,2),(1,3),(1,4),(2,1),(2,2),(2,3),(3,2),(4,4),(6,3)):
+            s.want[n][k] ^= 1
+            self.assertIsNone(payments.banished_hand(s))
+            s.want[n][k] ^= 1
+        s.arrivals.entered[1] = 2
+        self.assertIsNone(payments.banished_hand(s))
+
     def test_do_not_attach_a_later_exit_or_a_previous_link_to_the_question(self):
         s = self.s
         self.assertTrue(payments.hand_exit_prompt(s))

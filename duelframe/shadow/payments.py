@@ -59,6 +59,79 @@ def hand_exit_prompt(s):
     return False
 
 
+def completed_placement(s, start, number):
+    """An upper link can place a face-up card from the deck. Its
+    unnumbered notice does not start a new chain. Verify the closing
+    link and the placed instance before using the lower link."""
+    pending = s.public.activating
+    if not pending:
+        return True
+    if not 0 < number < len(s.public.chain) or start < 8:
+        return False
+    upper = s.public.chain[number]
+    side,z,uid,card = (pending.get(k) for k in ("player","zone","uid","card"))
+    if (side not in (0,1) or not uid or uid&1 != side or not card
+            or type(z) is not int or not 7 <= z < HAND or pending.get("effect") != 0
+            or s.uid(side,z,0) != uid or not s.e("DuelGetCardFace",side,z,0)&255 or s.card(uid) != card):
+        return False
+    address = side | z<<1 | 1<<14
+    p,zone,src = upper["player"],upper["zone"],upper["card"]
+    link = p*257,zone,number+1,src
+    return (side == p and upper.get("uid") and uid != upper["uid"]
+            and s.uids[start-8] == s.uids[start-3] == upper["uid"]
+            and s.uids[start-6] == s.uids[start-5] == uid
+            and s.want[start-8:start-2] == [
+                ["ChainRun",*link],["ChainStep",p*257,zone,0,src],
+                ["CardMove",0,p | DECK<<1,address,card],["CardHappen",address,card,0,card],
+                ["DeckShuffle",p,0,0,0],["ChainEnd",*link]])
+
+
+def resolving_source(s, start, link, active):
+    """A later link may have paid the resolving spell itself as a cost.
+    Bind that particular copy to its continuous public grave stay."""
+    owner,z,number,name = link
+    p = s.him
+    if not active or s.uids[start-2] != active or not 0 <= z < HAND or s.card(active) != name:
+        return False
+    occupant = s.uid(p,z,0)
+    if occupant:
+        return occupant == active and bool(s.e("DuelGetCardFace",p,z,0)&255)
+    if (not 7 <= z < HAND or number >= len(s.public.chain)
+            or not (stay := s.seat.stays.get(active)) or stay[1:] != (p,GRAVE,name)):
+        return False
+    paid = s.arrivals.entered.get(stay[0],0)-1
+    if not 0 < paid < start-3 or s.uids[paid] != active:
+        return False
+    cost = s.want[paid]
+    upper = s.public.chain[number]
+    higher = upper["player"]*257,upper["zone"],number+1,upper["card"]
+    if (cost != ["CardMove",1<<24,p | z<<1 | 1<<14,cost[3],name]
+            or place(cost[3])[:2] != (p,GRAVE) or cost[3]>>14 != 1
+            or s.uid(*place(cost[3])) != active or not upper.get("uid") or upper["uid"] == active
+            or s.uids[paid+1] != upper["uid"] or s.uids[start-3] != upper["uid"]
+            or s.want[paid+1] != ["ChainSet",*higher] or s.want[start-3] != ["ChainEnd",*higher]):
+        return False
+    declaration = next((i for i in range(paid-1,-1,-1)
+                        if s.want[i][0] in ("ChainSet","ChainRun","ChainEnd","TurnChange","PhaseChange")),None)
+    if (declaration is None or s.want[declaration] != ["ChainSet",owner,z,number,name]
+            or s.uids[declaration] != active or not s.same_monster(s.want[declaration+1:paid],(p,z))):
+        return False
+    # A second, identically named source can run above this one.
+    # Tie its declaration, costs and resolution to the same handle.
+    side,zone,card = upper["player"],upper["zone"],upper["card"]
+    acts = [i for i in range(declaration+1,paid) if s.want[i][0] == "CardHappen"]
+    runs = [i for i in range(paid+2,start-3) if s.want[i] == ["ChainRun",*higher]]
+    if (len(acts) != 1 or len(runs) != 1 or not upper.get("effect")
+            or not 7 <= zone < HAND or s.uids[acts[0]] != upper["uid"] or s.uids[runs[0]] != upper["uid"]
+            or s.want[acts[0]] != ["CardHappen",side | zone<<1 | 1<<14,card,upper["effect"]<<16,card]
+            or any(r[:2] != ["CardMove",1<<24] or place(r[2])[0] != side
+                   for r in s.want[acts[0]+1:paid])):
+        return False
+    root = next((i for i in range(declaration,-1,-1) if s.want[i][0]=="ChainSet" and s.want[i][3]==1),None)
+    before = [dict(x,state=0) for x in s.public.chain[:number]]
+    return root is not None and later_links(s.want[root:start-2],before)
+
+
 def banished_hand(s, *, choosing=False):
     """A private amount followed by immediate hand exits uses the count
     of those exits, not the total number of moves in the link. Extra
@@ -68,7 +141,7 @@ def banished_hand(s, *, choosing=False):
     the sequence already observed, including the previous responses.
     """
     p,at = s.him,s.cursor
-    if (not at or s.next >= len(s.asked) or s.public.activating or s.public.locked or s.e.waiting != s.waiting
+    if (not at or s.next >= len(s.asked) or s.public.locked or s.e.waiting != s.waiting
             or not (link := resolving_link(s.public,p))):
         return None
     end = s.asked[s.next]["end"]
@@ -104,21 +177,23 @@ def banished_hand(s, *, choosing=False):
         return None
     target = s.public.chain[link[2]-1]
     active = target.get("uid")
-    if (not active or s.uids[start-2] != active or not 0 <= link[1] < HAND or s.uid(p,link[1],0) != active
-            or s.card(active) != link[3] or not s.e("DuelGetCardFace",p,link[1],0)&255):
+    if not completed_placement(s,start,link[2]) or not resolving_source(s,start,link,active):
         return None
     hand,out = list(s.pile(p,HAND)),s.pile(p,OUT)
-    if (not all(hand+out) or active in hand+out or len(set(hand+out)) != len(hand)+len(out)
+    placed = (s.public.activating or {}).get("uid")
+    if (not all(hand+out) or active in hand+out or placed in hand+out or placed == active
+            or len(set(hand+out)) != len(hand)+len(out)
             or len(out) < len(previous) or s.e("DuelGetCardNum",p,HAND) != len(hand)
             or s.e("DuelGetCardNum",p,OUT) != len(out)):
         return None
+    hand_positions = {uid:i for i,uid in enumerate(hand)}
     i = start
     while i < end:
         view,reason,old,new,name = s.want[i]
         if view != "CardMove" or place(old)[:2] != (p,HAND):
             break
         index = place(old)[2]
-        if (reason or name or old >> 14 or new != p | OUT<<1 | (len(out)+i-at)<<6
+        if (reason or name or old >> 14 not in (0,1) or new != p | OUT<<1 | (len(out)+i-at)<<6
                 or index >= (len(hand)+at-i if i < at else len(hand))):
             return None
         if i < at:
@@ -126,7 +201,8 @@ def banished_hand(s, *, choosing=False):
                     or s.uids[i] != out[i-at] or s.whose(i) != out[i-at]
                     or s.up(p,len(out)+i-at)):
                 return None
-        elif s.whose(i) != hand.pop(index):
+        elif (old >> 14 and not s.e("DuelGetHandCardOpen",p,hand_positions[hand[index]])&255
+              or s.whose(i) != hand.pop(index)):
             return None
         i += 1
     # A later disclosure, unrelated move or new question cannot be
