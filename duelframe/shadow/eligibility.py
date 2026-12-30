@@ -1044,7 +1044,7 @@ def grave_tuner(s, at, end):
 def available(s, zone, default):
     """Free placeholders not already named or restricted by other observations."""
     p, at = s.him, s.cursor
-    shown = s.public.shown[zone][p]
+    shown = s.public.shown[zone][p] if zone != HAND else ()
     pile = s.pile(p, zone)
     if len(set(pile)) != len(pile):
         return []
@@ -1052,9 +1052,11 @@ def available(s, zone, default):
         way = s.way(uid)
         return not way or not (s.book.must(way) or any(s.book.never.get(stay) for stay in s.book.ways[way]))
     return [uid for i, uid in enumerate(pile)
-            if uid and uid not in shown and s.card(uid) == default and s.loose(uid)
+            if uid and uid not in shown and s.loose(uid)
             and (at, uid) not in s.excluded and unrestricted(uid)
-            and (zone == DECK or not s.e("DuelGetCardFace", p, zone, i) & 255)]
+            and (zone != HAND or not s.e("DuelGetHandCardOpen", p, i) & 255)
+            and (zone == DECK or not s.e("DuelGetCardFace", p, zone, i) & 255)
+            and s.card(uid) == default]
 
 
 def delayed_command(s, at, board):
@@ -1727,6 +1729,216 @@ def final_replacement(s, at, end):
     return {slots[0]:products[0]} if slots else {}
 
 
+def pile_delta(rows,p,z):
+    """Net change from observed moves, keeping the distinction
+    between no transfer and a transfer that preserves pile size."""
+    delta = 0
+    touched = False
+    for v,a,b,c,_ in rows:
+        if v == "CardMove":
+            out,into = place(b)[:2] == (p,z),place(c)[:2] == (p,z)
+            delta += int(into)-int(out)
+            touched |= out or into
+    return delta,touched
+
+
+def private_check(s,packet,after,z):
+    """Use only untouched anonymous slots. An open hand or Extra
+    Deck position is still public at the next observation unless
+    the intervening moves changed that pile."""
+    p = s.him
+    board,facts = packet["frame"]["board"],packet["facts"]
+    delta,moved = pile_delta(after,p,z)
+    order = s.pile(p,z)
+    if (not order or len(order) != s.e("DuelGetCardNum",p,z) or not all(order)
+            or len(set(order)) != len(order) or any(u&1 != p for u in order)
+            or board["counts"][p][z] != len(order)+delta):
+        return False
+    if z == DECK:
+        return True
+    if any(x["player"]==p and x["locate"]==z and x.get("card_id") for x in board["cards"]):
+        return False
+    if z == EXTRA:
+        if moved:
+            return isinstance(facts.get("extra"),list) and not any(r[0]==p for r in facts["extra"])
+        return visible_extra(s,board,facts,order)
+    if moved or any(r[:2]==["HandShuffle",p] for r in after):
+        return False
+    return facts.get("hand") == [[i,s.card(u)] for i,u in enumerate(order)
+                                 if s.e("DuelGetHandCardOpen",p,i)&255]
+
+
+def paid_or_targeted_exit(s,marker,end,p,zone,mid,serial):
+    """A later exit in this interval is evidence for the exact
+    recorded arrival, never a new copy with the same name."""
+    if not serial:
+        return False
+    for i in range(marker+5,end):
+        v,_,src,_,code = s.want[i]
+        if v == "CardMove" and place(src)[:2]==(p,zone) and code==mid:
+            if s.arrivals.by_row.get(i)==(serial,p,zone,mid):
+                return True
+    return False
+
+
+def proved_source(s,board,rows,p,z,uid,mid):
+    """The same observed face remains unless a public move takes
+    that source away. Later occupants do not identify it."""
+    for v,_,src,dst,code in rows:
+        if v == "CardMove":
+            if place(src)==(p,z,0):
+                return bool(src>>14 & 1 and code==mid)
+            if place(dst)==(p,z,0):
+                return False
+    return visible_source(s,board,(p,z,0),uid,mid,exposed=False)
+
+
+def disabled_action(s, at, end):
+    """The first link was disabled without resolving. Its recorded
+    payment or target still proves the private check was satisfiable.
+    Keep the action local to its link and check any subsequent moves
+    up to the current snapshot. None means an unrelated prompt,
+    False means conflicting evidence and prohibits a weaker fallback."""
+    row = s.want[at]
+    if row[0] not in ("CardFlipTurn","CardHappen","LifeDamage","CardLockon","CardMove"):
+        return None
+    if row[0] == "CardMove" and row[1] != 1<<24:
+        return None
+    if s.public.chain or s.public.resolving or getattr(s.public,"locked",()):
+        return None
+    lower = s.asked[s.next-1]["end"] if s.next else 0
+    n = at + int(row[0] == "CardFlipTurn")
+    if n >= end:
+        return None
+    while n > lower and s.want[n][0] in ("CardLockon","LifeDamage","CardMove"):
+        n -= 1
+    if n < lower or s.want[n][0] != "CardHappen" or n+6 > end:
+        return None
+    _,slot,mid,mask,printed = s.want[n]
+    p,z,i = place(slot)
+    if (p != s.him or z >= HAND or i or slot >> 14 not in (1,3) or mask <= 0 or mask & 65535
+            or not mid or mid != printed or not s.asked[s.next].get("said")):
+        return None
+    link = ["ChainSet",p*257,z,1,mid]
+    # A target can be preceded by a confirmed LP cost.
+    paid = paid_link(s.want[n+1],s.want[n+2],link,p,z,mid)
+    k = n + (4 if paid else 2)
+    if (at >= k or k+4 > end or s.want[k:k+4] !=
+            [link,["ChainRun",*link[1:]],["CardDisable",0,0,1,mid],["ChainEnd",*link[1:]]]):
+        return None
+    packet = s.asked[s.next]["said"][0]
+    facts = packet.get("facts",{})
+    board = packet.get("frame",{}).get("board",{})
+    counts = board.get("counts")
+    if counts is None:
+        return None
+    after = s.want[k+4:end]
+    if (board.get("my_player") != s.me or len(counts)!=2 or any(len(x)<=OUT for x in counts)
+            or "chain" not in facts or not later_links(after,facts["chain"])):
+        return False
+    uid = s.uid(p,z,0)
+    active = dict(player=p,zone=z,uid=uid,card=mid,effect=mask>>16)
+    flip = n>lower and s.want[n-1] == ["CardFlipTurn",slot,1,0,mid]
+    # The flip callback can precede the field update. Its public
+    # printing must already be known before using a closed source.
+    if (not uid or uid&1 != p or s.e("DuelGetCardNum",p,z) != 1
+            or at<n and (not flip or s.e("DuelGetCardFace",p,z,0)&255)
+            or at>=n and not flip and not s.e("DuelGetCardFace",p,z,0)&255
+            or at>n and (s.uids[n] != uid or not s.e("DuelGetCardFace",p,z,0)&255)
+            or s.public.activating != (active if at>n else None) or s.card(uid) != mid
+            or not proved_source(s,board,s.want[n+1:end],p,z,uid,mid)):
+        return False
+    view,a,b,c,name = s.want[k-1]
+    if view == "CardLockon":
+        zone = b & 255
+        history = getattr(s,"arrivals",None)
+        proof = history and history.by_row.get(k-1)
+        if zone not in (GRAVE,OUT):
+            return None
+        if (a!=p or c or name or not proof or proof[1:3] != (p,zone)
+                or [r for r in facts.get("pile_refs",()) if r[0]==k-1] != [[k-1,proof[0]]]
+                or b>>8 != s.e("DuelGetCardNum",p,zone)-1 or not (target := piles.current(s,k-1))
+                or target&1 != p or target==uid or target in s.pile(p,EXTRA)
+                or not private_check(s,packet,after,EXTRA)):
+            return False
+        delta,_ = pile_delta(after,p,zone)
+        if counts[p][zone] != (b>>8)+1+delta:
+            return False
+        if not paid_or_targeted_exit(s,k-1,end,p,zone,proof[3],proof[0]):
+            promoted = promoted_pile(s,packet,s.want[k-1],after,k-1)
+            if not promoted or promoted[1]!=proof[3]:
+                return False
+        return mid,z,zone,proof[3]
+    if view == "CardMove" and not paid:
+        payer_owner,origin,index = place(b)
+        owner,zone,position = place(c)
+        if (a != 1<<24 or not name or owner != p or payer_owner != p or origin >= HAND or index
+                or zone != (OUT if origin<7 else GRAVE) or b>>14 not in (1,3) or c>>14 != 1
+                or position != s.e("DuelGetCardNum",p,zone) or s.e("DuelGetCardNum",p,origin)!=1
+                or not s.e("DuelGetCardFace",p,origin,0)&255):
+            return False
+        payer = s.uid(p,origin,0)
+        private = DECK if origin<7 else HAND
+        if (not payer or payer&1 != p or s.card(payer) != name or (uid==payer) != (z==origin)
+                or payer in s.pile(p,private) or not private_check(s,packet,after,private)):
+            return False
+        delta,_ = pile_delta(after,p,zone)
+        if counts[p][zone] != position+1+delta:
+            return False
+        _,refilled = pile_delta(after,p,origin)
+        if not refilled and (counts[p][origin] or any(
+                (x["player"],x["locate"])==(p,origin) for x in board["cards"])):
+            return False
+        arrivals = getattr(getattr(s,"arrivals",None),"entered",{})
+        serial = next((x for x,n in arrivals.items() if n==k),None)
+        if not paid_or_targeted_exit(s,k-1,end,p,zone,name,serial):
+            if not piles.visible_order(s,packet,p,zone,[*s.pile(p,zone),payer],payments={payer:k-1}):
+                return False
+        return mid,z,origin,name
+
+
+def disabled_classes(s, at, end):
+    """Derive temporary eligibility from the public pair. No candidate
+    names are written to the ledger, the model input or the opponent's deck."""
+    proof = disabled_action(s,at,end)
+    if proof is None:
+        return None
+    if not proof:
+        return {}
+    mid,z,zone,target = proof
+    kind,attribute,race,_ = PRINTED.get(mid,(0,0,0,0))
+    if zone in (GRAVE,OUT):
+        products = xyz_options(s,mid,target,z)
+        # A Fusion monster copying a public spell or trap of its
+        # series can require a legal Fusion in the closed Extra Deck.
+        if kind&0x41 == 0x41 and CARD_TYPES.get(target) in (2,4):
+            shared = SERIES.get(mid,frozenset()).intersection(SERIES.get(target,()))
+            products.update(x for g in shared for x in FUSION_GROUPS.get(g,()))
+        if not products:
+            return {}
+        known = {s.first(s.card(u)) for u in s.pile(s.him,EXTRA)}
+        missing = sorted(products-known)
+        slots = available(s,EXTRA,LARGE)
+        return dict(zip(slots,missing)) if len(slots)>=len(missing) else {}
+    if z>=7 or not kind&1 or not race:
+        return {}
+    if zone<7:
+        # The field payment shares the recruit's public class.
+        traits = MONSTER_TRAITS.get(mid)
+        if not traits or traits[:3] != MONSTER_TRAITS.get(target,())[:3] or not all(traits[:3]):
+            return {}
+        sample = next((i for i,v in NORMAL_TRAITS.items() if v[:3] == traits[:3]),None)
+        slots = available(s,DECK,MONSTER)
+    else:
+        # For a face-up spell or trap paid by a monster, allow one
+        # normal-summonable hand representative of its Attribute and Type.
+        if CARD_TYPES.get(target) not in (2,4):
+            return {}
+        sample = next((i for i,v in NORMAL_TRAITS.items() if v[:2]==(attribute,race) and 1<=v[2]<=4),None)
+        slots = available(s,HAND,MONSTER)
+    return {slots[0]:sample} if sample and slots and sample!=MONSTER else {}
+
+
 def constraints(s):
     """Return local witness classes only for the current public event."""
     if s.next >= len(s.asked):
@@ -1777,6 +1989,8 @@ def constraints(s):
                            and (groups & SERIES.get(mid, set()) if groups else kind == 0x11)}
                 if options and not any(s.card(u) in options for u in s.pile(p, DECK)):
                     return {slots[0]: min(options)}
+    if (roles := disabled_classes(s,at,end)) is not None:
+        return roles
     if branches := grave_branches(s,at,end):
         return branches
     if s.want[at][0] in ("CardHappen","CardLockon") and (roles := destroyed_target(s,at,end)):
