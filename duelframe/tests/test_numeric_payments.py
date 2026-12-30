@@ -160,7 +160,7 @@ class Numeric(unittest.TestCase):
         self.zones[1][0] = 12
         self.assertIsNone(pending.observed_count(s))
 
-    def test_an_empty_grave_selector_requires_the_activation_and_the_same_source(self):
+    def grave_selector(self):
         s = self.prepare(False)
         s.public.activating = dict(uid=14,player=0,zone=GRAVE,effect=12,card=102)
         self.zones[GRAVE] = [12,14]
@@ -176,6 +176,10 @@ class Numeric(unittest.TestCase):
         self.board["cards"][2]["card_id"] = 101
         s.arrivals.by_row = {0:s.seat.stays[14],1:s.seat.stays[14],2:s.seat.stays[12]}
         struct.pack_into("<II",s.e.work,pending.OPERATION,1,10)
+        return s
+
+    def test_an_empty_grave_selector_requires_the_activation_and_the_same_source(self):
+        s = self.grave_selector()
         self.assertEqual(s.ways(),[[("DuelDlgSetResult",2)]])
         self.link["now"] = [0,3,0]
         self.assertEqual(s.ways(),[])
@@ -209,3 +213,90 @@ class Numeric(unittest.TestCase):
             self.assertEqual(s.ways(),[])
             s.want[i][j] ^= 1
         self.assertTrue(pending.observed_payment(s,[("DuelDlgSetResult",2)]))
+
+    def sparse(self, spec=0x743014b, mask=0x88):
+        s = self.grave_selector()
+        s.waiting = s.e.waiting = ("RunDialog",13,97,spec,0)
+        struct.pack_into("<I",s.e.work,pending.COST_MASK,mask)
+        struct.pack_into("<II",s.e.work,pending.OPERATION,0,0)
+        before = SimpleNamespace(next=0,cursor=1,waiting=("RunDialog",2,1,14,0),n=1,
+                                 ways=[[("DuelDlgSetResult",1)]])
+        s.stack = [before,SimpleNamespace(next=0,cursor=1,waiting=s.waiting)]
+        return s
+
+    def test_sparse_private_selector_accepts_only_the_receipted_amount(self):
+        for spec,mask in ((0x743014b,0x88),(0x723014b,0xa8)):
+            s = self.sparse(spec,mask)
+            before = s.e.work.copy()
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",2)]])
+            self.assertTrue(pending.restore_payment(s,2))
+            self.assertEqual(pending.word(s.e.work,pending.COST_MASK),mask | 4)
+            self.assertEqual(sum(a != b for a,b in zip(before,s.e.work)),1)
+            self.assertFalse(pending.restore_payment(s,2))
+
+    def test_sparse_mask_and_every_source_must_agree(self):
+        for bad in ("wrong seat","wrong owner","wrong window","no reply","stale reply"):
+            s = self.sparse()
+            before = s.e.work.copy()
+            prior,current = s.stack
+            if bad=="wrong seat":
+                prior.waiting = ("RunDialog",2,1,14,1)
+            elif bad=="wrong owner":
+                prior.waiting = ("RunDialog",2,1,65550,0)
+            elif bad=="wrong window":
+                prior.next = current.next = 1
+            else:
+                prior.n = 0 if bad=="no reply" else 2
+            self.assertFalse(pending.restore_payment(s,2),bad)
+            self.assertEqual(s.e.work,before)
+        for spec,mask in ((0x743014b,0x8a),(0x743014b,0xa8),(0x743014b,8),
+                          (0x643014b,0x48),(0x743014b,0),(0x743014a,0x88)):
+            s = self.sparse(spec,mask)
+            before = s.e.work.copy()
+            self.assertFalse(pending.restore_payment(s,2))
+            self.assertEqual(s.e.work,before)
+        for bad in ("origin","arrival","link","owner","dialog","confirmation","cut","step","different"):
+            s = self.sparse()
+            if bad=="origin":
+                s.want[0][2] += 1
+            elif bad=="arrival":
+                s.arrivals.by_row[1] = s.seat.stays[12]
+            elif bad=="link":
+                self.link["now"] = [0,OUT,2]
+            elif bad=="owner":
+                struct.pack_into("<I",s.e.work,pending.DIALOG_PLAYER,1)
+            elif bad=="dialog":
+                struct.pack_into("<I",s.e.work,pending.DIALOG_KIND,2)
+            elif bad=="confirmation":
+                s.stack[0].ways = [[("DuelDlgSetResult",0)]]
+            elif bad=="cut":
+                s.asked[0]["end"] -= 1
+            elif bad=="step":
+                s.e.waiting = ("RunDialog",13,97,0x723014b,0)
+            before = s.e.work.copy()
+            self.assertFalse(pending.restore_payment(s,1 if bad=="different" else 2),bad)
+            self.assertEqual(s.e.work,before)
+
+    def test_missing_amount_requires_proof_before_engine_response(self):
+        for bad in ("other confirmation","mask","receipt","reply","extra bit"):
+            s = self.sparse()
+            if bad=="other confirmation":
+                s.stack[0].ways = [[("DuelDlgSetResult",0)]]
+            elif bad=="mask":
+                struct.pack_into("<I",s.e.work,pending.COST_MASK,0xa8)
+            elif bad=="extra bit":
+                struct.pack_into("<I",s.e.work,pending.COST_MASK,0x8c)
+            elif bad=="receipt":
+                self.link["now"] = [0,OUT,2]
+            before = s.e.work.copy()
+            with self.assertRaisesRegex(Lost,"unconfirmed sparse payment"):
+                s.run([("DuelDlgSetResult",1 if bad=="reply" else 2)])
+            s.e.respond.assert_not_called()
+            self.assertEqual(s.e.work,before)
+        for spec,mask in ((0x642014b,0x44),(0x743014b,0x88)):
+            s = self.sparse(spec,mask)
+            s.e.respond.side_effect = RuntimeError("received")
+            with self.assertRaisesRegex(RuntimeError,"received"):
+                s.run([("DuelDlgSetResult",2)])
+            s.e.respond.assert_called_once_with(s.waiting,[("DuelDlgSetResult",2)])
+            self.assertEqual(pending.word(s.e.work,pending.COST_MASK),mask | 4)

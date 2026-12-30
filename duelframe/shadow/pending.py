@@ -225,7 +225,7 @@ def empty_cost(s):
 
 def observed_count(s):
     from .base import GRAVE
-    from .payments import amount,source_amount
+    from .payments import amount
     if (not empty_cost(s) or s.waiting[3] & 65535 != 331 or s.e.waiting != s.waiting
             or not s.cursor or s.next >= len(s.asked)):
         return None
@@ -236,18 +236,29 @@ def observed_count(s):
     active = s.public.activating or {}
     if active.get("zone") != GRAVE:
         return amount(s)
-    # A grave effect that includes the source is a distinct selector.
-    # It must start with the grave activation, not a field payment that
-    # happens to be made from a graveyard.
+    if s.waiting[2] != 97 or (word(work,OPERATION),word(work,STAGE)) != (1,10):
+        return None
+    return observed_source(s)
+
+
+def observed_source(s):
+    """A grave effect paying itself has a distinct public activation.
+    Use the same evidence for an empty mask and a non-unit interval."""
+    from .base import GRAVE
+    from .payments import source_amount
+    active = s.public.activating or {}
+    if (not s.cursor or s.next >= len(s.asked) or active.get("zone") != GRAVE
+            or s.waiting[:3] != ("RunDialog",13,97) or s.waiting[3] & 65535 != 331
+            or s.waiting[4] != s.him or s.e.waiting != s.waiting):
+        return None
     end = s.asked[s.next]["end"]
     count = end-s.cursor-1
-    if (s.waiting[2] != 97 or (word(work,OPERATION),word(work,STAGE)) != (1,10)
-            or not 0 < count < 16 or end > len(s.want) or s.public.resolving or s.public.locked
+    if (not 0 < count < 16 or end > len(s.want) or s.public.resolving or s.public.locked
             or s.next and s.asked[s.next-1]["end"] >= s.cursor
             or not active.get("effect") or not active.get("card")):
         return None
     source = s.want[s.cursor-1]
-    if (source[2] != active["card"] or source[3] != active["effect"]<<16
+    if (source[0] != "CardHappen" or source[2] != active["card"] or source[3] != active["effect"]<<16
             or s.want[end-1][1] != s.him*257):
         return None
     return source_amount(s,count)
@@ -261,6 +272,43 @@ def observed_payment(s, calls):
         return False
     struct.pack_into("<I",s.e.work,COST_MASK,1<<paid)
     return True
+
+
+def sparse_cost(s):
+    prompt = s.waiting
+    return (prompt[:3] == ("RunDialog",13,97) and prompt[4] == s.him
+            and (prompt[3]>>20 & 15) > 1)
+
+
+def sparse_amounts(s):
+    """Treat the dialog bounds and the bit set as a single observation."""
+    prompt,work = s.waiting,s.e.work
+    low,step,high = prompt[3]>>16&15,prompt[3]>>20&15,prompt[3]>>24
+    if (not sparse_cost(s) or s.e.waiting != prompt or prompt[3]&65535 != 331
+            or not 1 <= low < high < 16 or (high-low)%step or len(work) < COST_MASK+4
+            or word(work,DIALOG_KIND) != 13 or word(work,DIALOG_PLAYER) != s.him):
+        return ()
+    amounts = range(low,high+1,step)
+    return amounts if word(work,COST_MASK) == sum(1<<n for n in amounts) else ()
+
+
+def restore_payment(s,paid):
+    """A hidden deck can expose a proper subset of the actual amounts.
+    Only the confirmed public amount can be added to the private menu."""
+    prompt = s.waiting
+    work = s.e.work
+    inclusive = s.inclusive_payment(paid)
+    confirmed = s.confirmed_source(paid)
+    if sparse_cost(s):
+        # An arithmetic progression can omit the actual amount entirely.
+        # Confirm the complete bit set, every payment and the same link.
+        amounts = sparse_amounts(s)
+        if (not amounts or paid in amounts or not inclusive or not confirmed
+                or observed_source(s) != paid):
+            return False
+        struct.pack_into("<I",work,COST_MASK,word(work,COST_MASK) | 1<<paid)
+        return True
+    return payment(work,prompt,s.him,paid,includes_source=inclusive,confirmed_source=confirmed)
 
 
 def payment(work, prompt, player, paid, *, includes_source=False, confirmed_source=False):

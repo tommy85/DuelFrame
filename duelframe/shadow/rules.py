@@ -144,9 +144,11 @@ class Rules:
         before, current = self.stack[-2:]
         prompt = before.waiting
         uid = (self.public.activating or {}).get("uid")
-        return bool(uid and current.waiting == self.waiting and current.next == before.next
-                    and before.cursor == current.cursor == self.cursor and before.n
-                    and prompt and prompt[:3] == ("RunDialog", 2, 1) and prompt[3] & 0xffff == uid
+        # The automatic notice is sent to dialog user zero. The upper
+        # half of its argument identifies the acting player.
+        return bool(uid and current.waiting == self.waiting and current.next == before.next == self.next
+                    and before.cursor == current.cursor == self.cursor and 1 <= before.n <= len(before.ways)
+                    and prompt == ("RunDialog", 2, 1, self.him << 16 | uid, 0)
                     and before.ways[before.n-1] == [("DuelDlgSetResult", 1)])
 
     def payment_members(self, cards, count, about, *, fixed=False):

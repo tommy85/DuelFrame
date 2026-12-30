@@ -1913,10 +1913,15 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                     raise Lost("unconfirmed numeric cost")
                 self.stats["numeric size bound to confirmed public payment"] += 1
             elif (self.waiting and self.waiting[:2] == ("RunDialog", 13) and self.waiting[4] == self.him
-                    and (paid := self.paid_count()) and calls == [("DuelDlgSetResult", paid)]
-                    and pending.payment(e.work, self.waiting, self.him, paid, includes_source=self.inclusive_payment(paid),
-                                        confirmed_source=self.confirmed_source(paid))):
-                self.stats["numeric choice bound by public cost"] += 1
+                    and (paid := self.paid_count())):
+                exact = calls == [("DuelDlgSetResult", paid)]
+                sparse = pending.sparse_cost(self)
+                if sparse and not exact:
+                    raise Lost("unconfirmed sparse payment")
+                if exact and pending.restore_payment(self,paid):
+                    self.stats["numeric choice bound by public cost"] += 1
+                elif sparse and paid not in pending.sparse_amounts(self):
+                    raise Lost("unconfirmed sparse payment")
             if (self.waiting and self.waiting[:2] == ("WaitInput", 1) and self.waiting[-1] == self.him
                     and calls == [("DuelComDoCommand", self.him, DECK, 0, 13)]):
                 self.disclose_draw()
