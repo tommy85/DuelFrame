@@ -73,6 +73,26 @@ class RemainingMenu(TestCase):
         s.asked[-1] = self.packet([30,30],None,3)
         self.assertEqual(display.remaining_choice(s,self.shown,self.types),11)
 
+    def test_four_reveals_check_each_intermediate_remaining_menu(self):
+        s = self.s
+        s.cursor,s.next = 6,4
+        s.want.append(["CardLockon",0,3<<8|DECK,2,32])
+        s.uids.append(8)
+        self.shown[8] = 3
+        def choice(rows,index):
+            return self.packet(rows,index,2)
+        last = self.packet([30,32],None,3)
+        last["end"] = 6
+        last["said"][0]["facts"]["log"] = deepcopy(s.want[2:])
+        s.asked = [self.packet([12,11],1,0),choice([31,30,32],1),
+                   choice([32,31],1),choice([32],0),last]
+        self.assertEqual(display.remaining_choice(s,self.shown,self.types),31)
+        for i,rows in ((2,[31,30]),(3,[32,31])):
+            original = s.asked[i]
+            s.asked[i] = choice(rows,0)
+            self.assertIsNone(display.remaining_choice(s,self.shown,self.types))
+            s.asked[i] = original
+
     def test_the_remaining_name_must_not_choose_an_illustration(self):
         s = self.s
         self.types[130] = 4

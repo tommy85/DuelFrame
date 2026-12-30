@@ -133,6 +133,7 @@ def remaining_choice(s, shown, types):
     prior = []
     witness = None
     class_id = None
+    expected = None
     for i,question in enumerate(s.asked[s.next-n:s.next+1]):
         if (question["ask"]!=["RunList",p,6,0] or question["end"]!=(s.cursor if i==n else start)
                 or len(question["said"])!=1):
@@ -186,7 +187,7 @@ def remaining_choice(s, shown, types):
             # printings. A missing name cannot disambiguate them.
             matches = {c for c in prior[1:] if s.first(c) in missing}
             return next(iter(matches)) if sum(missing.values())==1 and len(matches)==1 else None
-        if i>=2 and offered!=expected:
+        if expected is not None and offered!=expected:
             return None
         # All earlier choices were already acknowledged by this seat.
         response = q.get("row")
@@ -194,7 +195,8 @@ def remaining_choice(s, shown, types):
                 or types.get(revealed[i][4])!=kind or s.first(names[response])!=s.first(revealed[i][4])):
             return None
         prior.append(revealed[i][4])
-        expected = offered-Counter([s.first(names[response])])
+        if i:
+            expected = offered-Counter([s.first(names[response])])
 
 
 def transferred_name(previous, q, player, original):

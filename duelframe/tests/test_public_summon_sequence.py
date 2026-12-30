@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from duelframe.shadow import eligibility as checks, engine as d
-from duelframe.shadow.base import DECK,EXTRA,HAND,GRAVE,LARGE
+from duelframe.shadow.base import EXTRA,HAND,GRAVE,LARGE
 from duelframe.shadow.shadow import Shadow
 
 
