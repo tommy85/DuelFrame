@@ -4,6 +4,33 @@ from .ledger import place
 from .piles import current, promoted_transfers, resolving_link, revival_evidence
 
 
+def hand_summon(s):
+    """An LP payment can be the first event of a Special Summon.
+
+    The player's hand slot is still the original one at the command.
+    Require both halves of the payment and this instance's completed
+    summon before using the publicly observed move as the command.
+    """
+    at,p = s.cursor,s.him
+    if (s.waiting != ("WaitInput",2,0,2,p) or s.e.waiting != s.waiting
+            or s.public.chain or s.public.resolving or s.public.activating or s.public.locked
+            or s.next >= len(s.asked) or not at+5 <= s.asked[s.next]["end"] <= len(s.want)):
+        return None
+    start,end,move,summon,success = s.want[at:at+5]
+    amount = start[2]
+    if (start != ["LifeDamage",p,amount,0x501,0] or end != ["LifeDamage",p,amount,0x500,0]
+            or not -s.e("DuelGetLP",p) < amount < 0 or move[:2] != ["CardMove",3<<16]):
+        return None
+    src,dst,mid = move[2:]
+    before,after = place(src),place(dst)
+    if (not mid or before[:2] != (p,HAND) or src>>14 or after[0] != p or after[1] >= 7
+            or after[2] or dst>>14 not in (1,3) or not s.uid(*before) or s.uid(*after)
+            or summon != ["RunSpSummon",dst,0,0,mid] or success[:3] != ["CutinSuccess",p,0]
+            or success[4] != mid or success[3] not in (5,0x4005)):
+        return None
+    return before,(2,),mid,2
+
+
 def hand_exit_prompt(s):
     """Separate an unrelated selection from an inconsistent receipt.
     Only a numeric hand split or its consecutive picks consume it."""

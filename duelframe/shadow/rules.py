@@ -1195,6 +1195,8 @@ class Rules:
         """What he does next by the log, if that is an act of his own: (the place of its card, the commands it may be, the card, the rows before it),
         or None. free: in a phase of his where he does what he likes, not in answer to something."""
         him, rows, was = self.him, self.rows(), self.was
+        if free and rows and rows[0][0] == "LifeDamage":
+            return payments.hand_summon(self)
         if rows and rows[0][0] == "CardHappen" and not rows[0][3] and (grant := self.permitted_flip(self.cursor)):
             return grant
         paid = False
@@ -1655,6 +1657,11 @@ class Rules:
             for k in ks:
                 if m >> k & 1:
                     return [("DuelComDoCommand", p, z, at, k)]
+        if (ks == (2,) and z == HAND and n == 2 and self.want[self.cursor][0] == "LifeDamage"
+                and payments.hand_summon(self) == act):
+            # The observed procedure was an LP payment by a monster in
+            # hand. A scale cannot replace a missing hand command.
+            return None
         if ks == (2,):  # a Pendulum Summon is the scales' command
             for z in (7, 11):
                 if e("DuelComGetCommandMask", p, z, 0) >> 2 & 1:
