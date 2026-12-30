@@ -421,13 +421,25 @@ def activation_uid(seat, view, kind, row):
         return seat.subject(args)
     if not pending or view != "RunList" or kind != 39 or row["api"] != "list":
         return 0
+    uid = pile_activation_uid(seat,pending,row)
+    if uid:
+        seat.from_pile = tuple(row["candidate_slot"]),seat.seq,seat.told,row["card_id"]
+    return uid
+
+
+def pile_activation_uid(seat,pending,row,menu=None):
+    """Check a pile row before dispatch, without consuming the header."""
+    if not pending or row.get("api") != "list":
+        return 0
+    args = row["args"]
     p,z,seq,at = pending
     slot = row.get("candidate_slot")
     if (seat.me != p or seat.seq != seq+1 or seat.told != at or not slot or len(slot) != 3
             or tuple(slot[:2]) != (p,z) or type(slot[2]) is not int or slot[2] < 0
             or len(args) != 1 or type(args[0]) is not int or not row.get("card_id")):
         return 0
-    menu = seat.e.list()
+    if menu is None:
+        menu = seat.e.list()
     if (menu["multi"] or menu["min"] != 1 or menu["max"] != 1
             or not 0 <= args[0] < len(menu["items"])):
         return 0
@@ -435,7 +447,6 @@ def activation_uid(seat, view, kind, row):
     if (not uid or origin != z or words != row["text_id"] or mid != row["card_id"]
             or observed_uid(seat.e,*slot) != uid or seat.e.card(uid) != mid):
         return 0
-    seat.from_pile = tuple(slot),seat.seq,seat.told,mid
     return uid
 
 

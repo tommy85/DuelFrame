@@ -7,6 +7,7 @@ from unittest.mock import Mock
 from duelframe.shadow import engine as d
 from duelframe.live.player import Player, sends
 from duelframe.shadow.shadow import Shadow
+from duelframe.shadow.client import OutOfSync
 
 
 class PileActivation(TestCase):
@@ -91,6 +92,84 @@ class PileActivation(TestCase):
                     seat.e.side_effect = lambda op,*args: 5 if op=="DuelGetCardUniqueID" else original(op,*args)
                 if issue == "new name": seat.e.card.return_value = 810
                 self.assertEqual(seat.earlier(),("RunDialog",3,d.UNUSED,9))
+
+    def opening(self):
+        seat = self.prepare()
+        rows = [dict(self.pick,args=[0],candidate_slot=[1,d.GRAVE,0]), self.pick,
+                dict(api="pass",args=[],text_id=0)]
+        for i in range(2):
+            self.items[i][3] = rows[i]["text_id"] = 0
+        seat.copies = None
+        seat.request = Mock(return_value=dict(seq=40,frame=dict(window="RunList",subtype=39,choices=rows)))
+        hand,frames = Mock(),Mock()
+        follower = SimpleNamespace(answer=Mock(),question=Mock())
+        hand.do.side_effect = lambda ask,rows,plan,want:want
+        player = Player(SimpleNamespace(me=1,seat=seat,room=seat.e),follower,frames,hand,Mock())
+        player.pile = 9
+        player.pile_source = (1,d.GRAVE,1),809
+        player.opens = [809,66345,d.UNUSED]
+        return player,seat
+
+    def test_pile_selection_precedes_the_predicted_effect_menu(self):
+        for second,unforeseen in ((66345,0),(66346,1)):
+            player,seat = self.opening()
+            player.question(*seat.prompt)
+            self.assertEqual((player.changed,player.unforeseen),(0,0))
+            self.assertEqual(player.opens,[809,66345,d.UNUSED])
+            self.assertEqual(seat.commanded,9)
+            self.assertIsNone(player.pile)
+            player.frames.post.assert_not_called()
+            player.follower.answer.assert_called_once_with(seat.request.return_value,row=1)
+            seat.prompt = ("RunDialog",6,1,9)
+            rows = [dict(api="dialog",args=[i],text_id=t) for i,t in enumerate((809,second))]
+            seat.request.return_value = dict(seq=41,frame=dict(window="RunDialog",subtype=6,choices=rows))
+            player.ask = Mock(return_value=rows[1])
+            player.question(*seat.prompt)
+            self.assertEqual(player.unforeseen,unforeseen)
+            self.assertIsNone(player.opens)
+
+    def test_first_command_binds_print_and_zero_based_pile_location(self):
+        player,seat = self.opening()
+        menu = seat.request.return_value
+        seat.prompt = ("WaitInput",2,0,2)
+        seat.seq,seat.pile_activation = 39,None
+        player.pile = player.pile_source = player.opens = None
+        command = dict(api="command",args=[1,d.GRAVE,2,3],card_id=809,text_id=0)
+        seat.request.return_value = dict(seq=39,frame=dict(window="WaitInput",subtype=2,
+                                          choices=[dict(self.command,card_id=0,text_id=0),command]))
+        def choose(said,first):
+            player.owed.append(("answer",said,dict(row=1)))
+            player.opens = [809,66345,d.UNUSED]
+            return command
+        player.ask = choose
+        player.question(*seat.prompt)
+        self.assertEqual(player.pile_source,((1,d.GRAVE,1),809))
+        self.assertEqual(player.pile,9)
+        self.assertEqual(seat.pile_activation,(1,d.GRAVE,39,58))
+        seat.seq,seat.prompt = 40,("RunList",1,39,0)
+        seat.request.return_value = menu
+        player.question(*seat.prompt)
+        self.assertEqual((player.changed,player.unforeseen),(0,0))
+        self.assertEqual(seat.commanded,9)
+        self.assertIsNone(player.pile_source)
+
+    def test_stale_or_replaced_pile_row_fails_before_dispatch(self):
+        for change in ("slot","time","text","missing","duplicate","lines","old name","old slot"):
+            player,seat = self.opening()
+            if change == "slot": self.pick["candidate_slot"][2] = 0
+            if change == "time": seat.seq += 1
+            if change == "text": self.pick["text_id"] += 1
+            if change == "missing": seat.pile_activation = None
+            if change == "duplicate": seat.request.return_value["frame"]["choices"].append(dict(self.pick))
+            if change == "lines":
+                for i,text in enumerate((809,66345)):
+                    self.items[i][3] = seat.request.return_value["frame"]["choices"][i]["text_id"] = text
+            if change == "old name": player.pile_source = (1,d.GRAVE,1),907
+            if change == "old slot": player.pile_source = (1,d.GRAVE,0),809
+            with self.assertRaisesRegex(OutOfSync,"activation source"):
+                player.question(*seat.prompt)
+            player.hand.do.assert_not_called()
+            player.follower.answer.assert_not_called()
 
     def submit(self,seat,rows,planned,actual,*,header=None):
         hand,follower = Mock(),SimpleNamespace(answer=Mock())

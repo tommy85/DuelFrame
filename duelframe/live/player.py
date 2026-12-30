@@ -101,6 +101,7 @@ class Player:
         self.t, self.follower, self.frames, self.hand, self.say = table, follower, frames, hand, say
         self.opens, self.unforeseen = None, 0  # the lines the follower expects once the card is opened; how often others came
         self.changed = 0
+        self.pile_source = None
         self.planned = deque()
         self.submitting, self.zone_frame = [], None
         self.zone_receipt = None
@@ -241,12 +242,32 @@ class Player:
                 self.zone_frame = None
             return self.done(ask, [chosen], [chosen], sends(view, a, chosen))  # the client answers with the zone chosen before
         plan, first, (pile, self.pile) = [], True, (self.pile, None)
+        source,self.pile_source = self.pile_source,None
         while True:
             said = seat.request(True)
             kind, rows = said["frame"]["subtype"], said["frame"]["choices"]
             if first and getattr(self.hand, "attacking", None) and hasattr(self.hand, "confirm_battle"):
                 self.hand.confirm_battle(said)
-            if self.opens and first and view == "RunList" and b == 39:
+            if self.opens and first and pile and view == "RunList" and b == OWN:
+                # RunList 39 selects either a card in a pile or an
+                # effect. The former still owes the effect question.
+                # Require the original slot and local instance before
+                # dispatching. Keep the prediction until the next menu.
+                pending = getattr(seat,"pile_activation",None)
+                menu = room.list()
+                candidates = [k for k,r in enumerate(rows)
+                              if d.pile_activation_uid(seat,pending,r,menu) == pile]
+                if (ask != ("RunList",me,OWN,0) or kind != OWN or len(candidates) != 1
+                        or any(r["api"] not in ("list","pass") or r["api"] == "list" and r.get("text_id") != 0
+                               for r in rows) or any(item[3] for item in menu["items"])):
+                    raise OutOfSync("the activation source changed before the effect menu")
+                k, = candidates
+                if source != (tuple(rows[k]["candidate_slot"]),rows[k]["card_id"]):
+                    raise OutOfSync("the activation source changed before the effect menu")
+                self.quiet(said,first,row=k)
+                plan.append(rows[k])
+                break
+            if self.opens and first and view == "RunList" and b == OWN:
                 self.foreseen(ask, [r["text_id"] for r in rows if r["api"] == "list"])
             elif self.opens and first and (view == "WaitInput" and a <= 6 or view == "RunDialog" and a in (4, 6)):
                 self.foreseen(ask, [r["text_id"] for r in rows] if view == "RunDialog" and a == 6 else self.opens[:1])
@@ -361,6 +382,8 @@ class Player:
                 if own is None:
                     break
                 self.pile = seat.subject(args)
+                if self.opens:
+                    self.pile_source = (args[0],args[1],args[2]-1),row["card_id"]
                 self.owed[-1] = "answer", said, dict(row=own)
                 plan[-1] = dict(rows[own], card=self.pile)
             break
@@ -556,7 +579,7 @@ class Player:
             self.changed += 1
             self.opens = None
             self.say("the client has sent something else", ask, "wanted", want, "sent", got)
-            seat.placed = self.pile = self.zone_frame = None
+            seat.placed = self.pile = self.pile_source = self.zone_frame = None
             self.early = False
             seat.events = [e for e in seat.events if e["name"] not in ("Picked", "Submitted")] + [dict(name="ManualInput")]
             if (n := next((n for n, x in enumerate(self.owed) if x[0] == "answer"), None)) is not None:
