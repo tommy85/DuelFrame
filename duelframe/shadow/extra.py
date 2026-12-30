@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from . import engine, pending
+from . import engine, pending, piles, targets
 from .base import EXTRA, EXTRA_MONSTERS, Lost, OUT
 from .ledger import place
 
@@ -30,6 +30,9 @@ def displays(s, at):
     if not count:
         count = pending.member_count(e.work,player,link)
         member = player
+    if not count and player==getattr(s,"me",None) and link["player"]==s.him:
+        if old:=pending.single_reveal(e.work,player,link):
+            return single_summon(s,at,end,link,old)
     if not count or at+count > end:
         return False
     group = []
@@ -49,6 +52,78 @@ def displays(s, at):
         return False
     return pending.displayed(e.work,group,slots,s.public.shown[EXTRA][player],
                              player=member,protected=s.seat.stays,link=link)
+
+
+def single_summon(s,at,end,link,old):
+    """A card from our Extra Deck was publicly shown and summoned
+    to the opponent's field. The disclosure ordinal is not its slot."""
+    p,e = s.me,s.e
+    if (at<2 or at+5>end or s.next>=len(s.asked) or not s.asked[s.next].get("said")
+            or pending.word(e.work,pending.LINKED)!=len(s.public.chain)
+            or piles.resolving_link(s.public,s.him) is None
+            or e.events or e.waiting or s.public.activating or s.public.locked):
+        return False
+    packet = s.asked[s.next]["said"][0]
+    board,f = packet["frame"]["board"],packet["facts"]
+    start = f.get("log_at")
+    src = [257*s.him,link["zone"],link["number"],link["card"]]
+    if (board.get("my_player")!=p or f.get("ask")!=s.asked[s.next]["ask"]
+            or type(start) is not int or not 0<=start<=at-2 or f.get("log")!=s.want[start:end]
+            or start!=(s.asked[s.next-1]["end"] if s.next else 0)
+            or s.want[at-2]!=["ChainRun",*src] or s.uids[at-2]!=link["uid"]
+            or not isinstance(f.get("chain"),list)
+            or targets.snapshot(s.want[at+4:end],s.public.chain)!=targets.receipt(f["chain"])
+            or [x["number"] for x in f["chain"] if x["state"]==1]!=
+               ([f["resolving"]] if f.get("resolving") is not None else [])):
+        return False
+    mark,move,summon,success,close = s.want[at:at+5]
+    mid,index = mark[4],mark[2]>>8
+    pile = s.pile(p,EXTRA)
+    owner,z,i = place(move[3])
+    if (mid not in EXTRA_MONSTERS or mark!=["CardLockon",p,EXTRA | index<<8,2,mid]
+            or not pile or len(pile)!=e("DuelGetCardNum",p,EXTRA) or len(set(pile))!=len(pile)
+            or any(not u or u&1!=p for u in pile) or board["counts"][p][EXTRA]!=len(pile)-1
+            or owner!=s.him or z>=7 or i or move[3]>>14 not in (1,3) or e("DuelGetCardNum",owner,z)
+            or move!=["CardMove",3<<16,p | EXTRA<<1 | (len(pile)-1)<<6 | 1<<14,move[3],mid]
+            or summon!=["RunSpSummon",move[3],0,0,mid] or not piles.revival_success(success,owner,mid)
+            or close!=["ChainEnd",*src] or not s.same_monster(s.want[at+5:end],(owner,z))
+            or any(r[0]=="CardMove" and (p,EXTRA) in (place(r[2])[:2],place(r[3])[:2])
+                   for r in s.want[at+5:end])):
+        return False
+    if z>=5:
+        other = 11-z
+        if (e("DuelGetCardNum",p,other) or board["counts"][p][other]
+                or any(x["player"]==p and x["locate"]==other for x in board["cards"])
+                or not s.same_monster(s.want[at+5:end],(p,other))):
+            return False
+    cells = [x for x in board["cards"] if (x["player"],x["locate"])==(owner,z)]
+    if (len(cells)!=1 or cells[0]["index"] or cells[0]["card_id"]!=mid or not cells[0]["face_up"]
+            or cells[0].get("turned") is not bool(move[3]>>15)
+            or board["counts"][owner][z]!=1+cells[0].get("overlay",0)):
+        return False
+    shown = s.public.shown[EXTRA][p]
+    before = [(s.card(u),bool(e("DuelGetCardFace",p,EXTRA,j)&255)) for j,u in enumerate(pile)]
+    after = sorted((x["index"],x["card_id"],x["face_up"]) for x in board["cards"]
+                   if (x["player"],x["locate"])==(p,EXTRA))
+    if (old not in pile or before[pile.index(old)][1] or not 0<=index<=len(shown)
+            or not shown.keys()<=set(pile) or set(shown.values())!=set(range(len(shown)))
+            or [x[0] for x in after]!=list(range(len(pile)-1))):
+        return False
+    copies = [u for j,u in enumerate(pile) if before[j]==(mid,False)
+              and shown.get(u,len(shown))==index and before[:j]+before[j+1:]==[x[1:] for x in after]]
+    if (not copies or old in copies or len(copies)>1 and any(
+            u in s.seat.stays or u in s.uids[:at] for u in copies)):
+        return False
+    # Adjacent unmarked prints leave exactly the same visible pile.
+    target = copies[0]
+    with engine.aside(e):
+        e.events = []
+        if (not pending.replace_single(e.work,p,link,old,target) or e.step() or e.waiting
+                or [(engine.VIEWS[k],a,b,c) for k,a,b,c,*_ in e.events]!=[("DeckReset",p,EXTRA,0)]
+                or not pending.reset_revealed(e.work,p,target)
+                or s.pile(p,EXTRA)!=[u for u in pile if u!=target]+[target]):
+            return False
+    return pending.replace_single(e.work,p,link,old,target)
 
 
 def register(s, inspections, start, end):

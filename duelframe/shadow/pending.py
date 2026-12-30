@@ -555,6 +555,49 @@ def member_count(work, player, link=None):
     return _members(work,player,link)[0]
 
 
+def single_reveal(work,player,link):
+    """A single selection is not stored in the group array. On this
+    engine build the resolving effect and pending presentation have
+    separate references. The former shares scratch space with the
+    numeric dialog, valid here only in the matching presentation state."""
+    from .base import EXTRA
+    if (player not in (0,1) or len(work)<COST_MASK+4 or word(work,LENGTH)!=1
+            or word(work,QUEUE)!=((EXTRA*2+player)<<15 | SHOW_MEMBER)
+            or (word(work,OPERATION),word(work,STAGE))!=(BLIND_GROUP,2)):
+        return 0
+    n = link.get("number")
+    if (type(n) is not int or not 1<=n<=word(work,LINKED)<=LINK_CAPACITY
+            or word(work,LINKED-12)!=n or link.get("state")!=1):
+        return 0
+    start = LINKS+LINK_SIZE*(n-1)
+    source = struct.unpack_from("<3H16xH",work,start)
+    if (not source[0] or source[1]!=1-player or not source[3]
+            or source!=tuple(link.get(k) for k in ("card","player","zone","uid"))
+            or struct.unpack_from("<H",work,start+32)[0]):
+        return 0
+    old = word(work,QUEUE+4)
+    if 0<old<=65535 and old&1==player and word(work,COST_MASK)==old:
+        return old
+    return 0
+
+
+def replace_single(work,player,link,old,new):
+    """Change both private references or neither. No RNG or pile edit."""
+    if (not old or type(new) is not int or not 0<new<=65535 or old==new or new&1!=player
+            or single_reveal(work,player,link)!=old):
+        return False
+    for offset in (QUEUE+4,COST_MASK):
+        struct.pack_into("<H",work,offset,new)
+    return True
+
+
+def reset_revealed(work,player,uid):
+    from .base import EXTRA
+    owner = (EXTRA*2+player)<<15
+    return (word(work,LENGTH)==2 and struct.unpack_from("<4I",work,QUEUE)==
+            (owner | 0x5A,1,owner | 0x28,0xFFFE0000 | uid))
+
+
 def displayed(work, group, slots, shown, *, player=None, protected=(), link=None):
     """Apply a published group to the private engine's reveal buffer.
     A repeated reveal must use its existing display index. The remaining
