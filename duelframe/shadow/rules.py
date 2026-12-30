@@ -4347,6 +4347,12 @@ class Rules:
 
         if view == "WaitInput":
             there = {(p, z, i - (z in d.PILES)): (p, z, i) for p, z, i in e.slots() if e("DuelComGetCommandMask", p, z, i) & d.TARGET}
+            if a == 8 and payments.hand_exit_prompt(self):
+                slot = payments.banished_hand(self,choosing=True)
+                if not slot or slot not in there:
+                    return []
+                self.stats["banished hand slot confirmed by departure"] += 1
+                return [do(*there[slot],12)]
             if rows and rows[0][0] == "CardSwap" and a in (7, 8, 9):
                 # The two players can be asked to place each other's
                 # monsters. Both placements are in the single swap row.
@@ -4819,6 +4825,12 @@ class Rules:
                     return [say(amount)] if amount else []
                 if amount := self.counter_quantity():
                     self.stats["number bound by removed counters"] += 1
+                    return [say(amount)]
+                if b == 753 and payments.hand_exit_prompt(self):
+                    amount = payments.banished_hand(self)
+                    if amount is None:
+                        return []
+                    self.stats["number bound by hand departures"] += 1
                     return [say(amount)]
                 # The next public moves give the size of a cost even
                 # when an unknown deck makes the private engine's

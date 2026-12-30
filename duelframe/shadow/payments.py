@@ -4,6 +4,118 @@ from .ledger import place
 from .piles import current, promoted_transfers, resolving_link, revival_evidence
 
 
+def hand_exit_prompt(s):
+    """Separate an unrelated selection from an inconsistent receipt.
+    Only a numeric hand split or its consecutive picks consume it."""
+    at = s.cursor
+    if not getattr(s,"asked",None) or s.next >= len(s.asked) or not 0 <= at < s.asked[s.next]["end"] <= len(s.want):
+        return False
+    def exit_at(n):
+        view,_,old,new,_ = s.want[n]
+        return view == "CardMove" and place(old)[1] == HAND and place(new)[1] == OUT
+    if not exit_at(at):
+        return False
+    if s.waiting[:3] == ("RunDialog",13,753):
+        return True
+    if s.waiting[:2] != ("WaitInput",8):
+        return False
+    start = s.asked[s.next-1]["end"] if s.next else 0
+    for point in reversed(s.stack):
+        if point.next != s.next or not point.waiting:
+            return False
+        if point.waiting[:2] != ("WaitInput",8):
+            return point.cursor == at and point.waiting[:3] == ("RunDialog",13,753)
+        if at <= start or point.cursor != at-1 or not exit_at(at-1):
+            return False
+        at -= 1
+    return False
+
+
+def banished_hand(s, *, choosing=False):
+    """A private amount followed by immediate hand exits uses the count
+    of those exits, not the total number of moves in the link. Extra
+    Deck cards, when present, start a separate selection.
+
+    Each hand index is relative to the shrinking hand. Accept exactly
+    the sequence already observed, including the previous responses.
+    """
+    p,at = s.him,s.cursor
+    if (not at or s.next >= len(s.asked) or s.public.activating or s.public.locked or s.e.waiting != s.waiting
+            or not (link := resolving_link(s.public,p))):
+        return None
+    end = s.asked[s.next]["end"]
+    if not at < end <= len(s.want):
+        return None
+    start,previous = at,[]
+    command = ("WaitInput",8,link[3],0,p)
+    if choosing:
+        if s.waiting != command or s.public.said != dict(text=70,mix=[]):
+            return None
+        for point in reversed(s.stack):
+            if point.next != s.next or not 1 <= point.n <= len(point.ways):
+                return None
+            reply = point.ways[point.n-1]
+            if point.cursor == start and point.waiting and point.waiting[:2] == ("RunDialog",13):
+                prompt = point.waiting
+                break
+            if point.cursor != start-1 or point.waiting != command:
+                return None
+            previous.append(reply)
+            start -= 1
+        else:
+            return None
+    else:
+        if s.public.said != dict(text=348,mix=[]):
+            return None
+        prompt = s.waiting
+    if (not prompt or prompt[:3] != ("RunDialog",13,753) or prompt[4] != p
+            or prompt[3] & 65535 != 331 or start < 2
+            or s.next and s.asked[s.next-1]["end"] > start-2
+            or s.want[start-2] != ["ChainRun",*link]
+            or s.want[start-1] != ["ChainStep",link[0],link[1],0,link[3]]):
+        return None
+    target = s.public.chain[link[2]-1]
+    active = target.get("uid")
+    if (not active or s.uids[start-2] != active or not 0 <= link[1] < HAND or s.uid(p,link[1],0) != active
+            or s.card(active) != link[3] or not s.e("DuelGetCardFace",p,link[1],0)&255):
+        return None
+    hand,out = list(s.pile(p,HAND)),s.pile(p,OUT)
+    if (not all(hand+out) or active in hand+out or len(set(hand+out)) != len(hand)+len(out)
+            or len(out) < len(previous) or s.e("DuelGetCardNum",p,HAND) != len(hand)
+            or s.e("DuelGetCardNum",p,OUT) != len(out)):
+        return None
+    i = start
+    while i < end:
+        view,reason,old,new,name = s.want[i]
+        if view != "CardMove" or place(old)[:2] != (p,HAND):
+            break
+        index = place(old)[2]
+        if (reason or name or old >> 14 or new != p | OUT<<1 | (len(out)+i-at)<<6
+                or index >= (len(hand)+at-i if i < at else len(hand))):
+            return None
+        if i < at:
+            if (previous[at-i-1] != [("DuelComDoCommand",p,HAND,index,12)]
+                    or s.uids[i] != out[i-at] or s.whose(i) != out[i-at]
+                    or s.up(p,len(out)+i-at)):
+                return None
+        elif s.whose(i) != hand.pop(index):
+            return None
+        i += 1
+    # A later disclosure, unrelated move or new question cannot be
+    # used to infer the split. The same link must close this group.
+    count = i-start
+    low,step,high = prompt[3]>>16&15,prompt[3]>>20&15,prompt[3]>>24
+    if (i <= at or not step or not low <= count <= high or (count-low)%step
+            or choosing and reply != [("DuelDlgSetResult",count)]):
+        return None
+    for event in s.want[i:end]:
+        if event == ["ChainEnd",*link]:
+            return place(s.want[at][2]) if choosing else count
+        if event[0] != "CardMove" or place(event[2])[:2] == (p,HAND):
+            return None
+    return None
+
+
 def transfer(s, origin, target):
     """Every exit is from the top *after* promotion. Input references
     use the separate public arrival number of the actual copy."""
