@@ -1773,6 +1773,45 @@ def delayed_command(s, at, board):
             and item[2:] == (d.NOWHERE,0,0,0))
 
 
+def delayed_controller(s,packet,at,uid,mid):
+    """The instance can belong to this seat and still have resolved
+    under the opponent's control. Verify that public stay on this turn."""
+    p = s.him
+    board,facts = packet["frame"]["board"],packet["facts"]
+    base = facts.get("log_at")
+    if type(base) is not int or not 0<=base<at or facts.get("log")!=s.want[base:at]:
+        return False
+    for n in range(at-2,1,-1):
+        view,side,z,number,name = s.want[n]
+        if view=="TurnChange":
+            break
+        if view!="ChainEnd" or s.uids[n]!=uid:
+            continue
+        start = s.begin(n)
+        close = next((i+1 for i in range(n,at-1)
+                      if s.want[i][0]=="ChainEnd" and s.want[i][3]==1),None)
+        if (side!=257*p or not 0<=z<7 or name!=mid or not number or s.uids[n-2]!=uid
+                or s.want[n-2:n]!=[["ChainRun",side,z,number,mid],["ChainStep",side,z,0,mid]]
+                or close is None or not later_links(s.want[start:close],[])
+                or not s.same_monster(s.want[n+1:at-1],(p,z))
+                or visible_object(s,board,(p,z,0),uid)!=mid):
+            return False
+        for j in range(n-3,start,-1):
+            row = s.want[j]
+            if row[0] in ("TurnChange","PhaseChange") or row[0]=="ChainEnd" and row[3]==1:
+                break
+            if row[0]!="ChainSet" or row[3]!=number:
+                continue
+            effect = s.want[j-1][3]>>16
+            return (row==["ChainSet",side,z,number,mid] and s.uids[j-1:j+1]==[uid,uid]
+                    and effect>0 and s.want[j-1]==["CardHappen",p | z<<1 | 1<<14,mid,effect<<16,mid]
+                    and s.same_monster(s.want[j+1:n-2],(p,z))
+                    and dict(turn=board["turn"],player=p,zone=z,card=mid,effect=effect)
+                    in facts.get("happened",[])[:-1])
+        return False
+    return False
+
+
 def empty_phase_transfer(s, at):
     """The next timing question follows a delayed end-phase effect
     with no intervening move, reveal or shuffle. A deck made entirely
@@ -1788,7 +1827,7 @@ def empty_phase_transfer(s, at):
         return {}
     uid = s.uids[at-1]
     last = s.stack[-1]
-    if (not uid or uid & 1 != p or s.card(uid) != mid
+    if (not uid or s.card(uid) != mid
             or last.cursor != at or last.next != s.next or not last.waiting
             # The confirmation callback is addressed to seat zero for
             # either player. The subject's seat is in the high word.
@@ -1809,6 +1848,7 @@ def empty_phase_transfer(s, at):
             or s.e("DuelWhichTurnNow") != board["turn_player"] or s.e("DuelGetCurrentPhase") != 5
             or s.e("DuelGetTurnNum") != board["turn"] or facts.get("chain") != []
             or not entered and not delayed_command(s,at,board)
+            or uid&1!=p and not delayed_controller(s,packet,at,uid,mid)
             or any(board["counts"][p][z] != s.e("DuelGetCardNum",p,z) for z in (DECK,HAND,GRAVE,OUT))):
         return {}
     slots = available(s,DECK,MONSTER)

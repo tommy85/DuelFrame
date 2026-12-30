@@ -470,6 +470,55 @@ class Conditions(unittest.TestCase):
         ack.ways = [[("DuelDlgSetResult",0)]]
         self.assertFalse(checks.constraints(s))
 
+    def test_end_phase_uses_the_resolving_controller_of_a_borrowed_monster(self):
+        s = self.s
+        s.public.locked = []
+        s.cursor,s.uids = 7,[8,8,8,0,8,0,8]
+        self.trace(["CardHappen",16387,91,11<<16,91],["ChainSet",257,1,1,91],
+                   ["ChainRun",257,1,1,91],["ChainStep",257,1,0,91],["ChainEnd",257,1,1,91],
+                   ["PhaseChange",1,5,0,0],["CardHappen",37,91,0,91])
+        s.card = {8:91,3:MONSTER,5:MONSTER,7:MONSTER}.get
+        s.uid = lambda p,z,i:8 if (p,z,i)==(1,1,0) else 0
+        s.loose = lambda u:u in (3,5,7)
+        counts = [[0]*18 for _ in (0,1)]
+        counts[1][DECK],counts[1][1] = 3,1
+        def engine(op,*args):
+            if op=="DuelGetCardNum":
+                return counts[args[0]][args[1]]
+            return {"DuelWhichTurnNow":1,"DuelGetCurrentPhase":5,"DuelGetTurnNum":7,"DuelGetCardFace":1}[op]
+        s.e.side_effect = engine
+        card = dict(player=1,locate=1,index=0,card_id=91,face_up=True)
+        board = dict(my_player=0,turn_player=1,phase=5,turn=7,counts=counts,cards=[card])
+        facts = dict(chain=[],ask=["RunDialog",4,1,1],locked=[],activating=None,resolving=None,
+                     log_at=0,log=s.want,happened=[dict(turn=7,player=1,zone=1,card=91,effect=11),
+                                                        dict(turn=7,player=1,zone=18,card=91,effect=0)])
+        frame = dict(board=board,window="RunDialog",subtype=4)
+        s.asked[0].update(ask=facts["ask"],said=[dict(frame=frame,facts=facts)])
+        s.stack = [SimpleNamespace(waiting=("RunDialog",2,1,65544,0),n=1,cursor=7,next=0,
+                                  ways=[[("DuelDlgSetResult",1)]])]
+        self.assertEqual(checks.constraints(s),{3:TRAP,5:TRAP,7:TRAP})
+        for obj,key,bad in ((facts,"log_at",6),(facts["happened"][0],"player",0),
+                            (facts["happened"][0],"effect",12),(card,"card_id",92),(card,"face_up",False)):
+            with patch.dict(obj,{key:bad}):
+                self.assertFalse(checks.constraints(s))
+        for index in (0,1,2,4,6):
+            s.uids[index] = 10
+            self.assertFalse(checks.constraints(s))
+            s.uids[index] = 8
+        for index in (1,2,4):
+            s.want[index][3] = 2
+        self.assertFalse(checks.constraints(s))
+        for index in (1,2,4):
+            s.want[index][3] = 1
+        for extra in (["ChainSet",0,3,2,95],["CardDisable",0,0,1,91]):
+            s.want.insert(2,extra)
+            s.uids.insert(2,0)
+            self.assertFalse(checks.delayed_controller(s,s.asked[0]["said"][0],8,8,91))
+            s.want.pop(2)
+            s.uids.pop(2)
+        s.want[3][0] = "CardDisable"
+        self.assertFalse(checks.constraints(s))
+
     def test_delayed_end_phase_action_after_a_resolved_chain_on_either_turn(self):
         s = self.s
         s.public.locked = []
