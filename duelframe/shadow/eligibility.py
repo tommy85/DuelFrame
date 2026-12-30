@@ -1773,6 +1773,95 @@ def detached_search(s, at, end):
     return changes if len(after) >= count else {}
 
 
+def original_level_payment(s, at, end):
+    """A face-up source can send itself and hand monsters as one cost.
+    Constrain only the anonymous eligibility check, using the printed
+    Levels and common Type of the publicly paid group. A name in a
+    later search or a response to this link is never consulted.
+    """
+    if (not 0 < at or not at+2 <= end <= len(s.want) or s.want[at][:2] != ["CardMove",1<<24]
+            or place(s.want[at][3])[:2] != (s.him,GRAVE) or not 0 <= s.next < len(s.asked)
+            or end != s.asked[s.next]["end"] or s.asked[s.next].get("ask") != ["RunDialog",4,1,3]
+            or s.public.chain or s.public.resolving or getattr(s.public,"locked",None) != []
+            or not (active := s.public.activating) or not s.asked[s.next].get("said")):
+        return {}
+    p = s.him
+    z,uid,mid,effect = (active[k] for k in ("zone","uid","card","effect"))
+    packet = s.asked[s.next]["said"][0]
+    facts,board = packet["facts"],packet["frame"]["board"]
+    if (not 0 <= z < 7 or not uid or uid & 1 != p or active["player"] != p or not effect
+            or facts.get("ask") != s.asked[s.next]["ask"]
+            or (packet["frame"].get("window"),packet["frame"].get("subtype")) != ("RunDialog",4)
+            or not facts.get("happened") or facts["happened"][-1] != dict(turn=board["turn"],player=p,zone=z,card=mid,effect=effect)
+            or mid not in MONSTER_TRAITS or s.card(uid) != mid or s.uid(p,z,0) != uid
+            or not s.e("DuelGetCardFace",p,z,0)&255 or s.e("DuelGetCardNum",p,z) != 1
+            or s.want[end-1] != ["ChainSet",257*p,z,1,mid] or facts.get("said") != dict(text=58,mix=[])
+            or facts.get("locked") != [] or facts.get("resolving") or facts.get("activating")
+            or board["my_player"] != s.me or board["turn_player"] != p or s.e("DuelWhichTurnNow") != p
+            or board["turn"] != s.e("DuelGetTurnNum") or board["phase"] != s.e("DuelGetCurrentPhase")
+            or board["phase"] not in (2,4) or board["counts"][p][z]
+            or any(x["player"] == p and x["locate"] == z for x in board["cards"])):
+        return {}
+    start = at
+    while start > 0 and s.want[start-1][:2] == ["CardMove",1<<24]:
+        start -= 1
+    if (not start or s.next and s.asked[s.next-1]["end"] > start-1
+            or s.want[start-1] != ["CardHappen",p | z<<1 | 1<<14,mid,effect<<16,mid]
+            or s.uids[start-1] != uid):
+        return {}
+    hand,grave = list(s.pile(p,HAND)),list(s.pile(p,GRAVE))
+    offset = len(grave) - (at-start)
+    if (offset<0 or not all(hand+grave) or len(set([*hand,*grave,uid])) != len(hand)+len(grave)+1
+            or board["counts"][p][DECK] != s.e("DuelGetCardNum",p,DECK)):
+        return {}
+    race,level = MONSTER_TRAITS[mid][1:3]
+    if not race or not level:
+        return {}
+    payments = {}
+    for n in range(start,end-1):
+        view,flags,src,dst,name = s.want[n]
+        if (view != "CardMove" or flags != 1<<24
+                or dst != p | GRAVE<<1 | (offset+n-start)<<6 | 1<<14):
+            return {}
+        if n == end-2:
+            if src >> 14 not in (1,3) or place(src) != (p,z,0) or name != mid:
+                return {}
+            u = uid
+        else:
+            _,zone,i = place(src)
+            if (zone != HAND or src != p | HAND<<1 | i<<6 or name not in MONSTER_TRAITS
+                    or MONSTER_TRAITS[name][1] != race or not MONSTER_TRAITS[name][2]):
+                return {}
+            level += MONSTER_TRAITS[name][2]
+            if n < at:
+                u = grave[offset+n-start]
+                if i >= len(hand)+at-n or s.uids[n] != u:
+                    return {}
+            else:
+                if i >= len(hand):
+                    return {}
+                u = hand.pop(i)
+            if u & 1 != p or s.card(u) != name or s.real(u) != name:
+                return {}
+        if n >= at:
+            payments[u] = n
+            grave.append(u)
+    link = s.arrival_link(packet,s.want[end-1])
+    if (not link or link.get("effect") != effect or link.get("now") != [p,GRAVE,len(grave)-1]
+            or link.get("targets") != [] or board["counts"][p][HAND] != len(hand)
+            or not piles.visible_order(s,packet,p,GRAVE,grave,payments=payments)):
+        return {}
+    deck = s.pile(p,DECK)
+    if (len(deck) != board["counts"][p][DECK] or any(not u or u&1 != p for u in deck)
+            or len(set(deck)) != len(deck) or set(deck).intersection(grave+hand)):
+        return {}
+    slots = available(s,DECK,MONSTER)
+    if not slots or any(MONSTER_TRAITS.get(s.card(u),())[1:3] == (race,level) for u in deck):
+        return {}
+    sample = next((card for card,values in NORMAL_TRAITS.items() if values[1:3] == (race,level)),None)
+    return {slots[0]:sample} if sample else {}
+
+
 def tribute_level(s, at, end):
     """A field monster Tributes itself and another face-up monster.
     Preserve the current Level sum only if each visible payer's current
@@ -2532,6 +2621,8 @@ def constraints(s):
     if branches := grave_branches(s,at,end):
         return branches
     if s.want[at][0] in ("CardHappen","CardLockon") and (roles := destroyed_target(s,at,end)):
+        return roles
+    if roles := original_level_payment(s,at,end):
         return roles
     if roles := detached_search(s,at,end):
         return roles

@@ -2232,7 +2232,7 @@ def activation_receipt(s):
     return uid, mid, z, n
 
 
-def arriving_payment(s, at, uid, destination, name, mark):
+def arriving_payment(s, at, uid, destination, name, mark, *, payments=None):
     """Check the movement number before the simulator pays this cost.
 
     The public board already includes the transfer. The local card is
@@ -2247,7 +2247,28 @@ def arriving_payment(s, at, uid, destination, name, mark):
             or not exposed(dst) or not name or mid != name or not uid
             or place(src)[0] != destination[0]):
         return False
-    origin = current(s, at) if exposed(src) else s.uid(*place(src))
+    player,zone,i = place(src)
+    if (payments and (zone == HAND or zone < 7 and i)
+            and any(s.cursor <= n < at and s.want[n][0]=="CardMove"
+                    and place(s.want[n][2])[:2] == (player,zone) for n in payments.values())):
+        # A second cost can use the same hand index or material
+        # depth after its predecessor is removed. Only shift by
+        # already verified members of this exact payment.
+        remaining = list(s.pile(player,zone))
+        for n in range(s.cursor,at):
+            action,why,old,new,card = s.want[n]
+            owner,where,index = place(old)
+            if action != "CardMove" or place(new)[:2] == (player,zone):
+                return False
+            if (owner,where) != (player,zone):
+                continue
+            if (not why>>24 & 1 or zone < 7 and not index or index >= len(remaining)
+                    or payments.get(remaining[index]) != n or s.card(remaining[index]) != card):
+                return False
+            remaining.pop(index)
+        origin = remaining[i] if i < len(remaining) else None
+    else:
+        origin = current(s, at) if exposed(src) else s.uid(player,zone,i)
     if origin != uid:
         return False
     # The stored arrival count includes flips. Its movement number,
@@ -2284,7 +2305,7 @@ def visible_order(s, packet, p, z, after, *, payments=None, backs=()):
             return False
         if i in marks:
             if payments and u in payments and payments[u] >= s.cursor:
-                if not arriving_payment(s, payments[u], u, (p,z,i), names[i], marks[i]):
+                if not arriving_payment(s, payments[u], u, (p,z,i), names[i], marks[i],payments=payments):
                     return False
                 continue
             stay = s.seat.stays.get(u)

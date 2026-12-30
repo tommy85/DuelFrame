@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from duelframe.shadow import eligibility as checks
 from duelframe.shadow.piles import Arrivals
-from duelframe.shadow.base import DECK, GRAVE, MONSTER
+from duelframe.shadow.base import DECK, GRAVE, HAND, MONSTER
 from duelframe.shadow.shadow import Shadow
 
 
@@ -57,6 +57,92 @@ class Levels(unittest.TestCase):
         self.assertFalse(checks.constraints(s))
         s.uids[0] = 4
         self.assertFalse(checks.tribute_level(s,1,4))
+
+    def sent(self):
+        s = self.s
+        s.cursor = 1
+        s.public.activating = dict(player=0,zone=4,uid=2,card=71,effect=12)
+        s.want[1:3] = [["CardMove",1<<24,26,16480,71],["CardMove",1<<24,49160,16544,71]]
+        self.zone = {GRAVE:[6],HAND:[4],DECK:[8,10]}
+        s.pile = lambda p,z:self.zone[z]
+        s.card = {2:71,4:71,6:73,8:MONSTER,10:MONSTER}.get
+        s.real = s.card
+        self.cards[1]["card_id"] = 71
+        self.facts["said"] = dict(text=58,mix=[])
+        s.uid = lambda p,z,i:2 if z==4 else self.zone[z][i]
+        s.e.side_effect = lambda fn,*args: (len(self.zone.get(args[1],[2])) if fn=="DuelGetCardNum" else
+            {"DuelWhichTurnNow":0,"DuelGetTurnNum":2,"DuelGetCurrentPhase":2,"DuelGetCardFace":1}[fn])
+        change = patch.multiple(checks,MONSTER_TRAITS={71:(1,4,2,0,0)},NORMAL_TRAITS={82:(1,4,4,0,0),83:(1,4,2,0,0)})
+        change.start()
+        self.addCleanup(change.stop)
+        return s
+
+    def test_hand_and_field_namesakes_contribute_their_own_printed_levels(self):
+        s = self.sent()
+        self.assertEqual(checks.original_level_payment(s,1,4),{8:82})
+        self.zone[GRAVE].append(self.zone[HAND].pop())
+        s.uids[1],s.cursor = 4,2
+        self.assertEqual(checks.original_level_payment(s,2,4),{8:82})
+        s.uids[1] = 2
+        self.assertFalse(checks.original_level_payment(s,2,4))
+
+    def test_source_alone_and_no_public_evidence_beyond_the_link(self):
+        s = self.sent()
+        del s.want[1]
+        del self.cards[1]
+        self.cards[1]["index"] = 1
+        self.counts[0][HAND],self.counts[0][GRAVE] = 1,2
+        self.chain["now"][-1] = 1
+        s.want[1][3] = 16480
+        s.asked[0]["end"] = 3
+        self.assertEqual(checks.original_level_payment(s,1,3),{8:83})
+        self.assertFalse(checks.original_level_payment(s,1,2))
+        s.public.shown[DECK][0][8] = 0
+        self.assertEqual(checks.original_level_payment(s,1,3),{10:83})
+        s.excluded.add((1,10))
+        self.assertFalse(checks.original_level_payment(s,1,3))
+
+    def test_two_copies_from_hand_zero_keep_distinct_public_stays(self):
+        s = self.sent()
+        self.zone[HAND].append(12)
+        s.card = {2:71,4:71,6:73,8:MONSTER,10:MONSTER,12:71}.get
+        s.real = s.card
+        s.want.insert(2,["CardMove",1<<24,26,16544,71])
+        s.want[3][3] += 64
+        self.cards.append(dict(player=0,locate=GRAVE,index=3,face_up=True,card_id=71))
+        self.counts[0][GRAVE] += 1
+        self.chain["now"][-1] = 3
+        s.asked[0]["end"] = 5
+        s.arrivals = Arrivals()
+        s.arrivals.read(0,s.want,[])
+        s.seat = SimpleNamespace(pile_serial=0,stays={},pile_entry={})
+        marks = self.facts["pile_names"] = [[0,GRAVE,k,71,77,k] for k in (1,2,3)]
+        with patch.dict(checks.NORMAL_TRAITS,{84:(1,4,6,0,0)}):
+            self.assertEqual(checks.original_level_payment(s,1,5),{8:84})
+            marks[1][-1] = 1
+            self.assertFalse(checks.original_level_payment(s,1,5))
+            marks[1][-1] = 2
+            self.zone[GRAVE].append(self.zone[HAND].pop(0))
+            s.uids[1],s.cursor = 4,2
+            s.seat.pile_serial,s.seat.stays,s.seat.pile_entry = 1,{4:(1,0,GRAVE,71)},{4:1}
+            self.assertEqual(checks.original_level_payment(s,2,5),{8:84})
+            marks[0][-1],marks[1][-1] = 2,1
+            self.assertFalse(checks.original_level_payment(s,2,5))
+
+    def test_payment_has_one_origin_per_public_card_and_an_independent_deck(self):
+        s = self.sent()
+        for i,k in ((0,1),(1,1),(1,2),(2,4),(2,2),(2,3),(3,3)):
+            s.want[i][k] ^= 2
+            self.assertFalse(checks.original_level_payment(s,1,4))
+            s.want[i][k] ^= 2
+        for obj,change in ((self.chain,dict(targets=[[0,4,0]])),(self.chain,dict(now=[0,GRAVE,1])),
+                           (self.facts,dict(happened=[])),(self.facts,dict(said=None)),
+                           (self.cards[1],dict(face_up=False)),(self.zone,{DECK:[2,8]}),
+                           (self.zone,{DECK:[4,8]}),(self.zone,{DECK:[8,8]})):
+            with patch.dict(obj,change):
+                self.assertFalse(checks.original_level_payment(s,1,4))
+        with patch.object(s,"real",lambda u:0):
+            self.assertFalse(checks.original_level_payment(s,1,4))
 
     def test_each_tribute_has_its_own_movement_number_before_payment(self):
         s = self.s
