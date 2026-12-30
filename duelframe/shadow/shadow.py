@@ -132,6 +132,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             # his cards that a list has shown me; cards of his deck named for rows to come; where requests differ and nothing was found that makes
             # them equal
         )
+        self.held_by_row = {}
         self.here = {}  # by way the unique id of its card, as they lay at my last question
         self.adrift = False  # the duel could not be followed: on from the next question the cards can be put for
         self.reconstruct = False  # diagnostic sessions may examine a replacement board

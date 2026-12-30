@@ -1,7 +1,8 @@
 """Timing options and reordered duplicate targets carry public arrival proofs."""
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from collections import Counter
+from unittest.mock import Mock, patch
 
 from duelframe.shadow import engine as d,piles
 from duelframe.shadow.shadow import Shadow
@@ -99,6 +100,54 @@ class Receipts(unittest.TestCase):
             s.want[7][field] = prev
         s.arrivals.by_row[7] = s.arrivals.by_row[2]
         self.assertIs(piles.target_group(s,self.calls),self.calls)
+
+    def test_a_responding_link_selects_the_arrivals_before_later_promotions(self):
+        s = self.s
+        self.names[10] = 83
+        s.waiting = ("WaitInput",8,83,0,0)
+        s.uid = lambda p,z,i:10 if (p,z,i)==(0,4,0) else self.pile[i] if (p,z)==(0,16) else 0
+        s.public.activating = dict(uid=10,player=0,zone=4,card=83,effect=11)
+        s.public.chain = [dict(number=1,state=0,player=0,uid=8,zone=16,card=72,effect=12,targets=[])]
+        s.public.said = dict(text=94,mix=[])
+        s.want = [["CardHappen",16392,83,11<<16,83],["CardLockon",0,784,0,0],["CardLockon",0,784,0,0],
+                  ["ChainSet",0,4,2,83],["CardHappen",16608,72,12<<16,72],["ChainSet",0,16,3,72]]
+        s.uids = [10,6,4,0,0,0]
+        s.arrivals.by_row = {i:s.seat.stays[u] for i,u in ((1,6),(2,4),(4,6))}
+        ask = ["RunDialog",4,1,3]
+        facts = dict(ask=ask,log_at=0,log=s.want,pile_refs=[[1,6],[2,4],[4,6]])
+        frame = dict(board=dict(my_player=1))
+        s.asked = [dict(end=6,ask=ask,said=[dict(facts=facts,frame=frame)])]
+        s.stack,s.whose,s.stats,s.pairs = [],lambda n:0,Counter(),{}
+        s.e.slots.return_value = [(0,16,i+1) for i in range(4)]
+        s.e.side_effect = lambda fn,*args:d.TARGET if fn=="DuelComGetCommandMask" else 4 if fn=="DuelGetCardNum" else 1
+        slots = {(0,16,i) for i in range(4)}
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",0,16,3,12)]])
+        self.pile[:] = [2,4,8,6]
+        s.cursor = 2
+        s.public.locked = [dict(slot=(0,16,3),uid=6)]
+        s.waiting = ("WaitInput",8,83,2,0)
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",0,16,2,12)]])
+        self.assertIs(piles.chained_grave_target(s,slots-{(0,16,1)}),False)
+        s.e.slots.return_value = [(0,16,3)]
+        self.assertEqual(s.ways(),[])
+        s.e.slots.return_value = [(0,16,0),(0,16,3)]
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",0,16,0,12)]])
+        s.waiting = ("RunList",0,39,0,0)
+        s.e.list.return_value = dict(min=1,max=1,multi=False)
+        s.say = None
+        self.items = [[72,8,16,0,8,0]]
+        self.assertEqual(s.ways(),[])
+        self.items.append([72,4,16,0,8,0])
+        self.assertEqual(s.ways(),[d.submit(s.e,"RunList",39,dict(api="list",args=[1]))])
+        s.waiting = ("WaitInput",8,83,2,0)
+        for obj,key,value in ((s.public.chain[0],"state",1),(facts,"log_at",1),(facts,"log",s.want[1:]),
+                              (s.asked[0],"end",3),(facts,"pile_refs",[[1,6],[2,8]]),
+                              (s.public.locked[0],"uid",4),(s.public.activating,"effect",12),
+                              (s.arrivals.by_row,2,s.seat.stays[6]),(frame["board"],"my_player",0)):
+            with patch.dict(obj,{key:value}):
+                self.assertIsNone(piles.chained_grave_target(s,slots))
+        s.want[3][3] = 1
+        self.assertIsNone(piles.chained_grave_target(s,slots))
 
     def test_second_link_repromotes_the_first_of_two_grave_targets(self):
         s = self.s

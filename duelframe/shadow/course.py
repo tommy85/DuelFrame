@@ -17,7 +17,7 @@ from .ledger import orders, place
 
 STAY = 66, 96  # "Do you want to go on with this phase?"
 VALUES = {"frame.board.cards[].%s" % k for k in ("level", "rank", "atk", "def")}
-HERE = """book uids binds told waive turned stay lots shown held bad here pushed widened blind missing due habit next early sure known released pairs ordered_locks excluded""".split()
+HERE = """book uids binds told waive turned stay lots shown held held_by_row bad here pushed widened blind missing due habit next early sure known released pairs ordered_locks excluded""".split()
 # what is known of a duel, but for the engine's memory and the ways gone
 
 

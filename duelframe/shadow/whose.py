@@ -171,6 +171,8 @@ class Whose:
         self.shown.pop(uid, None)
         self.told.discard(uid)
         self.held.discard(uid)
+        if getattr(self,"held_by_row",None):
+            self.held_by_row = {n:u for n,u in self.held_by_row.items() if u != uid}
         self.stats["copies already taken out of a hidden pile"] += 1
 
     def available(self, xs, zone, unseen=False):
@@ -439,8 +441,28 @@ class Whose:
         taken = (r[0] == "CardMove" and r[1] >> 16 & 255 == 9 and place(r[2])[:2] == (self.him, DECK) for r in self.want[since:row])
         return deck[sum(taken) :][::-1]
 
+    def reserve(self,n,uid):
+        """One disclosure reserves one local instance. Re-evaluating
+        the same row after a shuffle must not reserve an additional
+        copy. A different disclosure can still require the old one."""
+        if not hasattr(self,"held_by_row"):
+            self.held_by_row = {}
+        old = self.held_by_row.get(n)
+        self.held_by_row[n] = uid
+        if old and old != uid and old not in self.held_by_row.values():
+            self.held.discard(old)
+        self.held.add(uid)
+
     def stock(self, end):
         """What the log takes out of his deck and his Extra Deck, or shows there, up to that row lies there: cards nobody knows are named so."""
+        # A short check can revisit the first of several outstanding
+        # exits after a shuffle. Reassign the already observed suffix
+        # together, so two departures cannot reserve the same copy.
+        plan = getattr(self,"held_by_row",None)
+        if plan and max(plan) >= self.cursor:
+            end = min(len(self.want),max(end,max(plan)+1))
+            self.held_by_row = {n:u for n,u in plan.items() if n < self.cursor}
+            self.held.difference_update(set(plan.values()) - set(self.held_by_row.values()))
         wide = False
         piles, him, back, series = (
             {},
@@ -540,7 +562,7 @@ class Whose:
                     self.stats["no card left to name"] += 1
                     continue
                 self.name(uid, card)
-            self.held.add(uid)
+            self.reserve(n,uid)
             series.add(uid)
             if view == "CardLockon":
                 revealed[b >> 8] = uid

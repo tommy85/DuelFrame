@@ -3072,6 +3072,34 @@ class Rules:
                 and self.whose(at)==payer and self.whose(at+1)==called):
             return slot
 
+    def reserved_set(self):
+        """A card set from the deck may be turned up to show what
+        was selected. Use its unique reserved simulator copy. After
+        shuffling, the client cannot identify the physical deck slot."""
+        p,at = self.him,self.cursor
+        if (at < 2 or self.next>=len(self.asked) or not at+7 <= self.asked[self.next]["end"] <= len(self.want)
+                or self.public.said != dict(text=54,mix=[])
+                or not (link := piles.resolving_link(self.public,p))):
+            return None
+        move,placed,up,shown,down,shuffle,end = self.want[at:at+7]
+        mid,zone = shown[4],placed[2]
+        if (not mid or not 7 <= zone <= 11 or self.e("DuelGetCardNum",p,zone)
+                or self.want[at-2:at] != [["ChainRun",*link],["ChainStep",p*257,link[1],0,link[3]]]
+                or not self.uids[at-2] or self.public.chain[link[2]-1].get("uid") != self.uids[at-2]
+                or move != ["CardMove",11<<16,p | DECK<<1,p | zone<<1,0]
+                or placed != ["CardSet",p,zone,0,0] or up != ["CardFlipTurn",p|zone<<1|1<<14,1,4,mid]
+                or shown != ["CardLockon",p,zone,2,mid] or down != ["CardFlipTurn",p|zone<<1,0,4,0]
+                or shuffle != ["DeckShuffle",p,0,0,0] or end != ["ChainEnd",*link]
+                or self.book.card(at)[0] != mid or self.public.shown[DECK][p] or self.reserved_order()):
+            return None
+        deck = self.pile(p,DECK)
+        reserved = self.held_by_row.get(at)
+        if (reserved and reserved in self.held and reserved in deck and self.card(reserved) == mid
+                and reserved&1 == p and self.whose(at) in (0,reserved)
+                and len(deck) == self.e("DuelGetCardNum",p,DECK) and all(deck)
+                and len(deck) == len(set(deck)) and self.uids[at-2] not in deck):
+            return reserved,mid
+
     def deck_placement(self):
         """A single public deck-to-field move binds both the selected
         list entry and its destination. An unobserved slot is not a name."""
@@ -4756,6 +4784,12 @@ class Rules:
                 self.stats["concealed comparison bound to hand slot"] += 1
                 return [do(*there[source],12)]
             if (a == 8 and not taken and rows and rows[0][0] == "CardLockon"
+                    and (locked := piles.chained_grave_target(self,there)) is not None):
+                if not locked:
+                    return []
+                self.stats["response targets bound before later promotions"] += 1
+                return [do(*there[locked],12)]
+            if (a == 8 and not taken and rows and rows[0][0] == "CardLockon"
                     and (locked := piles.reactivated_lock(self,there))):
                 self.stats["target order before a second activation"] += 1
                 return [do(*there[locked],12)]
@@ -5427,6 +5461,17 @@ class Rules:
                 p.offer[call[1]] for call in p.ways[p.n - 1] if call[0] == "DuelListSetCardExData" and call[2] == 1 and call[1] < len(p.offer)
             ] + taken
         cards = [x[:3] for x in xs]
+        if (b == 39 and not multi and not taken and low == high == 1
+                and rows and rows[0][0] == "CardLockon"
+                and (locked := piles.chained_grave_target(self)) is not None):
+            if not locked:
+                return []
+            uid = self.uid(*locked)
+            indices = [i for i,(mid,u,z) in enumerate(cards)
+                       if u == uid and z == GRAVE and mid and self.first(mid) == self.first(self.card(uid))]
+            if len(indices) != 1 or sum(c[1] == uid for c in cards) != 1:
+                return []
+            return [d.submit(e,view,b,dict(api="list",args=indices))]
         if (b == 6 and not multi and low == high == 1
                 and (index := piles.revealed_graves(self,cards)) is not None):
             self.stats["reveals bound by graveyard arrivals"] += 1
@@ -5451,6 +5496,13 @@ class Rules:
                 and (decision := self.sequential_send(cards, b)) is not None):
             self.stats["hand and deck payment bound by public grave exits"] += 1
             return [d.submit(e, view, b, decision)]
+        if (not multi and not taken and b == 6 and low == high == 1 and rows
+                and rows[0][:3] == ["CardMove",11<<16,him | DECK<<1] and (named := self.reserved_set())):
+            found = piles.menu_instance(cards,range(len(cards)),named[1],named[0],him,DECK,self.pile(him,DECK))
+            if found is None:
+                return []
+            self.stats["set card bound to its reserved deck entry"] += 1
+            return [d.submit(e,view,b,dict(api="list",args=[found]))]
         if (not multi and not taken and b==6 and low==high==1 and rows and rows[0][:2]==["CardMove",13<<16]
                 and (placed:=self.deck_placement())):
             found = piles.menu_instance(cards,range(len(cards)),placed[1],placed[0],him,DECK,self.pile(him,DECK))

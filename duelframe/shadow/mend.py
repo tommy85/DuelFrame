@@ -53,6 +53,7 @@ class Mend:
             assignments.add(key)
             anew = True
         self.held.clear()
+        self.held_by_row = {}
         self.stock(len(self.want))
         self.ready(len(self.want))
         for p in (0, 1):

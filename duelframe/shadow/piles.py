@@ -2431,6 +2431,65 @@ def visible_order(s, packet, p, z, after, *, payments=None, backs=()):
     return True
 
 
+def chained_grave_target(s, offered=None):
+    """A responding monster can select several cards before further
+    links promote them again. Bind the complete recorded target group
+    at declaration, even if the next observation is the duel result."""
+    p,at = s.him,s.cursor
+    if (not getattr(s,"arrivals",None) or at not in s.arrivals.by_row or s.next>=len(s.asked)
+            or not s.public.chain or s.public.resolving or not (active := s.public.activating)
+            or s.public.said != dict(text=94,mix=[])):
+        return None
+    q = s.asked[s.next]
+    start,end = at-len(s.public.locked),q["end"]
+    who,z,mid,effect,uid = (active.get(k) for k in ("player","zone","card","effect","uid"))
+    if (not 0 < start <= at < end <= len(s.want) or not q.get("said")
+            or s.next and s.asked[s.next-1]["end"] >= start
+            or any(c.get("number") != i or c.get("state") != 0 for i,c in enumerate(s.public.chain,1))
+            or who != p or not mid or not uid or not effect or not 0 <= z < 7
+            or s.waiting != (("WaitInput",8,mid,2 if at > start else 0,p) if offered is not None
+                             else ("RunList",p,39,0,p))
+            or s.uid(p,z,0) != uid or s.card(uid) != mid or not s.e("DuelGetCardFace",p,z,0)&255
+            or s.uids[start-1] != uid or s.want[start-1] != ["CardHappen",p | z<<1 | 1<<14,mid,effect<<16,mid]):
+        return None
+    packet = q["said"][0]
+    facts = packet["facts"]
+    base = facts.get("log_at")
+    if (packet["frame"]["board"]["my_player"] != s.me or facts.get("ask") != q["ask"]
+            or type(base) is not int or not 0 <= base < start or facts.get("log") != s.want[base:end]):
+        return None
+    pile = s.pile(p,GRAVE)
+    top = len(pile)-1
+    if (not pile or uid in pile or not all(pile) or len(set(pile)) != len(pile)
+            or s.e("DuelGetCardNum",p,GRAVE) != len(pile)):
+        return None
+    group,refs = [],[]
+    n = start
+    while n < end and s.want[n] == ["CardLockon",p,GRAVE | top<<8,0,0]:
+        if (not (u := current(s,n)) or u & 1 != p or u not in pile or u in group
+                or s.arrivals.by_row[n][1:] != (p,GRAVE,s.card(u))):
+            return None
+        group.append(u)
+        refs.append([n,s.arrivals.by_row[n][0]])
+        n += 1
+    done = group[:at-start]
+    if (not at < n < end or s.want[n] != ["ChainSet",257*p,z,len(s.public.chain)+1,mid]
+            or [r for r in facts.get("pile_refs",()) if start<=r[0]<n] != refs
+            or done and pile[-len(done):] != done or s.uids[start:at] != done
+            or s.public.locked != [dict(slot=(p,GRAVE,top),uid=u) for u in done]):
+        return None
+    target = group[at-start]
+    slot = p,GRAVE,pile.index(target)
+    if s.uid(*slot) != target:
+        return False
+    if offered is None or slot in offered:
+        return slot
+    # A pile header can open the list containing the confirmed copy.
+    # An unrelated selectable card cannot serve as its replacement.
+    header = p,GRAVE,-1
+    return header if header in offered else False
+
+
 def reactivated_lock(s, offered=None):
     """An immediately chained activation promotes an earlier target a
     second time. Recover the actual locks before that promotion using

@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock
 
 from duelframe.shadow import pending
-from duelframe.shadow.base import DECK, GRAVE, HAND, LOW, MONSTER
+from duelframe.shadow.base import DECK, EXTRA, GRAVE, HAND, LOW, MONSTER
 from duelframe.shadow.ledger import Ledger
 from duelframe.shadow.shadow import Shadow
 
@@ -327,6 +327,76 @@ class PublicExits(unittest.TestCase):
         placing["card"] = 88
         s.want[0][1] = 1
         self.assertIsNone(s.blind_placement(2))
+
+    def test_recomputing_one_deck_exit_does_not_accumulate_duplicate_reservations(self):
+        s = self.s
+        s.held,s.released,s.shown,s.told = set(),{},{},set()
+        s.reserve(5,7)
+        s.reserve(5,9)
+        self.assertEqual(s.held,{9})
+        s.reserve(2,9)
+        s.reserve(5,11)
+        self.assertEqual(s.held,{9,11})
+        self.assertEqual(s.held_by_row,{2:9,5:11})
+        s.release(9,3)
+        self.assertEqual(s.held,{11})
+        self.assertEqual(s.held_by_row,{5:11})
+
+    def test_short_stock_recalculation_cannot_steal_a_later_exit(self):
+        s = self.s
+        s.held,s.widened = set(),set()
+        s.public.shown[EXTRA] = ({},{})
+        s.reserved_order = set
+        s.book = SimpleNamespace(of=[0,1,2],about=[1,0,2],label=lambda w:91,must=lambda w:None)
+        s.card = lambda uid:91
+        pile = [11,9]
+        s.pile = lambda p,z:pile
+        s.want = [["CardMove",11<<16,31,15,0],["DeckShuffle",1,0,0,0],["CardMove",11<<16,31,17,0]]
+        s.stock(3)
+        self.assertEqual(s.held_by_row,{0:9,2:11})
+        pile.reverse()
+        s.stock(1)
+        self.assertEqual(s.held_by_row,{0:11,2:9})
+        self.assertEqual(s.held,{9,11})
+        s.stock(1)
+        self.assertEqual(s.held_by_row,{0:11,2:9})
+
+    def test_the_revealed_set_uses_the_latest_reservation_for_that_row(self):
+        s = self.s
+        s.cursor,s.next,s.stack,s.say = 2,0,[],None
+        s.want = [["ChainRun",257,16,1,90],["ChainStep",257,16,0,90],
+                  ["CardMove",11<<16,31,15,0],["CardSet",1,7,0,0],["CardFlipTurn",16399,1,4,91],
+                  ["CardLockon",1,7,2,91],["CardFlipTurn",15,0,4,0],
+                  ["DeckShuffle",1,0,0,0],["ChainEnd",257,16,1,90]]
+        s.asked = [dict(end=len(s.want))]
+        s.book = SimpleNamespace(card=lambda n:(91,3))
+        s.uids,s.held,s.whose = [7,0],set(),lambda n:0
+        s.free = lambda u:False
+        s.card = {7:90,9:91,11:91}.get
+        s.public.said = dict(text=54,mix=[])
+        s.public.resolving,s.public.activating = 1,None
+        s.public.chain = [dict(number=1,state=1,uid=7,player=1,zone=16,card=90)]
+        s.pile = lambda p,z:[9,11] if z==DECK else []
+        s.e.side_effect = lambda op,*args:2 if args==(1,DECK) else 0
+        s.e.list.return_value = dict(min=1,max=1,multi=False)
+        s.items = lambda:[[91,9,DECK,0,2052,0],[91,11,DECK,0,2052,0]]
+        s.waiting = ("RunList",1,6,0,1)
+        s.reserved_order = set
+        s.reserve(2,9)
+        s.reserve(2,11)
+        s.reserve(1,9)
+        self.assertEqual(s.ways(),[[("DuelListSetCardExData",1,1),("DuelListSetIndex",1)]])
+        for i,k in ((0,3),(2,1),(2,2),(2,3),(3,2),(4,4),(5,2),(6,1),(7,1),(8,3)):
+            s.want[i][k] ^= 1
+            self.assertIsNone(s.reserved_set(),(i,k))
+            s.want[i][k] ^= 1
+        s.items = lambda:[[91,9,DECK,0,2052,0]]
+        self.assertEqual(s.ways(),[])
+        s.reserved_order = lambda:{9}
+        self.assertIsNone(s.reserved_set())
+        s.reserved_order = set
+        s.asked[0]["end"] -= 1
+        self.assertIsNone(s.reserved_set())
 
     def test_deck_selection_and_destination_use_the_same_public_move(self):
         s = self.s

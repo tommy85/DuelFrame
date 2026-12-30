@@ -413,6 +413,7 @@ class Land:
         self.lots = {}
         self.stats["landed"] += 1
         self.shown, self.held, self.stay, self.told = {}, set(), {}, set()
+        self.held_by_row = {}
         self.binds.clear()
         self.cursor, self.next = row, nxt
         book = self.book
