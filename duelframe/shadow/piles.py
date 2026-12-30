@@ -745,13 +745,25 @@ def recovered_group(s,cards):
         steps.append(point)
     # The public group is complete. A contradictory local path is
     # not permission to choose a different same-name instance.
-    if len(steps)>len(sequence) or s.waiting[2]!=(39 if steps else 6):
+    if (s.next and s.asked[s.next-1]["end"]>at-2
+            or len(steps)>len(sequence) or s.waiting[2]!=(39 if steps else 6)):
         return []
+    # An unchosen row may belong to the deck. Only its local
+    # membership matters. No private name can satisfy a grave move.
+    allowed = set(grave)
+    deck = set()
+    if (any(z==DECK for _,_,z in cards)
+            or any(point.offer and not set(point.offer)<=allowed for point in steps)):
+        deck = set(s.pile(p,DECK))
+        if (not deck or len(deck)!=s.e("DuelGetCardNum",p,DECK) or board["counts"][p][DECK]!=len(deck)
+                or any(not u or u&1!=p for u in deck) or deck.intersection(grave+hand)):
+            return []
+        allowed.update(deck)
     for j,point in enumerate(reversed(steps)):
         kind = 39 if j else 6
         if (point.waiting!=("RunList",p,kind,0,p) or point.next!=s.next or point.why!=f"RunList {p} {kind}"
                 or not 0<point.n<=len(point.ways) or not point.offer
-                or len(set(point.offer))!=len(point.offer) or not set(point.offer)<=set(grave)
+                or len(set(point.offer))!=len(point.offer) or not set(point.offer)<=allowed
                 or not set(sequence[j:])<=set(point.offer) or set(point.offer).intersection(sequence[:j])):
             return []
         reply = dict(api="list",args=[point.offer.index(sequence[j])])
@@ -759,7 +771,8 @@ def recovered_group(s,cards):
             return []
     used = set(sequence[:len(steps)])
     if (len({u for _,u,_ in cards})!=len(cards) or any(
-            u in used or u not in grave or z!=GRAVE or not mid or mid!=s.card(u)
+            u in used or (u not in deck if z==DECK else
+                          z!=GRAVE or u not in grave or not mid or mid not in (s.card(u),s.first(s.card(u))))
             for mid,u,z in cards)):
         return []
     if len(steps)==len(sequence):

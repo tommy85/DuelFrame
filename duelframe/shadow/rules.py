@@ -4358,7 +4358,8 @@ class Rules:
                 [] if last.why == "RunDialog 4 1" and last.ways[last.n - 1] == say(1) else [[("DuelComCancelCommand2", 0)]]
             )  # after "respond?" a cancel only asks that again
         if (view == "RunList" and getattr(self,"asked",None) and self.next < len(self.asked)
-                and (b in (106,107,108) or (getattr(self.public,"said",None) or {}).get("text") == 403)):
+                and (b in (106,107,108) or (getattr(self.public,"said",None) or {}).get("text") == 403
+                     or b in (6,39) and (getattr(self.public,"said",None) or {}).get("text")==88)):
             # A deferred catch-up can hold several of our questions.
             # Events after the next one cannot identify the current
             # trigger or supply a missing summon receipt.
@@ -4919,7 +4920,17 @@ class Rules:
                     return [say(name)]
             return []
         items = e.list()
-        low, high, multi, xs = items["min"], items["max"], bool(items["multi"]), self.items()
+        low, high, multi = items["min"], items["max"], bool(items["multi"])
+        if (b in (6,39) and not multi and low==high==1 and rows and rows[0][:2]==["CardMove",0]
+                and (self.public.said or {}).get("text")==88):
+            # Do not expand unchosen private deck rows into names.
+            cards = [[0 if x[2]==DECK else x[0],x[1],x[2]] for x in items["items"]]
+            if (group:=piles.recovered_group(self,cards)) is not None:
+                self.offer = [u for _,u,_ in cards]
+                if group:
+                    self.stats["recoveries bound by arrival and confirmed prefix"] += 1
+                return group
+        xs = self.items()
         # An anonymous card can pass the first selection yet leave a
         # mandatory follow-up empty. Never send a fictitious index to
         # the engine, even for a list the client normally accepts itself.
@@ -5022,6 +5033,18 @@ class Rules:
                     if player != him or rows[1] not in (["PhaseChange",player,4,0,0],["PhaseChange",player,5,0,0]):
                         return []
                     if not self.replayed_attacker(rows[0]):
+                        return []
+                elif rows[1][0]=="BattleAttack" and rows[1][3]==-1:
+                    # The same withdrawal can be followed by a different
+                    # monster attacking. The next pair is evidence only.
+                    new = rows[1][1]
+                    if (player!=him or len(rows)<3 or not self.replayed_attacker(rows[0])
+                            or new==attacker or new&255!=player or not 0<=new>>8<7
+                            or rows[1][2:]!=[1-player,-1,0]
+                            or not self.uid(player,new>>8,0)
+                            or self.uid(player,new>>8,0)==self.uid(player,attacker>>8,0)
+                            or rows[2][:3]!=rows[1][:3] or rows[2][4] or not 0<=rows[2][3]<=7
+                            or rows[2][3]<7 and not self.uid(1-player,rows[2][3],0)):
                         return []
                 else:
                     defender,target = rows[1][2:4]
@@ -5131,11 +5154,6 @@ class Rules:
                 p.offer[call[1]] for call in p.ways[p.n - 1] if call[0] == "DuelListSetCardExData" and call[2] == 1 and call[1] < len(p.offer)
             ] + taken
         cards = [x[:3] for x in xs]
-        if (b in (6,39) and not multi and low==high==1 and rows and rows[0][:2]==["CardMove",0]
-                and (group:=piles.recovered_group(self,cards)) is not None):
-            if group:
-                self.stats["recoveries bound by arrival and confirmed prefix"] += 1
-            return group
         if (b == 6 and not multi and low == high == 1
                 and (index := piles.revealed_graves(self,cards)) is not None):
             self.stats["reveals bound by graveyard arrivals"] += 1

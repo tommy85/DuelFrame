@@ -248,6 +248,29 @@ class Windows(unittest.TestCase):
             with patch.dict(table,change):
                 self.assertEqual(s.ways(),[],change)
 
+    def test_withdrawal_allows_a_different_attacking_monster(self):
+        s = self.trigger()
+        s.e.side_effect = lambda fn,*a:3 if fn=="DuelGetCurrentPhase" else 1
+        s.uid = lambda p,z,i:{(1,2):13,(1,0):11,(0,4):10}.get((p,z),0)
+        s.want[1:] = [["BattleAttack",513,0,-1,0],["BattleAttack",513,0,7,0],["ChainEnd",0,13,1,74],
+                      ["BattleAttack",513,0,-1,0],["BattleAttack",1,0,-1,0],["BattleAttack",1,0,4,0]]
+        s.asked[1]["end"] = 7
+        passed = [[("DuelDlgSetResult",0),("DuelListSetIndex",0)]]
+        self.assertEqual(s.ways(),passed)
+        s.want[6][3] = 7
+        self.assertEqual(s.ways(),passed)
+        for index,change in ((3,["BattleEnd",0,0,0,0]),(5,["BattleAttack",513,0,-1,0]),
+                             (5,["BattleAttack",0,1,-1,0]),(6,["BattleAttack",1,0,6,0]),
+                             (6,["BattleAttack",513,0,7,0]),(6,["BattleAttack",1,0,-1,0])):
+            old,s.want[index] = s.want[index],change
+            self.assertEqual(s.ways(),[],change)
+            s.want[index] = old
+        with patch.object(s,"uid",lambda p,z,i:13):
+            self.assertEqual(s.ways(),[])
+        s.asked[1]["end"] = 6
+        s.whose = lambda n:self.assertLess(n,6) or 0
+        self.assertEqual(s.ways(),[])
+
     def test_replayed_attack_withdrawn_before_targeting(self):
         s = self.trigger()
         s.e.side_effect = lambda fn,*a:3 if fn=="DuelGetCurrentPhase" else 1

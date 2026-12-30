@@ -5,7 +5,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from duelframe.shadow import engine, piles
-from duelframe.shadow.base import GRAVE, HAND
+from duelframe.shadow.base import DECK, GRAVE, HAND
 from duelframe.shadow.shadow import Shadow
 
 
@@ -62,7 +62,7 @@ class Recoveries(TestCase):
     def test_after_public_group_no_fallback_to_same_name(self):
         s = self.s
         s.stats,s.whose,s.say = Counter(),lambda n:None,None
-        s.e.list.return_value = dict(min=1,max=1,multi=False)
+        s.e.list.side_effect = lambda:dict(min=1,max=1,multi=False,items=s.items())
         self.pick([3,5,9,7],2)
         self.pick([5,7,3],1)
         s.items = lambda:[[50,5,GRAVE,0,8,0]]
@@ -76,6 +76,51 @@ class Recoveries(TestCase):
         s.items = lambda:[[50,5,GRAVE,0,8,0]]
         self.assertEqual(s.ways(),[engine.submit(None,"RunList",39,dict(api="pass",args=[]))])
         s.stack[-1].offer = [5]
+        self.assertEqual(s.ways(),[])
+
+    def test_unused_deck_rows_do_not_supply_a_public_grave_identity(self):
+        s = self.s
+        self.counts[1][DECK] = 1
+        old = s.pile
+        s.pile = lambda p,z:[15] if z==DECK else old(p,z)
+        s.want.insert(8,["DeckShuffle",1,0,0,0])
+        s.asked[0]["end"] += 1
+        for offer,index in (([3,5,9,7],3),([5,7,3],2),([5,3],2),([5],None)):
+            items = [[self.names[u],u,GRAVE] for u in offer]
+            reply = dict(api="pass",args=[]) if index is None else dict(api="list",args=[index])
+            calls = [engine.submit(None,"RunList",s.waiting[2],reply)]
+            for mid in (0,50,52,99):
+                self.assertEqual(piles.recovered_group(s,[[mid,15,DECK]]+items),calls)
+            for row in ([52,15,GRAVE],[50,3,DECK],[0,17,DECK],[50,15,HAND]):
+                self.assertEqual(piles.recovered_group(s,[row]+items),[])
+            if index is not None:
+                self.pick([15]+offer,index)
+        self.counts[1][DECK] = 0
+        self.assertEqual(self.lookup([5]),[])
+        self.counts[1][DECK] = 1
+        s.stack[0].offer[0] = 13
+        self.assertEqual(self.lookup([5]),[])
+        s.stack[0].offer[0] = 15
+        s.stack[0].ways = [engine.submit(None,"RunList",6,dict(api="list",args=[0]))]
+        self.assertEqual(self.lookup([5]),[])
+
+    def test_verify_mixed_menu_within_the_active_observation_only(self):
+        s = self.s
+        old = s.pile
+        s.pile = lambda p,z:[15] if z==DECK else old(p,z)
+        items = [[92,15,DECK]]+[[s.card(u),u,GRAVE] for u in self.grave]
+        s.e.list.return_value = dict(min=1,max=1,multi=False,items=items)
+        s.stats,s.whose,s.say = Counter(),lambda n:self.assertLess(n,10) or None,None
+        s.items = lambda:self.fail("private deck names")
+        s.want.extend(s.want[2:4])
+        s.asked.insert(0,dict(end=0))
+        s.next = 1
+        self.assertEqual(s.ways(),[])
+        self.counts[1][DECK] = 1
+        self.assertEqual(s.ways(),[engine.submit(None,"RunList",6,dict(api="list",args=[4]))])
+        self.assertEqual(s.offer,[15,3,5,7,9])
+        s.asked[0]["end"] = 1
+        self.assertEqual(piles.recovered_group(s,items),[])
         self.assertEqual(s.ways(),[])
 
     def test_mandatory_then_optional_lists_follow_distinct_stays(self):
