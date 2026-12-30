@@ -3,7 +3,113 @@ The wire carries only a range of public log rows and its resolving link.
 """
 from __future__ import annotations
 
+from collections import Counter
+
 from .engine import DECK, GRAVE, HAND
+
+
+def remaining_choice(s, shown, types):
+    """Identify a blind removal from a mandatory menu of the survivors.
+
+    The owner first chose one card from one class, then a group from a
+    different class, without replacement. The next public menu to that
+    owner can contain all of the second class or all but one. Neither a
+    reply to that menu nor a subsequent move is part of this proof.
+    """
+    n = len(shown)
+    p,start = s.me,s.cursor-n
+    if (n<3 or start<2 or not n<=s.next<len(s.asked)
+            or s.waiting!=("RunList",1-p,138,0,1-p) or s.e.waiting!=s.waiting
+            or s.public.said!=dict(text=246,mix=[]) or not s.public.resolving
+            or s.public.activating or s.public.locked):
+        return None
+    link = s.public.resolving
+    active = [x for x in s.public.chain if x["number"]==link or x["state"]==1]
+    if len(active)!=1:
+        return None
+    source, = active
+    zone,mid = source["zone"],source["card"]
+    if (not mid or not source.get("uid") or source["player"]!=p or source["number"]!=link
+            or s.uids[start-2]!=source["uid"]
+            or source["state"]!=1 or source.get("targets")!=[]
+            or s.want[start-2:start]!=[["ChainRun",257*p,zone,link,mid],["ChainStep",257*p,zone,0,mid]]):
+        return None
+    revealed = s.want[start:s.cursor]
+    ids = s.uids[start:s.cursor]
+    if (len(revealed)!=n or len(ids)!=n or len(set(ids))!=n
+            or any(not uid or uid&1!=p or shown.get(uid)!=i
+                   or row!=["CardLockon",p,DECK|i<<8,2,s.card(uid)] or not row[4]
+                   for i,(row,uid) in enumerate(zip(revealed,ids)))):
+        return None
+    deck = s.pile(p,DECK)
+    if (len(deck)!=len(set(deck)) or not set(ids)<=set(deck)
+            or len(deck)!=s.e("DuelGetCardNum",p,DECK)):
+        return None
+    prior = []
+    witness = None
+    class_id = None
+    for i,question in enumerate(s.asked[s.next-n:s.next+1]):
+        if (question["ask"]!=["RunList",p,6,0] or question["end"]!=(s.cursor if i==n else start)
+                or len(question["said"])!=1):
+            return None
+        q = question["said"][0]
+        f,v = q["facts"],q["frame"]
+        b = v["board"]
+        choices = v["choices"]
+        if (not choices or f.get("ask")!=question["ask"] or v.get("window")!="RunList"
+                or v.get("subtype")!=6 or b.get("my_player")!=p or b["counts"][p][DECK]!=len(deck)
+                or b.get("turn")!=s.e("DuelGetTurnNum") or b.get("turn_player")!=s.e("DuelWhichTurnNow")
+                or b.get("phase")!=s.e("DuelGetCurrentPhase")
+                or f.get("resolving")!=link or f.get("activating") is not None or f.get("locked")!=[]
+                or f.get("said")!=dict(text=293 if i==n else 59,mix=[])
+                or v.get("selection")!=dict(min=1,max=1,count=len(choices),multi=False,picked=[])
+                or any(a.get("api")!="list" or a.get("args")!=[k] or not a.get("card_id")
+                       or a.get("candidate_slot") is not None or a.get("own_deck_candidate") is not True
+                       or a.get("candidate_pile") not in (None,[p,DECK]) or a.get("text_id")
+                       for k,a in enumerate(choices))):
+            return None
+        state = (f.get("chain"),b.get("turn"),b.get("turn_player"),b.get("phase"))
+        if i==0:
+            witness = state
+            if (not state[0] or not 0<link<=len(state[0]) or f["log"][-2:]!=s.want[start-2:start]
+                    or [r.get("number") for r in state[0] if r.get("state")==1]!=[link]
+                    or f["log_at"]+len(f["log"])!=start or any(state[0][link-1].get(k)!=source.get(k)
+                        for k in ("player","card","number","zone","effect","targets","state"))):
+                return None
+        elif (state!=witness or f["log_at"]!=start or f["log"]!=(revealed if i==n else [])):
+            return None
+        names = [a["card_id"] for a in choices]
+        kinds = {types.get(code) for code in names}
+        if len(kinds)!=1 or not kinds<={1,2,4}:
+            return None
+        kind = next(iter(kinds))
+        if i==1:
+            class_id = kind
+            if types.get(prior[0])==kind:
+                return None
+        if i and kind!=class_id:
+            return None
+        offered = Counter(map(s.first,names))
+        if i==n:
+            group = Counter(map(s.first,prior[1:]))
+            if offered-group:
+                return None
+            missing = group-offered
+            if not missing:
+                return prior[0]
+            # The menu may use an original illustration for both
+            # printings. A missing name cannot disambiguate them.
+            matches = {c for c in prior[1:] if s.first(c) in missing}
+            return next(iter(matches)) if sum(missing.values())==1 and len(matches)==1 else None
+        if i>=2 and offered!=expected:
+            return None
+        # All earlier choices were already acknowledged by this seat.
+        response = q.get("row")
+        if (type(response) is not int or not 0<=response<len(names)
+                or types.get(revealed[i][4])!=kind or s.first(names[response])!=s.first(revealed[i][4])):
+            return None
+        prior.append(revealed[i][4])
+        expected = offered-Counter([s.first(names[response])])
 
 
 def public_group(rows, owner):

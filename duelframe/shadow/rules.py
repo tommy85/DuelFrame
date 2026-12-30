@@ -4358,11 +4358,12 @@ class Rules:
                 [] if last.why == "RunDialog 4 1" and last.ways[last.n - 1] == say(1) else [[("DuelComCancelCommand2", 0)]]
             )  # after "respond?" a cancel only asks that again
         if (view == "RunList" and getattr(self,"asked",None) and self.next < len(self.asked)
-                and (b in (106,107,108) or (getattr(self.public,"said",None) or {}).get("text") == 403
+                and (b in (106,107,108,138) or (getattr(self.public,"said",None) or {}).get("text") == 403
                      or b in (6,39) and (getattr(self.public,"said",None) or {}).get("text")==88)):
             # A deferred catch-up can hold several of our questions.
             # Events after the next one cannot identify the current
-            # trigger or supply a missing summon receipt.
+            # trigger, supply a missing summon receipt or identify a
+            # blind selection not yet reported to this seat.
             end = self.asked[self.next]["end"]
             if not self.cursor <= end <= len(self.want):
                 return []
@@ -4947,6 +4948,12 @@ class Rules:
                     and self.asked[self.next]["end"] == self.cursor):
                 player, zone = self.me, DECK
                 moved = self.blind_placement(len(xs))
+                if (moved is None and low==high==1 and len(xs)==len(self.public.shown[zone][player])
+                        and all(x[:3]==[0,0,DECK] for x in xs)):
+                    from .display import remaining_choice
+                    moved = remaining_choice(self,self.public.shown[zone][player],CARD_TYPES)
+                    if moved:
+                        self.stats["blind choice bound by the remaining menu"] += 1
             elif rows and rows[0][0] == "CardMove":
                 player, zone, _ = place(rows[0][2])
                 moved = self.blind_exit(rows)
