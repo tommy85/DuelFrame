@@ -111,6 +111,63 @@ class ReturnAfterSkip(unittest.TestCase):
         s.arrivals.by_row.clear()
         self.assertFalse(s.battle_skipped())
 
+    def test_unrelated_closed_survivor_has_a_slot_but_no_readable_identity(self):
+        s = self.s
+        self.up[1] = False
+        back = self.cells[1]
+        back.update(face_up=False,card_id=0)
+        # Reading a placeholder name would raise here.
+        s.card = {4:81,8:81}.__getitem__
+        self.assertTrue(s.battle_skipped())
+        for key,value in (("face_up",True),("face_up",None),("card_id",82),("index",1)):
+            saved = back[key]
+            back[key] = value
+            self.assertFalse(s.battle_skipped())
+            back[key] = saved
+        self.facts["pile_names"] = [[0,OUT,0,0,82]]
+        self.assertFalse(s.battle_skipped())
+        self.facts["pile_names"] = [[0,OUT,1,81,81]]
+        self.assertTrue(s.battle_skipped())
+        self.cells[2]["card_id"] = 82
+        self.assertFalse(s.battle_skipped())
+
+    def test_delayed_return_of_two_other_monsters_from_one_public_resolution(self):
+        s = self.s
+        prefix = [["ChainRun",0,4,2,92],["ChainStep",0,4,0,92],
+                  ["CardMove",0,16384,16418,81],["CardMove",0,16389,16419,90],
+                  ["ChainEnd",0,4,2,92]]
+        s.want = prefix+s.want
+        s.want[6] = ["CardHappen",36,92,0,92]
+        s.uids = [20,0,4,57,20,0,0,4]
+        s.cursor = 5
+        s.seat.stays[57] = (6,1,OUT,90)
+        s.arrivals.entered = {1:3,6:4}
+        s.arrivals.by_row = {7:s.seat.stays[4]}
+        s.asked[0]["end"],s.asked[1]["end"] = 5,8
+        target = dict(api="target",args=[1,1,0,12])
+        self.frame.update(window="WaitInput",subtype=7,choices=[target])
+        self.facts.update(ask=["WaitInput",7,65,-1],placing=dict(at=[1,OUT,0],seen=True,card=90),
+                          pile_refs=[[7,1]],happened=[dict(turn=4,player=0,zone=18,card=92,effect=0)])
+        s.asked[1]["ask"] = list(self.facts["ask"])
+        self.counts[1][OUT] = 3
+        self.cells.append(dict(player=1,locate=OUT,index=0,card_id=90,face_up=True))
+        s.uid = lambda p,z,i: ([self.order,[57,59,61]][p][i] if z==OUT else 0)
+        s.card = {4:81,6:82,8:81,57:90}.get
+        self.assertTrue(s.battle_skipped())
+        for obj,key,value in ((prefix[0],4,81),(prefix[1],2,3),(prefix[2],2,0),(prefix[3],3,16418),
+                              (prefix[4],3,1),(s.uids,2,8),(s.uids,3,59),(s.arrivals.entered,6,3),
+                              (s.uids,0,22),(s.uids,4,0),(self.frame,"choices",[]),
+                              (target,"args",[0,1,0,12]),(self.counts[1],1,1),
+                              (self.facts["happened"][0],"card",81),(self.facts,"pile_refs",[]),
+                              (s.seat.stays,57,(7,1,OUT,90))):
+            with self.subTest(key=key,value=value):
+                saved = obj[key]
+                obj[key] = value
+                self.assertFalse(s.battle_skipped())
+                obj[key] = saved
+        s.asked[1]["ask"][2] = self.facts["ask"][2] = 0
+        self.assertFalse(s.battle_skipped())
+
     def test_no_later_question_or_other_card_can_prove_consumption(self):
         for obj,k,value in ((self.facts,"players",[self.skip]), (self.facts,"chain",[{}]),
                             (self.facts,"happened",[]), (self.facts["happened"][0],"card",82),

@@ -1802,20 +1802,27 @@ def arriving_payment(s, at, uid, destination, name, mark):
         row[0] == "CardMove" and bool(exposed(row[3])) for row in s.want[s.cursor:at+1])
 
 
-def visible_order(s, packet, p, z, after, *, payments=None):
+def visible_order(s, packet, p, z, after, *, payments=None, backs=()):
     """Check a whole pile after public promotions. An older packet can
     omit movement labels. Every supplied label must match the same
     physical card by both the local and the observed arrival history."""
     board = packet["frame"]["board"]
-    if (board["my_player"] != s.me or board["counts"][p][z] != len(after) or not all(after)
+    # Only a caller tracking actual surviving backs may preserve them
+    # in an opponent's banished pile. Never read their simulated names.
+    closed = {i for i,u in enumerate(after) if u in backs}
+    if (backs and (z != OUT or p == s.me or len(closed) != len(backs))
+            or board["my_player"] != s.me or board["counts"][p][z] != len(after) or not all(after)
             or len(set(after)) != len(after)
-            or any(c.get("face_up") is not True for c in board["cards"] if (c["player"],c["locate"]) == (p,z))):
+            or any(c.get("face_up") is not (c["index"] not in closed)
+                   for c in board["cards"] if (c["player"],c["locate"]) == (p,z))):
         return False
-    shown = s.arrival_board(packet,p,z,len(after),require_marks=False)
+    shown = s.arrival_board(packet,p,z,len(after),require_marks=False,closed=closed)
     if not shown:
         return False
     names, marks = shown
     for i,u in enumerate(after):
+        if i in closed:
+            continue
         if names[i] != s.card(u):
             return False
         if i in marks:

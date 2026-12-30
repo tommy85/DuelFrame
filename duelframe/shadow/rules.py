@@ -675,7 +675,34 @@ class Rules:
         real = self.asked[self.next] if self.next < len(self.asked) else None
         return real is not None and real["end"] <= self.cursor and tuple(real["ask"][:2]) != ("RunDialog", 2)
 
-    def returning_stay(self, question, source, card):
+    def return_pair(self, first, second, actor):
+        """A delayed effect can return two other monsters. Require the
+        very same public stays from one observed resolution this turn."""
+        entered = getattr(self.arrivals,"entered",{})
+        when = []
+        for uid in (first,second):
+            stay = self.seat.stays.get(uid)
+            if not stay or stay[1:] != (uid&1,OUT,self.card(uid)):
+                return False
+            at = entered.get(stay[0],0)-1
+            if not 2 <= at < self.cursor or self.uids[at] != uid:
+                return False
+            v,a,b,c,mid = self.want[at]
+            if (v != "CardMove" or a or mid != stay[3] or not b >> 14 & 1 or not c >> 14 & 1
+                    or place(b)[0] != stay[1] or place(b)[1] >= 7 or place(b)[2]
+                    or place(c)[:2] != stay[1:3]):
+                return False
+            when.append(at)
+        i,j = sorted(when)
+        if j != i+1 or j+1 >= self.cursor or any(r[0]=="TurnChange" for r in self.want[j+1:self.cursor]):
+            return False
+        run,step = self.want[i-2:i]
+        p,z,n = run[1:4]
+        return (0 < self.uids[i-2] == self.uids[j+1]
+                and run == ["ChainRun",self.him*257,z,n,actor] and 0 <= z < 7 and n > 0
+                and step == ["ChainStep",p,z,0,actor] and self.want[j+1] == ["ChainEnd",p,z,n,actor])
+
+    def returning_stay(self, question, source, card, *, actor=None):
         """Resolve the pre-promotion slot from the public arrival.
         Check the full sequence that remains after the return."""
         p, at = self.him, self.cursor+2
@@ -686,7 +713,7 @@ class Rules:
                 or len(counts[p]) <= OUT or facts.get("chain") != [] or facts.get("locked") != []
                 or facts.get("activating") is not None or facts.get("resolving") is not None
                 or not facts.get("happened") or facts["happened"][-1] !=
-                   dict(turn=board["turn"],player=p,zone=d.NOWHERE,card=card,effect=0)
+                   dict(turn=board["turn"],player=p,zone=d.NOWHERE,card=actor or card,effect=0)
                 or self.e("DuelGetCurrentPhase") != 2):
             return None
         uid = piles.current(self,at)
@@ -695,11 +722,12 @@ class Rules:
                     [[at,self.arrivals.by_row[at][0]]]):
             return None
         order = self.pile(p,OUT)
+        after = [u for u in order if u != uid]
+        backs = {u for i,u in enumerate(order) if u != uid and not self.up(p,i)}
         if (uid not in order or len(order) != self.e("DuelGetCardNum",p,OUT)
                 or not all(order) or len(set(order)) != len(order)
                 or source[2] not in (order.index(uid),len(order)-1)
-                or not all(self.up(p,i) for i in range(len(order)))
-                or not piles.visible_order(self,packet,p,OUT,[u for u in order if u != uid])):
+                or not piles.visible_order(self,packet,p,OUT,after,backs=backs)):
             return None
         return p,OUT,order.index(uid)
 
@@ -780,6 +808,17 @@ class Rules:
         if (kind != "CardMove" or why or place(src)[0] != me or place(src)[1] >= 7 or place(src)[2]
                 or not src >> 14 & 1 or place(dst)[:2] != (me,OUT) or not dst >> 14 & 1 or name != mid):
             return False
+        return self.return_zones(frame,ask)
+
+    def return_zones(self,frame,ask):
+        """Validate the local placement handle and the empty zones
+        offered by this seat. Handles can differ between processes."""
+        counts = frame["board"].get("counts")
+        me = self.me
+        if (not counts or len(counts) != 2 or len(counts[me]) < 7 or not ask or len(ask) != 4
+                or ask[:2] != ["WaitInput",7] or type(ask[2]) is not int
+                or not 0 < ask[2] <= 65535 or ask[3] != -1):
+            return False
         offered = frame.get("choices") or []
         zones = set()
         for row in offered:
@@ -804,7 +843,8 @@ class Rules:
         _, reason, old, new, card = move
         source, destination = place(old), place(new)
         discard = destination[1] == GRAVE
-        if (not card or event != ["CardHappen", 2*d.NOWHERE+self.him, card, 0, card]
+        actor = event[4]
+        if (not card or not actor or event != ["CardHappen", 2*d.NOWHERE+self.him, actor, 0, actor]
                 or move[0] != "CardMove" or reason or source[:2] != (self.him, OUT)
                 or not old >> 14 & 1 or not new >> 14 & 1 or destination[0] != self.him
                 or not discard and (destination[1] >= 7 or destination[2])
@@ -819,7 +859,7 @@ class Rules:
                 or board.get("turn") != self.e("DuelGetTurnNum") or self.e("DuelWhichTurnNow") != self.him):
             return False
         if (frame.get("window"),frame.get("subtype")) == ("RunDialog",4):
-            return not discard and self.end_return_response(question,source,destination,card)
+            return actor == card and not discard and self.end_return_response(question,source,destination,card)
         if (frame.get("window"),frame.get("subtype")) != ("WaitInput",7):
             return False
         placing = facts.get("placing") or {}
@@ -836,8 +876,11 @@ class Rules:
         at = self.cursor + 2
         tracked = (at in getattr(getattr(self,"arrivals",None),"by_row",{})
                    or any(pos == at for pos,_ in facts.get("pile_refs",())))
+        if actor != card and (not tracked or discard or p != self.me
+                              or not self.return_zones(frame,question.get("ask"))):
+            return False
         if tracked:
-            source = self.returning_stay(question,source,card)
+            source = self.returning_stay(question,source,card,actor=actor)
             if source is None:
                 return False
         elif discard:
@@ -867,6 +910,8 @@ class Rules:
             uid = self.uid(*original)
             if (original == source or uid == self.uid(*source)
                     or not self.return_label(facts,remaining,uid,placing["card"])):
+                return False
+            if actor != card and not self.return_pair(self.uid(*source),uid,actor):
                 return False
         cards, counts = board.get("cards", ()), board.get("counts")
         if counts is not None:
@@ -1894,7 +1939,7 @@ class Rules:
         return None
 
     @staticmethod
-    def arrival_board(packet, p, z, size, *, require_marks=True):
+    def arrival_board(packet, p, z, size, *, require_marks=True, closed=()):
         """A complete visible pile with unique arrival labels when supplied."""
         facts = packet.get("facts", {})
         visible = {}
@@ -1902,8 +1947,12 @@ class Rules:
             if (x["player"], x["locate"]) != (p, z):
                 continue
             i = x["index"]
-            if (type(i) is not int or i in visible or not 0 <= i < size or not x["card_id"]
-                    or z == OUT and not x.get("face_up")):
+            if type(i) is not int or i in visible or not 0 <= i < size:
+                return None
+            if i in closed:
+                if z != OUT or x.get("face_up") is not False or x.get("card_id") != 0:
+                    return None
+            elif not x["card_id"] or z == OUT and not x.get("face_up"):
                 return None
             visible[i] = x["card_id"]
         if len(visible) != size:
@@ -1918,7 +1967,7 @@ class Rules:
                 stamps.add(r[5])
             if tuple(r[:2]) != (p, z):
                 continue
-            if r[2] in occupied or visible.get(r[2]) != r[3] or r[4] <= 0:
+            if r[2] in occupied or r[2] in closed or visible.get(r[2]) != r[3] or r[4] <= 0:
                 return None
             occupied.add(r[2])
             if len(r) == 6:
