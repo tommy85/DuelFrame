@@ -578,7 +578,7 @@ def paid_response(s, packet, start, at):
     return pending_links(s,board,facts["chain"][:-1],uid)
 
 
-def pending_links(s,board,earlier,uid):
+def pending_links(s,board,earlier,uid,*,grave_before=()):
     """Only use an observed response if the unresolved sources and
     targets below it still refer to the same public objects."""
     if len(earlier) != len(s.public.chain):
@@ -591,11 +591,150 @@ def pending_links(s,board,earlier,uid):
                 or shown.get("targets") != [list(t["slot"]) for t in local["targets"]]):
             return False
         for t in local["targets"]:
-            _,zone,index = t["slot"]
+            player,zone,index = t["slot"]
+            if (zone == GRAVE and player == s.him and 0 <= index < len(grave_before)
+                    and grave_before[index] == t["uid"] and s.uid(player,zone,index) == t["uid"]):
+                # Caller verified the entire pile plus the new payment.
+                continue
             if zone >= HAND or index or not visible_object(s,board,t["slot"],t["uid"]):
                 return False
         seen.add(local["uid"])
     return True
+
+
+def synchro_material(s, before, slot, uid, mid, grave):
+    """A public Synchro Summon can demonstrate the class of a Tuner
+    without identifying any unrevealed Extra Deck object."""
+    p = s.him
+    for k in range(before-1,1,-1):
+        view,a,b,c,name = s.want[k]
+        if view in ("TurnChange","PhaseChange","ChainEnd","CardSwap","MonstShuffle"):
+            return None
+        if view in ("CardMove","CardFlipTurn") and (s.uids[k]==uid
+                or view=="CardMove" and slot in (place(b),place(c))):
+            return None
+        if view != "CutinSuccess":
+            continue
+        move,announce = s.want[k-2:k]
+        if (a != p or b or not c&0x800 or name != mid or s.uids[k-2:k+1] != [uid]*3
+                or move[:3] != ["CardMove",3<<16,p | EXTRA<<1]
+                or place(move[3]) != slot or not move[3]>>14&1 or move[4]!=mid
+                or announce != ["RunSpSummon",move[3],0,0,mid]):
+            return None
+        first = s.public.chain[0]
+        if (k+1>=before or not first["effect"] or s.uids[k+1]!=uid
+                or s.want[k+1]!=["CardHappen",move[3],mid,first["effect"]<<16,mid]):
+            return None
+        samples,members,origins = [],[],set()
+        for j in range(k-3,-1,-1):
+            v,reason,old,new,card = s.want[j]
+            owner,z,i = place(old)
+            if (v != "CardMove" or reason or owner != p or z >= 7 or i
+                    or place(new)[:2] != (p,GRAVE) or not old & new & 1<<14):
+                break
+            obj = s.uids[j]
+            stay = s.seat.stays.get(obj)
+            if (not obj or obj&1 != p or obj==uid or obj in members or z in origins
+                    or obj not in grave or not card or s.card(obj)!=card or not stay
+                    or new != (1<<14 | (len(grave)-1-len(members))<<6 | GRAVE<<1 | p)
+                    or stay[1:] != (p,GRAVE,card) or s.arrivals.entered.get(stay[0]) != j+1):
+                return None
+            members.append(obj)
+            origins.add(z)
+            if card in TUNERS and card in SYNCHROS:
+                samples.append(card)
+        if len(members)<2 or len(samples)!=1:
+            return None
+        # The first link may have raised an earlier grave target over
+        # the materials. Check each numbered promotion in event order.
+        order = [u for u in grave if u not in members] + members[::-1]
+        first_set = False
+        for j in range(k+2,before):
+            v,x,y,z,card = s.want[j]
+            if v=="ChainSet" and z==1:
+                if first_set or s.uids[j]!=uid or (x,y,card)!=(257*p,slot[1],mid):
+                    return None
+                first_set = True
+            loc = (x&1,y&255,y>>8) if v=="CardLockon" else place(x)
+            if v=="CardMove" and (p,GRAVE) in (place(y)[:2],place(z)[:2]):
+                return None
+            if v not in ("CardLockon","CardHappen") or loc[:2]!=(p,GRAVE):
+                continue
+            obj = piles.current(s,j)
+            if (not obj or obj!=s.uids[j] or obj not in order or loc[2]>=len(order)
+                    or loc[2]!=len(order)-1 and order[loc[2]]!=obj):
+                return None
+            if loc[2]==len(order)-1:
+                order.remove(obj)
+                order.append(obj)
+        return samples[0] if first_set and order==grave else None
+
+
+def repeat_payment(s, at, end):
+    """A newly summoned monster is targeted during its first chain and
+    responds with a different effect, paying a set Spell or Trap. The
+    observed activation proves eligibility before the actual summon is
+    disclosed. Use a public material only for this local predicate."""
+    start,p = end-3,s.him
+    if (start < 3 or at not in (start,start+1) or len(getattr(s.public,'chain',()))<2
+            or s.public.resolving or s.public.locked or not getattr(s,"arrivals",None)
+            or s.next and s.asked[s.next-1]["end"] >= start):
+        return {}
+    action,fee,link = s.want[start:end]
+    owner,z,index = slot = place(action[1])
+    mid,effect = action[4],action[3]>>16
+    if (mid not in SYNCHROS or not effect or owner!=p or z>=7 or index
+            or action[1]>>14 not in (1,3) or action!=["CardHappen",action[1],mid,effect<<16,mid]
+            or link!=["ChainSet",257*p,z,len(s.public.chain)+1,mid]):
+        return {}
+    first,prev = s.public.chain[0],s.public.chain[-1]
+    uid = s.uid(*slot)
+    active = dict(player=p,zone=z,uid=uid,card=mid,effect=effect)
+    if (not uid or uid&1!=p or first["uid"]!=uid or first["effect"]==effect
+            or (first["player"],first["zone"],first["card"])!=(p,z,mid)
+            or prev["player"]!=s.me or not any(t["uid"]==uid and tuple(t["slot"])==slot for t in prev["targets"])
+            or s.uids[start-1]!=prev["uid"]
+            or s.want[start-1]!=["ChainSet",257*s.me,prev["zone"],len(s.public.chain),prev["card"]]
+            or s.public.activating!=(active if at>start else None)
+            or at>start and s.uids[start]!=uid):
+        return {}
+    q = s.asked[s.next]
+    if q.get("ask") != ["RunDialog",4,1,3] or not q.get("said"):
+        return {}
+    packet = q["said"][0]
+    facts,frame = packet["facts"],packet["frame"]
+    board = frame["board"]
+    pile = s.pile(p,GRAVE)
+    player,cost,i = origin = place(fee[2])
+    if (player!=p or not 7<=cost<=11 or i or fee[2]>>14 or CARD_TYPES.get(fee[4]) not in (2,4)
+            or fee != ["CardMove",1<<24,fee[2],1<<14 | len(pile)<<6 | GRAVE<<1 | p,fee[4]]
+            or not (paid:=s.uid(*origin)) or paid&1!=p or paid==uid or s.card(paid)!=fee[4]
+            or s.e("DuelGetCardFace",*origin)&255 or s.e("DuelGetCardNum",p,cost)!=1
+            or board["counts"][p][cost] or any((x["player"],x["locate"])==(p,cost) for x in board["cards"])
+            or board["my_player"]!=s.me or board["turn"]!=s.e("DuelGetTurnNum")
+            or board["turn_player"]!=s.e("DuelWhichTurnNow") or board["phase"] not in (2,4)
+            or board["phase"]!=s.e("DuelGetCurrentPhase") or facts.get("ask")!=q["ask"]
+            or frame["window"]!="RunDialog" or frame["subtype"]!=4 or facts.get("locked")!=[]
+            or facts.get("activating") is not None or facts.get("resolving") is not None
+            or not visible_source(s,board,slot,uid,mid) or not facts.get("happened")
+            or facts["happened"][-1]!=dict(player=p,zone=z,turn=board["turn"],card=mid,effect=effect)
+            or not piles.visible_order(s,packet,p,GRAVE,pile+[paid],payments={paid:start+1})):
+        return {}
+    chain = facts.get("chain")
+    if (not chain or chain[-1]!=dict(player=p,zone=z,card=mid,number=len(chain),effect=effect,
+                                    state=0,now=list(slot),targets=[])
+            or not pending_links(s,board,chain[:-1],paid,grave_before=pile)):
+        return {}
+    sample = synchro_material(s,start,slot,uid,mid,pile)
+    if not sample:
+        return {}
+    extra = s.pile(p,EXTRA)
+    if (not visible_extra(s,board,facts,extra) or set(extra).intersection(pile+[paid,uid])
+            or any(x["player"]==p and x["locate"]==EXTRA and
+                   [p,x["index"],x["card_id"]] not in facts["extra"] for x in board["cards"])):
+        return {}
+    free = [u for u in available(s,EXTRA,LARGE) if u not in s.seat.stays]
+    return {free[0]:sample} if free else {}
 
 
 def prior_fusion(s, at, end):
@@ -2047,6 +2186,8 @@ def constraints(s):
                     return {slots[0]: min(options)}
     if (roles := disabled_classes(s,at,end)) is not None:
         return roles
+    if role := repeat_payment(s,at,end):
+        return role
     if branches := grave_branches(s,at,end):
         return branches
     if s.want[at][0] in ("CardHappen","CardLockon") and (roles := destroyed_target(s,at,end)):
