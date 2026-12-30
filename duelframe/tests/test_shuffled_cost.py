@@ -286,6 +286,44 @@ class Payment(unittest.TestCase):
         self.assertFalse(piles.bind_remaining_material(s))
         self.assertEqual(s.book.swaps,1)
 
+    def test_intervening_chain_can_leave_the_shuffled_hand_unchanged(self):
+        s = self.hand_summon()
+        gap = [["CardHappen",27,95,11<<16,95],["CardMove",1<<24,27,16417,95],
+               ["ChainSet",257,HAND,1,95],["ChainRun",257,HAND,1,95],
+               ["ChainStep",257,HAND,0,95],["ChainEnd",257,HAND,1,95],
+               ["CardFlipTurn",16390,0,2,72]]
+        n = len(gap)
+        s.want[4:4] = gap
+        s.book.about[4:4] = [0]*n
+        s.uids[4:4] = [0]*n
+        s.cursor += n
+        s.next = 2
+        s.asked[1]["end"] += n
+        prior = dict(hand=[])
+        s.asked.insert(1,dict(end=s.cursor,said=[dict(frame=dict(board=self.before),facts=prior)]))
+        self.facts["pile_refs"] = [[6+n,4]]
+        s.arrivals.by_row = {6+n:s.seat.stays[16]}
+        s.arrivals.raised = {4+n:s.seat.stays[16]}
+        s.whose = lambda i:8 if i==9+n else 0
+        s.stack.append(self.first_pick)
+        for point in s.stack:
+            point.cursor,point.next = s.cursor,s.next
+        self.assertEqual(piles.pending_material(s,s.cursor)[0],2)
+        for event in (["HandShuffle",0,0,0,0],["CardMove",0,30,26,0],["CardMove",0,26,30,0],
+                      ["CardLockon",0,HAND,2,81],["TurnChange",1,0,0,0],["CardHappen",26,81,0,81]):
+            s.want[4] = event
+            self.assertFalse(piles.pending_material(s,s.cursor))
+        s.want[4] = gap[0]
+        s.excluded.add((s.cursor,6))
+        self.assertFalse(piles.pending_material(s,s.cursor))
+        s.excluded.clear()
+        with patch.dict(s.asked[0]["said"][0]["facts"],hand=[[2,81]]):
+            self.assertFalse(piles.pending_material(s,s.cursor))
+        with patch.dict(self.before,cards=[dict(player=0,locate=HAND,index=0,card_id=71,face_up=True)]):
+            self.assertFalse(piles.pending_material(s,s.cursor))
+        self.assertTrue(piles.bind_remaining_material(s))
+        self.assertEqual(self.hand,[6,4,2,8])
+
     def test_only_a_back_with_compatible_histories_can_pay(self):
         s = self.hand_summon()
         s.stack.append(self.first_pick)

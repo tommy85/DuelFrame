@@ -1787,7 +1787,7 @@ def pending_material(s, at):
     p = s.him
     if (not at or at != s.cursor or not 0 < s.next < len(s.asked)
             or s.asked[s.next-1]["end"] != at or not at < len(s.want)
-            or s.want[at-1] != ["HandShuffle",p,0,0,0] or s.want[at][0] != "CardLockon"
+            or s.want[at][0] != "CardLockon"
             or s.want[at][3] != 1 or s.public.activating or s.public.locked or s.e("DuelWhichTurnNow") != p
             or s.public.said not in (dict(text=275,mix=[]),dict(text=78,mix=[]))
             or not (proof := material_group(s,opening=True))):
@@ -1803,6 +1803,8 @@ def pending_material(s, at):
     pile,hand = s.pile(p,GRAVE),s.pile(p,HAND)
     left = [u for u in pile if u not in group]
     from_hand = place(move[2])[:2] == (p,HAND)
+    if not from_hand and s.want[at-1]!=["HandShuffle",p,0,0,0]:
+        return False
     if from_hand:
         # The hand receipt is anonymous even when a previous disclosure
         # was assigned to this slot. The other material and the caller
@@ -1881,6 +1883,29 @@ def pending_material(s, at):
     return shuffled_payment(s,at,caller,group,slots,hand,old)
 
 
+def continuous_hand(s,shuffle,at,size):
+    """Prove this hand remained concealed, at the same addresses,
+    through intervening responses by either player."""
+    p = s.him
+    if not 0<=shuffle<at or s.want[shuffle]!=["HandShuffle",p,0,0,0]:
+        return False
+    if shuffle==at-1:
+        return True
+    for view,a,b,c,_ in s.want[shuffle+1:at]:
+        if (view in ("TurnChange","PhaseChange","DuelEnd")
+                or view in ("HandShuffle","HandOpen") and a&1==p
+                or view in ("CardMove","CardSwap") and (p,HAND) in (place(b)[:2],place(c)[:2])
+                or view in ("CardHappen","CardFlipTurn") and place(a)[:2]==(p,HAND)
+                or view=="CardLockon" and (a&1,b&255)==(p,HAND)):
+            return False
+    for previous in reversed(s.asked[:s.next]):
+        if previous["end"]<=shuffle:
+            break
+        if previous["end"]>at or not concealed_hand(s,previous,size):
+            return False
+    return True
+
+
 def shuffled_payment(s,at,caller,group,slots,hand,old):
     """A back may stand for another only across their shared shuffle.
     Both histories must remain valid. Select the first unconstrained
@@ -1893,7 +1918,7 @@ def shuffled_payment(s,at,caller,group,slots,hand,old):
     if not stay or (m := book.mixed[stay]) is None:
         return False
     shuffle,stays = book.shuffles[m]
-    if (shuffle != at-1 or len(stays) != len(hand) or len(set(stays)) != len(hand)
+    if (not continuous_hand(s,shuffle,at,len(hand)) or len(stays) != len(hand) or len(set(stays)) != len(hand)
             or [s.owner(book.of[t]) for t in stays] != hand
             or caller in hand and book.about[at+2*n+1] != stays[hand.index(caller)]
             or any(book.about[at+k] != stays[slots[u]] or book.about[at+n+k] != stays[slots[u]]
@@ -1903,7 +1928,7 @@ def shuffled_payment(s,at,caller,group,slots,hand,old):
     if not x or book.label(x) != s.card(old):
         return False
     a,i = book.ways[x],book.cut(x,m)
-    if (any(book.name[t] or book.kind[t] or book.never.get(t) for t in a[i:])
+    if ((at,old) in s.excluded or any(book.name[t] or book.kind[t] or book.never.get(t) for t in a[i:])
             or caller not in hand and not previous_hand_reveal(s,old,x,shuffle)):
         return False
     for new,t in zip(hand,stays):
