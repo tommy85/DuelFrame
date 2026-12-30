@@ -74,6 +74,16 @@ class Mend:
         level = max((i for i, point in enumerate(self.stack) if point.cursor <= row), default=0)
         if level:
             source, zone = self.stack[level-1:level+1]
+            if (source.cursor == zone.cursor == row and zone.waiting and zone.waiting[:2] == ("WaitInput",8)
+                    and source.waiting and source.waiting[:2] == ("WaitInput",3)
+                    and source.waiting[-1] == zone.waiting[-1] and 0 <= row < len(self.want)
+                    and self.want[row][0] == "BattleAttack"):
+                _,attacker,defender,slot,_ = self.want[row]
+                owner,z = attacker&255,attacker>>8
+                if (owner in (0,1) and defender == 1-owner and slot == -1 and 0 <= z < 7
+                        and owner == source.waiting[-1] and 1 <= source.n <= len(source.ways)
+                        and source.ways[source.n-1] == [("DuelComDoCommand",owner,z,0,0)]):
+                    return level - 1
             if (source.cursor == zone.cursor == row and zone.waiting and zone.waiting[:2] == ("WaitInput", 7)
                     and source.waiting and source.waiting[:2] == ("WaitInput", 2)
                     and source.waiting[-1] == self.him):
@@ -262,6 +272,13 @@ class Mend:
                 start = self.begin(self.cursor)
                 if row < start or self.activated_after_shuffle(row, active):
                     self.book.changed = start if self.book.changed is None else min(self.book.changed, start)
+            attack = self.rebound_attack(row,one,two)
+            if attack is not None:
+                # The native battle still holds the participants it
+                # captured at declaration. Reapply the same recorded
+                # attack, including its target, with the resolved UIDs.
+                self.book.changed = attack if self.book.changed is None else min(self.book.changed,attack)
+                self.stats["attack participants rebound at declaration"] += 1
             monsters = self.want[row][0] == "MonstShuffle"
             if monsters:
                 # Once either card has left its slot, the surviving
@@ -278,6 +295,38 @@ class Mend:
                     self.exchange_history(p, one, two, row + 1, monsters)
             self.stats["cards that lay the other way round"] += 1
         return bool(some)
+
+    def rebound_attack(self, shuffle, one, two):
+        """Locate an unfinished attack affected by a late disclosure.
+        A chain can finish inside the Damage Step without ending the
+        attack. Use the saved field, not identities on a later board.
+        """
+        stop = min(self.stack[-1].cursor,len(self.want))
+        for n in range(stop-1,shuffle,-1):
+            view,a,b,c,mid = self.want[n]
+            if view in ("BattleRun","BattleEnd","PhaseChange","TurnChange","DuelEnd"):
+                return None
+            if view != "BattleAttack":
+                continue
+            player,zone = a&255,a>>8
+            start = n if c == -1 else n-1
+            if (player not in (0,1) or b != 1-player or not 0 <= zone < 7 or not -1 <= c <= 7
+                    or mid or start <= shuffle or self.want[start] != ["BattleAttack",a,b,-1,0]):
+                return None
+            point = self.stack[self.entry_before(start)]
+            waiting = getattr(point,"waiting",None)
+            if point.cursor != start or waiting and waiting[:2] == ("WaitInput",8):
+                return None
+            places = [(player,zone)]
+            if 0 <= c < 7:
+                places.append((b,c))
+            for side,index in places:
+                pos = self.zone(side,index)
+                data = point.low[pos:pos+4]
+                if len(data)==4 and any(data[:2]) and (data[3]*2+(data[2]&1)) in (one,two):
+                    return start
+            return None
+        return None
 
     def first_shuffled_exit(self, row, one, two):
         point = self.stack[-1]
