@@ -130,6 +130,17 @@ class VisibleTransfers(TestCase):
         s.want[5][3] = s.want[6][1] = s.want[2][3]
         self.assertEqual(verify(),[])
 
+    def test_summon_modifiers_do_not_change_which_physical_cards_were_revived(self):
+        s = self.group()
+        for flags in (4,0x24,0x84,0xa4,0x104,0x184,0x204,0x4004):
+            s.want[4][3] = s.want[7][3] = flags
+            self.assertEqual(s.revived_group(self.menu,s.want[2:],[],1,2),[1,2])
+            self.assertEqual(s.want[4][3],flags)
+            self.assertEqual(s.want[7][3],flags)
+        for bad in (0,0x180,0x185,0x10004,-12,None,True):
+            s.want[7][3] = bad
+            self.assertEqual(s.revived_group(self.menu,s.want[2:],[],1,2),[])
+
     def test_a_second_banished_card_must_still_be_public(self):
         s = self.group()
         s.pile = lambda p,z:self.uids if (p,z)==(1,OUT) else []

@@ -201,6 +201,14 @@ def current(shadow, n):
         return possible[0]
 
 
+def revival_success(row,p,name):
+    """An effect's Special Summon has a separate kind and modifiers.
+    The preceding move and RunSpSummon establish origin and destination.
+    Preserve the full flags for engine comparison at the callback."""
+    return (row[:3] == ["CutinSuccess",p,0] and row[4] == name
+            and type(row[3]) is int and 0 <= row[3] <= 0xffff and row[3] & 15 == 4)
+
+
 def revival_members(s, cards, rows):
     """One multi-pick can produce a move, a summon and a success
     notification per member. Resolve all public arrivals against the
@@ -234,7 +242,7 @@ def revival_members(s, cards, rows):
                 or spot[2] or spot in zones or dst>>14 not in (1,3)
                 or s.e("DuelGetCardNum",*spot[:2]) or s.uid(*spot)
                 or summon != ["RunSpSummon",dst,0,0,name]
-                or success[:3] != ["CutinSuccess",p,0] or success[3] not in (4,0x84,0x4004) or success[4] != name
+                or not revival_success(success,p,name)
                 or not (u := current(s,s.cursor+n)) or u & 1 != p or u not in remaining
                 or history.by_row[s.cursor+n][1:] != (p,z,name)
                 or remaining[i] != u or s.uid(p,z,pile.index(u)) != u):
@@ -667,8 +675,7 @@ def verified_reveal_order(s, pile, order, after, stop):
                         or b != p | GRAVE<<1 | i<<6 | 1<<14 or a != 3<<16
                         or not empty_monster_slot(s,dst) or c>>14 not in (1,3)
                         or at+2 >= stop or s.want[at+1] != ["RunSpSummon",c,0,0,mid]
-                        or s.want[at+2][:3] != ["CutinSuccess",p,0] or s.want[at+2][4] != mid
-                        or s.want[at+2][3] not in (4,0x84,0x4004)
+                        or not revival_success(s.want[at+2],p,mid)
                         or not s.same_monster(s.want[at+3:stop],dst[:2])
                         or board["counts"][p][dst[1]] != 1
                         or [(x["index"],x["card_id"],x["face_up"]) for x in board["cards"]
