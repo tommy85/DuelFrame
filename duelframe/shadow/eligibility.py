@@ -7,7 +7,7 @@ The ledger, saved answers and both players' observable state are unchanged.
 import ctypes as C
 from functools import lru_cache
 
-from ..cards import RACES
+from ..cards import ATTRIBUTES, RACES
 from . import engine as d, piles, public_costs, targets
 from .base import (
     COUNTER_SAMPLE, COUNTER_TYPES,
@@ -2613,6 +2613,89 @@ def next_rank(s, mid):
         return next(iter(candidates))
 
 
+@lru_cache(maxsize=None)
+def different_level_fusion(attribute,race,level):
+    """A non-effect Fusion represents a class, not a name in a deck."""
+    return min((m for m in EXTRA_MONSTERS if m in PRINTED
+                and PRINTED[m][:3]==(0x41,attribute,race)
+                and PRINTED[m][3]&255 not in (0,level)),default=0)
+
+
+def copied_target(s,at,end):
+    """After paying LP and sending a Spell, the engine must still offer
+    the announced monster. Only the target check can use an anonymous
+    Extra Deck representative. It is restored before the chain resolves."""
+    p = s.him
+    if (at+2!=end or at<6 or s.want[at][0]!="CardLockon" or not s.asked[s.next].get("said")
+            or s.public.chain or s.public.resolving or s.public.locked or not s.public.activating):
+        return {}
+    announce,choice,paid,done,send,shuffle,lock,close = s.want[at-6:end]
+    actor,z,i = source = place(announce[1])
+    mid,effect = announce[4],announce[3]>>16
+    price,spell = paid[2],send[4]
+    other,dest = lock[1:3]
+    if (actor!=p or z>=7 or i or not mid or effect<=0 or CARD_TYPES.get(mid)!=1
+            or announce!=["CardHappen",1<<14 | z<<1 | p,mid,effect<<16,mid]
+            or choice!=["RunDialog",p,4,(effect-1)<<16 | mid,0]
+            or price>=0 or paid!=["LifeDamage",p,price,513,0] or done!=["LifeDamage",p,price,512,0]
+            or CARD_TYPES.get(spell)!=2 or send[:3]!=["CardMove",1<<24,DECK<<1 | p]
+            or shuffle!=["DeckShuffle",p,0,0,0] or other not in (0,1) or not 0<=dest<7 or lock[3:]!=[0,0]
+            or close!=["ChainSet",257*p,z,1,mid] or s.waiting not in (None,("WaitInput",9,spell,0,p))
+            or s.e.waiting!=s.waiting):
+        return {}
+    q = s.asked[s.next]
+    packet = q["said"][0]
+    frame,f = packet["frame"],packet["facts"]
+    board = frame["board"]
+    start = f.get("log_at")
+    target = other,dest,0
+    counts = board["counts"][p]
+    size = counts[GRAVE]
+    if (q["ask"]!=["RunDialog",4,1,3] or f.get("ask")!=q["ask"]
+            or (frame["window"],frame["subtype"])!=("RunDialog",4) or board["my_player"]!=s.me
+            or type(start) is not int or not 0<=start<=at-6 or f.get("log")!=s.want[start:end]
+            or s.next and s.asked[s.next-1]["end"]!=start
+            or f.get("resolving") is not None or f.get("activating") is not None or f.get("locked")!=[]
+            or f.get("chain")!=[dict(number=1,player=p,zone=z,card=mid,effect=effect,state=0,
+                                    targets=[list(target)],now=list(source))]
+            or f.get("happened",[])[-1:]!=[dict(turn=board["turn"],player=p,zone=z,card=mid,effect=effect)]
+            or (board["turn"],board["turn_player"],board["phase"],board["lp"][p])!=(
+                s.e("DuelGetTurnNum"),s.e("DuelWhichTurnNow"),s.e("DuelGetCurrentPhase"),s.e("DuelGetLP",p))
+            or board["turn_player"]!=p or board["phase"] not in (2,4) or size<1
+            or any(s.e("DuelGetCardNum",p,j)!=counts[j] for j in (GRAVE,DECK,EXTRA))
+            or send[3]!=1<<14 | (size-1)<<6 | GRAVE<<1 | p):
+        return {}
+    user,cost = s.uids[at-6],s.uids[at-2]
+    uid = s.uid(*target)
+    if (not cost or cost&1!=p or len({uid,user,cost})!=3 or s.held_by_row.get(at-2)!=cost
+            or s.public.activating!=dict(player=p,zone=z,card=mid,effect=effect,uid=user)
+            or visible_object(s,board,source,user)!=mid or visible_object(s,board,place(send[3]),cost)!=spell
+            or not (name:=visible_object(s,board,target,uid))):
+        return {}
+    stay = s.seat.stays.get(cost)
+    if (not stay or stay[1:]!=(p,GRAVE,spell) or s.arrivals.entered.get(stay[0])!=at-1
+            or not (mark:=s.arrivals.movement.get(stay[0])) or s.seat.pile_entry.get(cost)!=mark
+            or not piles.visible_order(s,packet,p,GRAVE,s.pile(p,GRAVE))):
+        return {}
+    basic = s.e.basic(*target)
+    fields = [v for v in f.get("field",[]) if v["at"]==list(target[:2])]
+    occupant = next(x for x in board["cards"] if (x["player"],x["locate"],x["index"])==target)
+    attribute,race,level = ATTRIBUTES.get(basic[7]),RACES.get(basic[6]),basic[9]
+    if (not attribute or not race or not 0<level<=255 or basic[10]
+            or not PRINTED.get(name,(0,))[0]&0x20 or occupant.get("level")!=level or occupant.get("rank")
+            or len(fields)!=1 or fields[0].get("attribute")!=basic[7] or fields[0].get("type")!=basic[6]):
+        return {}
+    pile = s.pile(p,EXTRA)
+    if (not visible_extra(s,board,f,pile) or any(u&1!=p or u in (user,cost,uid) for u in pile)):
+        return {}
+    slots = [u for u in available(s,EXTRA,LARGE) if u not in s.seat.stays and u not in s.seat.visible
+             and u not in s.seat.met and not s.way(u) and u not in s.told]
+    sample = slots and different_level_fusion(attribute,race,level)
+    if not sample or any(s.card(u)==sample for u in pile):
+        return {}
+    return {slots[0]:sample}
+
+
 def copied_xyz(s,at,end):
     """A grave spell banishes itself and pays the exact disclosed
     hand spell. The completed link has summoned one Xyz monster.
@@ -3380,6 +3463,8 @@ def constraints(s):
     if role := final_replacement(s,at,end):
         return role
     if role := targets.eligibility(s,available):
+        return role
+    if role := copied_target(s,at,end):
         return role
     if role := copied_xyz(s,at,end):
         return role

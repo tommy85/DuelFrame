@@ -15,6 +15,10 @@ EXTRA_MONSTER_TYPES = 0x40 | 0x2000 | 0x800000 | 0x4000000  # Fusion, Synchro, X
 # enumerate a particular set of names supplied with the question.
 NAME_SEARCHES = {140: "card", 141: "main", 143: "monster", 147: "normal"}
 
+# Master Duel Attributes (light, dark, water, fire, earth, wind, divine)
+# mapped to YGOPro bits for both observation and standalone shadow.
+ATTRIBUTES = dict(enumerate((0x10, 0x20, 2, 4, 1, 8, 0x40), 1))
+
 # Master Duel's monster Type numbers as YGOPro race bits. The standalone
 # shadow and the observation converter need the same public mapping.
 RACES = dict(enumerate((
