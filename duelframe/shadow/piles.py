@@ -2299,6 +2299,82 @@ def shown_after_shuffle(s,m,stays):
     return False
 
 
+def complete_hand_payment(s,group,slots,offered,caller):
+    """The entire eligible hand group returns anonymously to the same
+    shuffled Deck. Bind the set, not an alleged post-shuffle ordering.
+    Retain both groups' relative positions and never invent a name."""
+    at,p,book = s.cursor,s.him,s.book
+    q = s.asked[s.next]
+    n = len(group)
+    play = at+2*n+1
+    hand,grave = s.pile(p,HAND),s.pile(p,GRAVE)
+    original = [u for u in hand if u in slots]
+    eligible = [u for u in hand if offered.get(u)==HAND]
+    if (len(original)!=len(eligible) or len(original)<2 or len(original)==n
+            or set(original).intersection(eligible) or group[0] not in slots or caller not in grave
+            or any(not s.real(u) or s.card(u)!=s.real(u) for u in hand)
+            or q["end"]!=play+3 or not concealed_hand(s,q,len(hand)-len(slots))):
+        return False
+    # The caller is a separate numbered grave visit. The seats never
+    # receive either hand card's name at its public exit.
+    moves = s.want[at+n:at+2*n]
+    extra = sum(place(row[3])[1]==EXTRA for row in moves)
+    left = [u for u in grave if u not in group and u!=caller]
+    spot = place(s.want[play][3])
+    if s.e("DuelGetCardNum",*spot[:2]) or spot[2] or s.want[play][3]>>14 not in (1,3):
+        return False
+    refs = [[k,s.arrivals.by_row[k][0]] for k in range(at+n,play+1) if k in s.arrivals.by_row]
+    for packet in q["said"]:
+        f,board = packet["facts"],packet["frame"]["board"]
+        counts = board["counts"][p]
+        if (f.get("ask")!=q["ask"] or f.get("log_at")!=at or f.get("log")!=s.want[at:q["end"]]
+                or f.get("pile_refs")!=refs or f.get("chain")!=[] or f.get("resolving") is not None
+                or counts[DECK]!=s.e("DuelGetCardNum",p,DECK)+n-extra
+                or counts[EXTRA]!=s.e("DuelGetCardNum",p,EXTRA)+extra
+                or counts[spot[1]]!=1 or not visible_order(s,packet,p,GRAVE,left)
+                or [(c["card_id"],c["face_up"],c["index"]) for c in board["cards"]
+                    if (c["player"],c["locate"])==spot[:2]]!=[(s.card(caller),True,0)]):
+            return False
+    m = book.mixed[book.about[at]]
+    if m is None:
+        return False
+    shuffle = book.shuffles[m][0]
+    if not 0<=shuffle<at or s.want[shuffle]!=["HandShuffle",p,0,0,0]:
+        return False
+    prefix,tail,stays = {},{},set()
+    for u in original+eligible:
+        w = s.way(u)
+        i = hand.index(u)
+        if (not w or s.owner(w)!=u or not s.real(u) or s.real(u)!=s.card(u)
+                or s.uid(p,HAND,i)!=u or u in s.held or (at,u) in s.excluded
+                or s.stay.get(u,-1)>=at or s.e("DuelGetHandCardOpen",p,i)&255
+                or s.e("DuelGetCardFace",p,HAND,i)&255):
+            return False
+        history = book.ways[w]
+        cut = next((j for j,t in enumerate(history) if book.mixed[t]==m),None)
+        if cut is None:
+            return False
+        prefix[u],tail[u] = history[:cut],history[cut:]
+        entry = tail[u][0]
+        if (entry in stays or len(tail[u])!=1 or book.name[entry] or book.kind[entry]
+                or book.never.get(entry) or entry in book.confirmed_names
+                or u in slots and book.about[at+group.index(u)]!=entry
+                or not any(book.name[t] or t in book.confirmed_names for t in prefix[u])
+                or not book.sound(history)):
+            return False
+        stays.add(entry)
+    if (shown_after_shuffle(s,m,stays) or any(t in stays for t in book.about[shuffle+1:at])
+            or any(not book.sound(prefix[a]+tail[b]) or not book.sound(prefix[b]+tail[a])
+                   for a in original for b in eligible)):
+        return False
+    # All pairings are equivalent. Select in stable hand order, once.
+    for a,b in zip(original,eligible):
+        book.trade(m,s.way(a),s.way(b))
+        s.exchange(p,HAND,slots[a],hand.index(b))
+    s.stats["full hidden hand group returned to shuffled deck"] += 1
+    return True
+
+
 def bind_group_hand(s,group,slots):
     """Bind one missing hand member using the whole public group.
 
@@ -2331,13 +2407,11 @@ def bind_group_hand(s,group,slots):
     menu = s.e.list()
     offered = {u:zone for _,u,zone,*_ in menu["items"]}
     missing = [u for u in group if u not in offered]
-    if (len(missing)!=1 or missing[0] not in slots or menu["min"]!=1 or menu["max"]!=1 or menu["multi"]
+    if (not missing or any(u not in slots for u in missing) or menu["min"]!=1 or menu["max"]!=1 or menu["multi"]
             or len(offered)!=len(menu["items"]) or caller in offered
             or any(not u or not name or u&1!=p or zone not in (HAND,GRAVE) or s.first(s.card(u))!=name
                    or u not in (hand if zone==HAND else grave) for name,u,zone,*_ in menu["items"])):
         return False
-    old, = missing
-    mark = at+group.index(old)
     book = s.book
     used = set()
     for offset,u in enumerate(group):
@@ -2349,6 +2423,10 @@ def bind_group_hand(s,group,slots):
                 or not w or book.of[evidence]!=w or s.owner(w)!=u or s.uid(p,HAND,slots[u])!=u):
             return False
         used.add(evidence)
+    if len(missing)>1:
+        return (len(missing)==len(slots) and complete_hand_payment(s,group,slots,offered,caller))
+    old, = missing
+    mark = at+group.index(old)
     stay,x = book.about[mark],s.way(old)
     if (not stay or not x or book.of[stay]!=x or book.about[mark+len(group)]!=stay
             or (m:=book.mixed[stay]) is None):

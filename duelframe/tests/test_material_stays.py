@@ -570,6 +570,101 @@ class MaterialStays(unittest.TestCase):
         self.assertEqual(s.book.crossed,[])
         self.assertFalse(piles.bind_shuffled_material(s))
 
+    def whole_group(self):
+        s = self.s
+        s.next,s.cursor = 0,1
+        s.first = lambda x:x
+        s.public.activating,s.public.locked = None,[]
+        hand = self.zones[HAND] = [50,52,54,56]
+        self.zones.update({DECK:list(range(20)),EXTRA:list(range(10)),2:[]})
+        s.uid = lambda p,z,i:self.zones[z][i]
+        s.stats = Counter()
+        top = GRAVE | 3<<8
+        s.want = [["HandShuffle",0,0,0,0],["CardLockon",0,HAND,1,0],
+                  ["CardLockon",0,top,1,0],["CardLockon",0,top,1,0],["CardLockon",0,HAND|1<<8,1,0],
+                  ["CardMove",0,slot(HAND),slot(DECK,up=False),0],
+                  ["CardMove",0,slot(GRAVE,3),slot(DECK,up=False),101],
+                  ["CardMove",0,slot(GRAVE,2),slot(EXTRA,up=False),102],
+                  ["CardMove",0,slot(HAND),slot(DECK,up=False),0],["DeckShuffle",0,0,0,0],
+                  ["CardMove",3<<16,slot(GRAVE,1),slot(2),103],["RunSpSummon",slot(2),0,0,103],
+                  ["CutinSuccess",0,0,5,103]]
+        labels = s.seat.stays
+        s.arrivals.by_row = {6:labels[10],7:labels[30],10:labels[40]}
+        s.arrivals.raised = {2:labels[10],3:labels[30]}
+        s.waiting = ("RunList",0,39,0,0)
+        s.e = Mock(waiting=s.waiting)
+        s.e.side_effect = lambda fn,*args:len(self.zones[args[1]]) if fn=="DuelGetCardNum" else 0
+        self.board = dict(my_player=1,counts=[[0]*18 for _ in (0,1)],cards=[
+            dict(player=0,locate=z,index=0,card_id=cid,face_up=True) for z,cid in ((GRAVE,101),(2,103))])
+        self.board["counts"][0][HAND:OUT] = [2,11,23,1]
+        self.board["counts"][0][2] = 1
+        ask = ["RunDialog",4,1,3]
+        self.facts = dict(log_at=1,log=s.want[1:],hand=[],ask=ask,pile_refs=[[6,1],[7,3],[10,4]],chain=[])
+        s.asked = [dict(end=len(s.want),ask=ask,said=[dict(facts=self.facts,frame=dict(board=self.board))])]
+        book = s.book = Ledger(lambda *args:True)
+        origins = [book.new(None) for u in hand]
+        for stay,mid in zip(origins,(111,112,113,114)):
+            book.name[stay] = mid
+        self.stays = book.mix(0,origins)
+        book.about = [0]*len(s.want)
+        book.about[1] = book.about[5] = self.stays[0]
+        book.about[4] = book.about[8] = self.stays[1]
+        ways = dict(zip(hand,range(1,5)))
+        s.way = ways.get
+        s.owner = {w:u for u,w in ways.items()}.get
+        s.card = s.real = lambda u:book.label(ways[u]) if u in ways else labels[u][3]
+        s.e.list.return_value = dict(multi=0,min=1,max=1,items=[
+            [114,56,HAND],[101,10,GRAVE],[102,30,GRAVE],[113,54,HAND]])
+        s.stack = [SimpleNamespace(cursor=1,next=0,n=1,waiting=("WaitInput",2,0,2,0),
+                                   ways=[[("DuelComDoCommand",0,GRAVE,4,2)]])]
+        def exchange(p,z,i,j):
+            self.assertEqual((p,z),(0,HAND))
+            hand[i],hand[j] = hand[j],hand[i]
+        s.exchange = exchange
+        return s
+
+    def test_complete_payment_uses_stable_hand_order_and_no_invented_name(self):
+        s = self.whole_group()
+        self.assertTrue(piles.bind_shuffled_material(s))
+        self.assertEqual(self.zones[HAND],[54,56,50,52])
+        self.assertEqual(piles.material_group(s),([54,10,30,56],{54:0,56:1}))
+        self.assertEqual([s.real(u) for u in self.zones[HAND]],[113,114,111,112])
+        self.assertEqual([s.book.of[t] for t in self.stays],[3,4,1,2])
+        self.assertEqual((s.book.swaps,s.book.crossed),(2,[]))
+        self.assertFalse(piles.bind_shuffled_material(s))
+
+    def test_no_partial_matching_or_trade_of_identified_slots(self):
+        for problem in ("menu","order","hand","deck","refs","placement","identity","constraint","cross","reserved","moved"):
+            self.setUp()
+            s = self.whole_group()
+            if problem=="menu":
+                s.e.list.return_value["items"].pop(0)
+            elif problem=="order":
+                s.want[4][2] ^= 256
+            elif problem=="hand":
+                self.facts["hand"] = [[1,112]]
+            elif problem=="deck":
+                self.board["counts"][0][DECK] += 1
+            elif problem=="refs":
+                self.facts["pile_refs"][0][1] += 1
+            elif problem=="placement":
+                self.board["cards"][-1]["card_id"] = 104
+            elif problem=="identity":
+                s.book.name[self.stays[-1]] = 114
+            elif problem=="constraint":
+                s.book.never[self.stays[1]].add(113)
+            elif problem=="cross":
+                # Only a noncanonical pairing would violate this old
+                # target. The whole group must still be interchangeable.
+                s.book.excluded[self.stays[1]] = {s.book.ways[3][0]}
+            elif problem=="reserved":
+                s.held.add(54)
+            elif problem=="moved":
+                s.book.about[5] = self.stays[3]
+            self.assertFalse(piles.bind_shuffled_material(s),problem)
+            self.assertEqual(self.zones[HAND],[50,52,54,56])
+            self.assertEqual(s.book.swaps,0)
+
     def test_later_disclosure_rules_out_only_that_candidate(self):
         s = self.paid_hand()
         s.e.list.return_value["items"].append([108,58,HAND])
