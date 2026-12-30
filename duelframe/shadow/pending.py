@@ -4,6 +4,7 @@ Engine checks the build before creating this buffer. Both the pending
 animation and its rule data must describe the same operation.
 """
 
+from math import gcd
 import struct
 
 QUEUE, LENGTH = 18264, 20312
@@ -269,13 +270,17 @@ def equipment_count(s, calls=None):
         return None
     work = s.e.work
     if (len(work) < COST_MASK+4 or word(work,DIALOG_KIND) != 13 or word(work,DIALOG_PLAYER) != s.him
-            or (word(work,OPERATION),word(work,STAGE)) not in ((13,2),(20,3),(1,10),(6,6))):
+            or (word(work,OPERATION),word(work,STAGE)) not in ((13,2),(20,3),(1,10),(6,6),(4,3))):
         return None
     mask = word(work,COST_MASK)
     low,step,high = prompt[3]>>16&15,prompt[3]>>20&15,prompt[3]>>24
     if mask:
-        if (not 1 <= low <= high < 16 or not step or (high-low)%step
-                or mask != sum(1<<n for n in range(low,high+1,step))):
+        # The prompt describes a range, not necessarily a filled one.
+        # E.g. levels 1, 4 and 6 share unit spacing, with holes. The
+        # live mask must still reproduce both endpoints and the step.
+        levels = [n for n in range(mask.bit_length()) if mask & (1<<n)]
+        if (not 1 <= low <= high < 16 or levels[0] != low or levels[-1] != high
+                or step != (gcd(*(n-low for n in levels[1:])) or 1)):
             return None
     elif (low,step,high) != (0,1,0):
         return None

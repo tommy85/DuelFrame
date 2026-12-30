@@ -108,6 +108,30 @@ class Numeric(unittest.TestCase):
             self.assertEqual(pending.word(s.e.work,pending.COST_MASK),mask|4)
             self.assertEqual(s.e.work[:pending.COST_MASK],original[:pending.COST_MASK])
 
+    def test_irregular_level_set_requires_matching_endpoints_and_step(self):
+        s = self.prepare()
+        s.e.waiting = s.waiting = ("RunDialog",13,330,6<<24|1<<20|1<<16|331,0)
+        for mask in (0x50,0x53,0x12,0x152,0x42):
+            struct.pack_into("<I",s.e.work,pending.COST_MASK,mask)
+            self.assertIsNone(pending.equipment_count(s))
+        struct.pack_into("<I",s.e.work,pending.COST_MASK,0x52)
+        self.assertEqual(pending.equipment_count(s),2)
+        self.assertEqual(pending.word(s.e.work,pending.COST_MASK),0x52)
+        self.assertEqual(pending.equipment_count(s,[("DuelDlgSetResult",2)]),2)
+        self.assertEqual(pending.word(s.e.work,pending.COST_MASK),0x56)
+
+    def test_quantity_after_the_previous_operation_still_needs_its_own_receipt(self):
+        s = self.prepare()
+        s.e.waiting = s.waiting = ("RunDialog",13,330,1<<24|1<<20|1<<16|331,0)
+        struct.pack_into("<II",s.e.work,pending.OPERATION,4,3)
+        struct.pack_into("<I",s.e.work,pending.COST_MASK,2)
+        self.assertEqual(pending.equipment_count(s),2)
+        struct.pack_into("<II",s.e.work,pending.OPERATION,4,2)
+        self.assertIsNone(pending.equipment_count(s))
+        struct.pack_into("<II",s.e.work,pending.OPERATION,4,3)
+        s.want[1][4] = 0
+        self.assertIsNone(pending.equipment_count(s))
+
     def test_stale_equipment_count_and_incomplete_receipt_are_rejected(self):
         s = self.prepare()
         s.e.waiting = s.waiting = ("RunDialog",13,330,3<<24|1<<20|1<<16|331,0)
