@@ -110,8 +110,33 @@ class Declare(unittest.TestCase):
 
     def test_current_catalogue_is_loaded_by_both_clients(self):
         menus, hints, purposes = declarations()
-        self.assertEqual(set(menus), {140, 143, 147})
+        self.assertEqual(set(menus), {140, 141, 143, 147})
         self.assertTrue(hints and hints <= purposes)
+
+    def test_any_main_deck_name_uses_the_native_non_extra_predicate(self):
+        cards = Cards.load()
+        rows, selection = names_menu(kind=141)
+        self.assertEqual(selection["declaration"],"main")
+        names = [r["card_id"] for r in rows]
+        pool = declarations()[0][140][1]
+        types = lambda mid:cards.stats[cards.art.get(cards.md[mid],cards.md[mid])][0]
+        self.assertEqual(names,[mid for mid in pool if not types(mid)&0x4802040])
+        question = Question.__new__(Question)
+        question.me,question.messages,question.actions = 0,[],rows
+        question.tell = SimpleNamespace(cards=cards)
+        question.facts = dict(activating=dict(card=10938))
+        question.now = SimpleNamespace(data=dict(prompt="RunList",subtype=141,selection=selection),
+                                       semantic=[(142,0,cards.md[mid]) for mid in names])
+        accept = question.name()
+        self.assertEqual(question.messages,[bytes.fromhex("02030034020000"),
+                                            bytes.fromhex("8e0003402080040201004007000040")])
+        for kind in (1,2,4):
+            index = next(i for i,mid in enumerate(names) if types(mid)&kind)
+            self.assertEqual(accept(struct.pack("<I",cards.md[names[index]])),(index,()))
+        for kind in (0x40,0x2000,0x800000,0x4000000):
+            uid = next(mid for mid in pool if types(mid)&kind)
+            with self.assertRaises(ValueError):
+                accept(struct.pack("<I",cards.md[uid]))
 
     def test_chain_marker_rejects_wrong_zone_different_source_and_different_link(self):
         for phase in ("happen", "set", "run", "step", "link", "replace"):
@@ -168,7 +193,7 @@ class Declare(unittest.TestCase):
         self.assertGreater(len(codes), 256)
 
     def test_complete_solo_http_body_without_a_local_engine_in_both_output_modes(self):
-        for kind in (140, 143, 147):
+        for kind in (140, 141, 143, 147):
             with self.subTest(kind=kind):
                 self.check_solo_name_request(kind)
 
@@ -180,7 +205,7 @@ class Declare(unittest.TestCase):
         frame = dict(board=board, choices=managed, selection=selection, window="RunList", subtype=kind, gate="HUD")
         q = dict(duel="solo", seq=1, frame=frame, armed=True, events=[], facts_version=9,
                  facts=dict(ask=["RunList", 0, kind, 0], log_at=10, log=[], texts=[[0, 0]] * len(rows)))
-        if kind in (140, 143):
+        if kind in (140, 141, 143):
             self.assertGreater(len(json.dumps(q).encode()), LARGEST)
         end = dict(q, seq=2, armed=False, frame=dict(frame, choices=[]), events=[
             dict(name="Submitted", request=1, choice=7), dict(name="Outcome", result="Win"), dict(name="Detached")])
@@ -232,7 +257,7 @@ class Declare(unittest.TestCase):
                     names_menu(kind=147, items=[[8]])
 
     def test_monster_declarations_ignore_an_illegal_leftover_row(self):
-        for kind in (143,147):
+        for kind in (141,143,147):
             label, names, _ = declarations()[0][kind]
             stale = next(i for i in declarations()[0][140][1] if i not in names)
             for low, high, multi in ((1,1,False),(3,3,True),(0,0,False)):

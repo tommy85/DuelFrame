@@ -13,7 +13,7 @@ TABLE = Path(__file__).with_name("cards.json")
 EXTRA_MONSTER_TYPES = 0x40 | 0x2000 | 0x800000 | 0x4000000  # Fusion, Synchro, Xyz, Link
 # Typed searches use the public catalogue. Other declaration types
 # enumerate a particular set of names supplied with the question.
-NAME_SEARCHES = {140: "card", 143: "monster", 147: "normal"}
+NAME_SEARCHES = {140: "card", 141: "main", 143: "monster", 147: "normal"}
 
 # Master Duel's monster Type numbers as YGOPro race bits. The standalone
 # shadow and the observation converter need the same public mapping.

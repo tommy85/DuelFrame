@@ -52,8 +52,12 @@ def build(project, table):
         return dict(kind=kind, opcodes=ops, ids=sorted(mid for c, mid in available.items() if include(c, types[c])))
 
     is_type, is_code, either, both = 0x40000102, 0x40000100, 0x40000005, 0x40000004
+    # SelAllDeck searches the public catalogue of main-deck names.
+    # Its scope is independent of either player's current recipe.
+    extra_types, negate = 0x40 | 0x2000 | 0x800000 | 0x4000000, 0x40000007
     menus = {
         "140": menu("card", [1], lambda c, t: True),
+        "141": menu("main", [extra_types, is_type, negate], lambda c, t: not t & extra_types),
         "143": menu("monster", [1, is_type], lambda c, t: t & 1),
         "147": menu("normal", [1, is_type, 16, is_type, original, is_code, either, both],
                     lambda c, t: t & 1 and (t & 16 or c == original)),

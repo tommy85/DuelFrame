@@ -527,7 +527,7 @@ internal sealed partial class Game
 
     NameMenu? TypedMenu(int type)
     {
-        var kind = type switch { 140 => "card", 143 => "monster", 147 => "normal", _ => null };
+        var kind = type switch { 140 => "card", 141 => "main", 143 => "monster", 147 => "normal", _ => null };
         if (kind == null) return null;
         if (!NameMenus.Value.TryGetValue(type, out var menu) || menu.Kind != kind || menu.Ids.Length == 0)
             throw new InvalidOperationException("Missing or mismatched name catalogue");

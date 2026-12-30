@@ -217,7 +217,7 @@ internal static class DesktopTests
         }
         catch (InvalidOperationException) { }
         Check(Fake.Calls == before + 1);
-        foreach (var (type, kind) in new[] { (140, "card"), (147, "normal") })
+        foreach (var (type, kind) in new[] { (140, "card"), (141, "main"), (147, "normal") })
         {
             var typed = new List<Game.Choice>();
             var menu = game.NameOptions(type, typed);
@@ -232,7 +232,7 @@ internal static class DesktopTests
         Fake.Bounds = (1, 1);
         Check(game.NameOptions(145, new List<Game.Choice>()) == null);
         Fake.ListIds = new[] { 70, 71, 72 };
-        foreach (var (type, kind) in new[] { (143, "monster"), (147, "normal") })
+        foreach (var (type, kind) in new[] { (141, "main"), (143, "monster"), (147, "normal") })
         {
             var rows = new List<Game.Choice>();
             Check(game.NameOptions(type, rows)?.declaration == kind && rows.Count > 256);
