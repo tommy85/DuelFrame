@@ -567,6 +567,86 @@ def revealed_graves(s, cards=None):
     return offered.index(order[n])
 
 
+def recovered_group(s,cards):
+    """Several lists can choose before any recovered card actually
+    moves. Count confirmed list replies across the mandatory/optional
+    boundary, and bind each by its public arrival rather than its name."""
+    p,at = s.him,s.cursor
+    if (s.next>=len(s.asked) or at<2 or not cards or not getattr(s,"arrivals",None)
+            or s.waiting not in (("RunList",p,6,0,p),("RunList",p,39,0,p))
+            or s.public.said!=dict(text=88,mix=[]) or s.public.activating or s.public.locked
+            or not (link:=resolving_link(s.public,p)) or link[2]!=1
+            or s.want[at-2:at]!=[["ChainRun",*link],["ChainStep",link[0],link[1],0,link[3]]]
+            or not s.uids[at-2] or s.public.chain[0].get("uid")!=s.uids[at-2]):
+        return None
+    q = s.asked[s.next]
+    stop = q["end"]
+    if not at<stop<=len(s.want) or not q.get("said"):
+        return None
+    packet = q["said"][0]
+    board,facts = packet["frame"]["board"],packet["facts"]
+    grave,hand = s.pile(p,GRAVE),s.pile(p,HAND)
+    if (len(grave)!=s.e("DuelGetCardNum",p,GRAVE) or len(hand)!=s.e("DuelGetCardNum",p,HAND)
+            or len(set(grave+hand))!=len(grave)+len(hand) or not all(grave+hand)
+            or facts.get("chain")!=[] or facts.get("locked")!=[] or facts.get("resolving") is not None):
+        return None
+    sequence,refs = [],[]
+    i = at
+    while i<stop and s.want[i][:2]==["CardMove",0]:
+        _,_,src,dest,mid = s.want[i]
+        count = len(sequence)
+        j = len(hand)+count
+        u = current(s,i)
+        if (not mid or count>=len(grave) or not u or u&1!=p or u not in grave or u in sequence
+                or s.arrivals.by_row[i][1:]!=(p,GRAVE,mid)
+                or src!=1<<14 | (len(grave)-1-count)<<6 | GRAVE<<1 | p
+                or dest!=j<<6 | HAND<<1 | p or i+1>=stop
+                or s.want[i+1]!=["CardLockon",p,j<<8 | HAND,2,mid]):
+            return None
+        sequence.append(u)
+        refs.append([i,s.arrivals.by_row[i][0]])
+        i += 2
+    if i<stop and s.want[i]==["DeckShuffle",p,0,0,0]:
+        i += 1
+    if (len(sequence)<2 or i+2>stop or s.want[i:i+2]!=[["ChainEnd",*link],["HandShuffle",p,0,0,0]]
+            or any(r[0] not in ("BattleAttack","PhaseChange") for r in s.want[i+2:stop])
+            or [r for r in facts.get("pile_refs",()) if at<=r[0]<stop]!=refs
+            or board["counts"][p][HAND]!=len(hand)+len(sequence)
+            or not visible_order(s,packet,p,GRAVE,[u for u in grave if u not in sequence])):
+        return None
+    steps = []
+    for point in reversed(s.stack):
+        if point.cursor!=at:
+            break
+        steps.append(point)
+    # The public group is complete. A contradictory local path is
+    # not permission to choose a different same-name instance.
+    if len(steps)>len(sequence) or s.waiting[2]!=(39 if steps else 6):
+        return []
+    for j,point in enumerate(reversed(steps)):
+        kind = 39 if j else 6
+        if (point.waiting!=("RunList",p,kind,0,p) or point.next!=s.next or point.why!=f"RunList {p} {kind}"
+                or not 0<point.n<=len(point.ways) or not point.offer
+                or len(set(point.offer))!=len(point.offer) or not set(point.offer)<=set(grave)
+                or not set(sequence[j:])<=set(point.offer) or set(point.offer).intersection(sequence[:j])):
+            return []
+        reply = dict(api="list",args=[point.offer.index(sequence[j])])
+        if point.ways[point.n-1]!=d.submit(None,"RunList",kind,reply):
+            return []
+    used = set(sequence[:len(steps)])
+    if (len({u for _,u,_ in cards})!=len(cards) or any(
+            u in used or u not in grave or z!=GRAVE or not mid or mid!=s.card(u)
+            for mid,u,z in cards)):
+        return []
+    if len(steps)==len(sequence):
+        return [d.submit(None,"RunList",39,dict(api="pass",args=[]))]
+    offered = {u:i for i,(_,u,_) in enumerate(cards)}
+    if not set(sequence[len(steps):])<=offered.keys():
+        return []
+    index = offered[sequence[len(steps)]]
+    return [d.submit(None,"RunList",s.waiting[2],dict(api="list",args=[index]))]
+
+
 def selection(shadow, cards, low, high, multi, taken):
     """Bind a selection only within the currently observed interval.
     Adjacent lists can share the same promoted slot. Stop at the first

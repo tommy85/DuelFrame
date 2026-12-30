@@ -4998,6 +4998,11 @@ class Rules:
                 p.offer[call[1]] for call in p.ways[p.n - 1] if call[0] == "DuelListSetCardExData" and call[2] == 1 and call[1] < len(p.offer)
             ] + taken
         cards = [x[:3] for x in xs]
+        if (b in (6,39) and not multi and low==high==1 and rows and rows[0][:2]==["CardMove",0]
+                and (group:=piles.recovered_group(self,cards)) is not None):
+            if group:
+                self.stats["recoveries bound by arrival and confirmed prefix"] += 1
+            return group
         if (b == 6 and not multi and low == high == 1
                 and (index := piles.revealed_graves(self,cards)) is not None):
             self.stats["reveals bound by graveyard arrivals"] += 1
