@@ -7,6 +7,29 @@ identify a choice. They do not specify the outcome of a future toss.
 FIELD = 12
 
 
+def continued(seat,before,facts):
+    """An automatic receipt is not a seat decision. Retain just the
+    two possible preceding rows of this still unpublished interval.
+    No handle is added to the observation sent to another process."""
+    if facts["log_at"]+len(facts["log"])!=seat.told or seat.log:
+        raise ValueError("non-contiguous automatic acknowledgement")
+    seat.coin_prefix = facts["log"][-2:]
+    if facts.get("throws"):
+        seat.coin_throw = facts["throws"][-1][0]
+    source,pending = before
+    if source and source[0]==seat.told and present(seat,source):
+        seat.coin_source = source
+    if (pending and pending[0]==seat.told-1 and present(seat,pending)
+            and not any(mark[0]==pending[0] for mark in facts.get("coin_marks",()))):
+        seat.awaiting_coin = pending
+
+
+def recent(seat,count):
+    if len(seat.log)>=count:
+        return seat.log[-count:]
+    return (seat.coin_prefix+seat.log)[-count:]
+
+
 def resolution(rows, i, player):
     if not 2 <= i < len(rows):
         return None
@@ -27,14 +50,21 @@ def on_table(e,p,z,uid,mid):
             and e.card(uid) == mid)
 
 
+def present(seat,marker):
+    _,uid,p,z,_,mid,field_uid,field_mid = marker
+    return (p==1-seat.me and on_table(seat.e,p,z,uid,mid)
+            and on_table(seat.e,p,FIELD,field_uid,field_mid))
+
+
 def begin(seat,field_uid):
     """Require an unmarked, visible monster in the resolving link
     and the visible field card that replaces the ordinary toss."""
     seat.coin_source = None
     p = 1-seat.me
-    if len(seat.log) < 2:
+    pair = recent(seat,2)
+    if len(pair) < 2:
         return
-    step,mark = seat.log[-2:]
+    step,mark = pair
     if (step[0] != "ChainStep" or step[1] != p*257 or not 0 <= step[2] < 7
             or not step[4] or not mark[4] or mark != ["CardHappen",p | FIELD<<1,mark[4],0,mark[4]]):
         return
@@ -57,8 +87,7 @@ def observe(seat):
     if pending is None:
         return
     at,uid,p,z,number,mid,field_uid,field_mid = pending
-    if (at != seat.told + len(seat.log)-1 or not seat.log or not on_table(seat.e,p,z,uid,mid)
-            or not on_table(seat.e,p,FIELD,field_uid,field_mid)):
+    if (at != seat.told + len(seat.log)-1 or not (seat.log or seat.coin_prefix) or not present(seat,pending)):
         seat.awaiting_coin = None
         return
     flags = seat.e("DuelGetThisCardEffectFlags",p,z) & 255
@@ -70,10 +99,10 @@ def observe(seat):
 
 def ended(seat,uid):
     source,seat.coin_source = seat.coin_source,None
-    info = resolution(seat.log,len(seat.log)-1,1-seat.me)
+    info = resolution(recent(seat,3),2,1-seat.me)
     at = seat.told+len(seat.log)-1
     # Actual tosses and rolls live between consecutive log rows.
-    if seat.throws and seat.throws[-1][0] >= at-1:
+    if seat.throws and seat.throws[-1][0] >= at-1 or seat.coin_throw is not None and seat.coin_throw>=at-1:
         return
     if uid and info and source and source[:6] == (at,uid,*info):
         seat.awaiting_coin = source

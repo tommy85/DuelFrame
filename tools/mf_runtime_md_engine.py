@@ -24,7 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from duelframe.cards import Cards  # noqa: E402
 from duelframe.traits import WHOLE as RITUAL_LEVEL  # noqa: E402
-from duelframe.shadow import AHEAD, alike, needs  # noqa: E402
+from duelframe.shadow import AHEAD, alike, coin, needs  # noqa: E402
 from duelframe.shadow.client import Process  # noqa: E402
 from duelframe.shadow.display import events as display_events  # noqa: E402
 from duelframe.shadow.engine import (ASKING, AUTO, COUNTED, DECK, EXTRA, FACTS, HAND, NOTICES, PILES, RESULTS, SCALES, TARGET, VIEWS,  # noqa: E402
@@ -158,6 +158,14 @@ class Room:
         if view == "RunDialog" and kind == 4 and rest[0] == 1 and (rest[1] & 4 and shut or not rest[1] and said["frame"]["board"]["phase"] > 1):
             return take([0])
         return None
+
+    def request(self):
+        """Carry public status only over a receipt the room withholds."""
+        before = self.seat.coin_source,self.seat.awaiting_coin
+        said,row = self.told(self.seat.request(True))
+        if row is not None:
+            coin.continued(self.seat,before,said["facts"])
+        return said,row
 
     def told(self, said):
         """The question as a room asks it, its facts the engine's word for what is not known yet left out; the row the client takes by itself, or None."""
@@ -360,9 +368,8 @@ def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, follower
                         raise ValueError("the zone chosen is not offered")
                     calls = submit(e, view, a, row)
                     break
-                said, alone = seat.request(True), None
+                said, alone = rooms[who].request() if rooms else (seat.request(True),None)
                 if rooms:
-                    said, alone = rooms[who].told(said)
                     if alone is None:
                         try:
                             said = rooms[who].look(said)

@@ -616,6 +616,7 @@ class Seat:
         self.field_snapshot, self.resolved_field = None, None
         self.level_changes, self.race_changes, self.face_types = [], [], {}
         self.coin_source,self.awaiting_coin,self.coin_marks = None,None,[]
+        self.coin_prefix,self.coin_throw = [],None
         # The converter counts movements only. The shadow also assigns a
         # fresh number when a banished card becomes visible without moving.
         self.stay_count, self.stays = 0, {}
@@ -1488,6 +1489,7 @@ class Seat:
             if self.grave_marks:
                 out["facts"]["grave_marks"], self.grave_marks = self.grave_marks,[]
             self.coin_source = self.awaiting_coin = None
+            self.coin_prefix,self.coin_throw = [],None
             out["facts"].update(self.ahead(frame, out["facts"]))
             self.told, self.log = self.told + len(self.log), []
         return out

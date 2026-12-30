@@ -62,6 +62,95 @@ class CoinStatus(unittest.TestCase):
         self.assertEqual(self.seat.terminal(1,1)["coin_marks"],terminal["coin_marks"])
         self.assertFalse(self.seat.awaiting_coin)
 
+    def driver(self):
+        from tools.mf_runtime_md_engine import Room as Driver
+        self.seat.menu.return_value = (1,[dict(args=[1])],None)
+        self.seat.facts.side_effect = lambda *args:dict(ask=list(self.seat.prompt),texts=[[0,0]])
+        return Driver(self.seat,None,[],False)
+
+    def test_automatic_receipts_in_both_gaps_preserve_one_public_mark(self):
+        room = self.driver()
+        self.seat.prompt = ("RunDialog",2,1,66)
+        self.assertEqual(room.request()[1],0)
+        self.begin()
+        self.assertEqual(room.request()[1],0)
+        self.seat.request(False)
+        self.status.update(effect=1,param=2)
+        self.end()
+        self.assertEqual(room.request()[1],0)
+        self.seat.prompt = ("RunDialog",4,1,1)
+        sent,auto = room.request()
+        self.assertIsNone(auto)
+        facts = sent["facts"]
+        self.assertEqual((facts["log_at"],len(facts["log"])),(11,3))
+        self.assertEqual(facts["coin_marks"],[self.mark])
+        self.assertEqual(coin.read(facts["log"],11,facts["coin_marks"],0),{13:(0,3,1,71,1)})
+        self.assertNotIn("coin_marks",engine.service_frame(sent)["facts"])
+        self.assertNotIn("coin_marks",room.request()[0]["facts"])
+
+    def test_real_question_or_toss_cuts_the_automatic_context(self):
+        for reason in ("real","toss","dice","move"):
+            with self.subTest(reason=reason):
+                self.setUp()
+                room = self.driver()
+                self.begin()
+                self.seat.prompt = ("RunDialog",3 if reason=="real" else 2,1,66)
+                if reason in ("toss","dice"):
+                    self.seat.event("RunCoin" if reason=="toss" else "RunDice",0,0,1,None)
+                room.request()
+                if reason=="move":
+                    self.seat.log.append(["CardMove",0,16390,16416,71])
+                self.status.update(effect=1,param=2)
+                self.end()
+                self.seat.prompt = ("RunDialog",4,1,1)
+                self.assertNotIn("coin_marks",room.request()[0]["facts"])
+
+    def test_status_delayed_past_ack_is_observed_once(self):
+        room = self.driver()
+        self.begin()
+        self.end()
+        self.seat.prompt = ("RunDialog",2,1,66)
+        self.assertEqual(room.request()[1],0)
+        self.status.update(effect=2,param=1)
+        self.assertEqual(room.request()[1],0)
+        self.seat.prompt = ("RunDialog",4,1,1)
+        facts = room.request()[0]["facts"]
+        self.assertEqual(facts["coin_marks"],[[*self.mark[:5],2,1]])
+        self.assertFalse(self.seat.awaiting_coin)
+
+    def test_receipt_never_restores_an_interrupted_source_or_result(self):
+        for complete in (False,True):
+            for pos in (0,1):
+                for reason in ("hidden","changed"):
+                    with self.subTest(complete=complete,pos=pos,reason=reason):
+                        self.setUp()
+                        room = self.driver()
+                        self.begin()
+                        if complete:
+                            self.end()
+                        self.seat.prompt = ("RunDialog",2,1,66)
+                        cell = self.e.s.order[pos]
+                        card = self.e.s.cards[pos]
+                        if reason=="hidden":
+                            card["flags"] = 0
+                        else:
+                            before,cell["uid"] = cell["uid"],44
+                            self.e.s.cards.append(dict(uid=44,id=card["id"],flags=FACE))
+                            self.e.changed()
+                        self.assertEqual(room.request()[1],0)
+                        self.assertFalse(self.seat.coin_source)
+                        self.assertFalse(self.seat.awaiting_coin)
+                        if reason=="hidden":
+                            card["flags"] = FACE
+                        else:
+                            cell["uid"] = before
+                            self.e.changed()
+                        self.status.update(effect=1,param=2)
+                        if not complete:
+                            self.end()
+                        self.seat.prompt = ("RunDialog",4,1,1)
+                        self.assertNotIn("coin_marks",room.request()[0]["facts"])
+
     def test_no_sample_from_hidden_replaced_unrelated_or_previously_marked_source(self):
         for reason in ("hidden","different","field","stale","incomplete","moved","unrelated","other","later"):
             with self.subTest(reason=reason):
