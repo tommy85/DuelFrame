@@ -1679,6 +1679,27 @@ class Rules:
         if uid and len(matches) == 1:
             return [("DuelComDoCommand", player, d.NOWHERE, matches[0], 3)]
 
+    def paid_maintenance(self, uid, mix):
+        """The source announcement can precede an automatic response.
+        Require the public debit pair from this exact face-up instance."""
+        at,p = self.cursor,self.him
+        if (not uid or self.waiting != ("RunDialog",3,1,uid,p) or self.e.waiting != self.waiting
+                or self.public.chain or self.next >= len(self.asked) or not 0 < at <= len(self.uids)
+                or self.uids[at-1] != uid or not at+2 <= self.asked[self.next]["end"] <= len(self.want)):
+            return False
+        events = self.want[at-1:at+2]
+        source = self.maintenance_source(events)
+        if not source:
+            return False
+        _,z,mid = source
+        amount = -events[1][2]
+        return (events[0] == ["CardHappen",p | z<<1,mid,0,mid]
+                and not events[1][4] and not events[2][4]
+                and mix == [[1,232],[8,amount],[d.INS_CARD,mid]]
+                and self.uid(p,z,0) == uid and self.card(uid) == mid
+                and bool(self.e("DuelGetCardFace",p,z,0)&255)
+                and self.e("DuelGetLP",p) > amount)
+
     def owed(self):
         """The calls for what the time itself offers him: what an effect has left to be done in the phase need not leave a row before I am asked."""
         if self.waiting[0] != "WaitInput" or self.waiting[1] not in (4, 5):
@@ -5287,6 +5308,9 @@ class Rules:
                     self.stats[f"public {stat} change at resolution"] += 1
                     return [change]
                 words = [v for k, v in e.dialog()["mix"] if k == 1][:1] if b == 1 else [b]
+                if b == 1 and words == [232] and self.paid_maintenance(c,e.dialog()["mix"]):
+                    self.stats["maintenance confirmed by public LP debit"] += 1
+                    return [say(1)]
                 # Compare levels over the same public interval as shown_.
                 # No extra identity lookups are needed for the later rows.
                 if words == [463] and self.next < len(self.asked):

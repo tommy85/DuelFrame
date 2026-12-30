@@ -2221,6 +2221,40 @@ import duelframe.shadow
         rows[2][2] = -700
         self.assertIsNone(s.maintenance(rows))
 
+    def test_upkeep_requires_the_observed_charge_and_its_source(self):
+        s = Shadow.__new__(Shadow)
+        s.him,s.me,s.cursor,s.next = 1,0,1,0
+        s.uids = [13]
+        s.want = [["CardHappen",19,55,0,55], ["LifeDamage",1,-750,513,0], ["LifeDamage",1,-750,512,0]]
+        s.asked = [dict(end=3)]
+        s.public = SimpleNamespace(chain=[])
+        s.uid = lambda *at: 13 if at == (1,9,0) else 0
+        s.card = lambda uid: 55
+        s.waiting = ("RunDialog",3,1,13,1)
+        answers = dict(DuelGetCurrentPhase=1,DuelGetCardFace=1,DuelGetLP=4000)
+        s.e = Mock(waiting=s.waiting,side_effect=lambda op,*args:answers[op])
+        mix = [[1,232],[8,750],[engine.INS_CARD,55]]
+        self.assertTrue(s.paid_maintenance(13,mix))
+        s.e.dialog.return_value = dict(mix=mix)
+        s.stats,s.room = collections.Counter(),True
+        s.whose = lambda i:0
+        s.shown_draw_slot = lambda: None
+        s.own_activation_cost = lambda *args: None
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+        with patch.dict(s.asked[0],end=2):
+            self.assertEqual(len(s.ways()),2)
+        for obj,key,val in ((s.uids,0,15),(s.want[0],1,21),(s.want[0],2,54),(s.want[0],3,1),
+                            (s.want[1],1,0),(s.want[1],3,257),(s.want[2],3,256),(s.want[2],2,-500),
+                            (s.want[2],4,55),(mix[0],1,7),(mix[1],1,500),(mix[2],1,54),
+                            (s.asked[0],"end",2),(answers,"DuelGetCurrentPhase",2),
+                            (answers,"DuelGetCardFace",0),(answers,"DuelGetLP",750)):
+            with self.subTest(key=key,val=val):
+                previous,obj[key] = obj[key],val
+                self.assertFalse(s.paid_maintenance(13,mix))
+                obj[key] = previous
+        s.uid = lambda *at: 15
+        self.assertFalse(s.paid_maintenance(13,mix))
+
     def test_public_stats_resolve_only_the_unconfirmed_interval(self):
         def point(why, no):
             return SimpleNamespace(why=why, no=no, cursor=no, n=1, ways=[[1], [0]])
