@@ -196,6 +196,44 @@ class Disabled(unittest.TestCase):
         self.assertFalse(checks.constraints(s))
         self.assertEqual([self.cards[u] for u in (11,13)],[MONSTER,MONSTER])
 
+    def test_empty_resolution_after_our_response_and_priority_windows(self):
+        self.empty_grave()
+        s = self.s
+        link = dict(player=1,zone=GRAVE,number=1,card=54,effect=11,state=0,now=[1,GRAVE,0],targets=[])
+        prior = []
+        for i,ask in enumerate((["RunDialog",4,1,3],["WaitInput",5,0,2])):
+            f = dict(self.facts,ask=ask,chain=[link],pile_refs=[] if i else [[0,4]])
+            f["asking"] = dict(text=1) if not i else None
+            frame = dict(window=ask[0],subtype=ask[1],board=dict(self.board))
+            prior.append(dict(ask=ask,end=2,said=[dict(frame=frame,facts=f)]))
+        s.asked[:0],s.next = prior,2
+        self.facts["pile_refs"] = []
+        self.assertEqual(checks.constraints(s),{11:checks.TRAP,13:checks.TRAP})
+        packet = prior[0]["said"][0]
+        for show in (["RunDialog",4,1],["RunDialog",4,1,17]):
+            with patch.dict(prior[0],ask=show),patch.dict(packet["facts"],ask=show):
+                self.assertEqual(checks.constraints(s),{})
+        with patch.dict(packet["frame"],window="RunList"):
+            self.assertEqual(checks.constraints(s),{})
+        for zone in (HAND,DECK):
+            row = dict(player=1,locate=zone,index=0,card_id=33,face_up=False)
+            with patch.dict(packet["frame"]["board"],cards=[*self.board["cards"],row]):
+                self.assertEqual(checks.constraints(s),{})
+        for where,change in ((prior[0],dict(end=1)),(link,dict(now=[1,GRAVE,1])),
+                             (link,dict(targets=[[1,GRAVE,0]])),(link,dict(effect=12)),
+                             (prior[1]["said"][0]["facts"],dict(ask=["RunDialog",4,1,3])),
+                             (prior[0]["said"][0]["facts"],dict(pile_refs=[])),
+                             (prior[1]["said"][0]["facts"],dict(locked=[[1,DECK,2]])),
+                             (self.facts,dict(pile_refs=[[0,4]]))):
+            with patch.dict(where,change):
+                self.assertEqual(checks.constraints(s),{},change)
+        self.cards[11] = 92
+        with patch.dict(checks.MONSTER_TRAITS,{92:(1,2,3,0,0)}):
+            self.assertEqual(checks.constraints(s),{11:checks.TRAP,13:checks.TRAP})
+            s.loose = lambda u:u!=11
+            self.assertEqual(checks.constraints(s),{})
+        self.assertEqual(self.cards[11],92)
+
     def test_no_empty_resolution_if_target_move_disclosure_or_binding_conflicts(self):
         self.empty_grave()
         s = self.s

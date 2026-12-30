@@ -552,6 +552,59 @@ def back_index(shadow, cards, n):
             return matches[0]
 
 
+def verified_reveal_order(s, pile, order, after, stop):
+    """A missing first promotion is never proof on its own. Verify the
+    original pile, including the numbered stay at the first disclosed
+    position. Later public deposits can only append to that order."""
+    p = s.him
+    q = s.asked[s.next]
+    if not q.get("said") or not order:
+        return False
+    packet = q["said"][0]
+    board = packet["frame"]["board"]
+    if (board.get("my_player")!=s.me or not board.get("counts")
+            or any(x.get("face_up") is not True for x in board["cards"]
+                   if (x["player"],x["locate"])==(p,GRAVE))):
+        return False
+    expected = [u for u in pile if u not in order]+order
+    names = [s.card(u) for u in expected]
+    appended = {}
+    for at,(v,a,b,c,mid) in enumerate(s.want[after:stop],after):
+        if v=="CardMove":
+            if place(b)[:2]==(p,GRAVE):
+                return False
+            if place(c)[:2]==(p,GRAVE):
+                if place(c)[2]!=len(names) or not mid or c>>14!=1:
+                    return False
+                appended[len(names)] = at+1
+                names.append(mid)
+        elif (v=="CardLockon" and a&1==p and b&255==GRAVE
+              or v in ("CardFlipTurn","CardHappen") and place(a)[:2]==(p,GRAVE)):
+            return False
+    if board["counts"][p][GRAVE]!=len(names):
+        return False
+    shown = s.arrival_board(packet,p,GRAVE,len(names))
+    if not shown:
+        return False
+    visible,marks = shown
+    if (len(pile)-len(order) not in marks or visible!=dict(enumerate(names))):
+        return False
+    if appended:
+        old = {s.seat.pile_entry.get(u) for u in expected}
+        movements = {at:s.arrivals.movement.get(serial) for serial,at in s.arrivals.entered.items()}
+        if any(i in marks and (marks[i] in old or marks[i]!=movements.get(at))
+               for i,at in appended.items()):
+            return False
+    for i,u in enumerate(expected):
+        if i not in marks:
+            continue
+        stay = s.seat.stays.get(u)
+        if (not stay or stay[1:]!=(p,GRAVE,names[i])
+                or s.arrivals.movement.get(stay[0])!=marks[i] or s.seat.pile_entry.get(u)!=marks[i]):
+            return False
+    return True
+
+
 def _revealed_stays(s, *, together=False):
     """Read a complete reveal group at the start of the current resolution.
     A hand lock names its visible slot. A grave lock identifies the stay
@@ -559,7 +612,7 @@ def _revealed_stays(s, *, together=False):
     """
     p = s.him
     if (not (history := getattr(s,"arrivals",None)) or not getattr(history,"raised",{})
-            or not together and s.cursor not in history.raised
+            or not together and s.cursor not in history.raised and s.cursor+1 not in history.raised
             or not s.public.resolving or (s.public.said or {}).get("text") != 754
             or s.next >= len(s.asked)):
         return None
@@ -594,6 +647,16 @@ def _revealed_stays(s, *, together=False):
             at += 1
             continue
         stamp = history.raised.get(at)
+        if (not together and at==s.cursor and at not in history.raised and at+1<stop
+                and at+1 in history.raised and s.want[at+1]==row
+                and getattr(history,"entered",None)):
+            # Highlighting the existing top emits no GraveTop. The
+            # preceding public deposit must still be that exact object.
+            from .display import deposited_top
+            stamp = deposited_top(s,at,p)
+            if (not stamp or s.seat.stays.get(pile[-1])!=stamp
+                    or s.uids[history.entered[stamp[0]]-1]!=pile[-1]):
+                return None
         if (row != ["CardLockon",p,(len(pile)-1)<<8 | GRAVE,1,0]
                 or not stamp or stamp[1:3] != (p,GRAVE) or not stamp[3]):
             return None
@@ -611,6 +674,9 @@ def _revealed_stays(s, *, together=False):
                                                                "ChainSet","PhaseChange","TurnChange")),stop)
     if (end == stop or s.want[end] != ["ChainEnd",257*p,zone,link,name]
             or any(r[0] == "CardLockon" and r[1] & 1 == p for r in s.want[at:end])):
+        return None
+    if (not together and s.cursor not in history.raised
+            and not verified_reveal_order(s,pile,order,at,stop)):
         return None
     return pile, order
 

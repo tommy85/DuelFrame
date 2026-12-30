@@ -1195,7 +1195,7 @@ def available(s, zone, default):
             and (at, uid) not in s.excluded and unrestricted(uid)
             and (zone != HAND or not s.e("DuelGetHandCardOpen", p, i) & 255)
             and (zone == DECK or not s.e("DuelGetCardFace", p, zone, i) & 255)
-            and s.card(uid) == default]
+            and (default is None or s.card(uid) == default)]
 
 
 def delayed_command(s, at, board):
@@ -2078,6 +2078,48 @@ def disabled_classes(s, at, end):
     return {slots[0]:sample} if sample and slots and sample!=MONSTER else {}
 
 
+def witnessed_grave_start(s,start,end,active,board,facts):
+    """Tie a resolution to an activation even if our seat was asked
+    to respond in between. Only accepted packets with the same open
+    link and no intervening public event can bridge the two intervals."""
+    serial = s.arrivals.by_row[start][0]
+    source = [[start,serial]]
+    refs = [r for r in facts.get("pile_refs",()) if start<=r[0]<end]
+    if not s.next or s.asked[s.next-1]["end"]<=start:
+        return refs==source
+    if refs:
+        return False
+    begin = s.next
+    while begin and s.asked[begin-1]["end"]>start:
+        begin -= 1
+    slot = list(place(s.want[start][1]))
+    link = dict(player=s.him,zone=GRAVE,number=1,card=active["card"],effect=active["effect"],
+                state=0,now=slot,targets=[])
+    for i in range(begin,s.next):
+        q = s.asked[i]
+        if q["end"]!=start+2 or not q.get("said"):
+            return False
+        for j,packet in enumerate(q["said"]):
+            state,reported = packet["frame"]["board"],packet["facts"]
+            ask = reported.get("ask")
+            if (not isinstance(ask,list) or len(ask)!=4 or ask!=q.get("ask")
+                    or any(type(n) is not int for n in ask[1:])
+                    or [packet["frame"].get("window"),packet["frame"].get("subtype")]!=ask[:2]
+                    or not (ask==["WaitInput",5,0,2] and reported.get("asking") is None
+                            or ask[:3]==["RunDialog",4,1] and ask[3] in (0,1,2,3,4)
+                            and (reported.get("asking") or {}).get("text")==1)
+                    or reported.get("chain")!=[link] or reported.get("locked")!=[]
+                    or reported.get("activating") is not None or reported.get("resolving") is not None
+                    or reported.get("hand")!=[] or state.get("my_player")!=s.me
+                    or any(x["player"]==s.him and x["locate"] in (HAND,DECK)
+                           and (x.get("face_up") is not False or x.get("card_id")!=0) for x in state["cards"])
+                    or any(state.get(k)!=board[k] for k in ("turn","turn_player","phase","counts"))
+                    or [r for r in reported.get("pile_refs",()) if r[0]>=start]!=(source if i==begin and not j else [])
+                    or not piles.visible_order(s,packet,s.him,GRAVE,s.pile(s.him,GRAVE))):
+                return False
+    return True
+
+
 def empty_grave_resolution(s,at,end):
     """An announced grave effect can finish without any selection.
     A normal placeholder with its own Type can falsely guarantee a
@@ -2086,7 +2128,7 @@ def empty_grave_resolution(s,at,end):
     p = s.him
     start = end-5
     if (start<0 or at not in (end-2,end-1) or s.public.resolving!=1
-            or len(s.public.chain)!=1 or s.next and start<s.asked[s.next-1]["end"]
+            or len(s.public.chain)!=1
             or not s.asked[s.next].get("said") or not getattr(s,"arrivals",None)):
         return {}
     action,link,run,step,finish = s.want[start:end]
@@ -2114,7 +2156,7 @@ def empty_grave_resolution(s,at,end):
             or facts.get("locked")!=[] or facts.get("hand")!=[]
             or any(x["player"]==p and x["locate"] in (HAND,DECK)
                    and (x.get("face_up") is not False or x.get("card_id")!=0) for x in board["cards"])
-            or [r for r in facts.get("pile_refs",()) if start<=r[0]<end]!=[[start,s.arrivals.by_row[start][0]]]
+            or not witnessed_grave_start(s,start,end,active,board,facts)
             or not facts.get("happened") or facts["happened"][-1]!=dict(turn=board["turn"],
                  player=p,zone=GRAVE,card=mid,effect=active["effect"])
             or not piles.visible_order(s,packet,p,GRAVE,s.pile(p,GRAVE))):
@@ -2124,8 +2166,13 @@ def empty_grave_resolution(s,at,end):
         group = s.pile(p,z)
         if len(group)!=board["counts"][p][z] or len(group)!=s.e("DuelGetCardNum",p,z):
             return {}
-        slots = available(s,z,MONSTER)
+        # A slot may retain a prior provisional printing after its last
+        # binding has expired. The same public absence applies only to
+        # free copies of the matching Type, never a known or held card.
+        slots = available(s,z,None)
         if (len(slots)!=len(group) or set(slots)!=set(group) or roles.keys() & set(slots)
+                or any(s.card(u)!=MONSTER and (s.way(u)
+                       or MONSTER_TRAITS.get(s.card(u),(0,0))[1]!=race) for u in slots)
                 or any(u&1!=p or u==uid or u in s.seat.stays or u in getattr(s.seat,"visible",{}) for u in slots)):
             return {}
         roles.update(dict.fromkeys(slots,TRAP))

@@ -6,6 +6,7 @@ from unittest.mock import patch
 from duelframe.shadow.engine import BANISHED, DECK, GRAVE, HAND, Seat, service_frame
 from duelframe.shadow.ledger import Ledger
 from duelframe.shadow.piles import Arrivals, current, reveal_indices, revealed_graves
+from duelframe.shadow.rules import Rules
 
 
 class Game:
@@ -95,6 +96,58 @@ class SequentialReveals(unittest.TestCase):
         s.stack.clear()
         self.choose([11,35,53],2)
         self.step("RunDialog 3 93",[("DuelDlgSetResult",0)])
+        self.assertIsNone(revealed_graves(s,self.cards[:2]))
+
+    def test_first_stay_was_already_on_top_before_the_second_was_promoted(self):
+        s = self.s
+        s.arrivals.raised.pop(5)
+        s.arrivals.entered = {3:2}
+        s.want[:3] = [["Idle",0,0,0,0],["CardMove",0,31,1<<14|2<<6|GRAVE<<1|1,91],["Idle",0,0,0,0]]
+        s.uids = [0,53,0,0,0]
+        s.me,s.arrival_board = 0,Rules.arrival_board
+        s.arrivals.movement = {1:31,2:32,3:33}
+        s.seat.pile_entry = {11:31,35:32,53:33}
+        marks = [[1,GRAVE,i,91,90,m]for i,m in enumerate([31,33,32])]
+        board = dict(my_player=0,counts=[[0]*18 for _ in range(2)],
+                     cards=[dict(player=1,locate=GRAVE,index=i,face_up=True,card_id=91)for i in range(3)])
+        board["counts"][1][GRAVE] = 3
+        s.asked[0]["said"] = [dict(frame=dict(board=board),facts=dict(pile_names=marks))]
+        self.assertEqual(revealed_graves(s,self.cards),2)
+        marks[0][5],marks[1][5] = 33,31
+        self.assertIsNone(revealed_graves(s,self.cards))
+        marks[0][5],marks[1][5] = 31,33
+        saved = marks.pop(1)
+        self.assertIsNone(revealed_graves(s,self.cards))
+        marks.insert(1,saved)
+        s.want.append(["CardMove",12<<16,1<<14|8<<1|1,1<<14|3<<6|GRAVE<<1|1,91])
+        s.asked[0]["end"] += 1
+        s.arrivals.entered[4],s.arrivals.movement[4] = len(s.want),34
+        board["counts"][1][GRAVE] += 1
+        board["cards"].append(dict(player=1,locate=GRAVE,index=3,face_up=True,card_id=91))
+        marks[:] = [marks[1],[1,GRAVE,3,91,90,34]]
+        self.assertEqual(revealed_graves(s,self.cards),2)
+        for wrong in (31,35):
+            marks[-1][-1] = wrong
+            self.assertIsNone(revealed_graves(s,self.cards))
+        marks[-1][-1] = 34
+        s.arrivals.entered[4] -= 1
+        self.assertIsNone(revealed_graves(s,self.cards))
+        s.arrivals.entered[4] += 1
+        for conflict in (["CardMove",0,31,1<<14|2<<6|GRAVE<<1|1,91],self.mark[:],
+                         ["CardHappen",1<<14|2<<6|GRAVE<<1|1,91,11<<16,91]):
+            s.want[2] = conflict
+            self.assertIsNone(revealed_graves(s,self.cards))
+        s.want[2] = ["Idle",0,0,0,0]
+        s.uids[1] = 35
+        self.assertIsNone(revealed_graves(s,self.cards))
+        s.uids[1] = 53
+        self.choose([11,35,53],2)
+        s.waiting = self.ask
+        self.assertEqual(revealed_graves(s),1)
+        self.step("RunDialog 3 93",[("DuelDlgSetResult",1)])
+        s.waiting = self.listing
+        self.assertEqual(revealed_graves(s,self.cards[:2]),1)
+        s.arrivals.raised.clear()
         self.assertIsNone(revealed_graves(s,self.cards[:2]))
 
     def combined(self):
