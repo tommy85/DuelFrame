@@ -474,20 +474,26 @@ class Teller:
 
     def vacant_until_snapshot(self, rows, player, zones, finished):
         """The two seats can receive their next questions at different
-        links or even on different turns. Verify the intervening public
-        chain and reject any possible use of the two field cells."""
+        links or even on different turns. Follow the two initially
+        empty cells to the snapshot. A later named summon can occupy
+        a cell without being evidence for a prior unnamed move."""
+        cells = dict.fromkeys(zones,0)
+
+        def vacant(p,z):
+            return p == player and cells.get(z) == 0
+
         links = {n:source[:3] for n,source in self.chain_cards.items() if n < finished}
         if links and (len(links) != finished-1 or set(links) != set(range(1,finished))):
             return False
         excluded = self.disabled | self.negated
         resolving = bool(links)
         stage = None
-        for kind,a,b,c,mid in rows:
+        for k,(kind,a,b,c,mid) in enumerate(rows):
             if kind == "Idle":
                 continue
             if kind in ("ChainSet","ChainRun","ChainStep","ChainEnd"):
                 actor = a&1,b,self.code(mid)
-                if not actor[2] or a != 257*actor[0] or actor[0] == player and b in zones:
+                if not actor[2] or a != 257*actor[0] or actor[0] == player and b in cells and cells[b] != mid:
                     return False
                 if kind == "ChainSet":
                     if resolving or c != len(links)+1:
@@ -515,25 +521,56 @@ class Teller:
                 continue
             if kind in ("PhaseChange","TurnChange","BattleAttack"):
                 if links or (kind == "BattleAttack" and
-                             (a & 1 == player and a >> 8 in zones or b == player and c in zones)):
+                             (vacant(a & 1,a >> 8) or vacant(b,c))):
                     return False
             elif kind == "CardMove":
-                if any(place(v)[0] == player and place(v)[1] in zones for v in (b,c)):
+                p,z,i = place(b)
+                dest,zone,index = place(c)
+                if p == player and z in cells:
+                    if (i or not mid or cells[z] != mid or b >> 14 not in (1,3)
+                            or not HAND <= zone <= BANISHED or c >> 14 not in (0,1)
+                            or zone == GRAVE and not c >> 14):
+                        return False
+                    cells[z] = 0
+                elif dest == player and zone in cells:
+                    if (index or not mid or not self.code(mid) or cells[zone] or c >> 14 not in (1,3)
+                            or a != SPECIAL << 16 or not HAND <= z <= BANISHED or b >> 14 not in (0,1)
+                            or z == GRAVE and not b >> 14 or k+2 >= len(rows)
+                            or rows[k+1] != ["RunSpSummon",c,0,0,mid]
+                            or rows[k+2][:3] != ["CutinSuccess",dest,0] or rows[k+2][4] != mid
+                            or rows[k+2][3] & ~0x4880 not in (4,5)):
+                        return False
+                    cells[zone] = mid
+            elif kind == "RunSpSummon":
+                p,z,i = place(a)
+                if p == player and z in cells and (i or not mid or cells[z]!=mid
+                        or not k or rows[k-1][0]!="CardMove" or rows[k-1][3:]!=[a,mid]):
                     return False
             elif kind == "CardHappen":
-                if place(a)[0] == player and place(a)[1] in zones:
+                p,z,i = place(a)
+                if p == player and z in cells and (i or not mid or cells[z]!=mid):
                     return False
             elif kind == "CardLockon":
-                if a & 1 == player and b & 255 in zones:
+                if vacant(a & 1,b & 255):
                     return False
-            elif kind not in ("HandShuffle","DeckShuffle"):
+            elif kind == "CardEquip":
+                if any(vacant(v & 255,v >> 8) for v in (a,b)):
+                    return False
+            elif kind not in ("HandShuffle","DeckShuffle","RunDialog","LifeDamage","BattleRun","CutinSuccess"):
+                return False
+        for z,mid in cells.items():
+            count = self.board["counts"][player][z]
+            visible = [(x.get("index"),x.get("card_id"),x.get("face_up")) for x in self.board["cards"]
+                       if x["player"] == player and x["locate"] == z]
+            if (type(count) is not int or count != int(bool(mid))
+                    or visible != ([(0,mid,True)] if mid else [])):
                 return False
         return True
 
     def empty_relocation(self, k, reason, old, new, card):
         """A declined optional relocation can report two empty zones.
         An SDK move would create an unobserved face-down monster there."""
-        if (reason != ZONE << 16 or card or old == new or not 0 <= old < 10 or not 0 <= new < 10
+        if (reason != ZONE << 16 or card or not 0 <= old < 10 or not 0 <= new < 10
                 or old & 1 != new & 1 or not self.resolving or self.resolving != self.applied_link
                 or self.resolving in self.disabled or self.resolving in self.negated
                 or not self.running_link or not self.running_link[2] or k+1 >= len(self.rows)):
@@ -552,9 +589,7 @@ class Teller:
             if (kind in ("CardSwap", "MonstShuffle")
                     or kind == "CardMove" and any(place(v)[0] == p and place(v)[1] in zones for v in (b,c))):
                 return False
-        return (all(type(self.board["counts"][p][z]) is int and self.board["counts"][p][z] == 0 for z in zones)
-                and not any(self.field.on(p, z) for z in zones)
-                and not any(x["player"] == p and x["locate"] in zones for x in self.board["cards"]))
+        return not any(self.field.on(p,z) for z in zones)
 
     def CardMove(self, k, a, b, c, card, *, top=None):
         if self.empty_relocation(k, a, b, c, card):

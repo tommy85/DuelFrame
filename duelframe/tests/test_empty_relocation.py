@@ -28,6 +28,59 @@ class Relocation(unittest.TestCase):
             self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
             t.rows[row][field] = old
 
+    def test_same_zone_placeholder_still_requires_an_empty_cell(self):
+        t = self.t
+        t.rows[0][3] = t.rows[0][2]
+        t.CardMove(0,*t.rows[0][1:])
+        self.assertEqual(t.out,[])
+        t.field.zones[0,wire.MZONE,0] = Card()
+        self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+        t.field.zones.clear()
+        t.board["counts"][0][0] = 1
+        self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+
+    def test_actual_facedown_move_preserves_the_anonymous_instance(self):
+        t = self.t
+        card = Card()
+        t.field.zones[0,wire.MZONE,0] = card
+        t.CardMove(0,*t.rows[0][1:])
+        self.assertIsNone(t.field.on(0,0))
+        self.assertIs(t.field.on(0,4),card)
+        self.assertEqual(len(t.out),1)
+        self.assertEqual(t.out[0][0],wire.MOVE)
+        self.assertEqual(t.out[0][5:12],bytes([0,wire.MZONE,0,wire.CLOSED,0,wire.MZONE,4]))
+
+    def test_confirmed_summon_can_use_an_empty_cell_before_next_snapshot(self):
+        t = self.t
+        t.chain_cards = {2:(0,9,17,11),1:(0,2,17,12)}
+        t.rows.extend([["ChainRun",0,2,1,77],["ChainStep",0,2,0,77],["ChainEnd",0,2,1,77],
+                       ["CardMove",196608,16416,16384,77],["RunSpSummon",16384,0,0,77],
+                       ["CutinSuccess",0,0,4,77],["PhaseChange",0,3,0,0],
+                       ["BattleAttack",0,1,2,0],["BattleRun",800,0,260,0],["LifeDamage",0,-800,257,0]])
+        t.board["counts"][0][0] = 1
+        t.board["cards"] = [dict(player=0,locate=0,index=0,card_id=77,face_up=True)]
+        t.CardMove(0,*t.rows[0][1:])
+        self.assertEqual(t.out,[])
+        self.assertIsNone(t.field.on(0,4))
+        for flags in (0x805,0x84,0x4004,4):
+            t.rows[7][3] = flags
+            self.assertTrue(t.empty_relocation(0,*t.rows[0][1:]))
+        for row,col,bad in ((5,1,0),(5,2,16392),(5,2,62),(5,2,32),(5,3,0),
+                            (6,1,16386),(6,4,78),(7,1,1),(7,3,0),(7,3,0x104),(7,4,78),(9,1,1024)):
+            saved = t.rows[row][col]
+            t.rows[row][col] = bad
+            self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+            t.rows[row][col] = saved
+        t.board["cards"][0]["card_id"] = 78
+        self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+        t.board["cards"].clear()
+        t.board["counts"][0][0] = 0
+        self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+        t.rows.append(["CardMove",0,16384,16416,77])
+        self.assertTrue(t.empty_relocation(0,*t.rows[0][1:]))
+        t.rows[-1][4] = 78
+        self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+
     def test_resolving_a_lower_link_does_not_create_anonymous_monsters(self):
         t = self.t
         t.chain_cards = {2:(0,9,17,11),1:(1,16,17,12)}
