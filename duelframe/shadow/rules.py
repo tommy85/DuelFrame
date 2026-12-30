@@ -7,6 +7,7 @@ from ..md_prompts import SHOW_CARDS
 from . import engine as d
 from . import pending as queued
 from . import targets as declared
+from . import values as observed_values
 from . import piles, eligibility, payments, coin, continuation, extra, display, battle
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, FIRST, GRAVE, HAND, OUT, RITUAL_MONSTERS, SYNCHROS, SYSTEM, TUNERS
 from .ledger import paid_hand_action, place, returned_top
@@ -5024,10 +5025,13 @@ class Rules:
                 target = rows[0][2], rows[0][3], 0
                 if target in there:
                     return [do(*there[target], 12)]
-            if (a == 9 and not c and not taken and len(there) == 2 and rows and rows[0][0] == "ChainEnd"
-                    and (transfer := self.resolved_level(there))):
-                self.stats["target bound to public level change"] += 1
-                return [transfer]
+            if a == 9 and not c and not taken and len(there) == 2 and rows and rows[0][0] == "ChainEnd":
+                if transfer := self.resolved_level(there):
+                    self.stats["target bound to public level change"] += 1
+                    return [transfer]
+                if transfer := observed_values.level_transfer(self,there,delayed=True):
+                    self.stats["level selection checked against visible values"] += 1
+                    return observed_values.ordered(self,transfer,[do(*slot,12) for slot in there.values()])
             if a == 9 and not taken and (target := self.newly_negated(rows)) in there:
                 return [do(*there[target], 12)]
             if (a == 9 and not taken and rows and rows[0][0] == "CardMove"
@@ -5155,6 +5159,10 @@ class Rules:
                 # instead can change the following response window.
                 return [say(1)]
             if a == 3:
+                if (b==1 and c and rows and rows[0][0]=="ChainEnd"
+                        and (change:=observed_values.increase(self,c))):
+                    self.stats["activation checked against visible attack and defense"] += 1
+                    return observed_values.ordered(self,change,[say(1),say(0)])
                 if (b==1 and 0<c<65536 and rows and rows[0][0]=="CardHappen"
                         and self.waiting==getattr(e,"waiting",None)==("RunDialog",3,1,c,him)
                         and self.next<len(self.asked)
