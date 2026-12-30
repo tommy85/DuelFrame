@@ -2350,6 +2350,10 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             ended_externally = True
             self.stats["public forfeits"] += 1
         else:
+            if (self.waiting and self.waiting[:2]==("WaitInput",7)
+                    and (paid:=self.tribute_placement()) is not None
+                    and (not paid or calls!=[("DuelComDoCommand",*paid,12)])):
+                raise Lost("placement contradicts the pending hand command")
             if self.waiting and self.waiting[:3] == ("RunList", self.him, d.FUSION_DISPLAY):
                 extra.inspected(self)
             if self.waiting and self.waiting[:2] == ("RunList", self.him):

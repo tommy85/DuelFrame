@@ -67,12 +67,64 @@ class Mend:
             p.n = 0
             stack.append(p)
 
+    def tribute_entry(self,row,level):
+        """A hand command owns every following Tribute and placement
+        question. Rebinding its hand cannot resume inside that command:
+        the pending selector would still hold the previous instance."""
+        rows = getattr(self,"want",())
+        if not 0<=row<len(rows):
+            return None
+        start = row
+        while start and rows[start-1][:2]==["CardMove",8<<16]:
+            start -= 1
+        end = row
+        while end<len(rows) and rows[end][:2]==["CardMove",8<<16]:
+            end += 1
+        if (start==end or end>=len(rows) or rows[end][0]!="CardMove"
+                or rows[end][1] not in (2<<16,5<<16)):
+            return None
+        src,dst = map(place,rows[end][2:4])
+        if (src[:2]!=(self.him,HAND) or dst[0]!=self.him or not 0<=dst[1]<7 or dst[2]):
+            return None
+        action = 4 if rows[end][1]==2<<16 else 6
+        ask = self.stack[level].next
+        if (not 0<=ask<len(self.asked) or not end<self.asked[ask]["end"]<=len(rows)
+                or ask and self.asked[ask-1]["end"]>start):
+            return None
+        releases = {place(r[2]) for r in rows[start:end]}
+        if len(releases)!=end-start or any(z>=7 or i for _,z,i in releases):
+            return None
+        for j in range(level,-1,-1):
+            point = self.stack[j]
+            prompt = point.waiting
+            if (not start<=point.cursor<=end or not prompt or len(prompt)!=5
+                    or point.next!=ask or prompt[-1]!=self.him or not 1<=point.n<=len(point.ways)):
+                break
+            calls = point.ways[point.n-1]
+            if prompt[:2]==("WaitInput",2):
+                if not releases and point.cursor==start and calls==[("DuelComDoCommand",*src,action)]:
+                    return j
+                break
+            if prompt[:2]==("WaitInput",8):
+                if (len(calls)!=1 or len(calls[0])!=5 or calls[0][0]!="DuelComDoCommand"
+                        or calls[0][4]!=12 or calls[0][1:4] not in releases):
+                    break
+                releases.remove(calls[0][1:4])
+            elif prompt[:2]==("WaitInput",7):
+                if point.cursor!=end or calls!=[("DuelComDoCommand",*dst,12)]:
+                    break
+            elif prompt[:2]!=("RunDialog",3) or calls not in ([("DuelDlgSetResult",1)],[("DuelDlgSetResult",0)]):
+                break
+        return None
+
     def entry_before(self, row):
         """A hand command can already own a pending zone prompt at
         the first changed log row. Rebind the command to the new UID
         before the private engine opens that zone prompt.
         """
         level = max((i for i, point in enumerate(self.stack) if point.cursor <= row), default=0)
+        if (command:=self.tribute_entry(row,level)) is not None:
+            return command
         if level:
             source, zone = self.stack[level-1:level+1]
             if (source.cursor == zone.cursor == row and zone.waiting and zone.waiting[:2] == ("WaitInput",8)

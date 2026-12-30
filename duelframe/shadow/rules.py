@@ -3044,6 +3044,27 @@ class Rules:
             if slot in remaining and slot in left and source[4] and source[4] == group[slot]:
                 return slot
 
+    def tribute_placement(self):
+        """A completed Tribute group leaves exactly one hand card to
+        place. Its pending native UID and public hand index must agree."""
+        p,at = self.him,self.cursor
+        if (not self.waiting or self.waiting[:2]!=("WaitInput",7) or self.waiting[3:]!=(-1,p)
+                or not self.waiting[2] or not 0<at<=len(self.want)
+                or self.want[at-1][:2]!=["CardMove",8<<16] or self.public.chain or self.public.resolving):
+            return None
+        if self.next>=len(self.asked) or not at<self.asked[self.next]["end"]<=len(self.want):
+            return False
+        view,flags,old,new,mid = self.want[at]
+        src,dst = place(old),place(new)
+        if (view!="CardMove" or flags not in (2<<16,5<<16) or src[:2]!=(p,HAND) or dst[0]!=p
+                or not 0<=dst[1]<7 or dst[2] or not new>>14&1 and flags==2<<16):
+            return None
+        uid = self.uid(*src)
+        if (uid!=self.waiting[2] or mid and self.card(uid)!=mid or self.e.waiting!=self.waiting
+                or not self.e("DuelComGetCommandMask",*dst)&d.TARGET):
+            return False
+        return dst
+
     def single_tribute(self, slots):
         """A released monster followed immediately by the public
         Normal Summon it paid for identifies one command."""
@@ -4727,6 +4748,11 @@ class Rules:
                     if len({s[0] for s in pair if s[1] < 7}) == 2 and len(visible) == 1:
                         return [do(*there[next(iter(visible))], 12)]
             if a == 7:
+                if (paid:=self.tribute_placement()) is not None:
+                    if not paid or paid not in there:
+                        return []
+                    self.stats["placement bound to paid hand command"] += 1
+                    return [do(*there[paid],12)]
                 if (b and c == -1 and rows and rows[0][:3] == ["CardMove",11<<16,him | DECK<<1]
                         and (named := self.reserved_set()) is not None):
                     # The card name is published on the following flip,
