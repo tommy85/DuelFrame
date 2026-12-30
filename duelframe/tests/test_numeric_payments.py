@@ -303,6 +303,128 @@ class Numeric(unittest.TestCase):
         s.arrivals.by_row[n+1] = (2,0,GRAVE,104)
         self.assertIsNone(pending.equipment_count(s))
 
+    def materials(self):
+        s = self.resolved()
+        self.zones.update({2:[24],9:[26]})
+        s.uid = lambda p,z,i: (self.zones.get(z) or [0])[i] if p == 0 else 0
+        before = s.card
+        s.card = lambda uid:{24:111,26:102}.get(uid,before(uid))
+        s.public.equips = {26:24}
+        n = len(s.want)
+        s.want += [["CardMove",0,slot(2),slot(4,1),111],
+                   ["CardMove",6<<16,slot(9),slot(GRAVE,2),102],
+                   ["CardMove",0,slot(4),slot(4,2),103],
+                   ["CardMove",3<<16,28,slot(4),222],["RunSpSummon",slot(4),0,0,222],
+                   ["CutinSuccess",0,0,0x805,222]]
+        s.arrivals.entered[4] = n+2
+        s.asked[0]["end"] = len(s.want)
+        self.board["cards"][-1].update(card_id=222,overlay=2)
+        self.board["cards"].append(dict(player=0,locate=GRAVE,index=2,face_up=True,card_id=102))
+        self.board["counts"][0][GRAVE] += 1
+        self.board["counts"][0][4] = 3
+        s.asked[0]["said"][0]["facts"]["field"] = [dict(at=[0,4],under=[111,103])]
+        return s,n
+
+    @patch.dict(payments.XYZ_RANKS,{222:4})
+    @patch.dict(payments.CARD_TYPES,{111:1,103:1})
+    def test_xyz_material_can_leave_its_zone_before_the_paid_link_is_checked(self):
+        s,n = self.materials()
+        with patch.object(payments,"EXTRA_MONSTERS",{222}):
+            self.assertEqual(pending.equipment_count(s),2)
+            for i,j in ((0,3),(0,4),(1,1),(1,3),(2,1),(2,3),(2,4),(3,1),(3,2),
+                        (3,3),(3,4),(4,1),(4,4),(5,1),(5,2),(5,3),(5,4)):
+                with self.subTest(row=i,column=j):
+                    s.want[n+i][j] ^= 1
+                    self.assertIsNone(pending.equipment_count(s))
+                    s.want[n+i][j] ^= 1
+            materials = s.asked[0]["said"][0]["facts"]["field"][0]
+            for under in ([103,111],[111,111],[103],[],[111,103,103]):
+                with patch.dict(materials,{"under":under}):
+                    self.assertIsNone(pending.equipment_count(s))
+            for origin in (0,1,5):
+                s.want[n][2] = slot(origin)
+                self.assertIsNone(pending.equipment_count(s))
+            s.want[n][2] = slot(2)
+            for uid in (10,26,0):
+                with patch.dict(s.public.equips,{26:uid}):
+                    self.assertIsNone(pending.equipment_count(s))
+            with patch.dict(self.zones,{9:[]}):
+                self.assertIsNone(pending.equipment_count(s))
+            s.want[n][2] = slot(4)
+            self.assertIsNone(pending.equipment_count(s))
+            s.want[n][2] = slot(2)
+            s.want[n][3] = slot(4,2)
+            self.assertIsNone(pending.equipment_count(s))
+            s.want[n][3] = slot(4,1)
+            s.want[n+1][1] = 0
+            self.assertIsNone(pending.equipment_count(s))
+            s.want[n+1][1] = 6<<16
+            with patch.object(payments,"XYZ_RANKS",{}):
+                self.assertIsNone(pending.equipment_count(s))
+
+    @patch.dict(payments.XYZ_RANKS,{222:4})
+    @patch.dict(payments.CARD_TYPES,{111:1,103:1})
+    def test_no_implicit_loss_of_a_known_equip(self):
+        s,n = self.materials()
+        packet = s.asked[0]["said"][0]
+        del s.want[n+1]
+        self.board["cards"].pop()
+        self.board["counts"][0][GRAVE] -= 1
+        s.arrivals.entered.pop(4)
+        s.asked[0]["end"] -= 1
+        with patch.object(payments,"EXTRA_MONSTERS",{222}):
+            self.assertIsNone(pending.equipment_count(s))
+            s.want.insert(n,["CardEquip",9<<8,0,0,102])
+            s.asked[0]["end"] += 1
+            self.assertIsNone(pending.equipment_count(s))
+            s.want[n][2] = 3<<8
+            self.assertEqual(pending.equipment_count(s),2)
+            s.want.pop(n)
+            s.asked[0]["end"] -= 1
+            s.public.equips.clear()
+            self.assertEqual(pending.equipment_count(s),2)
+            s.want.insert(n,["CardEquip",9<<8,2<<8,0,102])
+            self.assertFalse(payments.xyz_material(s,packet,n+2,len(s.want)))
+
+    @patch.dict(payments.XYZ_RANKS,{222:4})
+    @patch.dict(payments.CARD_TYPES,{111:1,103:1})
+    def test_materials_must_leave_in_their_updated_slots(self):
+        s,n = self.materials()
+        packet = s.asked[0]["said"][0]
+        def valid():
+            return payments.xyz_material(s,packet,n+2,len(s.want))
+        self.assertTrue(valid())
+        s.want.append(["CardMove",0,slot(4,1),slot(GRAVE,3),111])
+        self.assertFalse(valid())
+        self.board["cards"][-2]["overlay"] = 1
+        self.board["counts"][0][4] = 2
+        packet["facts"]["field"][0]["under"] = [103]
+        self.assertTrue(valid())
+        s.want.append(["CardMove",0,slot(4),slot(GRAVE,4),222])
+        self.assertFalse(valid())
+        s.want.append(["CardMove",0,slot(4,2),slot(GRAVE,5),103])
+        self.assertFalse(valid())
+        s.want[-1][2] = slot(4,1)
+        self.assertFalse(valid())  # old host still present on the reported board
+        self.board["counts"][0][4] = 0
+        self.board["cards"].pop(-2)
+        self.assertFalse(valid())  # stale material list
+        packet["facts"]["field"].clear()
+        self.assertTrue(valid())
+        s.want.append(["CardMove",0,slot(4,1),slot(GRAVE,6),103])
+        self.assertFalse(valid())
+        s.want.pop()
+        s.want[-1][4] = 111
+        self.assertFalse(valid())
+        s.want[-1][4] = 103
+        self.board["counts"][0][4] = 1
+        self.board["cards"].append(dict(player=0,locate=4,index=0,face_up=True,card_id=104))
+        packet["facts"]["field"].append(dict(at=[0,4],under=[]))
+        self.assertFalse(valid())
+        s.want.extend([["CardMove",3<<16,slot(GRAVE,0),slot(4),104],
+                       ["RunSpSummon",slot(4),0,0,104],["CutinSuccess",0,0,4,104]])
+        self.assertTrue(valid())
+
     def test_stationary_source_keeps_its_actual_occupancy(self):
         s = self.resolved()
         self.board["cards"][0]["overlay"] = 1

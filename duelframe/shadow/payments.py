@@ -1,5 +1,5 @@
 """Bind a whole public group paid for a summon between two exposed piles."""
-from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, OUT, PRINTED, RITUAL_MONSTERS
+from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, OUT, PRINTED, RITUAL_MONSTERS, XYZ_RANKS
 from .ledger import place
 from .piles import current, promoted_transfers, resolving_link, revival_evidence
 
@@ -549,6 +549,165 @@ def hand_origin(s, packet, at, stop):
             and hand_capacity(supply,claims))
 
 
+def material_origins(s, start, end, zone):
+    """Only track the slots in this stack. The stamp identifies a
+    continuous stay, even if a monster is replaced by another copy."""
+    p = s.him
+    group = s.want[start:end]
+    slots = {place(row[2]) for row in group}
+    if len(slots) != len(group):
+        return False
+    slots.add((p,zone,0))
+    if zone >= 5:
+        # An Extra Monster Zone is shared with its reflected slot.
+        other = (1-p,11-zone,0)
+        if s.e("DuelGetCardNum",*other[:2]) or not s.same_monster(s.want[s.cursor:start],other[:2]):
+            return False
+    # Include equipped cards even if their departure is missing from
+    # the material sequence. A later equip must name its current host.
+    attached = set(s.public.equips)
+    for side in (p,1-p):
+        for z in range(7,12):
+            if s.e("DuelGetCardNum",side,z) and s.uid(side,z,0) in attached:
+                slots.add((side,z,0))
+    for view,a,b,_,_ in s.want[s.cursor:start]:
+        if view == "CardEquip" and (b&255,b>>8,0) in slots:
+            slots.add((a&255,a>>8,0))
+    for view,a,b,_,_ in s.want[s.cursor:start]:
+        if view == "CardEquip" and (a&255,a>>8,0) in slots:
+            if b&255 not in (0,1) or not 0 <= b>>8 < 7:
+                return False
+            slots.add((b&255,b>>8,0))
+    field, equips = {}, {}
+    for slot in slots:
+        uid = s.uid(*slot)
+        if uid and s.e("DuelGetCardNum",*slot[:2]):
+            # A hidden occupant blocks the slot but supplies no name.
+            field[slot] = (s.card(uid) if s.e("DuelGetCardFace",*slot)&255 else 0, -uid)
+    for slot,(name,stamp) in field.items():
+        target = s.public.equips.get(-stamp)
+        if target:
+            equips[stamp] = -target
+
+    for i in range(s.cursor,start):
+        view,a,b,c,name = row = s.want[i]
+        if view == "CardMove":
+            src,dst = place(b),place(c)
+            if src in slots:
+                if src not in field or field[src][0] and field[src][0] != name:
+                    return False
+                del field[src]
+            if dst in slots:
+                if dst in field:
+                    return False
+                field[dst] = (name if c>>14 & 1 else 0, i+1)
+        elif view == "CardEquip":
+            src,dst = (a&255,a>>8,0),(b&255,b>>8,0)
+            if src in slots:
+                if src not in field or field[src][0] != name or dst not in field or not field[dst][0]:
+                    return False
+                equips[field[src][1]] = field[dst][1]
+        elif any(not s.same_monster([row],slot[:2]) for slot in slots):
+            return False
+
+    moved = set()
+    for _,flags,old,_,name in group:
+        src = place(old)
+        if src not in field or field[src][0] != name:
+            return False
+        _,stamp = field.pop(src)
+        if flags:
+            if equips.get(stamp) not in moved:
+                return False
+        else:
+            moved.add(stamp)
+    return ((p,zone,0) not in field and not any(equips.get(stamp) in moved for _,stamp in field.values()))
+
+
+def xyz_material(s, packet, at, stop):
+    """A monster paid for earlier is now one of a new Xyz monster's
+    materials. Prove the ordered stack and its subsequent detachments
+    up to the next observed board. resolved_grave checks each arrival.
+    """
+    p = s.him
+    _,_,_,address,_ = s.want[at]
+    player,z,index = place(address)
+    if player != p or z >= 7 or not index:
+        return False
+
+    def part(row):
+        event,flags,old,new,name = row
+        if event != "CardMove" or not name:
+            return False
+        side,zone,i = place(old)
+        if side != p or i or old >> 14 not in (1,3):
+            return False
+        if (not flags and zone < 7 and place(new)[:2] == (p,z) and place(new)[2]
+                and new >> 14 == 1 and CARD_TYPES.get(name) == 1):
+            return True
+        # An equip falls off its monster between two material moves.
+        if (flags == 6 << 16 and 7 <= zone < 12 and place(new)[:2] == (p,GRAVE)
+                and new >> 14 == 1 and PRINTED.get(name,(0,))[0] & 0x40002 == 0x40002):
+            return None
+        return False
+
+    if part(s.want[at]) is not True:
+        return False
+    start = at
+    while start > s.cursor and part(s.want[start-1]) is not False:
+        start -= 1
+    sources, materials = set(), []
+    end = start
+    while end < stop and (member := part(s.want[end])) is not False:
+        _,_,old,new,name = s.want[end]
+        if member:
+            if place(old) in sources or place(new)[2] != len(materials)+1:
+                return False
+            sources.add(place(old))
+            materials.append(name)
+        end += 1
+    if end+3 > stop or not material_origins(s,start,end,z):
+        return False
+    move, summon, success = s.want[end:end+3]
+    addr, host = move[3:]
+    if (host not in XYZ_RANKS or place(addr) != (p,z,0) or addr >> 14 not in (1,3)
+            or move != ["CardMove",3<<16,p | EXTRA<<1,addr,host]
+            or summon != ["RunSpSummon",addr,0,0,host] or success != ["CutinSuccess",p,0,0x805,host]):
+        return False
+
+    gone = False
+    under = [x.get("under") for x in packet["facts"].get("field",()) if x["at"] == [p,z]]
+    for n in range(end+3,stop):
+        event,_,old,new,name = row = s.want[n]
+        if event == "CardMove" and place(old)[:2] == (p,z):
+            i = place(old)[2]
+            if not old >> 14 & 1 or place(new)[:2] != (p,GRAVE) or new >> 14 != 1:
+                return False
+            if not i:
+                if gone or name != host:
+                    return False
+                gone = True
+            elif i > len(materials) or materials.pop(i-1) != name:
+                return False
+            if gone and not materials:
+                # Every old material has gone. No further detachments
+                # are possible. A new monster here needs its own summon.
+                if any(r[0] == "CardMove" and any(place(v)[:2] == (p,z) and place(v)[2] for v in r[2:4])
+                       for r in s.want[n+1:stop]):
+                    return False
+                count = packet["frame"]["board"]["counts"][p][z]
+                return (count in (0,1) and under == ([[]] if count else [])
+                        and field_history(s,packet,n+1,stop,(p,z,0),None))
+        elif (gone or event == "CardMove" and place(new)[:2] == (p,z)
+              or not s.same_monster([row],(p,z))):
+            return False
+    board = packet["frame"]["board"]
+    cards = [c for c in board["cards"] if (c["player"],c["locate"]) == (p,z)]
+    return (not gone and len(cards) == 1 and cards[0]["index"] == 0 and cards[0]["face_up"] is True
+            and cards[0]["card_id"] == host and cards[0].get("overlay") == len(materials)
+            and board["counts"][p][z] == len(materials)+1 and under == [materials])
+
+
 def field_history(s, packet, start, stop, spot, mid):
     """Match a face-up monster to the next public board, including a
     later departure. A new occupant never proves the old one's identity.
@@ -564,7 +723,8 @@ def field_history(s, packet, start, stop, spot, mid):
             continue
         if place(old) == spot:
             if (not current or name != current or not old>>14 & 1
-                    or place(new)[:2] != (p,GRAVE) or new>>14 != 1):
+                    or not (place(new)[:2] == (p,GRAVE) and new>>14 == 1
+                            or xyz_material(s,packet,n,stop))):
                 return False
             current,departed = None,True
         if place(new) == spot:
