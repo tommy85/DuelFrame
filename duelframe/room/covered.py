@@ -200,6 +200,19 @@ def acknowledge(tell, previous, said, answer, events, replies):
                 tell.resolving,tell.running_link,*host,prefix,False,when,(own,other_slots),monsters(frame["board"])), None
 
 
+def attached_field(pick, board):
+    """Only the confirmed host gained a material in this interval."""
+    if not pick.monsters:
+        return None
+    field = dict(pick.monsters)
+    host = pick.actor[:2]
+    if field.get(host) != (pick.printing,len(pick.materials)):
+        return None
+    field[host] = pick.printing,len(pick.materials)+1
+    current = monsters(board)
+    return field if current is not None and field == dict(current) else None
+
+
 def same_turn(pick, tail, board):
     """An attachment can be acknowledged before the next question,
     even when the question is a response to an attack. Follow phase
@@ -212,13 +225,8 @@ def same_turn(pick, tail, board):
             or player not in (0,1) or turn < 0 or hand < 0 or deck < 0):
         return False
 
-    if not pick.monsters:
-        return False
-    field = dict(pick.monsters)
-    host = pick.actor[:2]
-    field[host] = pick.printing,len(pick.materials)+1
-    current = monsters(board)
-    if current is None or field != dict(current):
+    field = attached_field(pick,board)
+    if not field:
         return False
 
     next_phase = {0:(1,),1:(2,),2:(3,5),3:(4,5),4:(5,)}
@@ -258,9 +266,11 @@ def after_link(pick, rows, board):
     return (all(type(n) is int for n in (*pick.timing,*after))
             and previous == 1-p and phase == 5 and turn >= 0 and 0 <= hand < 255 and deck > 0
             and after == (turn+1,p,0,hand+1,deck-1)
-            and len(tail) == 3 and tail[0] == ["TurnChange",p,0,0,0]
+            and attached_field(pick,board) is not None
+            and len(tail) in (3,4) and tail[0] == ["TurnChange",p,0,0,0]
             and tail[1] == ["PhaseChange",p,0,0,0]
-            and tail[2] == ["CardMove",9 << 16,p | DECK << 1,p | HAND << 1 | hand << 6,0])
+            and tail[2] == ["CardMove",9 << 16,p | DECK << 1,p | HAND << 1 | hand << 6,0]
+            and (len(tail)==3 or tail[3] == ["HandShuffle",p,0,0,0]))
 
 
 def attached(tell, pick, k, source, dest, code, host):

@@ -210,6 +210,36 @@ class CoveredSelection(unittest.TestCase):
         self.assertEqual(self.host.under,[self.a])
         self.assertEqual(self.t.out[0][5:9],bytes([0,wire.REMOVED,0,wire.CLOSED]))
 
+    def test_draw_then_one_shuffle_of_the_same_hand_keeps_the_selected_back(self):
+        self.events.extend([dict(name="TurnChange"),dict(name="PhaseChange")])
+        self.board.update(turn=20,turn_player=1,phase=5)
+        self.board["counts"][0][15] = 15
+        self.board["counts"][0][13] = 6
+        after = self.t.board
+        after.update(turn=21,turn_player=0,phase=0)
+        after["counts"][0][15] = 14
+        after["counts"][0][13] = 7
+        tail = [["TurnChange",0,0,0,0],["PhaseChange",0,0,0,0],
+                ["CardMove",9<<16,30,26|6<<6,0],["HandShuffle",0,0,0,0]]
+        for bad in ([*tail,tail[3]], [*tail[:2],tail[3],tail[2]], [*tail[:3],["DeckShuffle",0,0,0,0]]):
+            with self.assertRaisesRegex(ValueError,"another link"):
+                self.post(tail=bad)
+        for k in (1,2,3,4):
+            tail[3][k] ^= 1
+            with self.assertRaisesRegex(ValueError,"another link"):
+                self.post(tail=tail)
+            tail[3][k] ^= 1
+        after["counts"][0][2] = 1
+        with self.assertRaisesRegex(ValueError,"another link"):
+            self.post(tail=tail)
+        after["counts"][0][2] = 0
+        self.assertFalse(self.host.under)
+        self.assertEqual(self.b.code,80)
+        self.post(tail=tail)
+        self.assertEqual(self.host.under,[self.a])
+        self.assertEqual(self.t.out[0][5:9],bytes([0,wire.REMOVED,0,wire.CLOSED]))
+        self.assertEqual(self.t.field.pile(0,17),[self.b,self.open])
+
     def test_an_unlisted_pile_does_not_shift_the_menu(self):
         for board in (self.board,self.t.board):
             board["counts"][1][17] = 1
