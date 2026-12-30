@@ -54,7 +54,9 @@ def idle_notice(ui, pid):
         # may accompany the card area. None is an OK target.
         status = (b.go_path or "").removeprefix("StatueIcons/IconStatue")
         icon = status != b.go_path and status.isascii() and status.isalpha()
-        if b.group == "ButtonGroup" and (b.go_path in ("Window/CardArea", "TypeGroup/IconType") or icon):
+        if b.group == "ButtonGroup" and (b.go_path in (
+                "Window/CardArea", "TypeGroup/IconType", "SpellTrapType/SpellTrapOutline",
+                "IconActivatedGroup/IconActivated") or icon):
             if (b.go_path in detail or not b.btn_ptr or address(b.btn_ref) != b.btn_ptr
                     or b.btn_ptr in detail.values()):
                 return None

@@ -307,6 +307,24 @@ class IdleNotice(unittest.TestCase):
         panel.buttons.remove(area)
         self.assertIsNone(idle_notice(panel,17))
 
+    def test_spell_and_activation_icons_can_accompany_but_never_receive_ok(self):
+        paths = ("SpellTrapType/SpellTrapOutline","IconActivatedGroup/IconActivated")
+        def button(path,index):
+            return Obj(group="ButtonGroup",go_path=path,btn_ptr=index,btn_ref=OwnedRef(None,index,0))
+        for extras in (paths,paths[:1],paths[1:]):
+            panel = ui()
+            panel.buttons[:0] = [button(path,i) for i,path in enumerate(extras,10)]
+            self.assertIsNone(idle_notice(panel,17))
+            panel.buttons[:0] = [button("Window/CardArea",7),button("TypeGroup/IconType",8)]
+            self.assertEqual(idle_notice(panel,17)[0],(3,4))
+            for unexpected in (button(extras[0],13),button("IconActivatedGroup/Activate",13),
+                               button("SpellTrapType/SpellTrapOutline/Button",13)):
+                panel.buttons.append(unexpected)
+                self.assertIsNone(idle_notice(panel,17))
+                panel.buttons.pop()
+            panel.buttons[2] = button(extras[0],4)
+            self.assertIsNone(idle_notice(panel,17))
+
     def test_idle_ok_with_a_window_surface_rechecks_on_hover(self):
         for inspector in (False, True):
             with self.subTest(inspector=inspector):
@@ -319,7 +337,8 @@ class IdleNotice(unittest.TestCase):
         if inspector:
             panel.buttons[:0] = [
                 Obj(group="ButtonGroup",go_path=path,btn_ptr=i,btn_ref=OwnedRef(None,i,0))
-                for i,path in enumerate(("TypeGroup/IconType","Window/CardArea","StatueIcons/IconStatueHandOpen"), 14)]
+                for i,path in enumerate(("TypeGroup/IconType","Window/CardArea","StatueIcons/IconStatueHandOpen",
+                                         "SpellTrapType/SpellTrapOutline","IconActivatedGroup/IconActivated"), 14)]
         ok = panel.buttons[-1].btn_ref
         ok.class_name = lambda: "YgomSystem.UI.SelectionButton"
         surface = OwnedRef(None, 7, 0)
