@@ -148,6 +148,7 @@ class Read:
     before: int = 0  # how many of chosen were picked in the list before this one (a Pendulum Summon's Extra Deck list)
     same: dict = field(default_factory=dict)  # a row of the request that is another one of it: the row that is offered for both
     pendulum: str | None = None  # a list of a Pendulum Summon: "extra", the Extra Deck's monsters, or "hand"
+    aliases: dict = field(default_factory=dict)  # two controls for a single activation, never two trigger entries
 
     def parts(self):
         """What the converter reads of a request."""
@@ -403,7 +404,8 @@ class Reader(State):
             same = {i: rows_[0] for rows_ in ways.values() for i in rows_[1:]}
         elif repeated and summons:
             left = [i for i in range(len(rows)) if i not in ways[("command", *self.last[6][:3])]]
-        shown = [i for i in range(len(rows)) if i not in left and i not in same]
+        aliases = self.phase_aliases(rows,raw,said["facts"]) if window == "WaitInput" and kind in (4,5) else {}
+        shown = [i for i in range(len(rows)) if i not in left and i not in same and i not in aliases]
         if window == "RunList" and kind in NAMES:
             # YGOPro's rows of a name to declare are in the order of the catalog (announce_law.h by_id). The request's are in
             # the order of Master Duel's numbers: the engine's own order, of the deck's cards, would be the deck's.
@@ -481,7 +483,45 @@ class Reader(State):
         if sole:
             data.update(asking=sole)
         self.now = Read(data, board, menu, groups, semantic, chosen, [shown[i] for i in keep], rule, len(before), {**same, **both}, self.pendulum if window == "RunList" else None)
+        self.now.aliases = aliases
         return self.now
+
+    @staticmethod
+    def phase_aliases(rows,raw,facts):
+        """The field button and a compulsory phase entry can activate the
+        same instance and effect. Keep the phase command with its timing
+        and forced bit. Genuine repeated triggers still use Read.same.
+        """
+        forced, texts = facts.get("forced"),facts.get("texts")
+        if not forced or not texts or len(texts) != len(rows):
+            return {}
+        # Count every raw occurrence, including a cost or expiry sharing
+        # the text. An alias must never point into a Read.same group.
+        occurrences = Counter((a["text_id"],a["card_id"],*(a.get("candidate_slot") or ()))
+                              for a in rows if a["api"] == "command" and a["args"][1] == NOWHERE)
+        me, phases, direct = raw["my_player"],{},{}
+        for i,(action,words) in enumerate(zip(rows,texts)):
+            if (action["api"] != "command" or len(action["args"]) != 4 or not words
+                    or len(words) > 2 or any(words[1:]) or type(words[0]) is not int
+                    or (words[0] >> 16) + 1 < 10 or words[0] & 0xffff != action["card_id"]
+                    or (facts.get("opens") or {}).get(str(i))):
+                continue
+            p,z,k,cmd = action["args"]
+            if p != me or cmd != 3:
+                continue
+            if z == NOWHERE:
+                slot = action.get("candidate_slot")
+                if (action.get("phase_item") != WAITS or action["text_id"] != words[0]
+                        or not slot or len(slot) != 3 or slot[0] != me or not 0 <= slot[1] < HAND or slot[2]
+                        or occurrences[(words[0],action["card_id"],*slot)] != 1):
+                    continue
+                phases.setdefault((slot[1],words[0]),[]).append(i)
+            elif (0 <= z < HAND and not k and "phase_item" not in action and not action.get("text_id")
+                  and any(card["player"] == me and card["locate"] == z and not card["index"]
+                          and card["face_up"] and card["card_id"] == action["card_id"] for card in raw["cards"])):
+                direct[z,words[0]] = i
+        return {direct[key]:parts[0] for key,parts in phases.items()
+                if len(parts) == 1 and key in direct and parts[0] in forced and direct[key] not in forced}
 
     @staticmethod
     def sole(rows, facts, triggers):
@@ -976,6 +1016,7 @@ class Reader(State):
         and gives Master Duel the last answer's row alone. The first one's row would have it do the first of two things and
         nothing more (halves()), or summon a monster the seat may want to Set (summons())."""
         now = self.now
+        row = now.aliases.get(row,row)
         row = now.same.get(row, row)
         if k is not None:
             need(0 <= k < len(now.seen) and now.seen[k] == row, "removed_row")
