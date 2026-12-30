@@ -1038,6 +1038,71 @@ class Rules:
                 return False
         return True
 
+    def end_phase_chain(self, rows, question):
+        """An existing face-up card can trigger before the first prompt
+        in End. Follow a single public link across that gap. A draw and
+        a set can finish before the other seat first gets control."""
+        if len(rows) < 2 or rows[0][0] != "CardHappen" or rows[1][0] != "ChainSet":
+            return False
+        p, zone, i = source = place(rows[0][1])
+        card, effect = rows[0][4], rows[0][3] >> 16
+        if (p != self.him or zone >= HAND or i or not card or not effect
+                or rows[0] != ["CardHappen", 0x4000 | 2*zone | p, card, effect << 16, card]
+                or rows[1] != ["ChainSet", 257*p, zone, 1, card]):
+            return False
+        packet = question["said"][0]
+        frame, facts = packet.get("frame", {}), packet["facts"]
+        board, ask = frame.get("board", {}), question.get("ask")
+        if (not ask or facts.get("ask") != ask or (frame.get("window"),frame.get("subtype")) != tuple(ask[:2])
+                or board.get("my_player") != self.me or self.e("DuelWhichTurnNow") != p
+                or self.e("DuelGetCurrentPhase") != 2):
+            return False
+        counts = board.get("counts", [])
+        if len(counts) != 2 or len(counts[p]) <= DECK:
+            return False
+        def matches(z, name, up):
+            states = [(c["index"],c["card_id"],c["face_up"]) for c in board.get("cards", [])
+                      if (c["player"],c["locate"]) == (p,z)]
+            return states == [(0,name,up)]
+        uid = self.uid(*source)
+        if (not uid or self.card(uid) != card or not self.e("DuelGetCardFace",*source) & 255
+                or not counts[p][zone] or counts[p][zone] != self.e("DuelGetCardNum",p,zone)
+                or not matches(zone,card,True)):
+            return False
+        when = board.get("turn"), board.get("turn_player"), board.get("phase")
+        turn, chain = self.e("DuelGetTurnNum"), facts.get("chain")
+        if len(rows) == 2:
+            return bool(when == (turn,p,5) and ask[:3] == ["RunDialog",4,1] and chain and len(chain)==1
+                        and all(chain[0].get(k)==v for k,v in dict(player=p,zone=zone,number=1,
+                                card=card,effect=effect,state=0,now=list(source)).items()))
+        if (ask[:2] != ["WaitInput",1] or when != (turn+1,self.me,0) or chain != []
+                or rows[2:4] != [["ChainRun",257*p,zone,1,card],["ChainStep",257*p,zone,0,card]]
+                or rows[-3:] != [["ChainEnd",257*p,zone,1,card],["TurnChange",self.me,0,0,0],
+                                 ["PhaseChange",self.me,0,0,0]]):
+            return False
+        # The public counts and positions prove where the unnamed cards
+        # went. Do not assign an identity to any of them.
+        hand, deck = (self.e("DuelGetCardNum",p,z) for z in (HAND,DECK))
+        occupied = set()
+        it = iter(rows[4:-3])
+        for event in it:
+            if event == ["CardMove",9<<16,2*DECK+p,2*HAND+p+64*hand,0]:
+                hand, deck = hand+1, deck-1
+                continue
+            if event[0] != "CardLockon" or event[1] != p or event[3:] != [1,0]:
+                return False
+            b,slot = event[2]&255,event[2]>>8
+            moved, placed = next(it,None), next(it,None)
+            if (b != HAND or not 0 <= slot < hand or not placed or placed[0] != "CardSet"
+                    or placed[1] != p or not 7 <= placed[2] < 12 or placed[3:] != [0,0]
+                    or placed[2] in occupied or self.e("DuelGetCardNum",p,placed[2]) or counts[p][placed[2]] != 1
+                    or not matches(placed[2],0,False)
+                    or moved != ["CardMove",5<<16,2*HAND+p+64*slot,2*placed[2]+p,0]):
+                return False
+            occupied.add(placed[2])
+            hand -= 1
+        return deck >= 0 and counts[p][HAND] == hand and counts[p][DECK] == deck
+
     def battle_skipped(self):
         """A requested Battle Phase can be consumed without a phase row.
         Only an expired skip recorded on the turn player distinguishes
@@ -1056,7 +1121,8 @@ class Rules:
         packet = question["said"][0]
         if ([r[:3] for r in rows] not in ([], [["TurnChange", self.me, 0]],
                                           [["TurnChange", self.me, 0], ["PhaseChange", self.me, 0]])
-                and not self.end_return_placement(rows, question) and not self.end_discard(rows, question)):
+                and not self.end_return_placement(rows, question) and not self.end_discard(rows, question)
+                and not self.end_phase_chain(rows, question)):
             return False
         after = packet["facts"].get("players")
         if after is None:

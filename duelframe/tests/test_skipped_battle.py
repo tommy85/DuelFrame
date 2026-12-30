@@ -48,6 +48,92 @@ class SkippedBattle(unittest.TestCase):
                 self.rules.e.ints.return_value = self.record[:i] + [value] + self.record[i+1:]
                 self.assertFalse(self.rules.battle_skipped())
 
+    def end_trigger(self, resolved):
+        s, z, card = self.rules, 8, 55
+        def read(api,*args):
+            if api == "DuelGetCardNum":
+                return {8:1,13:2,15:21}.get(args[1],0)
+            return {"DuelWhichTurnNow":0,"DuelGetTurnNum":3,"DuelGetCurrentPhase":2}.get(api,1)
+        s.e.side_effect = read
+        s.card = lambda uid: card
+        s.uid = lambda p,b,i: 44 if (p,b,i)==(0,z,0) else 0
+        s.want += [["CardHappen",0x4000+2*z,card,7<<16,card],["ChainSet",0,z,1,card]]
+        counts = [[0]*18 for _ in range(2)]
+        counts[0][z] = 1
+        on_field = dict(player=0,locate=z,index=0,face_up=True,card_id=card)
+        board = dict(my_player=1,turn=3,turn_player=0,phase=5,cards=[on_field],counts=counts)
+        ask = ["RunDialog",4,1,3]
+        chain = [dict(player=0,zone=z,number=1,now=[0,z,0],effect=7,card=card,state=0)]
+        if resolved:
+            ask, chain = ["WaitInput",1,0,-1], []
+            board.update(turn=4,turn_player=1,phase=0)
+            counts[0][9],counts[0][13],counts[0][15] = 1,2,20
+            board["cards"].append(dict(player=0,locate=9,index=0,face_up=False,card_id=0))
+            s.want += [["ChainRun",0,z,1,card],["ChainStep",0,z,0,card],
+                       ["CardMove",9<<16,30,154,0],["CardLockon",0,269,1,0],
+                       ["CardMove",5<<16,90,18,0],["CardSet",0,9,0,0],
+                       ["ChainEnd",0,z,1,card],["TurnChange",1,0,0,0],["PhaseChange",1,0,0,0]]
+        q = s.asked[-1] = observation(len(s.want),[])
+        q["ask"] = ask
+        q["said"][0]["facts"].update(chain=chain,ask=ask.copy())
+        q["said"][0]["frame"] = dict(window=ask[0],subtype=ask[1],board=board)
+        return q["said"][0]
+
+    def test_immediate_end_trigger_uses_the_public_source_and_live_link(self):
+        s = self.rules
+        packet = self.end_trigger(False)
+        self.assertTrue(s.battle_skipped())
+        facts,board = packet["facts"],packet["frame"]["board"]
+        for obj, change in ((facts,dict(players=[self.record])),(facts,dict(chain=[])),
+                            (facts["chain"][0],dict(effect=8)),(facts["chain"][0],dict(now=[0,9,0])),
+                            (board,dict(turn=4)),(board["cards"][0],dict(face_up=False)),
+                            (board["cards"][0],dict(card_id=60))):
+            with patch.dict(obj,change):
+                self.assertFalse(s.battle_skipped())
+        s.want[2][-1] += 1
+        self.assertFalse(s.battle_skipped())
+
+    def test_single_end_link_draw_and_set_can_finish_before_next_prompt(self):
+        s = self.rules
+        packet = self.end_trigger(True)
+        self.assertTrue(s.battle_skipped())
+        for index, field in ((2,3),(3,4),(4,2),(5,3),(6,2),(7,3),(8,2),(9,2),(10,1)):
+            s.want[index][field] += 1
+            self.assertFalse(s.battle_skipped(),(index,field))
+            s.want[index][field] -= 1
+        cards = packet["frame"]["board"]["cards"]
+        with patch.dict(cards[-1],face_up=True,card_id=72):
+            self.assertFalse(s.battle_skipped())
+        with patch.dict(cards[-1],player=1):
+            self.assertFalse(s.battle_skipped())
+        with patch.dict(packet["frame"]["board"],cards=cards[:-1]):
+            self.assertFalse(s.battle_skipped())
+        for z in (8,9,13,15):
+            counts = packet["frame"]["board"]["counts"][0]
+            counts[z] += 1
+            self.assertFalse(s.battle_skipped())
+            counts[z] -= 1
+        s.want.insert(-3,["ChainSet",0,8,1,55])
+        s.asked[-1]["end"] += 1
+        self.assertFalse(s.battle_skipped())
+
+    def test_trigger_from_second_seat_includes_controller_and_owner(self):
+        s = self.rules
+        packet = self.end_trigger(False)
+        s.him,s.me,self.record[0] = 1,0,1
+        s.want[0][1],s.want[1][1],s.want[2][1] = 1,0x4011,257
+        s.e.side_effect = lambda api,*args: {"DuelGetTurnNum":3,"DuelGetCurrentPhase":2}.get(api,1)
+        s.uid = lambda p,b,i: 5 if (p,b,i)==(1,8,0) else 0
+        board = packet["frame"]["board"]
+        board.update(my_player=0,turn_player=1)
+        board["cards"][0]["player"] = 1
+        packet["facts"]["chain"][0].update(player=1,now=[1,8,0])
+        self.assertFalse(s.battle_skipped())
+        board["counts"].reverse()
+        self.assertTrue(s.battle_skipped())
+        s.want[2][1] = 1
+        self.assertFalse(s.battle_skipped())
+
     def test_an_end_phase_effect_can_ask_the_other_seat_to_place_first(self):
         s = self.rules
         s.want = [["CardMove",0,16389,16419,50],["PhaseChange",0,5,0,0],
