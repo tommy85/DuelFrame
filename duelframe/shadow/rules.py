@@ -43,6 +43,22 @@ class Rules:
                 and not self.e("DuelGetCardFace",p,z,i) & 255):
             return address
 
+    def replayed_attacker(self, declaration):
+        """Require an uninterrupted attacking instance across a replay."""
+        attacker = declaration[1]
+        p,z = attacker&255,attacker>>8
+        for n in range(self.cursor-1,0,-1):
+            view,a,b,c,_ = row = self.want[n]
+            if view == "BattleAttack":
+                return (row[:3]==declaration[:3] and 0 <= c <= 7 and not row[4]
+                        and self.want[n-1]==declaration)
+            if (view in ("BattleRun","BattleEnd","TurnChange","PhaseChange","DuelEnd")
+                    or view in ("CardMove","CardSwap") and (p,z,0) in (place(b),place(c))
+                    or view=="CardFlipTurn" and place(a)==(p,z,0)
+                    or view=="MonstShuffle" and a&1==p and b & 1<<z):
+                return False
+        return False
+
     def published_priority(self, q):
         """Has this seat already received priority without another
         activation on the current interval? Never read its answer."""
@@ -4999,6 +5015,13 @@ class Rules:
                             or facts.get("chain") != [] or facts.get("locked") != []
                             or facts.get("activating") is not None or facts.get("resolving") is not None
                             or not eligibility.visible_object(self,board,(player,attacker>>8,0),self.uid(player,attacker>>8,0))):
+                        return []
+                elif rows[1][0]=="PhaseChange":
+                    # A changed defending field can cause a replay. If
+                    # the attacker withdraws, there is no second target.
+                    if player != him or rows[1] not in (["PhaseChange",player,4,0,0],["PhaseChange",player,5,0,0]):
+                        return []
+                    if not self.replayed_attacker(rows[0]):
                         return []
                 else:
                     defender,target = rows[1][2:4]

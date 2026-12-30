@@ -94,6 +94,31 @@ class Windows(unittest.TestCase):
         s.want[5][4] = 99
         self.assertEqual(s.ways(),[])
 
+    def test_open_hand_receipt_uses_the_original_index_after_an_earlier_exit(self):
+        s = self.s
+        s.real = self.names.get
+        s.want[10:10] = [["CardMove",3<<16,spot(HAND,0,1),spot(1,0,3),94],
+                         ["RunSpSummon",spot(1,0,3),0,0,94]]
+        s.want.insert(15,["CutinSuccess",1,0,68,94])
+        s.whose = lambda n:{8:17,10:19}.get(n,0)
+        s.asked[1]["end"] = len(s.want)
+        self.menu[:] = [[94,19,HAND,0],[92,17,HAND,0]]
+        native = s.e.side_effect
+        def read(fn,*a):
+            if fn=="DuelGetHandCardOpen" or fn=="DuelGetCardFace" and a[1]==HAND:
+                return int(a[-1]==1)
+            return native(fn,*a)
+        s.e.side_effect = read
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",2),("DuelListSetCardExData",1,1),
+                                    ("DuelListSetCardExData",0,2),("DuelListSetIndex",2)]])
+        s.e.side_effect = lambda fn,*a:0 if fn=="DuelGetHandCardOpen" else read(fn,*a)
+        self.assertEqual(s.ways(),[])
+        s.e.side_effect = lambda fn,*a:0 if fn=="DuelGetCardFace" and a[1]==HAND else read(fn,*a)
+        self.assertEqual(s.ways(),[])
+        s.e.side_effect = read
+        s.real = lambda uid:0
+        self.assertEqual(s.ways(),[])
+
     def test_inconsistent_receipts_do_not_select_a_namesake(self):
         s = self.s
         for i,j in ((4,2),(5,4),(6,2),(6,3),(8,2),(9,3),(10,1),(11,4)):
@@ -222,3 +247,29 @@ class Windows(unittest.TestCase):
                              (facts,dict(chain=[{}])),(s.asked[1],dict(ask=["RunDialog",3,1,0]))):
             with patch.dict(table,change):
                 self.assertEqual(s.ways(),[],change)
+
+    def test_replayed_attack_withdrawn_before_targeting(self):
+        s = self.trigger()
+        s.e.side_effect = lambda fn,*a:3 if fn=="DuelGetCurrentPhase" else 1
+        s.want[1:4] = [["BattleAttack",513,0,-1,0],["BattleAttack",513,0,7,0],["ChainEnd",0,13,1,74]]
+        s.want[4:] = [["BattleAttack",513,0,-1,0],["PhaseChange",1,4,0,0]]
+        s.asked[1]["end"] = 6
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",0),("DuelListSetIndex",0)]])
+        s.want[5][1] = 0
+        self.assertEqual(s.ways(),[])
+        s.want[5][1] = 1
+        for change in (["CardMove",0,spot(2,0,1),spot(16,0,1),77],
+                       ["CardMove",0,spot(16,0,1),spot(2,0,1),77],
+                       ["CardSwap",0,spot(2,0,1),spot(1,0,1),0],
+                       ["MonstShuffle",1,4,0,0],["CardFlipTurn",spot(2,0,1),0,1,77]):
+            s.want[3] = change
+            self.assertEqual(s.ways(),[],change)
+        s.want[3] = ["CardMove",0,16416,16388,72]
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",0),("DuelListSetIndex",0)]])
+        s.want[1][3] = 4
+        self.assertEqual(s.ways(),[])
+        s.want[1][3] = -1
+        s.want[2][1] = 769
+        self.assertEqual(s.ways(),[])
+        s.want[2] = ["BattleEnd",0,0,0,0]
+        self.assertEqual(s.ways(),[])

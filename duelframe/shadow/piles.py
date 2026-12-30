@@ -463,7 +463,7 @@ def pendulum_selection(s,items,low,high):
             or any(not mid or uid & 1 != p or uid not in order[z] or mid != s.card(uid)
                    for mid,uid,z,*_ in items)):
         return False
-    positions = {u:i for i,u in enumerate(order[EXTRA])}
+    positions = {u:i for source in order.values() for i,u in enumerate(source)}
     taken,targets = [],set()
     for j,k in enumerate(moves):
         _,_,old,new,mid = s.want[k]
@@ -485,7 +485,10 @@ def pendulum_selection(s,items,low,high):
                     or not (receipt := extra_receipt(s,k)) or not 0 < receipt[0] <= k
                     or current(s,k) != uid):
                 return False
-        elif old>>14 or extra_receipt(s,k) or s.whose(k) != uid:
+        elif (old>>14 not in (0,1) or extra_receipt(s,k) or s.whose(k) != uid
+              or old>>14 and (s.real(uid)!=mid
+                              or not s.e("DuelGetHandCardOpen",p,positions[uid]) & 255
+                              or not s.e("DuelGetCardFace",p,HAND,positions[uid]) & 255)):
             return False
         targets.add(slot)
         if z in zones:
