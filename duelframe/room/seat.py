@@ -12,6 +12,7 @@ as they are asked for, and the player hears what happened between them with its 
 from __future__ import annotations
 
 from copy import deepcopy
+from typing import NamedTuple
 
 from ..layout import MESSAGES
 from ..md import seat as md
@@ -23,6 +24,120 @@ from .tell import Teller
 
 WON = {"Win": 0, "Lose": 1, "Draw": 2}
 REASONS = {1: 1, 2: 2, 3: 3, 4: 0}  # LP, no deck, time-out, surrender
+
+
+def disclosure_grave(data,p):
+    pile = [x for x in data["cards"] if (x["player"],x["locate"])==(p,GRAVE)]
+    size = data["counts"][p][GRAVE]
+    if (type(size) is not int or len(pile)!=size or not size
+            or any(type(x["index"]) is not int or x.get("face_up") is not True
+                   or type(x.get("card_id")) is not int or x["card_id"]<=0 for x in pile)
+            or {x["index"] for x in pile}!=set(range(size))):
+        return None
+    return {x["index"]:x["card_id"] for x in pile}
+
+
+class Disclosure(NamedTuple):
+    """A plan is valid only while this exact menu loses its confirmed prefix."""
+    end: int
+    context: tuple
+    actions: list
+    semantic: list
+    order: tuple
+    used: int
+
+    @staticmethod
+    def state(data,facts,t):
+        p = data["me"]
+        return (p,data.get("prompt"),data.get("subtype"),facts.get("ask"),facts.get("said"),
+                facts.get("chain"),facts.get("locked"),facts.get("resolving"),t.running_link,
+                data["counts"][p][DECK],disclosure_grave(data,p))
+
+    @classmethod
+    def begin(cls,question,group):
+        now,facts = question.now,question.facts
+        return cls(facts["log_at"]+len(facts["log"]),deepcopy(cls.state(now.data,facts,question.tell)),
+                   deepcopy(now.data["actions"]),list(now.semantic),tuple(group),1)
+
+    def advance(self,now,facts,t):
+        data = now.data
+        n,used = len(self.order),self.used
+        prefix = list(self.order[:used])
+        link = facts.get("resolving")
+        if (data.get("prompt")!="RunList" or data.get("subtype")!=9
+                or data.get("me")!=t.me or data.get("typed_group") or data.get("joined")
+                or facts.get("log_at")!=self.end or facts.get("log")!=[] or facts.get("activating")
+                or t.applied_link!=link or t.resolving!=link or link in t.disabled or link in t.negated
+                or data.get("selection")!=dict(min=n,max=n,count=n,multi=True,picked=prefix)
+                or self.state(data,facts,t)!=self.context):
+            return None
+        if used==n:
+            if (len(data["actions"])==len(now.semantic)==1 and data["actions"][0].get("api")=="multi"
+                    and data["actions"][0].get("args")==prefix and not data["actions"][0].get("card_id")
+                    and now.semantic[0]==(wire.SELECT_CARD,0,0,None,None,"multi",self.order)):
+                return 0,None
+            return None
+        remaining = [i for i in range(n) if i not in prefix]
+        if (data["actions"]!=[self.actions[i] for i in remaining]
+                or list(now.semantic)!=[self.semantic[i] for i in remaining]):
+            return None
+        return remaining.index(self.order[used]),self._replace(used=used+1)
+
+
+def mandatory_disclosure(question):
+    """The client still asks to mark every instance when a confirmation
+    has exactly one possible group. Preserve the actual deck and grave
+    copies for the following selection, which can be a real decision."""
+    data,facts,t = question.now.data,question.facts,question.tell
+    p = data.get("me")
+    actions,semantics = data["actions"],question.now.semantic
+    n = len(actions)
+    link = facts.get("resolving")
+    if (type(p) is not int or p not in (0,1) or p!=t.me or not link or not 2<=n<=255
+            or type(facts.get("log_at")) is not int or facts["log_at"]<0
+            or data.get("prompt")!="RunList" or data.get("subtype")!=9
+            or data.get("typed_group") or data.get("joined") or data.get("goes_on")
+            or data.get("selection")!=dict(min=n,max=n,count=n,multi=True,picked=[])
+            or facts.get("said")!=dict(text=754,mix=[]) or facts.get("ask")!=["RunList",p,9,0]
+            or facts.get("activating") or facts.get("locked")!=[]
+            or question.leave is not None or question.finish is not None
+            or t.applied_link!=link or t.resolving!=link or link in t.disabled or link in t.negated
+            or len(semantics)!=n or question.convert.going):
+        return None
+    active = [v for v in facts.get("chain",()) if v["number"]==link or v["state"]==1]
+    if len(active)!=1:
+        return None
+    source, = active
+    zone,mid = source["zone"],source["card"]
+    if (source["player"]!=p or source["state"]!=1 or source["number"]!=link or source.get("targets")!=[]
+            or not mid or not t.code(mid) or t.running_link!=(p,zone,t.code(mid))
+            or facts.get("log",[])[-2:]!=[["ChainRun",257*p,zone,link,mid],["ChainStep",257*p,zone,0,mid]]):
+        return None
+    public = disclosure_grave(data,p)
+    if not public:
+        return None
+    name,grave,deck = None,{},[]
+    for i,(a,row) in enumerate(zip(actions,semantics)):
+        code = t.code(a.get("card_id",0))
+        if (a.get("api")!="pick" or a.get("args")!=[i] or a.get("text_id") or not code
+                or name and code!=name or row[0]!=wire.SELECT_CARD or row[2]!=code
+                or row[5:]!=("pick",(i,))):
+            return None
+        name = code
+        slot = a.get("candidate_slot")
+        if a.get("own_deck_candidate") is True:
+            if slot is not None or row[4] is not None or a.get("candidate_pile") not in (None,[p,DECK]):
+                return None
+            deck.append(i)
+        elif (isinstance(slot,(list,tuple)) and len(slot)==3 and tuple(slot[:2])==(p,GRAVE)
+              and type(slot[2]) is int and slot[2] not in grave and row[4]==tuple(slot)
+              and a.get("candidate_pile") in (None,[p,GRAVE])
+              and t.code(public.get(slot[2],0))==code):
+            grave[slot[2]] = i
+        else:
+            return None
+    if grave and 0<len(deck)<=data["counts"][p][DECK]:
+        return [grave[i] for i in sorted(grave,reverse=True)]+deck
 
 
 def one_target(data, facts):
@@ -112,6 +227,7 @@ class Standing(md.Standing):
         self.blind_groups, self.received_groups = {}, {}
         self.selected_groups, self.confirmed_groups = {}, {}
         self.confirmed_graves = {}
+        self.disclosure = None
         self.departures, self.received_departures = {}, {}
         self.covered_pick = None
 
@@ -556,9 +672,20 @@ class Seat(md.Seat):
         if now.rule is None and (group := typed_group(now.data, self.facts, self.cards)):
             now.data["typed_group"] = group
         msg = MESSAGES[now.menu[0, 0]]
+        pending = getattr(self.open,"disclosure",None)
+        continued = pending.advance(now,self.facts,self.teller) if pending and msg==wire.SELECT_CARD else None
+        if pending and continued is None and (now.data.get("selection") or {}).get("picked"):
+            # A singleton is not permission to finish a different or
+            # malformed group. Reject before applying the usual rules.
+            raise ValueError("inconsistent disclosure continuation")
+        self.open.disclosure = None
         k = now.rule
         if k is None and not (msg == wire.SELECT_CARD and not self.open.plan and one_target(now.data, self.facts)):
             k = convert.settled(now.data, self.facts, msg)
+        if continued is not None:
+            index,self.open.disclosure = continued
+            if k is not None and k!=index:
+                raise ValueError("conflicting disclosure continuation")
         if k is not None:
             return self.give(k, own=False)
         frame, done = convert.frame(self.facts, **now.parts()), convert.done
@@ -568,6 +695,8 @@ class Seat(md.Seat):
         self.waiting += self.teller.hear(done, self.open.rows, self.facts, reader.raw, convert.attachments(now.board, self.facts["field"]))
         self.unasked.clear()
         self.open.rows += len(done)
+        if continued is not None:
+            return self.take(index)
         for n, step in enumerate(self.open.plan):
             k = follow(step, now, convert.going)
             if k is not None:
@@ -577,6 +706,12 @@ class Seat(md.Seat):
                 break
         self.open.plan = ()
         question, before = Question(self.teller, convert, now, frame, self.facts, self.open.places), self.asked
+        if msg==wire.SELECT_CARD and not self.again and (group:=mandatory_disclosure(question)):
+            # Clients still confirm each pick. Only a validated prefix
+            # of this exact group can continue without an SDK question.
+            self.asked = None
+            self.open.disclosure = Disclosure.begin(question,group)
+            return self.take(group[0])
         self.asked = question
         while self.again and not happened and question.messages == self.again[0][0]:  # the client did not take the answer to it
             out = self.answered(self.again.pop(0)[1])

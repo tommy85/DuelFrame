@@ -1,11 +1,15 @@
 """A disclosed choice can include both public stays and private deck cards."""
 from types import SimpleNamespace as Obj
 import unittest
+from unittest.mock import Mock
+
+import numpy as np
 
 from duelframe import Cards
 from duelframe.room import wire
+from duelframe.room.ask import Question
 from duelframe.room.field import Card, Field
-from duelframe.room.seat import Standing
+from duelframe.room.seat import Disclosure, Seat, Standing, mandatory_disclosure
 from duelframe.room.tell import Teller
 from duelframe.shadow import display
 from duelframe.shadow.engine import DECK, GRAVE
@@ -47,6 +51,138 @@ class MixedDisclosures(unittest.TestCase):
         self.assertEqual(display.events(dict(through_end=False,mixed_displays=[[6,0,1,3,[3,1]]])),[])
         self.s.uids[6] = 80
         self.assertEqual(self.identified(),[])
+
+    def forced(self):
+        slot = [0,GRAVE,1]
+        actions = [dict(api="pick",args=[0],card_id=4027,text_id=0,own_deck_candidate=True),
+                   dict(api="pick",args=[1],card_id=4027,text_id=0,candidate_slot=slot)]
+        data = dict(me=0,prompt="RunList",subtype=9,actions=actions,
+                    selection=dict(min=2,max=2,count=2,multi=True,picked=[]),counts=[[0]*18,[0]*18],
+                    cards=[dict(player=0,locate=GRAVE,index=i,face_up=True,card_id=mid)
+                           for i,mid in enumerate((4024,4027))])
+        data["counts"][0][DECK],data["counts"][0][GRAVE] = 30,2
+        t = Teller(self.cards)
+        t.me,t.resolving,t.applied_link = 0,1,1
+        t.running_link = (0,2,t.code(20232))
+        rows = [(15,0,t.code(4027),None,loc,"pick",(i,)) for i,loc in enumerate((None,tuple(slot)))]
+        facts = dict(log_at=4,resolving=1,activating=None,locked=[],ask=["RunList",0,9,0],
+                     said=dict(text=754,mix=[]),log=self.prefix[-2:],
+                     chain=[dict(player=0,zone=2,number=1,card=20232,state=1,targets=[])])
+        return Obj(now=Obj(data=data,semantic=rows),facts=facts,tell=t,
+                   convert=Obj(going=False),leave=None,finish=None)
+
+    def test_only_a_compulsory_display_of_every_copy_is_automatic(self):
+        q = self.forced()
+        self.assertEqual(mandatory_disclosure(q),[1,0])
+        for obj,changes in ((q,dict(leave=2)),(q,dict(finish=3)),(q.convert,dict(going=True)),
+                            (q.tell,dict(applied_link=2)),(q.tell,dict(disabled={1}))):
+            before = vars(obj).copy()
+            vars(obj).update(changes)
+            self.assertIsNone(mandatory_disclosure(q))
+            vars(obj).update(before)
+        for obj,changes in ((q.facts,dict(said=dict(text=285,mix=[]))),(q.facts,dict(log=[])),
+                            (q.facts["chain"][0],dict(player=1)),(q.facts["chain"][0],dict(targets=[[0,2,0]])),
+                            (q.now.data["selection"],dict(min=1)),(q.now.data["selection"],dict(count=3)),
+                            (q.now.data["selection"],dict(picked=[0])),(q.now.data,dict(typed_group=(2,7))),
+                            (q.now.data["actions"][0],dict(own_deck_candidate=False)),
+                            (q.now.data["actions"][1],dict(candidate_slot=[1,GRAVE,1])),
+                            (q.now.data["cards"][1],dict(card_id=4024)),(q.now.data["cards"][1],dict(face_up=False))):
+            before = obj.copy()
+            obj.update(changes)
+            self.assertIsNone(mandatory_disclosure(q),changes)
+            obj.clear()
+            obj.update(before)
+
+    def test_no_missing_target_evidence_or_duplicate_grave_positions(self):
+        for key in ("locked","targets"):
+            q = self.forced()
+            del (q.facts if key=="locked" else q.facts["chain"][0])[key]
+            self.assertIsNone(mandatory_disclosure(q))
+        for change in (dict(face_up=False),dict(card_id=4024)):
+            q = self.forced()
+            cards = q.now.data["cards"]
+            cards.insert(0,dict(cards[-1],**change))
+            self.assertIsNone(mandatory_disclosure(q))
+
+    def test_changed_menu_cannot_consume_the_next_pick_or_confirmation(self):
+        q = self.forced()
+        progress = Disclosure.begin(q,[1,0])
+        q.facts.update(log_at=6,log=[])
+        q.now.data["selection"]["picked"] = [1]
+        q.now.data["actions"] = q.now.data["actions"][:1]
+        q.now.semantic = q.now.semantic[:1]
+        picked,final = progress.advance(q.now,q.facts,q.tell)
+        self.assertEqual(picked,0)
+        for obj,change in ((q.facts,dict(log_at=7)),(q.facts,dict(log=[["Idle",0,0,0,0]])),
+                           (q.facts["chain"][0],dict(card=20233)),(q.now.data,dict(subtype=6)),
+                           (q.now.data["actions"][0],dict(args=[1])),(q.now.data["actions"][0],dict(card_id=4024)),
+                           (q.now.data["selection"],dict(picked=[0])),(q.now.data["cards"][1],dict(index=0))):
+            before = obj.copy()
+            obj.update(change)
+            self.assertIsNone(progress.advance(q.now,q.facts,q.tell),change)
+            obj.clear()
+            obj.update(before)
+        q.now.data["actions"] = [dict(api="multi",args=[1,0],card_id=0,text_id=0)]
+        q.now.data["selection"]["picked"] = [1,0]
+        q.now.semantic = [(15,0,0,None,None,"multi",(1,0))]
+        self.assertEqual(final.advance(q.now,q.facts,q.tell),(0,None))
+        q.now.data["actions"][0]["args"] = [0,1]
+        self.assertIsNone(final.advance(q.now,q.facts,q.tell))
+
+    def test_seat_confirms_only_the_group_then_asks_for_the_summon(self):
+        q = self.forced()
+        t = q.tell
+        t.field,t.board,t.slots = Field(0),dict(turn_player=0),{}
+        t.hear = Mock(return_value=[])
+        s = Seat(self.cards,[])
+        s.teller,s.open,s.said,s.facts = t,s.standing,dict(seq=1),q.facts
+        reader = s.open.reader = Mock()
+        reader.read.return_value = now = q.now
+        reader.answered.return_value = False
+        q.facts["field"] = []
+        now.parts,now.seen,now.rule = lambda:{},[0,1],None
+        now.board,now.pendulum,now.chosen = Obj(),None,[]
+        now.menu = np.zeros((2,6),dtype=int)
+        now.menu[:,0] = 3
+        cv = s.open.convert = Mock(done=[],going=False,limit=False,summon=False)
+        cv.frame.return_value = dict(msg=15,context=[0]*8,aux=[0]*256,menu_aux=[])
+        cv.settled.return_value = None
+        choices = now.data["actions"]
+        semantic = now.semantic
+        self.assertEqual(s.ask(),1)
+        self.assertTrue(s.open.disclosure)
+        self.assertEqual(s.news(),[])
+        q.facts.update(log_at=6,log=[])
+        now.data["actions"],now.semantic = choices[:1],semantic[:1]
+        now.data["selection"]["picked"] = [1]
+        cv.settled.return_value = 0
+        now.data["actions"][0]["card_id"] = 4024
+        with self.assertRaisesRegex(ValueError,"inconsistent disclosure"):
+            s.ask()
+        now.data["actions"][0]["card_id"] = 4027
+        self.assertEqual(s.ask(),0)
+        now.data["actions"] = [dict(api="multi",args=[1,0],card_id=0,text_id=0)]
+        now.data["selection"]["picked"] = [1,0]
+        now.semantic = [(15,0,0,None,None,"multi",(1,0))]
+        now.data["actions"][0]["args"] = [0,1]
+        now.rule = 0
+        with self.assertRaisesRegex(ValueError,"inconsistent disclosure"):
+            s.ask()
+        now.data["actions"][0]["args"] = [1,0]
+        now.rule = None
+        self.assertEqual(s.ask(),0)
+        self.assertIsNone(s.open.disclosure)
+        self.assertEqual(s.news(),[])
+        cv.settled.return_value = None
+        now.data.update(actions=choices,subtype=6,selection=dict(min=1,max=1,count=2,multi=False,picked=[]))
+        now.semantic = [(v[0],v[1],v[2],v[3],v[4],"list",v[6]) for v in semantic]
+        for a in choices:
+            a["api"] = "list"
+        q.facts.update(ask=["RunList",0,6,0],said=dict(text=285,mix=[]))
+        s.given = None
+        self.assertIsInstance(s.ask(),Question)
+        self.assertEqual(s.news()[-1][:6],bytes([15,0,0,1,1,2]))
+        self.assertEqual(s.answer(bytes([1,1])),1)
 
     def test_incomplete_or_unrelated_evidence_is_not_a_grave_group(self):
         for row,j,bad in ((self.prefix[5],4,17),(self.rows[0],3,0),(self.rows[0],2,GRAVE),
