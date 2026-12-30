@@ -7,6 +7,7 @@ the cards at YGOPro's places (field.py) and under their passcodes. What Master D
 
 from __future__ import annotations
 
+from collections import Counter
 from itertools import takewhile
 
 from ..cards import EXTRA_MONSTER_TYPES, declarations
@@ -1075,6 +1076,132 @@ class Teller:
         right = align(reversed(order), reversed(prefix))
         return {x for x, y in zip(left, reversed(right)) if x is y}
 
+    def departed_grave_group(self, player, locks, events, final, serials):
+        """A fully numbered group that left the grave is independent of
+        any later promotion there. Check its stays forward through every
+        observed transfer without guessing the order of later namesakes.
+        Partial histories still require the reverse reconstruction."""
+        if (not locks or any(not getattr(r,"target_entry",0) or not getattr(r,"prior_card",0)
+                             for r in locks)):
+            return False
+        pile = self.field.pile(player,GRAVE)
+        if any(not x.code or not x.position & OPEN or x.arrival<=0 for x in pile):
+            return False
+        present = {x.arrival:x.code for x in pile}
+        if len(present)!=len(pile):
+            raise ValueError("duplicate public grave arrival")
+        targets = {r.target_entry for r in locks}
+        exits = {getattr(r,"entry",0) for r in events
+                 if r[0]=="CardMove" and place(r[2])[:2]==(player,GRAVE)}
+        if not targets<=exits:
+            return False
+        if len(targets)!=len(locks):
+            raise ValueError("repeated grave target instance")
+        if not targets<=present.keys():
+            raise ValueError("inconsistent public grave target")
+        visible = [x for x in self.board["cards"] if (x["player"],x["locate"])==(player,GRAVE)]
+        if (len(visible)!=len(final) or {x["index"] for x in visible}!=set(range(len(final)))
+                or any(type(x["index"]) is not int or x.get("face_up") is not True
+                       or not self.code(x.get("card_id")) for x in visible)):
+            raise ValueError("incomplete final grave snapshot")
+        occupied = set()
+        for row in self.facts.get("pile_names",()):
+            if tuple(row[:2])!=(player,GRAVE):
+                continue
+            i = row[2]
+            if (i in occupied or not 0<=i<len(final) or final[i]!=row[3]
+                    or len(row)==6 and (type(row[5]) is not int or row[5]<=0)):
+                raise ValueError("inconsistent final grave position")
+            occupied.add(i)
+        order = [x.arrival for x in self.observed_order(player,GRAVE)]
+        if len(order)!=len(present) or set(order)!=present.keys():
+            raise ValueError("inconsistent initial grave order")
+        prints = {}
+
+        def match(entry,index,mid):
+            if (entry not in present or not 0<=index<len(order)
+                    or mid and (self.code(mid)!=present[entry] or prints.get(entry,mid)!=mid)):
+                raise ValueError("inconsistent public grave reference")
+            if mid:
+                prints[entry] = mid
+            if index==len(order)-1:
+                # A top callback can include a promotion. When its old
+                # position is unknown, only the interval between the
+                # earliest and latest possible holes can have shifted.
+                if entry in order:
+                    order.remove(entry)
+                elif None in order:
+                    left,right = order.index(None),len(order)-1-order[::-1].index(None)
+                    order[left:right+1] = [None]*(right-left)
+                else:
+                    raise ValueError("inconsistent promoted grave position")
+                order.append(entry)
+            elif order[index]!=entry and (order[index] is not None or entry in order):
+                raise ValueError("inconsistent public grave position")
+            else:
+                order[index] = entry
+
+        seen = set(present)
+        for event in events:
+            view,a,b,c,mid = event
+            if view=="CardMove":
+                src,dest = place(b),place(c)
+                if src[:2]==(player,GRAVE):
+                    entry = getattr(event,"entry",0)
+                    if not entry or not mid:
+                        return False
+                    if not b>>14 & 1:
+                        raise ValueError("inconsistent public grave departure")
+                    match(entry,src[2],mid)
+                    order.pop(src[2])
+                    del present[entry]
+                if dest[:2]==(player,GRAVE):
+                    entry = getattr(event,"arrival",0)
+                    if not entry or not self.code(mid):
+                        return False
+                    if not c>>14 & 1 or dest[2]!=len(present) or entry in seen:
+                        raise ValueError("inconsistent public grave arrival")
+                    seen.add(entry)
+                    present[entry] = self.code(mid)
+                    order.append(entry)
+                    prints[entry] = mid
+            elif view in ("CardHappen","CardLockon"):
+                pos = place(a) if view=="CardHappen" else (a&1,b&255,b>>8)
+                if pos[:2]!=(player,GRAVE):
+                    continue
+                entry = getattr(event,"source_entry" if view=="CardHappen" else "target_entry",0)
+                if not entry:
+                    if pos[2]==len(order)-1:
+                        order[:] = [None]*len(order)
+                    continue
+                prior = getattr(event,"prior_card",0)
+                if mid and prior and mid!=prior:
+                    raise ValueError("inconsistent public target printing")
+                match(entry,pos[2],mid or prior)
+        if sorted(map(self.code,final))!=sorted(present.values()):
+            raise ValueError("inconsistent public grave arrivals")
+        for i,entry in enumerate(order):
+            if entry is not None and (self.code(final[i])!=present[entry] or prints.get(entry,final[i])!=final[i]):
+                raise ValueError("inconsistent surviving grave position")
+        checked = set()
+        for (p,z,i),number in serials.items():
+            if (p,z)!=(player,GRAVE):
+                continue
+            if (number in checked or not 0<=i<len(final) or present.get(number)!=self.code(final[i])
+                    or prints.get(number,final[i])!=final[i] or order[i] not in (None,number)
+                    or number in order and order[i]!=number):
+                raise ValueError("inconsistent final grave reference")
+            checked.add(number)
+            order[i] = number
+        # Revealing an unnumbered slot can obscure order but cannot
+        # change the printing of any remaining numbered card.
+        unseen = set(present)-set(order)
+        needed = Counter(prints[u] for u in unseen if u in prints)
+        offered = Counter(final[i] for i,u in enumerate(order) if u is None)
+        if needed-offered:
+            raise ValueError("inconsistent surviving grave prints")
+        return True
+
     def repeated_targets(self, k, rows):
         """Project the public suffix after successive promotions onto the original SDK pile."""
         groups = {}
@@ -1106,6 +1233,13 @@ class Teller:
         # question. Its activations are already identified by arrival
         # when processed in order. Reconstruct only the promoted groups.
         watched = {(p,slot & 255) for (p,slot),ns in groups.items() if len(ns)>1}
+        resolved = set()
+        for (p,slot),ns in groups.items():
+            if (len(ns)>1 and slot&255==GRAVE
+                    and all(q!=p or other&255!=GRAVE or other==slot for q,other in groups)
+                    and self.departed_grave_group(p,[rows[n] for n in ns],events,end[p,GRAVE],serials)):
+                resolved.add((p,GRAVE))
+        watched -= resolved
         aimed = aims(events, {key:end[key] for key in watched}, (), faces, shown, chain,
                      final_slots=final, departures=departed,
                      final_entries=serials)
@@ -1117,7 +1251,7 @@ class Teller:
             if len(ns) > len(pile) or slot >> 8 != len(pile) - 1:
                 raise ValueError("ambiguous repeated public target")
             prefix = [self.code(mid) for mid in end[p, z][:len(pile)-len(ns)]]
-            retained = self.untouched(p, z, len(ns), prefix)
+            retained = set() if (p,z) in resolved else self.untouched(p,z,len(ns),prefix)
             choices = {}
             for n in ns:
                 mid, face = aimed.get(n, (0, None))

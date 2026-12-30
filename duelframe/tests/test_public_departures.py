@@ -322,6 +322,94 @@ class Departures(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"duplicate"):
             t.repeated_targets(0,locks)
 
+    def test_departed_group_does_not_need_a_later_namesake_to_reveal_its_order(self):
+        t = self.fixture()
+        one,two = Card(70,wire.OPEN,arrival=1),Card(80,wire.OPEN,arrival=2)
+        t.field.pile(0,GRAVE).extend((one,two))
+        locks = [PublicMove(["CardLockon",0,GRAVE|256,0,0]) for _ in range(2)]
+        exits = []
+        for i,row in enumerate(locks):
+            row.prior_card,row.target_entry = 7+i,1+i
+            move = PublicMove(["CardMove",0,slot(GRAVE,1-i),slot(DECK,up=False),7+i])
+            move.entry = 1+i
+            exits.append(move)
+        incoming = []
+        for i,code in enumerate((7,7,8)):
+            move = PublicMove(["CardMove",0,slot(i),slot(GRAVE,i),code])
+            move.arrival = 3+i
+            incoming.append(move)
+        source = PublicMove(["CardHappen",slot(GRAVE,2),7,11<<16,7])
+        source.source_entry = 3
+        last = PublicMove(["CardMove",0,slot(GRAVE,2),slot(DECK,up=False),8])
+        last.entry = 5
+        t.rows = locks+[["ChainSet",0,4,1,9],*exits,["ChainEnd",0,4,1,9],*incoming,source,last]
+        t.board["counts"][0][GRAVE] = 2
+        t.board["cards"] = [dict(player=0,locate=GRAVE,index=i,face_up=True,card_id=7)for i in (0,1)]
+        self.assertEqual(t.repeated_targets(0,locks),{0:one,1:two})
+        # After the later promotion, the non-top position at 0 still
+        # refers to an instance of 7, not the newly arrived 8.
+        last[2] = slot(GRAVE,0)
+        with self.assertRaisesRegex(ValueError,"grave position"):
+            t.repeated_targets(0,locks)
+        last[2] = slot(GRAVE,1)
+        self.assertEqual(t.repeated_targets(0,locks),{0:one,1:two})
+        last[2] = slot(GRAVE,2)
+        t.me = 0
+        t.board["cards"][0]["face_up"] = False
+        with self.assertRaisesRegex(ValueError,"grave snapshot"):
+            t.repeated_targets(0,locks)
+        t.board["cards"][0]["face_up"] = True
+        t.board["cards"].append(dict(t.board["cards"][0]))
+        with self.assertRaisesRegex(ValueError,"grave snapshot"):
+            t.repeated_targets(0,locks)
+        t.board["cards"].pop()
+        t.facts = dict(pile_names=[[0,GRAVE,0,7,8,3],[0,GRAVE,0,7,8,4]])
+        with self.assertRaisesRegex(ValueError,"grave position"):
+            t.repeated_targets(0,locks)
+        t.facts.clear()
+        t.cards.md[17] = 70
+        t.rows.append(["CardLockon",0,GRAVE|256,1,0])
+        t.board["cards"][0]["card_id"] = 17
+        with self.assertRaisesRegex(ValueError,"surviving grave prints"):
+            t.repeated_targets(0,locks)
+        t.board["cards"][0]["card_id"] = 7
+        for instance in (3,4):
+            activation = PublicMove(["CardHappen",slot(GRAVE),7,11<<16,7])
+            activation.source_entry = instance
+            t.rows.append(activation)
+        with self.assertRaisesRegex(ValueError,"grave position"):
+            t.repeated_targets(0,locks)
+        t.rows.pop()
+        self.assertEqual(t.repeated_targets(0,locks),{0:one,1:two})
+        del t.rows[-2:]
+        source[4] = 17
+        with self.assertRaisesRegex(ValueError,"grave reference"):
+            t.repeated_targets(0,locks)
+        source[4] = 7
+        exits[0][4] = 17
+        with self.assertRaisesRegex(ValueError,"grave reference"):
+            t.repeated_targets(0,locks)
+        exits[0][4] = 7
+        for obj,field,change in ((source,"source_entry",1),(source,"source_entry",5),
+                                 (incoming[0],"arrival",1),(last,"entry",3),
+                                 (locks[1],"target_entry",1),(exits[1],"entry",1)):
+            saved = getattr(obj,field)
+            setattr(obj,field,change)
+            with self.assertRaises(ValueError):
+                t.repeated_targets(0,locks)
+            setattr(obj,field,saved)
+        t.facts = dict(pile_names=[[0,GRAVE,1,7,8,2]])
+        with self.assertRaisesRegex(ValueError,"final grave"):
+            t.repeated_targets(0,locks)
+        t.facts.clear()
+        t.board["cards"][0]["card_id"] = 8
+        with self.assertRaises(ValueError):
+            t.repeated_targets(0,locks)
+        t.board["cards"][0]["card_id"] = 7
+        self.assertFalse(t.departed_grave_group(0,locks,locks+exits[:1],[8],{}))
+        exits[0].entry = 0
+        self.assertFalse(t.departed_grave_group(0,locks,t.rows,[7,7],{}))
+
     def test_reversed_arrival_uses_the_matching_departure_before_the_slot(self):
         locks = [PublicMove(["CardLockon",0,GRAVE,0,0])]
         locks[0].target_entry = 1
