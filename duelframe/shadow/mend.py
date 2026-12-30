@@ -94,7 +94,7 @@ class Mend:
             loc,dst,grave_uid = grave
             src = loc[0],GRAVE,loc[2]+1
             action = 2
-            if self.uids[end:end+3]!=[grave_uid]*3:
+            if self.uids[end:end+1+len(following)]!=[grave_uid]*(1+len(following)):
                 return None
         else:
             return None

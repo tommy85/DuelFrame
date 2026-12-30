@@ -158,6 +158,29 @@ class PendingSummon(unittest.TestCase):
         s.asked[0]["said"][0]["facts"].pop("pile_refs")
         self.assertIsNone(s.tribute_placement())
 
+    def test_real_response_to_a_summon_attempt_precedes_its_possible_negation(self):
+        s = self.grave()
+        q = s.asked[0]
+        q["end"] = 4
+        packet = q["said"][0]
+        counts = [[0]*18 for _ in range(2)]
+        counts[0][3] = 1
+        c = dict(player=0,locate=3,index=0,card_id=55,face_up=True)
+        packet["frame"].update(window="RunDialog",subtype=4)
+        packet["frame"]["board"].update(counts=counts,cards=[c])
+        facts = packet["facts"]
+        facts.update(asking=dict(text=1),log=s.want[:4],locked=[],chain=[],resolving=None,activating=None)
+        s.want[4] = ["CardHappen",16385,81,11<<16,81]
+        s.uids[4] = 31
+        self.assertEqual(s.entry_before(1),1)
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",0,3,0,12)]])
+        for d,k,v in ((facts,"chain",[{}]),(facts,"asking",dict(text=2)),(c,"card_id",56),
+                      (c,"face_up",False),(packet["frame"],"subtype",3),(facts,"log",s.want)):
+            old,d[k] = d[k],v
+            self.assertEqual(s.ways(),[])
+            self.assertEqual(s.entry_before(1),3)
+            d[k] = old
+
     def test_a_different_grave_copy_or_command_is_not_the_same_route(self):
         for reason in ("saved","slot","entry","address","position","choice","holder","interval"):
             s = self.grave()

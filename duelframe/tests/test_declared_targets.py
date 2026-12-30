@@ -270,6 +270,40 @@ class DeclaredTargets(unittest.TestCase):
         self.f["equips"][0][1] = [0,3,0]
         self.assertEqual(s.ways(),[[("DuelComDoCommand",0,3,0,12)]])
 
+    def test_a_closing_frame_does_not_publish_a_separate_equipment_table(self):
+        s = self.equip()
+        del self.f["equips"]
+        self.assertEqual(s.ways(),[])
+        s.want.append(["DuelEnd",1,1,0,0])
+        s.asked[0].update(end=len(s.want),ask=s.want[-1][:4])
+        self.f["ask"] = s.asked[0]["ask"]
+        frame = s.asked[0]["said"][0]["frame"]
+        frame["window"] = "DuelEnd"
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",0,3,0,12)]])
+        with patch.dict(self.f,equips=[]):
+            self.assertEqual(s.ways(),[])
+        with patch.dict(self.board["cards"][1],card_id=51):
+            self.assertEqual(s.ways(),[])
+        s.want.insert(-1,["CardMove",0,16390,16416,60])
+        s.asked[0]["end"] += 1
+        self.board["cards"].pop()
+        self.board["counts"][0][3] = 0
+        self.assertEqual(s.ways(),[])
+        s.want.insert(-2,["CardEquip",1792,1024,0,43])
+        s.asked[0]["end"] += 1
+        self.board["counts"][0][4] = 1
+        self.board["cards"].append(dict(player=0,locate=4,index=0,card_id=50,face_up=True))
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",0,3,0,12)]])
+        s.want[4:4] = [["CardMove",0,16392,16480,50],["CardMove",3<<16,30,16392,61]]
+        s.asked[0]["end"] += 2
+        self.board["cards"][-1]["card_id"] = 61
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",0,3,0,12)]])
+        self.board["counts"][0][4] = 2
+        self.assertEqual(s.ways(),[])
+        self.board["counts"][0][4] = 1
+        frame["window"] = "RunDialog"
+        self.assertEqual(s.ways(),[])
+
     def test_public_spell_reference_is_limited_to_shared_group(self):
         with patch.object(targets,"TUNERS",set()), patch.object(targets,"PRINTED",{41:(2,0,0,0)}), \
                 patch.object(targets,"SERIES",{50:{13},41:{13,14},90:{13},91:{14}}), \

@@ -201,6 +201,22 @@ def current(shadow, n):
         return possible[0]
 
 
+def pending_grave_summon(s,packet,question,move):
+    """A response to the summon attempt precedes success or negation.
+    Do not infer the result or consume the next seat observation."""
+    facts,frame = packet["facts"],packet["frame"]
+    board = frame["board"]
+    p,z,i = place(move[3])
+    if (question["ask"]!=["RunDialog",4,1,3] or frame.get("window")!="RunDialog" or frame.get("subtype")!=4
+            or (facts.get("asking") or {}).get("text")!=1 or facts.get("chain")!=[] or facts.get("locked")!=[]
+            or facts.get("resolving") is not None or facts.get("activating") is not None
+            or i or p!=s.him or board["counts"][p][z]!=1):
+        return False
+    cells = [c for c in board["cards"] if (c["player"],c["locate"])==(p,z)]
+    return (len(cells)==1 and cells[0]["index"]==0 and cells[0]["card_id"]==move[4]
+            and cells[0]["face_up"] is True)
+
+
 def paid_grave_action(s,at,question):
     """A public grave summon paid by releasing a field card. Match
     the original stay, even if a new grave card has since arrived."""
@@ -214,8 +230,8 @@ def paid_grave_action(s,at,question):
     if not receipt:
         return None
     if (not mid or move[2]>>14!=1 or dst[0]!=p or dst[1]>=7 or dst[2] or move[3]>>14 not in (1,3)
-            or at+3>question["end"] or not question.get("said")
-            or s.want[at+1:at+3]!=[["RunSpSummon",move[3],0,0,mid],["CutinSuccess",p,0,5,mid]]):
+            or at+2>question["end"] or not question.get("said")
+            or s.want[at+1]!=["RunSpSummon",move[3],0,0,mid]):
         return False
     packet = question["said"][0]
     facts = packet["facts"]
@@ -224,6 +240,11 @@ def paid_grave_action(s,at,question):
             or facts.get("ask")!=question["ask"] or packet["frame"]["board"].get("my_player")!=s.me
             or receipt[1:]!=(p,GRAVE,mid)
             or [x for x in facts.get("pile_refs",()) if x[0]==at]!=[[at,receipt[0]]]):
+        return False
+    if question["end"]==at+2:
+        if not pending_grave_summon(s,packet,question,move):
+            return False
+    elif s.want[at+2]!=["CutinSuccess",p,0,5,mid]:
         return False
     origin = s.arrivals.entered.get(receipt[0])
     if (not origin or not 0<origin<at or origin>len(s.uids)

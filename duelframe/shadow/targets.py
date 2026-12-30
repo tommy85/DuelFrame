@@ -275,15 +275,40 @@ def equip_host(s,offered):
     source = p,z,0
     if s.same_monster(tail,source[:2]):
         board = packet["frame"]["board"]
-        last = host
-        for row in tail:
+        last,linked = host,0
+        for n,row in enumerate(tail,1):
             if row[:2]==equip[:2]:
                 if row[3:]!=[0,mid] or row[2]&255 not in (0,1) or not 0<=row[2]>>8<7:
                     return False
                 last = row[2]&255,row[2]>>8,0
-        attached = [b for a,b in facts.get("equips",()) if a==list(source)]
-        if attached!=[list(last)]:
+                linked = n
+        # The closing observation includes the final board and log,
+        # but no separate equipment table. An explicitly empty table
+        # is still a contradiction, even at the end of a duel.
+        terminal = (packet["frame"].get("window")=="DuelEnd" and end==len(s.want)
+                    and s.next+1==len(s.asked) and tail and tail[-1][0]=="DuelEnd"
+                    and q["ask"]==tail[-1][:4])
+        if "equips" in facts:
+            attached = [b for a,b in facts["equips"] if a==list(source)]
+            if attached!=[list(last)]:
+                return False
+        elif not terminal or not s.same_monster(tail[linked:],last[:2]):
             return False
+        elif not s.same_monster(tail[:linked],last[:2]):
+            # A later transfer can attach to a different instance now
+            # occupying the same slot. Its public entrance is required.
+            arrivals = [j for j,r in enumerate(tail[:linked])
+                        if r[0]=="CardMove" and place(r[3])==last]
+            if not arrivals:
+                return False
+            j = arrivals[-1]
+            move = tail[j]
+            cells = [c for c in board["cards"] if (c["player"],c["locate"])==last[:2]]
+            if (not move[4] or not move[3]>>14&1 or not s.same_monster(tail[j+1:],last[:2])
+                    or len(cells)!=1 or cells[0]["index"]!=0 or cells[0]["card_id"]!=move[4]
+                    or cells[0]["face_up"] is not True
+                    or board["counts"][last[0]][last[1]]!=1+cells[0].get("overlay",0)):
+                return False
         for spot in {source,host,last}:
             if spot!=source and not s.same_monster(tail,spot[:2]):
                 continue
