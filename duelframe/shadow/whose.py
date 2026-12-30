@@ -478,6 +478,27 @@ class Whose:
             if view == "CardMove":
                 piles[p, z].remove(uid)
 
+    def ordered_own_deck(self, request):
+        """An earlier sort of our own main deck cannot invalidate the
+        other deck's order. Use only its first, still-unanswered menu."""
+        if not request.get("said"):
+            return False
+        packet = request["said"][0]
+        facts,frame = packet["facts"],packet["frame"]
+        choices = frame.get("choices") or ()
+        n = len(choices)
+        return bool(n and request["ask"] == ["RunList",self.me,n+6,0] and n+6 < 39
+                    and facts.get("ask") == request["ask"] and facts.get("said") == dict(text=245,mix=[])
+                    and frame.get("window") == "RunList" and frame.get("subtype") == n+6
+                    and frame["board"].get("my_player") == self.me and n <= frame["board"]["counts"][self.me][DECK]
+                    and frame.get("selection") == dict(min=n,max=n,count=n,multi=True,picked=[])
+                    and all(r.get("api") == "pick" and r.get("args") == [i]
+                            and r.get("own_deck_candidate") is True and r.get("card_id") in CARD_TYPES
+                            and r["card_id"] not in EXTRA_MONSTERS
+                            and r.get("candidate_pile") in (None,[self.me,DECK])
+                            and r.get("candidate_slot") is None and r.get("origin") is None
+                            for i,r in enumerate(choices)))
+
     def retained_deck_order(self,p,deck,names,point):
         """Separate the pinned ends of a deck from its unknown middle.
         The initial deal is a boundary just like a later shuffle. An
@@ -486,7 +507,8 @@ class Whose:
                       if self.want[i] in (["DeckShuffle",p,0,0,0],["DuelStart",0,0,0,0])),None)
         if (start is None or start >= point.cursor or
                 any(start < r["end"] < self.cursor and r["ask"][0]=="RunList"
-                    and (r["said"][0]["facts"].get("said") or {}).get("text")==245 for r in self.asked)):
+                    and (r["said"][0]["facts"].get("said") or {}).get("text")==245
+                    and (p != self.him or not self.ordered_own_deck(r)) for r in self.asked)):
             return None
         # An ordinal identifies a displayed object until the next
         # movement. It is not a deck index. Keep confirmed names by
@@ -537,6 +559,71 @@ class Whose:
             return None
         return len(bottom),set(retained)
 
+    def order_start(self,q,link,point):
+        """Bind the ordering window to the active link. It can follow
+        a confirmed choice between putting the cards on top or below."""
+        at = self.cursor
+        pair = [["ChainRun",*link],["ChainStep",link[0],link[1],0,link[3]]]
+        if self.want[at-2:at] == pair and 0 <= point.cursor <= at-2:
+            return at-2
+        dialog = ["RunDialog",6,294,0]
+        if (point.cursor != at-1 or point.waiting != (*dialog,self.me) or point.why != "mine"
+                or self.next < 2 or point.next != self.next-1 or not 1 <= point.n <= len(point.ways)):
+            return None
+        previous = self.asked[self.next-2]
+        if previous["ask"] != dialog or previous["end"] != at-1 or len(previous["said"]) != 1:
+            return None
+        p = previous["said"][0]
+        facts = q["facts"]
+        result = p.get("row")
+        if (type(result) is not int or result not in (0,1)
+                or p["frame"].get("window") != "RunDialog" or p["frame"].get("subtype") != 6
+                or p["facts"]["ask"] != dialog or p["facts"]["chain"] != facts["chain"]
+                or p["facts"].get("resolving") != link[2] or p["frame"]["board"] != q["frame"]["board"]
+                or [(r["api"],r["args"],r["text_id"]) for r in p["frame"]["choices"]]
+                    != [("dialog",[0],438),("dialog",[1],439)]
+                or point.ways[point.n-1] != [("DuelDlgSetResult",result)]
+                or self.want[at-1] != ["RunDialog",self.me,4,438+result,0]
+                or facts.get("log_at") != at-1 or facts.get("log") != [self.want[at-1]]):
+            return None
+        # A draw and its confirmation on our side may precede the
+        # inspection. They do not grant access to another deck.
+        before = at-1
+        if at >= 5:
+            draw,shown = self.want[at-3:at-1]
+            if (draw[:3] == ["CardMove",9<<16,self.me|DECK<<1] and place(draw[3])[:2] == (self.me,HAND)
+                    and draw[4] and shown == ["CardLockon",self.me,HAND|place(draw[3])[2]<<8,2,draw[4]]
+                    and self.uids[at-3] and self.uids[at-3] == self.uids[at-2]):
+                board = q["frame"]["board"]
+                uid,slot = self.uids[at-3],place(draw[3])[2]
+                hand = self.pile(self.me,HAND)
+                if (uid&1 != self.me or draw[3]>>14 or len(hand) != board["counts"][self.me][HAND]
+                        or not 0 <= slot < len(hand) or hand[slot] != uid or self.card(uid) != draw[4]
+                        or [x["card_id"] for x in board["cards"] if
+                            (x["player"],x["locate"],x["index"]) == (self.me,HAND,slot)] != [draw[4]]):
+                    return None
+                before -= 2
+        # The read-only display, if separate, is the only allowed
+        # intervening prompt. Neither prompt may contain a later reply.
+        witness = p["facts"]
+        if witness.get("log_at") == at-1 and witness.get("log") == [] and self.next >= 3:
+            earlier = self.asked[self.next-3]
+            view = ["RunList",self.me,5,0]
+            if earlier["end"] != at-1 or earlier["ask"] != view or len(earlier["said"]) != 1:
+                return None
+            display = earlier["said"][0]
+            witness = display["facts"]
+            if (witness["ask"] != view or witness["chain"] != facts["chain"] or witness.get("resolving") != link[2]
+                    or display["frame"].get("window") != "RunList" or display["frame"].get("subtype") != 5
+                    or display["frame"].get("selection") is not None
+                    or display["frame"]["board"] != q["frame"]["board"] or display["frame"]["choices"]
+                    or display.get("unoffered") != view or display.get("calls") != []):
+                return None
+        start = witness.get("log_at")
+        if (type(start) is int and 0 <= start <= before-2 and witness.get("log") == self.want[start:at-1]
+                and self.want[before-2:before] == pair):
+            return before-2
+
     def ordered_top(self, q, items):
         """An ordered view of the other deck identifies each shown
         position. A known card outside the display must retain its name.
@@ -564,9 +651,8 @@ class Whose:
                 or len(resolving)!=1 or any(resolving[0].get(k)!=self.public.chain[link[2]-1].get(k)
                                            for k in ("player","zone","card","effect","number"))
                 or (offer["multi"],offer["min"],offer["max"]) != (1,n,n)
-                or self.want[self.cursor-2:self.cursor] !=
-                   [["ChainRun",*link],["ChainStep",link[0],link[1],0,link[3]]]
-                or not self.uids[self.cursor-2] or self.public.chain[link[2]-1]["uid"]!=self.uids[self.cursor-2]
+                or (start := self.order_start(q,link,self.stack[-1])) is None
+                or not self.uids[start] or self.public.chain[link[2]-1]["uid"]!=self.uids[start]
                 or self.public.said!=facts["said"]
                 or self.waiting!=("RunList",self.me,n+6,0,self.me) or facts["ask"]!=list(self.waiting[:4])
                 or board.get("my_player")!=self.me or len(rows)!=n
@@ -579,7 +665,7 @@ class Whose:
             return False
         deck = self.pile(p,DECK)
         point = self.stack[-1]
-        if (not point.ways or not 0 <= point.cursor <= self.cursor-2
+        if (not point.ways
                 or board["counts"][p][DECK]!=len(deck) or not all(deck) or len(set(deck))!=len(deck)
                 or len(deck)!=self.e("DuelGetCardNum",p,DECK) or any(u&1!=p for u in deck)
                 or [x[1] for x in items]!=deck[:n] or any(x[0]!=self.card(x[1]) for x in items)):

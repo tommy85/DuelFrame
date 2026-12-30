@@ -1,5 +1,6 @@
 """An actual order prompt discloses a deck prefix, not a complete hidden deck."""
 from collections import Counter
+from copy import deepcopy
 from types import SimpleNamespace
 import struct
 import unittest
@@ -59,6 +60,88 @@ class OrderedView(unittest.TestCase):
         self.assertEqual([self.names[u] for u in self.deck],[91,92,91,99,98])
         self.assertEqual(self.s.shown,{2:91,6:92,8:91})
         self.assertEqual([self.point.low[self.start+4*i+3]*2 for i in range(5)],self.deck)
+
+    def test_an_earlier_sort_of_my_deck_does_not_pin_the_other_deck(self):
+        s = self.s
+        first = deepcopy(self.q)
+        first["frame"]["board"]["counts"][1][base.DECK] = 5
+        entries = first["frame"]["choices"]
+        for r in entries:
+            r["own_deck_candidate"] = True
+        s.asked = [dict(end=2,ask=["RunList",1,9,0],said=[first])]
+        for dst,changes in ((entries[0],dict(own_deck_candidate=False)),
+                            (entries[2],dict(card_id=next(iter(whose.EXTRA_MONSTERS)))),
+                            (entries[1],dict(candidate_pile=[0,base.DECK])),
+                            (entries[2],dict(args=[1])), (first["frame"]["selection"],dict(min=1)),
+                            (first["frame"]["board"],dict(my_player=0))):
+            with patch.dict(dst,changes):
+                self.assertFalse(s.ordered_top(self.q,self.items))
+        first["frame"]["board"]["counts"][1][base.DECK] = 2
+        self.assertFalse(s.ordered_top(self.q,self.items))
+        first["frame"]["board"]["counts"][1][base.DECK] = 5
+        self.assertTrue(s.ordered_top(self.q,self.items))
+        self.assertEqual([self.names[u] for u in self.deck],[91,92,91,99,98])
+
+    def after_direction(self,choice):
+        s,p = self.s,self.point
+        board = self.q["frame"]["board"]
+        board["counts"][s.me][base.HAND] = 1
+        board["cards"] = [dict(player=1,locate=base.HAND,index=0,card_id=55)]
+        s.pile = lambda side,z:[13] if (side,z)==(1,base.HAND) else self.deck[:]
+        self.names[13] = 55
+        s.want += [["CardMove",9<<16,31,27,55],["CardLockon",1,13,2,55],
+                   ["RunDialog",1,4,438+choice,0]]
+        s.uids += [13,13,0]
+        s.cursor,s.next = len(s.want),2
+        ask = ["RunDialog",6,294,0]
+        p.waiting,p.cursor,p.next,p.n,p.why = (*ask,1),7,1,1,"mine"
+        p.ways = [[("DuelDlgSetResult",choice)]]
+        self.q["facts"].update(log_at=7,log=deepcopy(s.want[7:]))
+        dialog = deepcopy(self.q)
+        dialog["frame"].update(window="RunDialog",subtype=6,selection=None,
+                                choices=[dict(api="dialog",args=[i],text_id=438+i) for i in range(2)])
+        dialog["facts"].update(ask=ask,log_at=3,log=deepcopy(s.want[3:7]),said=dict(text=357,mix=[]))
+        dialog["row"] = choice
+        s.asked = [dict(ask=ask,end=7,said=[dialog]),dict(ask=s.waiting[:4],end=8,said=[self.q])]
+        return dialog
+
+    def test_top_or_bottom_direction_precedes_the_displayed_order(self):
+        dialog = self.after_direction(1)
+        ask = ["RunList",1,5,0]
+        display = deepcopy(dialog)
+        display.pop("row")
+        display.update(unoffered=ask,calls=[])
+        display["facts"]["ask"] = ask
+        display["frame"].update(window="RunList",subtype=5,choices=[])
+        dialog["facts"].update(log_at=7,log=[])
+        self.s.next = 3
+        self.point.next = 2
+        self.s.asked.insert(0,dict(ask=ask,end=7,said=[display]))
+        with patch.dict(display["facts"],log=[]):
+            self.assertFalse(self.s.ordered_top(self.q,self.items))
+        with patch.dict(display["frame"],subtype=9):
+            self.assertFalse(self.s.ordered_top(self.q,self.items))
+        self.assertTrue(self.s.ordered_top(self.q,self.items))
+        self.assertEqual([self.names[u] for u in self.deck],[91,92,91,99,98])
+
+    def test_only_a_confirmed_direction_of_this_link_extends_the_window(self):
+        dialog = self.after_direction(0)
+        s = self.s
+        for where,changes in ((dialog,dict(row=1)),(dialog["facts"],dict(resolving=2)),
+                              (dialog["facts"],dict(log_at=4)),(self.names,{13:56}),
+                              (dialog["frame"]["board"],dict(my_player=0)),
+                              (self.q["facts"],dict(log_at=6)), (vars(self.point),dict(n=0))):
+            with patch.dict(where,changes):
+                self.assertFalse(s.ordered_top(self.q,self.items))
+        for row,i,value in ((5,2,30),(6,4,98),(7,3,439),(3,4,78)):
+            was = s.want[row][i]
+            s.want[row][i] = value
+            self.assertFalse(s.ordered_top(self.q,self.items))
+            s.want[row][i] = was
+        s.uids[5:7] = [2,2]
+        self.assertFalse(s.ordered_top(self.q,self.items))
+        s.uids[5:7] = [13,13]
+        self.assertTrue(s.ordered_top(self.q,self.items))
 
     def test_first_order_after_the_deal_requires_no_explicit_shuffle(self):
         self.s.want[0] = ["DuelStart",0,0,0,0]
