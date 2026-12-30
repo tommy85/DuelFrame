@@ -1,6 +1,7 @@
 """A response chain can close before the outcome of an attack is known."""
 
 from types import SimpleNamespace
+from copy import deepcopy
 from unittest import TestCase
 from unittest.mock import Mock
 
@@ -59,6 +60,71 @@ class AttackResult(TestCase):
         self.resume(s)
         self.assertEqual(battle.negation(s),0)
         self.assertEqual(battle.boundary(s,9),9)
+
+    def hidden(self,me):
+        s = self.scene(me)
+        p = s.him
+        s.want[7] = ["CardFlipTurn",49152+p,1,0,110]
+        packet = self.resume(s)
+        packet["frame"]["board"]["cards"][p].update(face_up=False,card_id=0)
+        packet["facts"].update(log_at=2,log=s.want[2:])
+        pick = deepcopy(packet)
+        ask = ["WaitInput",8,47,2]
+        pick["facts"].update(ask=ask,log_at=1,log=s.want[1:2])
+        pick["frame"].update(window="WaitInput",subtype=8,choices=[
+            dict(api="target",args=[p,2,0,12],card_id=0),dict(api="pass",args=[])])
+        s.asked.insert(0,dict(ask=ask,end=2,said=[pick]))
+        basic = s.e.side_effect
+        def read(op,*args):
+            if op=="DuelGetCardFace":
+                return int(args[0]==me)
+            return 1 if op=="DuelGetCardNum" else basic(op,*args)
+        s.e.side_effect = read
+        def visible(u):
+            self.assertEqual(u,20+me)
+            return u+80
+        def local(player,z,i):
+            self.assertEqual(player,me)
+            return 20+player
+        s.uid = local
+        s.card = visible
+        return s,pick,packet
+
+    def test_face_down_target_never_needs_the_opposing_name(self):
+        for me in (0,1):
+            s,pick,packet = self.hidden(me)
+            self.assertEqual(battle.negation(s),1)
+            packet["frame"]["board"]["cards"][s.him]["card_id"] = 111
+            self.assertIsNone(battle.negation(s))
+
+    def test_a_stable_back_requires_the_full_public_interval_and_target_offer(self):
+        for issue in ("missing","changed","source","offer","different","gap","turned","hidden","moved",
+                      "other attacker","empty source","material count","resolving","lock","middle"):
+            s,pick,packet = self.hidden(0)
+            if issue=="missing": s.asked.pop(0)
+            if issue=="changed": pick["frame"]["board"]["cards"][1]["face_up"] = True
+            if issue=="source": pick["facts"]["ask"][2] = 0
+            if issue=="offer": pick["frame"]["choices"][0]["args"][1] = 1
+            if issue=="different": pick["frame"]["board"]["counts"][1][2] = 2
+            if issue=="gap": packet["facts"].update(log_at=3,log=s.want[3:])
+            if issue=="turned": s.want[7][1] = 49157
+            if issue=="hidden": pick["frame"]["choices"][0]["card_id"] = 110
+            if issue=="other attacker": pick["frame"]["board"]["cards"][0]["card_id"] = 110
+            if issue=="empty source": pick["frame"]["board"]["counts"][0][2] = 0
+            if issue=="material count": pick["frame"]["board"]["counts"][0][2] = 2
+            if issue=="resolving": pick["facts"]["resolving"] = 1
+            if issue=="lock": pick["facts"]["locked"] = [[1,2,0]]
+            if issue=="middle":
+                middle = deepcopy(pick)
+                ask = ["RunDialog",4,1,3]
+                middle["frame"].update(window="RunDialog",subtype=4)
+                middle["facts"].update(log_at=2,log=s.want[2:5],ask=ask)
+                s.asked.insert(1,dict(ask=ask,end=5,said=[middle]))
+                packet["facts"].update(log_at=5,log=s.want[5:])
+                self.assertEqual(battle.negation(s),1)
+                middle["frame"]["board"]["cards"][0]["card_id"] += 1
+            if issue=="moved": s.want[7] = ["CardMove",0,32773,16417,0]
+            self.assertIsNone(battle.negation(s),issue)
 
     def test_no_proof_on_replay_changed_combatant_or_different_link(self):
         for event in (["BattleAttack",512,1,3,0],["PhaseChange",0,4,0,0],

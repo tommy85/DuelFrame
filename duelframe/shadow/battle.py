@@ -54,11 +54,58 @@ def same_monster(s, board, slot):
     """Match the face-up occupant at the dialog with the public menu."""
     p,z,_ = slot
     occupants = [c for c in board["cards"] if (c["player"],c["locate"],c["index"]) == slot]
-    if (not board["counts"][p][z] or len(occupants) != 1 or occupants[0]["face_up"] is not True
+    if (len(occupants) != 1 or occupants[0]["face_up"] is not True
+            or type(board["counts"][p][z]) is not int or type(occupants[0].get("overlay",0)) is not int
+            or occupants[0].get("overlay",0)<0 or board["counts"][p][z]!=1+occupants[0].get("overlay",0)
             or not occupants[0]["card_id"] or not s.e("DuelGetCardFace",*slot) & 255):
         return False
     uid = s.uid(*slot)
     return bool(uid and s.card(uid) == occupants[0]["card_id"])
+
+
+def same_back(s,board,slot,attack,stop):
+    """Follow the attacked field cell from our target menu to the first
+    regular battle command. A concealed name is never a witness."""
+    p,z,i = slot
+    if (p!=s.him or i or not 0<=z<7
+            or any(view in ("CardFlipTurn","RunSummon","RunSpSummon") and place(a)==slot
+                   or view=="CardSet" and (a,b)==slot[:2] for view,a,b,_,_ in s.want[attack+1:stop])):
+        return False
+    target = next((j for j,q in enumerate(s.asked) if q["end"]==attack and q["ask"][:2]==["WaitInput",8]),None)
+    if (target is None or s.e("DuelGetCardFace",*slot)&255
+            or s.e("DuelGetCardNum",p,z)!=1):
+        return False
+    attacker = s.me,s.want[attack][1]>>8,0
+    at = attack
+    for j in range(target,len(s.asked)):
+        q = s.asked[j]
+        if not q.get("said") or not at<=q["end"]<=stop:
+            return False
+        for k,packet in enumerate(q["said"]):
+            frame,f = packet["frame"],packet["facts"]
+            b = frame["board"]
+            start = f.get("log_at")
+            if (f.get("ask")!=q["ask"] or type(start) is not int or not 0<=start<=q["end"]
+                    or (j!=target or k) and start!=at or f.get("log")!=s.want[start:q["end"]]
+                    or (b.get("my_player"),b.get("turn_player"),b.get("turn"),b.get("phase"))!=
+                       (s.me,s.me,board["turn"],3) or type(b["counts"][p][z]) is not int
+                    or b["counts"][p][z]!=1 or not same_monster(s,b,attacker)
+                    or [(x["index"],x["face_up"],x["card_id"]) for x in b["cards"]
+                        if (x["player"],x["locate"])==(p,z)]!=[(0,False,0)]):
+                return False
+            if j==target and not k:
+                ask = q["ask"]
+                if (len(ask)!=4 or ask[3]!=2 or type(ask[2]) is not int or not 0<ask[2]<=65535
+                        or f.get("chain")!=[] or f.get("locked")!=[]
+                        or f.get("activating") is not None or f.get("resolving") is not None
+                        or frame.get("window")!="WaitInput" or frame.get("subtype")!=8 or start>=attack
+                        or [r.get("card_id") for r in frame["choices"]
+                            if r.get("api")=="target" and r.get("args")==[p,z,0,12]]!=[0]):
+                    return False
+            if b is board:
+                return q["ask"]==["WaitInput",3,0,2] and q["end"]==stop
+            at = q["end"]
+    return False
 
 
 def boundary(s, row):
@@ -106,6 +153,7 @@ def negation(s):
                 or view == "CardFlipTurn" and place(a) in combatants and (not b or place(a)[0] == s.me)
                 or view == "MonstShuffle" and any(a & 1 == p and b & 1 << z for p,z,_ in combatants)):
             return None
-    if board is not None and all(same_monster(s, board, slot) for slot in combatants):
+    if board is not None and all(same_monster(s,board,slot) or same_back(s,board,slot,attack,stop)
+                                 for slot in combatants):
         return 1
     return None
