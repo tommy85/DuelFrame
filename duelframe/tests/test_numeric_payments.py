@@ -198,6 +198,96 @@ class Numeric(unittest.TestCase):
         self.board["cards"].append(dict(player=0,locate=4,index=0,face_up=True,card_id=103))
         return s
 
+    def recorded(self,resolved):
+        s = self.resolved() if resolved else self.prepare()
+        q = s.asked[0]
+        q["ask"] = ["RunDialog",4,1,1]
+        q["said"][0]["facts"].update(ask=q["ask"],log_at=0,log=[x.copy() for x in s.want])
+        s.seat.stay_count,s.seat.pile_serial = 1,0
+        s.arrivals.entered = {2:2,3:3}
+        s.arrivals.movement = {2:1,3:2}
+        s.e.side_effect = lambda op,p,z,*rest:len(self.zones[z]) if op=="DuelGetCardNum" else 1
+        return s
+
+    def test_recorded_payment_closes_before_a_later_material_transfer(self):
+        s = self.recorded(True)
+        # The monster summoned on resolution later becomes an Xyz material.
+        # Verification of this next action belongs to the later callback.
+        extra = [["CardMove",0,slot(4)|1<<15,slot(4,1),103],
+                 ["CardMove",3<<16,28,slot(4)|1<<15,105],
+                 ["RunSpSummon",slot(4)|1<<15,0,0,105],["CutinSuccess",0,0,2053,105]]
+        q = s.asked[0]
+        s.want.extend(extra)
+        q["end"] += len(extra)
+        q["said"][0]["facts"]["log"].extend(extra)
+        self.zones[14] = [20]
+        self.board["cards"][-1].update(card_id=105,overlay=1)
+        self.board["counts"][0][4] = 2
+        original = s.e.work.copy()
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",2)]])
+        self.assertEqual(s.e.work,original)
+        for n in (1,2,3,4,5,6,7,8,9,10,11):
+            s.want[n][4] ^= 1
+            q["said"][0]["facts"]["log"][n][4] ^= 1
+            self.assertIsNone(payments.amount(s),n)
+            s.want[n][4] ^= 1
+            q["said"][0]["facts"]["log"][n][4] ^= 1
+
+    def test_surviving_source_summon_and_inventory_are_still_checked(self):
+        s = self.recorded(True)
+        self.assertEqual(payments.amount(s),2)
+        with patch.dict(s.asked[0]["said"][0]["facts"],chain=[self.link]):
+            self.assertIsNone(payments.amount(s))
+        for c in self.board["cards"]:
+            with patch.dict(c,card_id=105):
+                self.assertIsNone(payments.amount(s))
+        self.zones[DECK].pop()
+        self.assertIsNone(payments.amount(s))
+
+    def test_only_a_separately_published_chain_can_be_live_after_resolution(self):
+        s = self.recorded(True)
+        q = s.asked[0]
+        facts = q["said"][0]["facts"]
+        additions = [["ChainSet",0,3,1,100],["ChainSet",257,4,2,105],
+                     ["ChainRun",257,4,2,105],["ChainEnd",257,4,2,105]]
+        facts["chain"] = [self.link,dict(player=1,zone=4,number=2,card=105,state=2)]
+        s.want.extend(additions)
+        facts["log"].extend(additions)
+        q["end"] += len(additions)
+        self.assertEqual(payments.amount(s),2)
+        facts["chain"][1]["state"] = 0
+        self.assertIsNone(payments.amount(s))
+
+    def test_live_recording_and_movement_ledger_must_both_agree(self):
+        s = self.recorded(False)
+        q = s.asked[0]
+        f = q["said"][0]["facts"]
+        for obj,k,v in ((f,"ask",[]),(f,"log_at",1),(f,"log",s.want[1:]),
+                        (s.arrivals.entered,2,3),(s.arrivals.movement,2,7),
+                        (s.arrivals.entered,3,4)):
+            with patch.dict(obj,{k:v}):
+                self.assertIsNone(payments.amount(s))
+        self.assertEqual(payments.amount(s),2)
+        with patch.object(s.arrivals,"movement",{2:91,3:92}):
+            self.assertIsNone(payments.amount(s))
+        with patch.object(s.arrivals,"entered",{91:2,92:3}),patch.object(s.arrivals,"movement",{91:1,92:2}):
+            self.assertIsNone(payments.amount(s))
+        s.e.side_effect = lambda *args:1
+        self.assertIsNone(payments.amount(s))
+
+    def test_previous_operation_can_only_fill_a_live_blank_for_the_exact_receipt(self):
+        s = self.recorded(False)
+        struct.pack_into("<II",s.e.work,pending.OPERATION,7,3)
+        self.assertEqual(pending.equipment_count(s),2)
+        self.assertFalse(pending.observed_payment(s,[("DuelDlgSetResult",1)]))
+        self.assertEqual(pending.word(s.e.work,pending.COST_MASK),0)
+        s.e.waiting = tuple(list(s.waiting))
+        self.assertIsNone(pending.equipment_count(s))
+        s.e.waiting = s.waiting
+        self.assertTrue(pending.observed_payment(s,[("DuelDlgSetResult",2)]))
+        self.assertEqual(pending.word(s.e.work,pending.COST_MASK),4)
+        self.assertIsNone(pending.equipment_count(s))
+
     def test_later_links_do_not_change_the_paid_quantity(self):
         s = self.resolved()
         self.assertEqual(pending.equipment_count(s),2)

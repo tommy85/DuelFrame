@@ -57,45 +57,61 @@ def member(s,at,spot,refs,*,flip=False):
     return Target(u,s.card(u),(side,z,index),spot)
 
 
-def registered(s,close,end,facts,source,targets,effect):
-    """Mirror Public.event: resolving changes the state of a link.
-    Only the end of link one clears the chain and releases its numbers."""
-    _,owner,z,number,mid = s.want[close]
-    links = [(c["player"],c["zone"],c["card"]) for c in s.public.chain]+[(owner&1,z,mid)]
-    states = [0]*number
-    chain = facts.get("chain",())
-    level = number
-    for n in range(close+1,end):
-        view,p,zone,i,card = s.want[n]
-        if view in ("PhaseChange","TurnChange"):
-            return False
-        if view not in ("ChainSet","ChainRun","ChainEnd"):
-            continue
+def snapshot(rows,initial=()):
+    """Replay one public chain. A resolved link remains registered until
+    link one ends. A snapshot cannot span a second chain."""
+    live = [[c["player"],c["zone"],c["number"],c["card"],c["state"]] for c in initial]
+    level = len(live)
+    for k,(view,p,z,n,card) in enumerate(rows):
         if view=="ChainSet":
-            if i!=len(links)+1 or states[-1]:
-                return False
-            links.append((p&1,zone,card))
-            states.append(0)
-            level = i
-            continue
-        if (i!=level or links[i-1]!=(p&1,zone,card)
-                or states[i-1] != int(view=="ChainEnd")):
-            return False
-        states[i-1] += 1
-        if view=="ChainEnd":
-            if i==1:
-                return not chain or any(r[0]=="ChainSet" and r[3]==1 for r in s.want[n+1:end])
-            level -= 1
-    if len(chain)!=len(links):
+            if n!=len(live)+1 or not card or live and live[-1][-1]:
+                return None
+            live.append([p&1,z,n,card,0])
+            level = n
+        elif view in ("ChainRun","ChainEnd"):
+            if (not level or n!=level or live[n-1]!=[p&1,z,n,card,int(view=="ChainEnd")]):
+                return None
+            live[n-1][-1] += 1
+            if view=="ChainEnd":
+                level -= 1
+                if n==1:
+                    return [] if k+1==len(rows) else None
+        elif live and view in ("PhaseChange","TurnChange"):
+            return None
+    return live
+
+
+def receipt(chain):
+    return [[c.get(k) for k in ("player","zone","number","card","state")] for c in chain]
+
+
+def after_resolution(rows,chain):
+    """The old chain no longer exists. Check only the chain that must
+    still be present at the next prompt, independently of later costs."""
+    if not isinstance(chain,(tuple,list)):
         return False
-    for i,c in enumerate(chain):
-        if (c.get("number")!=i+1 or c.get("state")!=states[i]
-                or (c.get("player"),c.get("zone"),c.get("card"))!=links[i]):
-            return False
-    live = chain[number-1]
+    start = next((i+1 for i in range(len(rows)-1,-1,-1)
+                  if rows[i][0]=="ChainEnd" and rows[i][3]==1),0)
+    return snapshot(rows[start:])==receipt(chain)
+
+
+def registered(s,close,end,facts,source,targets,effect):
+    """Verify this link's own lifetime and any surviving public receipt."""
+    _,_,z,number,_ = s.want[close]
+    chain = facts.get("chain",())
+    stop = next((n+1 for n in range(close+1,end)
+                 if s.want[n][0]=="ChainEnd" and s.want[n][3]==1),end)
+    live = snapshot(s.want[close:stop],s.public.chain)
+    if live is None:
+        return False
+    if not live:
+        return after_resolution(s.want[stop:end],chain)
+    if live!=receipt(chain):
+        return False
+    link = chain[number-1]
     addresses = [list(v) for v in dict.fromkeys(t.published for t in targets)]
-    return (live.get("effect")==effect and live.get("targets")==addresses
-            and ((live.get("now") or [])[:2]==[s.him,GRAVE] if z==GRAVE else live.get("now")==list(source.slot)))
+    return (link.get("effect")==effect and link.get("targets")==addresses
+            and ((link.get("now") or [])[:2]==[s.him,GRAVE] if z==GRAVE else link.get("now")==list(source.slot)))
 
 
 def promoted(s,start,at,source,targets):

@@ -1269,7 +1269,48 @@ def later_field_link(s,packet,closed,stop,z,mid,landed,monster):
             and place(detail[3])[:2] == (p,GRAVE) and detail[3]>>14 == 1)
 
 
-def completed_equipment(s, packet, stop, z, mid):
+def recorded_cost(s,packet,start,end):
+    """The seat's log and the independent pile ledger agree on the
+    entire group. Its cards need not still be in the grave at the next
+    question. Subsequent events go through normal per-event validation."""
+    facts = packet["facts"]
+    base = facts.get("log_at")
+    q = s.asked[s.next]
+    if (type(base) is not int or not 0 <= base <= start < s.cursor < end <= q["end"]
+            or not q.get("ask") or facts.get("ask") != q["ask"]
+            or facts.get("log") != s.want[base:q["end"]] or s.waiting is not s.e.waiting):
+        return False
+    p = s.him
+    if any(len(s.pile(p,z))!=s.e("DuelGetCardNum",p,z) for z in (DECK,GRAVE)):
+        return False
+    stay = getattr(s.seat,"stay_count",None)
+    serial = getattr(s.seat,"pile_serial",None)
+    if type(stay) is not int or type(serial) is not int or not 0 <= serial <= stay:
+        return False
+    # Public entries are one-based log offsets. The movement number is
+    # separate because a face-up flip can also create a new stay.
+    return all(s.arrivals.entered.get(stay+i)==s.cursor+i and s.arrivals.movement.get(stay+i)==serial+i
+               for i in range(1,end-s.cursor+1))
+
+
+def recorded_stay(s,packet,start,stop,spot,mid):
+    """A stay ends at its first departure. An unchanged monster must
+    still match the next board. A later occupant or an Xyz stack is
+    checked when those events execute, independently of this payment."""
+    for row in s.want[start:stop]:
+        if row[0]=="CardMove" and place(row[2])==spot:
+            return bool(row[2]>>14 & 1 and row[4]==mid and place(row[3])!=spot)
+        if not s.same_monster([row],spot[:2]):
+            return False
+    return field_history(s,packet,start,stop,spot,mid)
+
+
+def after_payment(s,packet,closed,stop):
+    from .targets import after_resolution
+    return after_resolution(s.want[closed:stop],packet["facts"].get("chain"))
+
+
+def completed_equipment(s, packet, stop, z, mid, *, recorded=False):
     """The next seat question can be after the entire activation.
     Bound its cost by the first shuffle and matching single link, then
     require an observed negation or the matching Level actually summoned."""
@@ -1281,11 +1322,14 @@ def completed_equipment(s, packet, stop, z, mid):
         end += 1
     count = end-at
     link = [257*p,z,1,mid]
+    stay = recorded_stay if recorded else field_history
     if (not 0 < count < 16 or end+5 > stop or s.want[end:end+3] != [
             ["DeckShuffle",p,0,0,0],["ChainSet",*link],["ChainRun",*link]]
-            or not field_history(s,packet,at,stop,(p,z,0),mid)):
+            or not stay(s,packet,at,stop,(p,z,0),mid)):
         return None
     if s.want[end+3:end+5] == [["CardDisable",0,0,1,mid],["ChainEnd",*link]]:
+        if recorded:
+            return end if after_payment(s,packet,end+5,stop) else None
         return end if packet["facts"].get("chain") == [] and s.want[stop-1][0] != "ChainSet" else None
     if end+9 > stop or s.want[end+3] != ["ChainStep",257*p,z,0,mid]:
         return None
@@ -1300,8 +1344,10 @@ def completed_equipment(s, packet, stop, z, mid):
             or success[:3] != ["CutinSuccess",p,0] or success[3] not in (4,0x4004) or success[4] != monster
             or shuffle != ["DeckShuffle",p,0,0,0] or close != ["ChainEnd",*link]):
         return None
-    if not field_history(s,packet,end+9,stop,place(dst),monster):
+    if not stay(s,packet,end+9,stop,place(dst),monster):
         return None
+    if recorded:
+        return end if after_payment(s,packet,end+9,stop) else None
     if ((packet["facts"].get("chain") != [] or s.want[stop-1][0] == "ChainSet")
             and not later_grave_link(s,packet,end,stop)
             and not later_field_link(s,packet,end+9,stop,z,mid,place(dst)[1],monster)):
@@ -1344,10 +1390,14 @@ def amount(s):
                 == 1 + (entries[0].get("overlay",0) if zone < 7 else 0))
     equip = s.waiting[2] == 330
     resolved = s.want[stop-1] != ["ChainSet",p*257,z,1,mid]
+    # On a live packet, require the exact local receipt, even if the
+    # final board happens to match. Older imports lack the interval log
+    # and must still substantiate the payment against the final board.
+    recorded = equip and ("log" in packet["facts"] or "log_at" in packet["facts"])
     if board["my_player"] != 1-p or not resolved and not visible(z,mid):
         return None
     if resolved:
-        if not equip or not (end := completed_equipment(s,packet,stop,z,mid)):
+        if not equip or not (end := completed_equipment(s,packet,stop,z,mid,recorded=recorded)):
             return None
     else:
         end = stop-1
@@ -1370,7 +1420,7 @@ def amount(s):
     elif not equip and link.get("targets"):
         return None
     count = end-at
-    if not 1 <= count < 16:
+    if not 1 <= count < 16 or recorded and not recorded_cost(s,packet,start,end):
         return None
     source,dest = (DECK,GRAVE) if equip else (GRAVE,OUT)
     origin,pile = s.pile(p,source),s.pile(p,dest)

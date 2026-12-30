@@ -290,7 +290,15 @@ def equipment_count(s, calls=None):
     # requires a verified operation and stage.
     if paid and mask == 1<<paid and prompt is s.e.waiting:
         return paid if calls is None or calls == [("DuelDlgSetResult",paid)] else None
-    if (word(work,OPERATION),word(work,STAGE)) not in ((13,2),(20,3),(1,10),(6,6),(4,3)):
+    stage = word(work,OPERATION),word(work,STAGE)
+    if stage==(7,3):
+        # A live field activation can inherit the preceding operation.
+        # Its blank private count is payable only against a recorded
+        # activation and its exact group, never a stale or copied dialog.
+        if (not paid or mask or prompt is not s.e.waiting
+                or "log" not in s.asked[s.next]["said"][0]["facts"]):
+            return None
+    elif stage not in ((13,2),(20,3),(1,10),(6,6),(4,3)):
         return None
     if not paid or calls is None:
         return paid
