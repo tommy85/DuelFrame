@@ -2016,11 +2016,11 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         move, summon, success, first, second, shuffle, end = self.want[at:at+7]
         p, z, index = place(move[3])
         src = DECK << 1 | p
-        if (move[:3] != ["CardMove", 3 << 16, src] or z >= 7 or index or not move[3] >> 14 & 1
-                or summon[:2] != ["RunSpSummon", move[3]] or summon[4] != move[4]
-                or success[0] != "CutinSuccess" or success[1] & 1 != p or success[4] != move[4]
+        if (move[:3] != ["CardMove", 3 << 16, src] or z >= 7 or index or move[3] >> 14 not in (1,3)
+                or summon != ["RunSpSummon",move[3],0,0,move[4]]
+                or not piles.revival_success(success,p,move[4])
                 or shuffle != ["DeckShuffle", p, 0, 0, 0] or end[0] != "ChainEnd"
-                or end[1] & 1 != p or end[3] != self.public.resolving
+                or end[1] != p*257 or end[3] != self.public.resolving
                 or self.want[at-4] != ["ChainStep", end[1], end[2], 0, end[4]]):
             return calls
         active = [x for x in self.public.chain if x["number"] == self.public.resolving]
@@ -2028,8 +2028,13 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 (active[0]["state"], active[0]["player"], active[0]["zone"], active[0]["card"])
                 != (1, p, end[2], end[4])):
             return calls
-        grave = self.e("DuelGetCardNum", p, GRAVE)
-        if any(r[:3] != ["CardMove", 0, src] or not r[3] >> 14 & 1 or place(r[3]) != (p, GRAVE, grave+i)
+        # A replacement can redirect the surviving group. The public
+        # moves must append to the same pile, face up and in order.
+        destination = place(first[3])[1]
+        if destination not in (GRAVE,OUT):
+            return calls
+        size = self.e("DuelGetCardNum", p, destination)
+        if any(r[:3] != ["CardMove", 0, src] or r[3] >> 14 != 1 or place(r[3]) != (p, destination, size+i)
                for i, r in enumerate((first, second))):
             return calls
         shown = self.public.shown[DECK][p]
@@ -2058,7 +2063,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             if position not in stances or calls != [("DuelDlgSetResult", stances.index(position))]:
                 return calls
             if pending.blind_summon(self.e.work, disclosed, names, q[3] & 0xffff) is not None:
-                self.stats["blind survivors in public grave order"] += 1
+                self.stats["blind survivors in public grave order" if destination==GRAVE
+                           else "blind survivors in public banishment order"] += 1
         return calls
 
     def shown_draw_slot(self):

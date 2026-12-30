@@ -5,7 +5,7 @@ import unittest
 from types import SimpleNamespace
 
 from duelframe.shadow import pending
-from duelframe.shadow.base import DECK, LOW
+from duelframe.shadow.base import DECK, GRAVE, LOW, OUT
 from duelframe.shadow.shadow import Shadow
 
 
@@ -88,6 +88,40 @@ class BlindGroup(unittest.TestCase):
         s.want[0][4] = s.want[-1][4] = 22
         s.blind_summon([("DuelDlgSetResult", 1)])
         self.assertEqual(bytes(s.e.work), before)
+
+    def test_replacement_uses_the_actual_face_up_banished_pile_and_keeps_the_selected_uid(self):
+        class Replaced(Work):
+            def __call__(self,api,owner,zone):
+                return {OUT:5,GRAVE:1}[zone]
+        s = self.s
+        s.e = Replaced()
+        s.waiting = ("RunDialog",10,247,1<<16 | 18,0)
+        calls = [("DuelDlgSetResult",1)]
+        struct.pack_into("<HH",s.e.work,pending.BLIND_UIDS+8,11,18)
+        pristine = bytes(s.e.work)
+        for i in (0,1):
+            s.want[7+i][3] = 1<<14 | (5+i)<<6 | OUT<<1
+        s.waiting = ("RunList",1,138,0,1)
+        self.assertEqual(s.blind_summon(self.pick)[1],("DuelListSetIndex",1))
+        self.assertEqual(bytes(s.e.work),pristine)
+        for j,k,bad in ((5,2,9),(5,3,1),(6,2,1),(6,3,0),(6,3,5),(6,1,1)):
+            saved = s.want[j][k]
+            s.want[j][k] = bad
+            self.assertEqual(s.blind_summon(self.pick),self.pick)
+            s.waiting = ("RunDialog",10,247,1<<16 | 18,0)
+            self.assertEqual(s.blind_summon(calls),calls)
+            self.assertEqual(bytes(s.e.work),pristine)
+            s.waiting = ("RunList",1,138,0,1)
+            s.want[j][k] = saved
+        s.waiting = ("RunDialog",10,247,1<<16 | 18,0)
+        for mask in (1<<14,1<<15,1<<6,2,1):
+            s.want[8][3] ^= mask
+            self.assertEqual(s.blind_summon(calls),calls)
+            self.assertEqual(bytes(s.e.work),pristine)
+            s.want[8][3] ^= mask
+        self.assertEqual(s.blind_summon(calls),calls)
+        for offset in (pending.BLIND_UIDS,pending.BLIND_REMAINDER):
+            self.assertEqual(struct.unpack_from("<3H",s.e.work,offset),(26,18,12))
 
     def test_no_partial_write_for_stale_or_ambiguous_permutations(self):
         cards = {18: 11, 12: 22, 26: 33}
