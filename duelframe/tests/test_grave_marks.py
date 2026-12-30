@@ -220,6 +220,54 @@ class GraveMarks(unittest.TestCase):
         s.event("CardLockon", 0, GRAVE | 256, 1, None)
         self.assertEqual(s.grave_marks, [])
 
+    def covered_copy(self):
+        g = self.grave
+        initial = [["CardMove",0,DECK<<1,g | i<<6,mid] for i,mid in enumerate((8,9,7,7))]
+        mark = ["CardLockon",0,GRAVE | 3<<8,1,0]
+        rows = [mark,mark.copy(),["CardHappen",g | 3<<6,9,12<<16,9],
+                ["CardMove",3<<16,g | 3<<6,1<<14,9],
+                ["CardMove",3<<16,g | 1<<6,1<<14 | 2,7]]
+        a = Arrivals()
+        a.read(0,initial,())
+        a.read(4,rows,[[6,2],[7,2],[8,4]],grave_marks=[[5,3]])
+        book = Ledger(lambda *_:True)
+        book.read(initial,arrivals=a)
+        return book,rows,a
+
+    def test_an_already_top_copy_survives_a_different_promotion(self):
+        book,rows,a = self.covered_copy()
+        first,source,other,top = book.about
+        # Reverse inference without the ordered movement numbers can
+        # suggest a different printing for both anonymous highlights.
+        book.read(rows,aimed={4:(8,1),5:(8,1)},same={5},arrivals=a)
+        self.assertEqual(book.about[4:],[0,other,source,source,top])
+        self.assertNotIn(top,book.meant)
+        self.assertEqual(book.at[0,GRAVE],[first,other])
+        self.assertEqual(book.entries,{first:1,other:3})
+        self.assertFalse(book.odd)
+
+    def test_anonymous_highlight_cannot_displace_an_unrelated_copy(self):
+        book,rows,a = self.covered_copy()
+        book.rows.append(rows[0])
+        self.assertTrue(book.retained_grave_top(rows,0,a))
+        before = list(book.at[0,GRAVE])
+        for i,j in ((0,1),(0,4),(1,1),(2,2),(3,4),(4,4)):
+            rows[i][j] ^= 1
+            self.assertIsNone(book.retained_grave_top(rows,0,a),(i,j))
+            rows[i][j] ^= 1
+        for target in (self.grave,self.grave | 2<<6):
+            rows[-1][2] = target
+            self.assertIsNone(book.retained_grave_top(rows,0,a))
+        rows[-1][2] = self.grave | 1<<6
+        self.assertIsNone(book.retained_grave_top(rows[:-1],0,a))
+        with patch.dict(a.raised,{},clear=True):
+            self.assertIsNone(book.retained_grave_top(rows,0,a))
+        with patch.dict(a.by_row,{8:a.by_row[7]}):
+            self.assertIsNone(book.retained_grave_top(rows,0,a))
+        with patch.dict(a.by_row,{8:a.by_row[8]},clear=True):
+            self.assertIsNone(book.retained_grave_top(rows,0,a))
+        self.assertEqual(book.at[0,GRAVE],before)
+
     def test_grave_size_counts_moves_independently_of_known_prints(self):
         a = Arrivals()
         first, second = self.s.log

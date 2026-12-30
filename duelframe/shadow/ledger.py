@@ -523,6 +523,12 @@ class Ledger:
             self.rows.append(row)
             self.about.append(0)
             source = arrivals.origin(n) if arrivals is not None else None
+            if (not source and row[0] == "CardLockon" and row[2] & 255 == GRAVE and row[3] == 1
+                    and n+1 in getattr(arrivals,"raised",{}) and self.retained_grave_top(rows,n-start,arrivals)):
+                # Several identities may fit the unnumbered highlight.
+                # Preserve the last proven order and leave about[n] unset.
+                self.highlight = None
+                continue
             stay = self.row(n, *row, order, aimed, source) or 0
             self.about[n] = stay
             flipped = row[0] == "CardFlipTurn" and place(row[1])[1] == OUT and row[3] != 4
@@ -535,6 +541,60 @@ class Ledger:
             if row[0] == "ChainEnd" and n >= start + 3 and (top := returned_top(self.rows[n-3:n+1])):
                 self.learn(self.about[n-2], top[1])
         self.picked = {}
+
+    def retained_grave_top(self, rows, i, arrivals):
+        """Can the existing order explain the next numbered promotion
+        and the later exit of the original top without relabelling a
+        card? This never identifies what the first highlight pointed at.
+
+        The original top must itself leave from the projected interior
+        slot. A top exit alone would allow another unreported promotion.
+        """
+        n = len(self.rows)-1
+        _,p,slot,_,mid = rows[i]
+        if (p not in (0,1) or mid or i+1 >= len(rows) or rows[i+1] != rows[i]
+                or rows[i] != ["CardLockon",p,slot,1,0] or slot & 255 != GRAVE
+                or n+1 not in arrivals.raised or arrivals.origin(n)):
+            return None
+        pile = self.at[p,GRAVE]
+        order = [self.entries.get(t) for t in pile]
+        if (len(order) < 2 or slot >> 8 != len(order)-1 or not all(order)
+                or len(set(order)) != len(order)):
+            return None
+        top = order[-1]
+        names = {entry:self.label(self.of[t]) for entry,t in zip(order,pile)}
+        if not names[top]:
+            return None
+        for j in range(i+1,len(rows)):
+            view,a,b,c,card = rows[j]
+            if view == "CardMove" and place(c)[:2] == (p,GRAVE):
+                return None
+            if view == "CardLockon":
+                location = a & 1,b & 255,b >> 8
+            elif view in ("CardMove","CardHappen"):
+                location = place(b if view=="CardMove" else a)
+            else:
+                continue
+            if location[:2] != (p,GRAVE):
+                continue
+            source = arrivals.origin(n+j-i)
+            pos = location[2]
+            if (not source or source[1:] != (p,GRAVE) or source[0] not in order
+                    or view == "CardHappen" and (b != card or not card or a >> 14 != 1)
+                    or view == "CardMove" and (not card or b >> 14 != 1)
+                    or card and card != names[source[0]] or pos >= len(order)
+                    or pos != len(order)-1 and order[pos] != source[0]):
+                return None
+            entry = source[0]
+            if entry == top:
+                if view == "CardMove" and pos < len(order)-1:
+                    return True
+                return None
+            if view == "CardMove" or pos == len(order)-1:
+                order.remove(entry)
+                if view != "CardMove":
+                    order.append(entry)
+        return None
 
     def tributes(self, n):
         """How many cards were Tributed right before a row."""
