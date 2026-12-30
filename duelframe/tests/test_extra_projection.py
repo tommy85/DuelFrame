@@ -84,6 +84,58 @@ class Projection(unittest.TestCase):
         self.s.want[10][3] = self.s.want[11][1] = slot(0)
         self.assertEqual(piles.extra_source(self.s,10),6)
 
+    def returning_equips(self):
+        s = self.s
+        s.public = SimpleNamespace(equips={19:10,20:10})
+        self.counts.update({9:1,10:1})
+        ordinary = s.e
+        def query(op,p,z,i=0):
+            if (op,p,z)==("DuelGetCardNum",1,GRAVE):
+                return 3
+            return ordinary(op,p,z,i)
+        s.e = query
+        actual,lookup = s.card,s.uid
+        s.uid = lambda p,z,i: {(0,9,0):19,(0,10,0):20}.get((p,z,i),lookup(p,z,i))
+        s.card = lambda u:{19:61,20:62}.get(u,actual(u))
+        s.want[10:10] = [["CardMove",6<<16,slot(9),slot(GRAVE,3)|1,61],
+                         ["CardMove",6<<16,slot(10),slot(GRAVE,1),62]]
+        s.arrivals.by_row[12] = s.arrivals.by_row.pop(10)
+        s.asked[0]["end"] += 2
+        return s
+
+    def test_equips_go_to_their_owners_without_shifting_an_extra_slot(self):
+        s = self.returning_equips()
+        self.assertEqual(piles.before_returns(s,12,0,3),1)
+        self.assertEqual(piles.extra_source(s,12),6)
+        self.assertEqual(s.public.equips,{19:10,20:10})
+        self.assertEqual(self.pile[EXTRA],[4,6,8])
+        for i,k,mask in ((10,1,1),(11,1,6<<16),(10,2,1<<14),(11,2,2),
+                         (10,3,1),(11,3,64),(10,3,1<<14),(11,4,1)):
+            with self.subTest(i=i,field=k):
+                s.want[i][k] ^= mask
+                self.assertIsNone(piles.extra_source(s,12))
+                s.want[i][k] ^= mask
+        for link in ({19:12},{20:14},{99:10}):
+            with patch.dict(s.public.equips,link):
+                self.assertIsNone(piles.extra_source(s,12))
+        with patch.dict(self.counts,{9:0}):
+            self.assertIsNone(piles.extra_source(s,12))
+        with patch.dict(self.counts,{10:2}):
+            self.assertIsNone(piles.extra_source(s,12))
+        s.want[8],s.want[10] = s.want[10],s.want[8]
+        self.assertIsNone(piles.extra_source(s,12))
+
+    def test_no_missing_or_face_down_equipment(self):
+        s = self.returning_equips()
+        normal = s.e
+        s.e = lambda op,p,z,*ix: 0 if (op,z)==("DuelGetCardFace",9) else normal(op,p,z,*ix)
+        self.assertIsNone(piles.extra_source(s,12))
+        s.e = normal
+        del s.want[10:12]
+        s.arrivals.by_row[10] = s.arrivals.by_row.pop(12)
+        s.asked[0]["end"] -= 2
+        self.assertIsNone(piles.extra_source(s,10))
+
     def test_materials_need_the_correct_owner_and_public_face(self):
         s = self.s
         before = s.card

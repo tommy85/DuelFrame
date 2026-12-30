@@ -275,10 +275,36 @@ def before_returns(s, n, p, index):
         marked.append(slot)
         at += 1
     shift, seen, detached = 0,set(),{}
+    hosts, destroyed = set(), set()
+    other_grave = None
     for k in range(at,n):
         view,how,old,new,name = s.want[k]
         side,zone,where = place(old)
-        if (view != "CardMove" or how or side != p or not old >> 14 & 1 or not name):
+        if (view != "CardMove" or side != p or not old >> 14 & 1 or not name):
+            return None
+        # An Equip Card destroyed when its host is paid goes to its
+        # owner's graveyard. Only actual returns shift the open Extra Deck.
+        if how == 6 << 16:
+            owner = new & 1
+            if (not 7 <= zone <= 11 or where or s.e("DuelGetCardNum",p,zone) != 1
+                    or not s.e("DuelGetCardFace",p,zone,0) & 255 or not (uid := s.uid(p,zone,0))
+                    or uid in seen or uid in grave or uid in extra or uid & 1 != owner
+                    or s.public.equips.get(uid) not in hosts or s.card(uid) != name):
+                return None
+            if owner == p:
+                top += 1
+                index_here = top
+            else:
+                if other_grave is None:
+                    other_grave = s.e("DuelGetCardNum",owner,GRAVE)
+                index_here = other_grave
+                other_grave += 1
+            if new != (owner | GRAVE<<1 | index_here<<6 | 1<<14):
+                return None
+            seen.add(uid)
+            destroyed.add(uid)
+            continue
+        if how:
             return None
         if zone < 7 and where:
             if (zone not in detached or where != 1 or new != (p | GRAVE<<1 | (top+1)<<6 | 1<<14)):
@@ -303,6 +329,7 @@ def before_returns(s, n, p, index):
                     return None
                 uid,label = s.uid(p,zone,0),zone
                 detached[zone] = 0
+                hosts.add(uid)
             else:
                 return None
             if label not in marked:
@@ -313,6 +340,9 @@ def before_returns(s, n, p, index):
                 or zone != GRAVE and uid in grave):
             return None
         seen.add(uid)
+    if (hosts and getattr(s,"public",None)
+            and {u for u,v in getattr(s.public,"equips",{}).items() if v in hosts} != destroyed):
+        return None
     if (not marked and shift > 0 and index >= shift
             and (z in detached or not s.e("DuelGetCardNum",p,z))
             and all(s.e("DuelGetCardNum",p,zone) == count+1 for zone,count in detached.items())):
