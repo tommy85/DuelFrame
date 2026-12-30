@@ -1679,6 +1679,56 @@ def empty_phase_transfer(s, at):
     return {u:TRAP for u in slots}
 
 
+def spent_backrow(s,board,n,start,closed):
+    """A resolved spell or trap can leave before a new trigger.
+    Match its particular instance at resolution and in the grave."""
+    if not 0<=start<closed<=n<s.cursor or n>=len(s.uids):
+        return 0
+    view,flags,old,new,name = s.want[n]
+    owner,z,i = place(old)
+    dst = place(new)
+    uid = s.uids[n]
+    if (view!="CardMove" or flags!=12<<16 or not name or old>>14!=1 or i or not 7<=z<HAND
+            or new>>14!=1 or dst[:2]!=(owner,GRAVE) or not uid
+            or not any(s.want[k][0]=="ChainEnd" and s.want[k][1:3]==[257*owner,z]
+                       and s.want[k][4]==name and s.uids[k]==uid for k in range(start,closed))
+            or visible_object(s,board,dst,uid)!=name):
+        return 0
+    return uid
+
+
+def after_summon_cleanup(s,start,n,end):
+    """A response to the new link also acknowledges the previous
+    spell's exit and the exact face-up banished payment."""
+    q = s.asked[s.next]
+    if (n<start+2 or n+3!=end or not q.get("said") or s.want[n-2][0]!="ChainEnd"
+            or s.want[n-2][3]!=1):
+        return False
+    packet = q["said"][0]
+    facts,board = packet["facts"],packet["frame"]["board"]
+    effect,cost,link = s.want[n:end]
+    p,z,_ = place(effect[1])
+    dest = place(cost[3])
+    payer = place(cost[2])
+    if (facts.get("log_at")!=start or facts.get("log")!=s.want[start:end]
+            or facts.get("ask")!=q["ask"] or board.get("my_player")!=s.me
+            or facts.get("chain")!=[dict(player=p,zone=z,number=1,card=link[4],effect=effect[3]>>16,
+                                        now=list(dest if payer==(p,z,0) else (p,z,0)),state=0,targets=[])]
+            or board["counts"][p][OUT]!=dest[2]+1):
+        return False
+    if payer!=(p,z,0) and visible_object(s,board,(p,z,0),s.uid(p,z,0))!=effect[4]:
+        return False
+    if payer[1]==HAND:
+        if board["counts"][p][HAND]!=s.e("DuelGetCardNum",p,HAND)-1:
+            return False
+    elif (board["counts"][p][payer[1]]
+          or any((c["player"],c["locate"])==payer[:2] for c in board["cards"])):
+        return False
+    shown = [c for c in board["cards"] if (c["player"],c["locate"],c["index"])==dest]
+    return (len(shown)==1 and shown[0]["face_up"] is True and shown[0]["card_id"]==cost[4]
+            and bool(spent_backrow(s,board,n-1,n-2,n-1)))
+
+
 def summoned_payment(s, at, end):
     """A summoned monster pays a visible hand or field card.
     A shared printed class gives a temporary witness for the cost mask.
@@ -1728,6 +1778,8 @@ def summoned_payment(s, at, end):
                     and summon[1] in (effect[1],effect[1] | 1<<15) and summon[2:] == [0,0,mid]):
                 return slot, traits
         elif row[0] == "CardMove":
+            if k==n-1 and row[1]==12<<16 and after_summon_cleanup(s,start,n,end):
+                continue
             if row[1] != 3<<16 or place(row[2]) == (p,z,0) or place(row[3]) == (p,z,0):
                 break
         elif row[0] == "ChainEnd":

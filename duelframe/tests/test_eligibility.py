@@ -466,6 +466,69 @@ class Conditions(unittest.TestCase):
         s.public.shown[DECK][1][5] = 3
         self.assertFalse(checks.constraints(s))
 
+    def test_an_expired_spell_between_the_summon_and_its_payment(self):
+        s = self.s
+        src = slot(1,1,face=True)
+        dest = slot(1,checks.OUT,face=True)
+        self.trace(["RunSpSummon",src,0,0,450],["CutinSuccess",1,0,132,450],
+                   ["DeckShuffle",1,0,0,0],["ChainEnd",257,10,1,555],
+                   ["CardMove",12<<16,slot(1,10,face=True),slot(1,GRAVE,face=True),555],
+                   ["CardHappen",src,450,11<<16,450],
+                   ["CardMove",1<<24,slot(1,2,face=True),dest,333],["ChainSet",257,1,1,450])
+        s.uids = [15,15,0,21,21,15,0,0]
+        s.card = {3:MONSTER,5:MONSTER,7:MONSTER,15:450,17:333,19:333,21:555,23:555}.get
+        s.uid = lambda p,z,i:{1:15,2:17,GRAVE:21,HAND:19}.get(z,0)
+        pile = s.pile
+        s.pile = lambda p,z:[] if z==checks.OUT else pile(p,z)
+        s.e.side_effect = lambda op,p,z,*args: (checks.d.TARGET if op=="DuelComGetCommandMask"
+                                               else 0 if z==checks.OUT else 1)
+        s.e.waiting = s.waiting = ("WaitInput",8,38,0,1)
+        s.stack,s.stats,s.whose = [],Counter(),lambda n:None
+        s.public.said = dict(text=70,mix=[])
+        s.public.activating = dict(player=1,zone=1,card=450,uid=15,effect=11)
+        s.public.locked = []
+        s.cursor = 6
+        ask = ["RunDialog",4,1,3]
+        counts = [[0]*18,[0]*18]
+        counts[1][1] = counts[1][GRAVE] = counts[1][checks.OUT] = 1
+        cells = [dict(player=1,locate=z,index=0,face_up=True,card_id=m)
+                 for z,m in ((GRAVE,555),(checks.OUT,333),(1,450))]
+        link = dict(player=1,zone=1,number=1,card=450,effect=11,now=[1,1,0],state=0,targets=[])
+        board = dict(my_player=0,counts=counts,cards=cells)
+        facts = dict(log=s.want,log_at=0,ask=ask,chain=[link])
+        s.asked[0].update(ask=ask,said=[dict(facts=facts,frame=dict(board=board))])
+        with patch.dict(checks.MONSTER_TRAITS,{450:(2,4,3,500,600),333:(2,4,3,800,700)}), \
+                patch.dict(checks.NORMAL_TRAITS,{449:(2,4,3,0,0)},clear=True):
+            self.assertEqual(checks.constraints(s),{5:449})
+            s.e.slots.return_value = [(1,2,0),(1,HAND,1)]
+            self.assertEqual(s.ways(),[[("DuelComDoCommand",1,2,0,12)]])
+            with patch.object(s.e,"waiting",None):
+                self.assertEqual(s.ways(),[])
+            s.e.slots.return_value = [(1,HAND,1)]
+            self.assertEqual(s.ways(),[])
+            for obj,change in ((link,dict(effect=12)),(cells[1],dict(face_up=False)),
+                               (cells[0],dict(card_id=333)),(cells[2],dict(card_id=333)),
+                               (cells[2],dict(face_up=False)),(facts,dict(log_at=1))):
+                with patch.dict(obj,change):
+                    self.assertIsNone(checks.summoned_payment(s,6,8))
+            counts[1][2] = 1
+            self.assertIsNone(checks.summoned_payment(s,6,8))
+            counts[1][2] = 0
+            s.want[6][2] = slot(1,HAND)
+            self.assertEqual(checks.summoned_payment(s,6,8)[0],(1,HAND,0))
+            counts[1][HAND] = 1
+            self.assertIsNone(checks.summoned_payment(s,6,8))
+            counts[1][HAND] = 0
+            s.want[6][2] = src
+            s.want[6][4] = cells[1]["card_id"] = 450
+            link["now"] = [1,checks.OUT,0]
+            self.assertIsNone(checks.summoned_payment(s,6,8))
+            counts[1][1] = 0
+            cells.pop()
+            self.assertEqual(checks.summoned_payment(s,6,8)[0],(1,1,0))
+            s.uids[3] = 23
+            self.assertIsNone(checks.summoned_payment(s,6,8))
+
     def test_public_banish_selects_the_paid_instance_after_a_summon(self):
         s = self.s
         face = slot(1,1,face=True)
@@ -480,7 +543,7 @@ class Conditions(unittest.TestCase):
         s.card = {3:MONSTER,5:MONSTER,7:MONSTER,15:450,17:333,19:333}.get
         s.e.side_effect = lambda fn,*args: {"DuelGetCardFace":1,"DuelComGetCommandMask":checks.d.TARGET}.get(fn,0)
         s.e.slots.return_value = [(1,HAND,0),(1,HAND,1),(1,1,0)]
-        s.waiting = ("WaitInput",8,38,0,1)
+        s.e.waiting = s.waiting = ("WaitInput",8,38,0,1)
         s.stack, s.stats, s.whose = [], Counter(), lambda n: None
         s.public.said = dict(text=70,mix=[])
         traits = (2,4,3,500,600)

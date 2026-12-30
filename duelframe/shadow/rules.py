@@ -101,15 +101,9 @@ class Rules:
         # Used spells may leave the field after ChainEnd. Check their
         # particular movement and final public grave stay separately.
         gone = set()
-        for n,(view,flags,old,new,name) in enumerate(log[end:],start+end):
-            owner,zone_id,index = place(old)
-            dst = place(new)
-            if (view!="CardMove" or flags!=12<<16 or not name or old>>14!=1 or index
-                    or not 7<=zone_id<HAND or new>>14!=1 or dst[:2]!=(owner,GRAVE)
-                    or n>=len(self.uids) or not (moved:=self.uids[n]) or moved in gone
-                    or not any(r[0]=="ChainEnd" and r[1:3]==[257*owner,zone_id] and r[4]==name
-                               and self.uids[k]==moved for k,r in enumerate(log[:end],start))
-                    or eligibility.visible_object(self,board,dst,moved)!=name):
+        for n in range(start+end,self.cursor):
+            moved = eligibility.spent_backrow(self,board,n,start,start+end)
+            if not moved or moved in gone:
                 return False
             gone.add(moved)
         return (link["player"]==p and self.want[start-2:start+2]==[
@@ -4905,8 +4899,9 @@ class Rules:
                 return [do(*there[slot],12)]
             if (a == 8 and not c and not taken and rows and rows[0][:2] == ["CardMove",1<<24]
                     and self.public.said == dict(text=70,mix=[]) and self.next < len(self.asked)
-                    and (proof := eligibility.summoned_payment(self,self.cursor,self.asked[self.next]["end"]))
-                    and proof[0] in left):
+                    and (proof := eligibility.summoned_payment(self,self.cursor,self.asked[self.next]["end"]))):
+                if self.waiting!=("WaitInput",8,38,0,him) or e.waiting!=self.waiting or proof[0] not in left:
+                    return []
                 self.stats["public banish cost after summon"] += 1
                 return [do(*there[proof[0]],12)]
             if (a == 8 and c == 2 and rows and rows[0][:2] == ["CardMove",0]
