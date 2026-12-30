@@ -412,6 +412,7 @@ def resolved_grave(s, packet, stop, deck, grave):
         return False
     incoming = {at-1:k for k,at in history.entered.items() if s.cursor < at <= stop}
     size = len(deck)
+    extra = None
     for n in range(s.cursor,stop):
         event,addr,old,new,mid = s.want[n]
         if event in ("CardHappen","CardLockon"):
@@ -433,6 +434,12 @@ def resolved_grave(s, packet, stop, deck, grave):
             continue
         src,dst = place(old),place(new)
         size += (dst[:2] == (p,DECK)) - (src[:2] == (p,DECK))
+        if (p,EXTRA) in (src[:2],dst[:2]):
+            if extra is None:
+                extra = s.e("DuelGetCardNum",p,EXTRA)
+            extra += (dst[:2] == (p,EXTRA)) - (src[:2] == (p,EXTRA))
+            if extra < 0:
+                return False
         if size < 0:
             return False
         if src[:2] == (p,GRAVE):
@@ -449,6 +456,7 @@ def resolved_grave(s, packet, stop, deck, grave):
     board = packet["frame"]["board"]
     counts = board["counts"][p]
     if (counts[DECK] != size or counts[GRAVE] != len(pile)
+            or extra is not None and counts[EXTRA] != extra
             or any(not c["face_up"] for c in board["cards"] if (c["player"],c["locate"]) == (p,GRAVE))):
         return False
     shown = s.arrival_board(packet,p,GRAVE,len(pile),require_marks=False)
@@ -478,10 +486,25 @@ def field_history(s, packet, start, stop, spot, mid):
                 return False
             current,departed = None,True
         if place(new) == spot:
-            if (current or not name or new>>14 not in (1,3) or place(old)[:2] not in ((p,DECK),(p,EXTRA),(p,GRAVE))
+            source = place(old)[:2]
+            if source == (p,EXTRA):
+                # A fresh Extra Deck summon can reuse the material's
+                # slot. Its cut-in carries the Extra Deck origin bit.
+                if name not in EXTRA_MONSTERS or old != (p | EXTRA<<1):
+                    return False
+                flags = (0x804,0x805,0x4804,0x4805)
+            elif source == (p,DECK):
+                if old != (p | DECK<<1) or name in EXTRA_MONSTERS or PRINTED.get(name,(0,))[0] & 0x4001 != 1:
+                    return False
+                flags = (4,0x4004)
+            elif source == (p,GRAVE):
+                flags = (4,0x4004)
+            else:
+                return False
+            if (current or not name or new>>14 not in (1,3)
                     or row[1] != 3<<16 or n+2 >= stop or s.want[n+1] != ["RunSpSummon",new,0,0,name]
                     or s.want[n+2][:3] != ["CutinSuccess",p,0] or s.want[n+2][4] != name
-                    or s.want[n+2][3] not in (4,0x4004)):
+                    or s.want[n+2][3] not in flags):
                 return False
             current = name
     board = packet["frame"]["board"]

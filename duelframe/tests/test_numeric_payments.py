@@ -209,6 +209,59 @@ class Numeric(unittest.TestCase):
         self.board["counts"][0][3] = 2
         self.assertIsNone(pending.equipment_count(s))
 
+    def test_only_an_extra_summon_can_reuse_the_slot_with_an_extra_success_flag(self):
+        s = self.resolved()
+        n = len(s.want)
+        s.want += [["CardMove",0,slot(4),slot(GRAVE,2),103],
+                   ["CardMove",3<<16,28,slot(4),222],["RunSpSummon",slot(4),0,0,222],
+                   ["CutinSuccess",0,0,0x805,222]]
+        s.arrivals.entered[4] = n+1
+        s.asked[0]["end"] = len(s.want)
+        self.board["cards"][-1]["card_id"] = 222
+        self.board["cards"].append(dict(player=0,locate=GRAVE,index=2,face_up=True,card_id=103))
+        self.board["counts"][0][GRAVE] += 1
+        with patch.object(payments,"EXTRA_MONSTERS",set()):
+            self.assertIsNone(pending.equipment_count(s))
+        with patch.object(payments,"EXTRA_MONSTERS",{222}):
+            self.assertEqual(pending.equipment_count(s),2)
+            self.board["counts"][0][14] = 1
+            self.assertIsNone(pending.equipment_count(s))
+            self.board["counts"][0][14] = 0
+            for flags in (0,4,5,0x800,0x84):
+                s.want[-1][3] = flags
+                self.assertIsNone(pending.equipment_count(s))
+            s.want[-1][3] = 0x805
+            s.want[-3][2] = 30
+            self.assertIsNone(pending.equipment_count(s))
+            s.want[-1][3] = 4
+            with patch.dict(payments.PRINTED,{222:(33,1,1,2)}):
+                self.assertFalse(payments.field_history(s,s.asked[0]["said"][0],n,len(s.want),(0,4,0),103))
+        with patch.object(payments,"EXTRA_MONSTERS",set()),patch.dict(payments.PRINTED,{222:(33,1,1,2)}):
+            self.assertTrue(payments.field_history(s,s.asked[0]["said"][0],n,len(s.want),(0,4,0),103))
+            s.want[-3][2] |= 1<<6
+            self.assertFalse(payments.field_history(s,s.asked[0]["said"][0],n,len(s.want),(0,4,0),103))
+
+    def test_two_identical_grave_copies_have_different_surviving_orders(self):
+        s = self.resolved()
+        s.seat.stays[18] = (1,0,GRAVE,103)
+        s.card = {10:100,12:101,14:102,16:103,18:103}.get
+        n = len(s.want)
+        s.want += [["CardMove",0,slot(4),slot(GRAVE,2),103],
+                   ["CardMove",0,slot(GRAVE,2),26,103]]
+        s.arrivals.entered[4] = n+1
+        s.asked[0]["end"] = len(s.want)
+        self.board["counts"][0][4] = 0
+        self.board["cards"].pop()
+        first,second = self.board["cards"][1:]
+        first["card_id"] = 103
+        # Removing the last arrival leaves [103,102]. Promoting the
+        # earlier copy to the same final depth leaves [102,103].
+        for entry in (4,1):
+            s.arrivals.by_row[n+1] = (entry,0,GRAVE,103)
+            self.assertEqual(pending.equipment_count(s),2)
+            first["index"],second["index"] = second["index"],first["index"]
+            self.assertIsNone(pending.equipment_count(s))
+
     def test_a_later_departure_of_the_source_needs_its_exact_grave_entry(self):
         s = self.resolved()
         s.want.append(["CardMove",0,slot(3),slot(GRAVE,2),100])
