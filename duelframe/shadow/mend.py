@@ -338,7 +338,7 @@ class Mend:
         """Update the saved event and visible-slot bindings together.
         Copies can move again from the same pile before our next prompt.
         """
-        self.cross(point.low, one, two, whole)
+        moved_intact = self.cross(point.low, one, two, whole)
         swap = {one: two, two: one}
         # The saved seat belongs to this exact engine snapshot. A later
         # disclosure may have exchanged a hidden UID with one already in
@@ -346,12 +346,32 @@ class Mend:
         if getattr(point, "mind", None):
             mind = pickle.loads(point.mind)
             public, seat = mind
-            if any(u in seat.get(k, {}) for k in ("stays", "pile_entry", "backs") for u in swap):
-                for name in ("stays", "pile_entry", "pile_prints", "backs", "visible", "under"):
+            # A late hand disclosure substitutes object handles even
+            # after the cards reached the field. A physical shuffle of
+            # intact field records moves the objects with their handles.
+            if not moved_intact:
+                uid = lambda u: swap.get(u,u)
+                def keys(table):
+                    return {uid(u): value for u,value in table.items()}
+
+                if "equips" in public:
+                    public["equips"] = {uid(u): uid(v) for u,v in public["equips"].items()}
+                for zone, sides in public.get("shown",{}).items():
+                    public["shown"][zone] = tuple(keys(table) for table in sides)
+                for name in ("stays", "pile_entry", "pile_prints", "backs", "visible", "under", "face_types"):
                     if name in seat:
-                        seat[name] = {swap.get(u, u): value for u, value in seat[name].items()}
+                        seat[name] = keys(seat[name])
                 if "met" in seat:
-                    seat["met"] = {swap.get(u, u) for u in seat["met"]}
+                    seat["met"] = {uid(u) for u in seat["met"]}
+                if seat.get("commanded"):
+                    seat["commanded"] = uid(seat["commanded"])
+                if placed := seat.get("placed"):
+                    seat["placed"] = uid(placed[0]), placed[1]
+                if saved := seat.get("resolved_field"):
+                    seat["resolved_field"] = (saved[0],uid(saved[1]),*saved[2:])
+                for name in ("coin_source","awaiting_coin"):
+                    if saved := seat.get(name):
+                        seat[name] = (saved[0],uid(saved[1]),*saved[2:6],uid(saved[6]),saved[7])
                 # Slot validity is an equality test. Apply the same
                 # permutation to the references as to the occupants,
                 # including stale targets that must remain stale.
@@ -369,7 +389,7 @@ class Mend:
                     if last:
                         references.append(last)
                 for item in {id(item): item for item in references}.values():
-                    item["uid"] = swap.get(item["uid"], item["uid"])
+                    item["uid"] = uid(item["uid"])
                 point.mind = pickle.dumps(mind, -1)
         point.came = [swap.get(u, u) if n >= since else u for n, u in enumerate(point.came)]
         point.here = {w: swap.get(u, u) if self.book.first[w] is not None and self.book.first[w] >= since else u
@@ -384,7 +404,7 @@ class Mend:
             x, y = (next((at for at in zones if holds(at, uid)), None) for uid in (one, two))
             if x is not None and y is not None:
                 low[x : x + 28], low[y : y + 28] = low[y : y + 28], low[x : x + 28]
-                return
+                return True
         spots = []
         for uid in (one, two):
             card = bytes(low[IDS + 8 * uid : IDS + 8 * uid + 2])
@@ -403,6 +423,7 @@ class Mend:
                     if old in replace:
                         low[pos + 4 : pos + 8] = replace[old].to_bytes(4, "little")
                 pos += 1
+        return False
 
     def sort(self, p):
         """What makes a question of his the same one when the way is gone again."""

@@ -186,6 +186,53 @@ class PublicPiles(unittest.TestCase):
         actor.exchange_history(point, 56, 80, 1)
         self.assertEqual(pickle.loads(point.mind)[1]["pile_entry"], {80: 19, 56: 10})
 
+    def test_late_identity_exchange_updates_both_ends_of_live_equips(self):
+        # No pile entry is active for any of these objects.
+        public = dict(equips={20:4,10:4,111:55},locked=[dict(uid=4)],
+                      shown={DECK:({32:0},{}),EXTRA:({56:1},{77:2})})
+        seat = dict(visible={4:dict(locate=2),20:dict(locate=9)},met={4,20},face_types={4:123})
+        seat.update(resolved_field=(2,4,0,2,1,77,4,123),commanded=20,placed=(4,9),
+                    coin_source=(2,4,0,2,1,77,20,88),awaiting_coin=(3,20,0,3,2,88,4,77))
+        point = SimpleNamespace(came=[4,20,10,4],here={},low=[],mind=pickle.dumps([public,seat]))
+        actor = Mend()
+        actor.cross = lambda *args:False
+        actor.exchange_history(point,4,32,1)
+        actor.exchange_history(point,20,28,1)
+        actor.exchange_history(point,28,56,1)
+        observed,view = pickle.loads(point.mind)
+        self.assertEqual(observed["equips"],{56:32,10:32,111:55})
+        self.assertEqual(observed["locked"][0]["uid"],32)
+        self.assertEqual(view["met"],{32,56})
+        self.assertEqual(view["visible"],{32:dict(locate=2),56:dict(locate=9)})
+        self.assertEqual(view["face_types"],{32:123})
+        self.assertEqual(observed["shown"],{DECK:({4:0},{}),EXTRA:({28:1},{77:2})})
+        self.assertEqual(view["resolved_field"],(2,32,0,2,1,77,4,123))
+        self.assertEqual(view["coin_source"],(2,32,0,2,1,77,56,88))
+        self.assertEqual(view["awaiting_coin"],(3,56,0,3,2,88,32,77))
+        self.assertEqual((view["commanded"],view["placed"]),(56,(32,9)))
+        self.assertEqual(point.came,[4,56,10,32])
+        actor.exchange_history(point,56,10,1)
+        self.assertEqual(list(pickle.loads(point.mind)[0]["equips"].items()),[(10,32),(56,32),(111,55)])
+        # Swapping whole field records does not change object identity.
+        actor.cross = lambda *args:True
+        before = point.mind
+        actor.exchange_history(point,32,4,1,whole=True)
+        self.assertEqual(point.mind,before)
+        actor.cross = lambda *args:False
+        actor.exchange_history(point,32,4,1,whole=True)
+        self.assertEqual(pickle.loads(point.mind)[1]["resolved_field"][1],4)
+
+    def test_a_pending_field_read_can_outlast_its_equipment(self):
+        seat = dict(resolved_field=(2,4,0,2,1,77,4,123),face_types={4:123},visible={4:dict(locate=2)})
+        point = SimpleNamespace(came=[],here={},low=[],mind=pickle.dumps([{},seat]))
+        actor = Mend()
+        actor.cross = lambda *args: False
+        actor.exchange_history(point,4,32,1)
+        updated = pickle.loads(point.mind)[1]
+        self.assertEqual(updated["resolved_field"][1],32)
+        self.assertEqual(updated["face_types"],{32:123})
+        self.assertEqual(updated["visible"],{32:dict(locate=2)})
+
     def test_revealed_again_stay_moves_with_a_snapshot_and_keeps_both_counts(self):
         s = self.seat
         s.event("CardMove", 88, slot(0), slot(BANISHED), None)
