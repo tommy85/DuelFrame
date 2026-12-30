@@ -2480,6 +2480,81 @@ def copied_xyz(s,at,end):
     return {}
 
 
+def hand_replacement(s,at,end):
+    """A public, non-chain replacement identifies the actual hand
+    position before the damage and even before a lethal finish."""
+    p = s.him
+    if (at<0 or not at+5<=end<=len(s.want) or s.want[at][0]!="CardHappen"
+            or s.public.chain or s.public.resolving):
+        return None
+    trigger,battle,damage,applied,result = s.want[at:at+5]
+    _,pos,mid,_,_ = trigger
+    owner,z,i = place(pos)
+    if ((owner,z)!=(p,HAND) or not mid or pos>>14 or trigger!=["CardHappen",pos,mid,0,mid]
+            or battle[0]!="BattleRun" or battle[4] or battle[p+1]<=0
+            or damage!=["LifeDamage",p,-battle[p+1],257,0]
+            or applied!=["LifeDamage",p,-battle[p+1],256,0] or s.next>=len(s.asked)):
+        return None
+    q = s.asked[s.next]
+    if q["end"]!=end or not q.get("said"):
+        return None
+    packet = q["said"][0]
+    board,facts = packet["frame"]["board"],packet["facts"]
+    base = facts.get("log_at")
+    if (board.get("my_player")!=s.me or type(base) is not int or not 0<=base<=at
+            or s.next and s.asked[s.next-1]["end"]>at
+            or facts.get("log")!=s.want[base:end] or facts.get("ask")!=q["ask"]
+            or d.battle_step(s.e)!=(3,3) or s.battle_steps.get(at,(3,3))!=(3,3)):
+        return None
+    lp = s.e("DuelGetLP",p)
+    before = s.e("DuelGetCardNum",p,OUT)
+    paid = battle[p+1]<lp
+    if (lp<=0 or battle[s.me+1] or board["phase"]!=3 or board["turn"]!=s.e("DuelGetTurnNum")
+            or board["turn_player"]!=s.e("DuelWhichTurnNow")
+            or board["lp"][s.me]!=s.e("DuelGetLP",s.me) or board["lp"][s.me]<=0
+            or board["lp"][p]!=max(0,lp-battle[p+1])
+            or board["counts"][p][HAND]!=s.e("DuelGetCardNum",p,HAND)-paid
+            or board["counts"][p][OUT]!=before+paid):
+        return None
+    if not paid:
+        if (at+5!=end or end!=len(s.want) or s.next+1!=len(s.asked) or result!=["DuelEnd",2-p,1,0,0]
+                or q["ask"]!=result[:4]):
+            return None
+    else:
+        dst = p | OUT<<1 | before<<6 | 1<<14
+        cells = [c for c in board["cards"] if (c["player"],c["locate"],c["index"])==(p,OUT,before)]
+        if (result!=["CardMove",0,pos | 1<<14,dst,mid] or len(cells)!=1
+                or cells[0]["face_up"] is not True or cells[0]["card_id"]!=mid):
+            return None
+        # The newly banished card can start a different link before
+        # this seat receives priority. Match that arrival separately.
+        if end>at+5:
+            effect = s.want[at+5][3]>>16
+            if (not effect or s.want[at+5:end]!=[["CardHappen",dst,mid,effect<<16,mid],
+                                                  ["ChainSet",257*p,OUT,1,mid]]
+                    or s.arrivals.by_row.get(at+5)!=(s.seat.stay_count+1,p,OUT,mid)
+                    or facts.get("chain")!=[dict(player=p,zone=OUT,number=1,card=mid,effect=effect,
+                                                state=0,now=[p,OUT,before],targets=[])]):
+                return None
+        elif facts.get("chain"):
+            return None
+    hand = s.pile(p,HAND)
+    if (not 0<=i<len(hand)==s.e("DuelGetCardNum",p,HAND) or not all(hand) or len(hand)!=len(set(hand))
+            or hand[i]&1!=p or s.uid(p,HAND,i)!=hand[i] or s.card(hand[i])!=mid or s.real(hand[i])!=mid):
+        return None
+    return hand[i],mid
+
+
+def other_hand_roles(s,at,end):
+    """Keep the proven instance. Only an unbound duplicate created by
+    the private engine may be suppressed during this eligibility check."""
+    proof = hand_replacement(s,at,end)
+    if not proof:
+        return {}
+    uid,mid = proof
+    return {u:MONSTER for u in available(s,HAND,mid) if u!=uid and u&1==s.him and not s.real(u)}
+
+
 def final_replacement(s, at, end):
     """Lethal damage can end the duel after an accepted replacement
     but before its payment is displayed. Only the public source and
@@ -2984,6 +3059,8 @@ def constraints(s):
     def anonymous(zone, default):
         return available(s, zone, default)
 
+    if role := other_hand_roles(s,at,end):
+        return role
     if role := final_replacement(s,at,end):
         return role
     if role := targets.eligibility(s,available):

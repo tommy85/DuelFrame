@@ -5073,6 +5073,14 @@ class Rules:
                 # instead can change the following response window.
                 return [say(1)]
             if a == 3:
+                if (b==1 and 0<c<65536 and rows and rows[0][0]=="CardHappen"
+                        and self.waiting==getattr(e,"waiting",None)==("RunDialog",3,1,c,him)
+                        and self.next<len(self.asked)
+                        and (proof:=eligibility.hand_replacement(self,self.cursor,self.asked[self.next]["end"]))
+                        and c in self.pile(him,HAND) and self.card(c)==proof[1]
+                        and e.dialog()["mix"]==[[1,226],[d.INS_CARD,proof[1]]]):
+                    self.stats["battle replacement bound to hand position"] += 1
+                    return [say(int(c==proof[0]))]
                 if (b in (35, 93) and not c and rows and rows[0][0] in ("RunSpSummon", "CardMove")
                         and continuation.another(self, b, e.dialog()["mix"])):
                     self.stats["repeat confirmed by public group"] += 1

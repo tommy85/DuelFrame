@@ -43,6 +43,97 @@ class Conditions(unittest.TestCase):
         self.s.want = list(rows)
         self.s.asked = [dict(end=len(rows))]
 
+    def hand_replacement(self,lethal):
+        s = self.s
+        result = ["DuelEnd",1,1,0,0] if lethal else ["CardMove",0,slot(1,HAND,1,True),slot(1,17,0,True),91]
+        self.trace(["CardHappen",slot(1,HAND,1),91,0,91],["BattleRun",0,500,1024,0],
+                   ["LifeDamage",1,-500,257,0],["LifeDamage",1,-500,256,0],result)
+        ask = result[:4] if lethal else ["RunDialog",4,1,3]
+        facts = dict(ask=ask,log_at=0,log=[x[:] for x in s.want])
+        counts = [[0]*18,[0]*18]
+        counts[1][HAND],counts[1][17] = (2,0) if lethal else (1,1)
+        cells = [] if lethal else [dict(player=1,locate=17,index=0,face_up=True,card_id=91)]
+        board = dict(my_player=0,phase=3,turn=2,turn_player=0,lp=[8000,0 if lethal else 100],counts=counts,cards=cells)
+        s.asked[0].update(ask=ask,said=[dict(frame=dict(board=board),facts=facts)])
+        s.battle_steps = {0:(3,3)}
+        s.waiting = s.e.waiting = ("RunDialog",3,1,7,1)
+        s.e.dialog.return_value = dict(mix=[[1,226],[5,91]])
+        s.announced_option = lambda:0
+        s.stats = Counter()
+        s.whose = lambda n:7
+        s.card = lambda u:91
+        s.real = lambda u:91 if u==7 else 0
+        s.pile = lambda p,z:[5,7] if (p,z)==(1,HAND) else []
+        s.uid = lambda p,z,i:s.pile(p,z)[i]
+        values = {("DuelGetCurrentPhase",):3,("DuelGetCurrentStep",):3,("DuelGetCurrentDmgStep",):3,
+                  ("DuelGetLP",1):300 if lethal else 600,("DuelGetCardNum",1,HAND):2,
+                  ("DuelGetLP",0):8000,("DuelGetTurnNum",):2}
+        s.e.side_effect = lambda *args:values.get(args,0)
+        return s
+
+    def test_public_replacement_selects_the_observed_slot_even_on_lethal_damage(self):
+        for lethal in (False,True):
+            s = self.hand_replacement(lethal)
+            self.assertEqual(checks.constraints(s),{5:MONSTER})
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+            s.real = lambda u:91
+            self.assertEqual(checks.other_hand_roles(s,0,5),{})
+            s.waiting = s.e.waiting = ("RunDialog",3,1,5,1)
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",0)]])
+            self.assertEqual(s.card(5),91)
+
+    def test_incomplete_or_contradictory_hand_replacement_is_rejected(self):
+        for lethal in (True,False):
+            s = self.hand_replacement(lethal)
+            facts = s.asked[0]["said"][0]["facts"]
+            for n,k in ((0,1),(0,4),(1,2),(2,2),(3,3),(4,3)):
+                s.want[n][k] ^= 1
+                facts["log"][n][k] ^= 1
+                self.assertIsNone(checks.hand_replacement(s,0,5))
+                s.want[n][k] ^= 1
+                facts["log"][n][k] ^= 1
+            with patch.dict(facts,log_at=1):
+                self.assertIsNone(checks.hand_replacement(s,0,5))
+            with patch.dict(s.battle_steps,{0:(3,2)}):
+                self.assertIsNone(checks.hand_replacement(s,0,5))
+            s.real = lambda u:0
+            self.assertIsNone(checks.hand_replacement(s,0,5))
+
+    def test_replacement_requires_the_same_turn_damage_and_banished_stay(self):
+        for lethal in (False,True):
+            s = self.hand_replacement(lethal)
+            board = s.asked[0]["said"][0]["frame"]["board"]
+            for k,v in (("phase",4),("turn",3),("turn_player",1),("lp",[7000,0]),("lp",[8000,600])):
+                with patch.dict(board,{k:v}):
+                    self.assertIsNone(checks.hand_replacement(s,0,5))
+            for z in (HAND,17):
+                board["counts"][1][z] += 1
+                self.assertIsNone(checks.hand_replacement(s,0,5))
+                board["counts"][1][z] -= 1
+            if not lethal:
+                with patch.dict(board,lp=[8000,0]):
+                    self.assertIsNone(checks.hand_replacement(s,0,5))
+                for k,v in (("card_id",92),("face_up",False),("index",1)):
+                    with patch.dict(board["cards"][0],{k:v}):
+                        self.assertIsNone(checks.hand_replacement(s,0,5))
+                board["cards"].clear()
+                self.assertIsNone(checks.hand_replacement(s,0,5))
+
+    def test_replacement_then_trigger_keeps_the_arrival_separate(self):
+        s = self.hand_replacement(False)
+        q = s.asked[0]
+        s.want += [["CardHappen",slot(1,17,0,True),91,12<<16,91],["ChainSet",257,17,1,91]]
+        q["end"] = len(s.want)
+        link = dict(player=1,zone=17,number=1,card=91,effect=12,state=0,now=[1,17,0],targets=[])
+        q["said"][0]["facts"].update(chain=[link],log=s.want)
+        s.seat = SimpleNamespace(stay_count=2)
+        s.arrivals = SimpleNamespace(by_row={5:(3,1,17,91)})
+        self.assertEqual(checks.hand_replacement(s,0,7),(7,91))
+        with patch.dict(link,effect=11):
+            self.assertIsNone(checks.hand_replacement(s,0,7))
+        s.arrivals.by_row[5] = (1,1,17,91)
+        self.assertIsNone(checks.hand_replacement(s,0,7))
+
     def test_only_a_unique_material_reference_gives_a_fusion_class(self):
         from duelframe.shadow.base import referenced_fusions
         data = SimpleNamespace(md={2:10,3:20,4:30,5:40}, art={40:10},
