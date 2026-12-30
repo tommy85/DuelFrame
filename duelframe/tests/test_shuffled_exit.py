@@ -9,6 +9,70 @@ from duelframe.shadow.shadow import Shadow
 
 
 class ShuffledExit(unittest.TestCase):
+    def hand_history(self):
+        s = Shadow.__new__(Shadow)
+        s.want = [
+            ["HandShuffle", 0, 0, 0, 0],
+            ["CardMove", 0, 26, 30, 0],
+            ["CardMove", 11 << 16, 30, 26, 0],
+            ["ChainEnd", 0, 7, 1, 12],
+            ["CardHappen", 16410, 41, 11 << 16, 41],
+            ["ChainSet", 0, 13, 1, 41],
+            ["ChainRun", 0, 13, 1, 41],
+            ["CardMove", 3 << 16, 16410, 49160, 41],
+            ["ChainEnd", 0, 13, 1, 41],
+            ["CardMove", 0, 49160, 16416, 41],
+            ["CardMove", 3 << 16, 28, 16394, 55],
+        ]
+        s.cursor, s.stats = len(s.want), collections.Counter()
+        s.public = SimpleNamespace(chain=[])
+        s.book = SimpleNamespace(first=[None, 0, 0], crossed=[(0, 1, 2)], changed=None)
+        s.crossing_owner = lambda row, way: 2 * way
+        point = SimpleNamespace(cursor=s.cursor, came=[0, 4, 4, 8, 4, 4, 4, 4, 4, 4, 6],
+                                low=bytearray(base.LOW), here={})
+        s.stack = [point]
+        return s
+
+    def test_hand_reassignment_rebuilds_material_history_on_the_right_copy(self):
+        s = self.hand_history()
+        self.assertTrue(s.turn_about())
+        self.assertEqual(s.book.changed, 4)
+        self.assertEqual(s.stack[-1].came[7:11], [2, 2, 2, 6])
+        self.assertFalse(s.turn_about())
+        s = self.hand_history()
+        s.book.changed = 1
+        self.assertTrue(s.turn_about())
+        self.assertEqual(s.book.changed, 1)
+
+    def test_only_completed_placements_of_the_exchanged_instances_count(self):
+        s = self.hand_history()
+        came = s.stack[-1].came
+        self.assertIsNone(s.rebound_monster(1, 8, 10, came))
+        self.assertIsNone(s.rebound_monster(9, 2, 4, came))
+        self.assertIsNone(s.rebound_monster(1, 2, 4, came[:7]))
+        self.assertEqual(s.rebound_monster(7, 2, 4, came[:8]), 4)
+        for src, dst in ((16410, 16), (16410, 49160 + 64), (16386, 49160)):
+            s.want[7][2:4] = src, dst
+            self.assertIsNone(s.rebound_monster(1, 2, 4, came))
+
+    def test_late_pile_replacement_rebuilds_a_direct_summon_even_after_chain_end(self):
+        for zone in (base.DECK, base.EXTRA):
+            s = self.hand_history()
+            s.want[7][2] = zone << 1
+            s.him, s.uids = 0, s.stack[-1].came
+            s.released, s.waive = {}, set()
+            s.binds = collections.defaultdict(set)
+            s.book = SimpleNamespace(first=[None, 1, 7], label=lambda w: 10*w, must=lambda w: None)
+            s.fourth = lambda *args: False
+            s.bind = lambda *args: None
+            s.pile = lambda p, z: [2]
+            s.card = lambda uid: 20
+            s.back = lambda point: None
+            self.assertEqual(s.binding(), 4)
+            # The link was set before the replacement and keeps its own source.
+            self.assertEqual(s.uids[7:10], [2, 4, 2])
+            self.assertEqual(s.uids[1], 4)
+
     def test_late_monster_shuffle_replays_the_link_that_selected_the_departed_card(self):
         s = Shadow.__new__(Shadow)
         s.book = SimpleNamespace(first=[None, 0, 1], crossed=[(2, 1, 2)], changed=None)

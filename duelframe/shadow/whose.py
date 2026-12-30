@@ -392,13 +392,16 @@ class Whose:
             ):
                 if not (two := self.instead(n, uid, card)):
                     return n
+                entry = self.rebound_monster(n, uid, two, self.uids[:self.cursor])
                 if any(link["uid"] in (uid, two) for link in self.public.chain):
                     # Slots have already been rebound. An activation in
                     # progress still refers to the old UID until the chain
                     # is rebuilt from its own first public event.
                     start = self.begin(self.cursor)
                     if n < start < self.cursor:
-                        return start
+                        return start if entry is None else min(start, entry)
+                if entry is not None:
+                    return entry
                 uid, was = two, on.get(two, 0)
             self.binds[uid].add(n)
             self.bind(w, uid, was)

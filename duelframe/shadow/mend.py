@@ -284,6 +284,15 @@ class Mend:
                 self.book.changed = attack if self.book.changed is None else min(self.book.changed,attack)
                 self.stats["attack participants rebound at declaration"] += 1
             monsters = self.want[row][0] == "MonstShuffle"
+            if self.want[row][0] == "HandShuffle":
+                # Changing a hand assignment can put a monster's past
+                # summons and material use on the wrong copy. These are
+                # native per-instance records, independent of its slot.
+                entry = self.rebound_monster(row + 1, one, two, self.stack[-1].came)
+                if entry is not None:
+                    entry = max(row, entry)
+                    self.book.changed = entry if self.book.changed is None else min(self.book.changed, entry)
+                    self.stats["monster histories rebound at placement"] += 1
             if monsters:
                 # Once either card has left its slot, the surviving
                 # monster's field state cannot be reconstructed from a
@@ -359,6 +368,22 @@ class Mend:
                 if len(data)==4 and any(data[:2]) and (data[3]*2+(data[2]&1)) in (one,two):
                     return start
             return None
+        return None
+
+    def rebound_monster(self, since, one, two, came):
+        """Rebuild from the command that assigned the first monster
+        placement in the exchanged history. A Deck exit can itself
+        be the placement. Reuse recorded choices so the
+        engine creates the matching summon and material history itself.
+        """
+        for n in range(since, len(came)):
+            if came[n] not in (one, two):
+                continue
+            view, _, src, dst, _ = self.want[n]
+            if view != "CardMove" or place(dst)[1] >= 7 or place(dst)[2]:
+                continue
+            if place(src)[1] >= 7 or place(src)[2]:
+                return self.begin(n)
         return None
 
     def first_shuffled_exit(self, row, one, two):
