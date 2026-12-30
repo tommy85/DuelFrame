@@ -2587,7 +2587,7 @@ def just_banished(s):
         return None
     if (s.asked[s.next]["end"] != at+2 or s.public.chain or s.want[at-1][3] != 1
             or s.want[at-1][1] != 257*s.me or not s.want[at-1][4]
-            or not s.uids[at-1] or s.card(s.uids[at-1]) != s.want[at-1][4]
+            or not s.uids[at-1] or s.uids[at-1] in getattr(s.seat,"backs",{})
             or not (proof := activation_receipt(s))):
         return 0
     uid, mid, _, effect = proof
@@ -2603,19 +2603,51 @@ def just_banished(s):
         return 0
     pile = s.pile(p,OUT)
     after = [u for u in pile if u != uid] + [uid]
-    if not visible_order(s,packet,p,OUT,after) or not all(s.up(p,i) for i in range(len(pile))):
+    backs = set()
+    origins = set()
+    for j,other in enumerate(pile):
+        if s.up(p,j):
+            continue
+        # An unrelated back in the pile does not invalidate an open
+        # arrival. Check only its public entry and face, never its name.
+        stamp,side = getattr(s.seat,"backs",{}).get(other,(0,None))
+        if (side!=p or not 0<stamp<=at or stamp in origins or other==uid
+                or s.uids[stamp-1]!=other or back_entrance(s.want[stamp-1])!=p or other in s.seat.stays):
+            return 0
+        backs.add(other)
+        origins.add(stamp)
+    if (s.uids[at-1] in backs or s.card(s.uids[at-1]) != s.want[at-1][4]
+            or not visible_order(s,packet,p,OUT,after,backs=backs)):
         return 0
     start = s.asked[s.next-1]["end"] if s.next else 0
     i, sources = len(pile)-1, set()
     for k in range(at-2,start-1,-1):
         move = s.want[k]
         spot = place(move[2])
-        if (i < 0 or move[:2] != ["CardMove",0] or not move[2] >> 14 & 1
-                or spot[0] != p or spot[1] >= 7 or spot[2] or spot in sources
+        if (i < 0 or pile[i] in backs or move[:2] != ["CardMove",0]
+                or spot[0] != p or spot[1] >= HAND or spot[2] or spot in sources
                 or move[3] != (1<<14 | i<<6 | OUT<<1 | p) or not move[4]
                 or s.uids[k] != pile[i] or s.card(pile[i]) != move[4]):
             return 0
+        if spot[1]>=7:
+            # A set card can be revealed by this same banishing group.
+            # Its open arrival proves the transfer, never its prior name.
+            stay = s.seat.stays.get(pile[i])
+            if (pile[i]==uid or move[2]>>14 not in (0,1)
+                    or not stay or stay[1:]!=(p,OUT,move[4])
+                    or getattr(s.arrivals,"entered",{}).get(stay[0])!=k+1
+                    or not any(s.want[j]==["CardLockon",p,spot[1],1,0] and s.uids[j]==pile[i]
+                               and all((r[0]=="CardLockon" and r[3]==1) or
+                                       (r[:2]==["CardMove",0] and place(r[3])[:2]==(p,OUT))
+                                       for r in s.want[j+1:k])
+                               and s.same_monster(s.want[j+1:k],spot[:2]) for j in range(start,k))):
+                return 0
+        elif not move[2]>>14&1:
+            return 0
         if pile[i] == uid and move[4] == mid:
+            entry = s.arrivals.by_row[at][0]
+            if hasattr(s.arrivals,"entered") and s.arrivals.entered.get(entry)!=k+1:
+                return 0
             return uid
         sources.add(spot)
         i -= 1

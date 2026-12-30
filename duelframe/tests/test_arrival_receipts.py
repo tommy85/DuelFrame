@@ -208,6 +208,60 @@ class Receipts(unittest.TestCase):
         self.pile[:] = [2,4,6,8]
         self.assertIsNone(piles.reactivated_lock(s,offered))
 
+    def test_banished_trigger_preserves_a_prior_back_and_the_other_revealed_stay(self):
+        s = self.s
+        s.public.activating = None
+        s.cursor = 5
+        s.pile = lambda p,z:[8,4,2] if (p,z)==(0,piles.OUT) else []
+        s.up = lambda p,i:i!=0
+        s.want = [["CardMove",0,26,34,0],["CardLockon",0,9,1,0],
+                  ["CardMove",0,16388,16482,72],["CardMove",0,18,16546,71],
+                  ["ChainEnd",257,4,1,81],["CardHappen",16546,72,12<<16,72],["ChainSet",0,17,1,72]]
+        s.uids = [8,2,4,2,11,0,0]
+        s.seat.stays = {4:(21,0,17,72),2:(22,0,17,71)}
+        s.seat.backs = {8:(1,0)}
+        s.arrivals.by_row = {5:s.seat.stays[4]}
+        s.arrivals.entered = {21:3,22:4}
+        link = dict(player=0,zone=17,now=[0,17,2],number=1,state=0,card=72,effect=12,targets=[])
+        ask = ["RunDialog",4,1,3]
+        facts = dict(ask=ask,chain=[link],locked=[],resolving=None,activating=None,pile_refs=[[5,21]],
+                     log_at=0,log=s.want,happened=[dict(player=0,zone=17,turn=3,card=72,effect=12)])
+        counts = [[0]*18,[0]*18]
+        counts[0][17] = 3
+        shown = [dict(player=0,locate=17,index=i,card_id=mid,face_up=bool(i)) for i,mid in enumerate((0,71,72))]
+        frame = dict(window="RunDialog",subtype=4,board=dict(cards=shown,counts=counts,my_player=1,turn=3))
+        s.asked = [dict(end=7,ask=ask,said=[dict(facts=facts,frame=frame)])]
+        def public_name(u):
+            if u==8:
+                self.fail("reading a concealed card")
+            return self.names[u]
+        s.card = public_name
+        self.assertEqual(piles.just_banished(s),4)
+        for i,incorrect in ((0,4),(1,4),(4,8)):
+            old,s.uids[i] = s.uids[i],incorrect
+            self.assertFalse(piles.just_banished(s))
+            s.uids[i] = old
+        for obj,k,value in ((s.seat.backs,8,(2,0)),(s.seat.backs,8,(1,1)),
+                            (s.arrivals.entered,22,3),(s.arrivals.entered,21,1),(shown[0],"card_id",72),
+                            (shown[0],"face_up",True),(shown[1],"card_id",72)):
+            with patch.dict(obj,{k:value}):
+                self.assertFalse(piles.just_banished(s))
+        for n,k,new in ((1,2,8),(3,2,20),(3,4,72),(3,3,34),(2,2,4)):
+            prev,s.want[n][k] = s.want[n][k],new
+            self.assertFalse(piles.just_banished(s))
+            s.want[n][k] = prev
+        self.assertEqual(piles.just_banished(s),4)
+        s.want.insert(2,["ChainEnd",0,4,2,72])
+        s.uids.insert(2,4)
+        s.cursor += 1
+        s.asked[0]["end"] += 1
+        s.arrivals.by_row = {6:s.seat.stays[4]}
+        s.arrivals.entered = {21:4,22:5}
+        facts["pile_refs"] = [[6,21]]
+        for event in ("ChainEnd","ChainRun","PhaseChange"):
+            s.want[2][0] = event
+            self.assertFalse(piles.just_banished(s))
+
     def test_trigger_after_a_chain_is_the_just_banished_instance(self):
         s = self.s
         s.public.activating = None
