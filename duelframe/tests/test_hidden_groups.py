@@ -1,9 +1,11 @@
 """Decisions constrained by counts, visible destinations and pile ordering."""
+from collections import Counter
 import struct
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
-from duelframe.shadow import base, pending
+from duelframe.shadow import base, extra, pending
 from duelframe.shadow.shadow import Shadow
 
 
@@ -18,6 +20,70 @@ class HiddenGroup(unittest.TestCase):
         s.pile = lambda p, z: self.piles[z]
         s.card = {3: 10, 5: 20, 7: 30}.__getitem__
         s.real = lambda uid: 0
+
+    def test_anonymous_cost_requires_interchangeable_unseen_extra_slots(self):
+        s = self.s
+        s.him,s.cursor,s.next = 1,2,0
+        s.asked = [dict(end=4)]
+        s.waiting = ("RunList",1,6,0,1)
+        s.e = Mock(waiting=s.waiting)
+        self.piles[base.EXTRA] = [3,5]
+        exposed = set()
+        s.e.side_effect = lambda op,p,z,*idx: (len(self.piles[z]) if op=="DuelGetCardNum"
+                                              else int(z<7 or idx[0] in exposed))
+        s.want = [["Idle",0,0,0,0],["CardHappen",16389,77,12<<16,77],
+                  ["CardMove",1<<24,29,35|2<<6,0],["ChainSet",257,2,1,77]]
+        s.uids = [0,7]
+        s.public.activating = dict(uid=7,player=1,zone=2,card=77,effect=12)
+        s.public.resolving,s.public.locked = None,[]
+        s.uid = lambda *slot:7 if slot==(1,2,0) else 0
+        s.card = {3:base.LARGE,5:base.LARGE,7:77}.get
+        s.whose = lambda n:0
+        s.way = lambda uid:0
+        s.seat = SimpleNamespace(met=set(),visible={},stays={})
+        s.told = set()
+        s.book = SimpleNamespace(card=lambda n:(0,17),must=lambda n:None,about=[0,0,17,0])
+        s.held,s.excluded,s.stay,s.shown = set(),set(),{},{}
+        cards = [[base.LARGE,u,base.EXTRA,0,2064,0] for u in (3,5)]
+        self.assertTrue(extra.anonymous_cost(s,cards))
+        s.me,s.room,s.say,s.stats,s.stack = 0,True,None,Counter(),[]
+        s.public.said = dict(text=293,mix=[])
+        s.e.list.return_value = dict(items=cards,min=1,max=1,multi=False)
+        s.up = lambda p,i: False
+        s.paired = lambda n: None
+        s.ordered_locks = set()
+        self.assertEqual(s.ways(),[[("DuelListSetCardExData",0,1),("DuelListSetIndex",0)]])
+        s.seat.met.add(3)
+        self.assertEqual(len(s.ways()),2)
+        s.seat.met.clear()
+        for obj,k,val in ((s.want[2],1,0),(s.want[2],3,35),(s.want[2],4,55),(s.uids,1,5),
+                          (s.uids,0,3),(s.want[3],3,2),(s.asked[0],"end",3),(cards[0],0,54),
+                          (cards[0],1,5),(cards[1],2,base.DECK),(cards[1],4,24)):
+            with self.subTest(k=k,val=val):
+                old,obj[k] = obj[k],val
+                self.assertFalse(extra.anonymous_cost(s,cards))
+                obj[k] = old
+        for collection,value in ((s.held,3),(s.excluded,(2,5)),(exposed,1),(s.seat.met,3),(s.told,5)):
+            collection.add(value)
+            self.assertFalse(extra.anonymous_cost(s,cards))
+            collection.remove(value)
+        for collection in (s.seat.visible,s.seat.stays,s.shown):
+            collection[3] = base.LARGE
+            self.assertFalse(extra.anonymous_cost(s,cards))
+            collection.clear()
+        for field,value in ((0,77),(3,1),(5,7)):
+            changed = [row.copy() for row in cards]
+            for row in changed:
+                row[field] = value
+            self.assertFalse(extra.anonymous_cost(s,changed))
+        s.way = lambda uid:12 if uid==3 else 0
+        self.assertFalse(extra.anonymous_cost(s,cards))
+        s.way = lambda uid:0
+        s.public.shown[base.EXTRA][1][5] = 0
+        self.assertFalse(extra.anonymous_cost(s,cards))
+        s.public.shown[base.EXTRA][1].clear()
+        s.book.must = lambda n:"spell"
+        self.assertFalse(extra.anonymous_cost(s,cards))
 
     def test_disclosed_deck_to_grave_group(self):
         cards = [(10, 3, base.DECK), (20, 5, base.DECK), (30, 7, base.DECK)]

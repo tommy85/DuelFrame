@@ -1,10 +1,46 @@
-"""Identify a complete face-down Extra Deck as it is banished face-up."""
+"""Track public displays and departures from a face-down Extra Deck."""
 from __future__ import annotations
 
 from collections import Counter
 from . import engine, pending, piles, targets
-from .base import EXTRA, EXTRA_MONSTERS, Lost, OUT
+from .base import EXTRA, EXTRA_MONSTERS, LARGE, Lost, OUT
 from .ledger import place
+
+
+def anonymous_cost(s, cards):
+    """An unobserved Extra Deck position carries no identity. Bind
+    one local representative only when every alternative is a fresh,
+    indistinguishable slot. The banished instance remains distinct."""
+    p,at = s.him,s.cursor
+    if (len(cards)<2 or s.waiting!=("RunList",p,6,0,p) or s.e.waiting!=s.waiting
+            or not at or s.next>=len(s.asked) or not at+2<=s.asked[s.next]["end"]<=len(s.want)
+            or s.public.resolving or s.public.locked or not s.public.activating):
+        return False
+    action,move,link = s.want[at-1:at+2]
+    known,way = s.book.card(at)
+    source = s.public.activating
+    z,uid,mid,number = (source.get(k) for k in ("zone","uid","card","effect"))
+    size = s.e("DuelGetCardNum",p,OUT)
+    if (source.get("player")!=p or not uid or not mid or not number or type(z) is not int or not 0<=z<7
+            or action!=["CardHappen",p|z<<1|1<<14,mid,number<<16,mid]
+            or s.uids[at-1]!=uid or s.uid(p,z,0)!=uid or s.card(uid)!=mid
+            or not s.e("DuelGetCardFace",p,z,0)&255 or not 0<=size<255
+            or move!=["CardMove",1<<24,p|EXTRA<<1,p|OUT<<1|size<<6,0]
+            or link!=["ChainSet",257*p,z,len(s.public.chain)+1,mid]
+            or s.whose(at) or known or s.book.must(way)):
+        return False
+    pile = s.pile(p,EXTRA)
+    if any(len(x)!=6 or x[0]!=LARGE or x[2:]!=[EXTRA,0,cards[0][4],0] for x in cards):
+        return False
+    ids = {item[1] for item in cards}
+    if (len(ids)!=len(cards) or uid in ids or not all(pile) or len(set(pile))!=len(pile)
+            or len(pile)!=s.e("DuelGetCardNum",p,EXTRA) or not ids.issubset(pile)
+            or not ids.isdisjoint(s.uids[:at]) or not ids.isdisjoint(s.public.shown[EXTRA][p])):
+        return False
+    return all(u&1==p and s.card(u)==LARGE and s.loose(u) and not s.way(u)
+               and u not in s.seat.stays and u not in s.seat.visible and u not in s.seat.met and u not in s.told
+               and (at,u) not in s.excluded and not s.e("DuelGetCardFace",p,EXTRA,pile.index(u))&255
+               for u in ids)
 
 
 def displays(s, at):

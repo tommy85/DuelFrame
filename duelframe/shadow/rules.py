@@ -5897,6 +5897,10 @@ class Rules:
                 and (receipt := piles.extra_receipt(self,self.cursor))
                 and any(x[2] == EXTRA and x[0] == receipt[-1] for x in cards)):
             return []
+        if (not multi and not taken and b==6 and low==high==1 and rows
+                and rows[0][:3]==["CardMove",1<<24,him|EXTRA<<1] and extra.anonymous_cost(self,xs)):
+            self.stats["equivalent anonymous extra cost"] += 1
+            return [d.submit(e,view,b,dict(api="list",args=[0]))]
         if (not multi and b in (6, 39) and low == high == 1 and rows and rows[0][:2] == ["CardMove", 1 << 24]
                 and (decision := self.sequential_send(cards, b)) is not None):
             self.stats["hand and deck payment bound by public grave exits"] += 1
