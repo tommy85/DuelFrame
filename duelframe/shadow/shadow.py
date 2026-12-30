@@ -1256,7 +1256,25 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                                             reversed(self.want[:end]))
                 if not any(r[0] == "CardLockon" and r[3] == 2 and r[1] & 1 == p and r[2] & 255 == DECK for r in part):
                     top.setdefault(end, [r["card_id"] for r in rows])
-        for n in range(self.cursor, len(self.want) + 1):
+        stop = len(self.want)+1
+        if p==self.him:
+            # A later search or draw cannot place a card above a group
+            # this seat has already inspected. The actual permutation
+            # takes effect only after replaying the ordered menu.
+            requests,idx = getattr(self,"asked",()),getattr(self,"next",0)
+            # The comparison has consumed the current request before a
+            # saved "mine" checkpoint submits its reply. That open menu
+            # is still the first boundary, even without a direction dialog.
+            if (0<idx<=len(requests) and getattr(self,"waiting",None)
+                    and self.waiting[:2]==("RunList",self.me) and self.e.waiting==self.waiting
+                    and requests[idx-1].get("end")==self.cursor
+                    and requests[idx-1].get("ask")==list(self.waiting[:4])):
+                idx -= 1
+            for request in requests[idx:]:
+                if (self.cursor<=request["end"]<stop and self.ordered_deck(request,p)):
+                    stop = request["end"]
+                    break
+        for n in range(self.cursor,stop):
             if n in top:
                 if gone or lies or len(deck)-at < len(top[n]):
                     break

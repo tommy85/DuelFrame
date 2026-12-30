@@ -625,7 +625,13 @@ class Whose:
     def ordered_own_deck(self, request):
         """An earlier sort of our own main deck cannot invalidate the
         other deck's order. Use only its first, still-unanswered menu."""
-        if not request.get("said"):
+        return self.ordered_deck(request,self.me)
+
+    def ordered_deck(self,request,owner):
+        """Recognize an observed ordering boundary without reading any
+        answer. Assignment of actual slots requires the live menu too."""
+        if (not request.get("said") or request.get("ask",[])[:2]!=["RunList",self.me]
+                or owner not in (self.me,self.him)):
             return False
         packet = request["said"][0]
         facts,frame = packet["facts"],packet["frame"]
@@ -635,12 +641,13 @@ class Whose:
         return bool(request["ask"] == ["RunList",self.me,kind,0] and order_size(kind,n)
                     and facts.get("ask") == request["ask"] and facts.get("said") == dict(text=ORDER,mix=[])
                     and frame.get("window") == "RunList" and frame.get("subtype") == kind
-                    and frame["board"].get("my_player") == self.me and n <= frame["board"]["counts"][self.me][DECK]
+                    and frame.get("board",{}).get("my_player") == self.me and n <= frame["board"]["counts"][owner][DECK]
                     and frame.get("selection") == dict(min=n,max=n,count=n,multi=True,picked=[])
                     and all(r.get("api") == "pick" and r.get("args") == [i]
-                            and r.get("own_deck_candidate") is True and r.get("card_id") in CARD_TYPES
+                            and r.get("own_deck_candidate") is (owner==self.me)
+                            and type(r.get("card_id")) is int and r["card_id"] in CARD_TYPES
                             and r["card_id"] not in EXTRA_MONSTERS
-                            and r.get("candidate_pile") in (None,[self.me,DECK])
+                            and (r.get("candidate_pile") is None or owner==self.me and r.get("candidate_pile")==[owner,DECK])
                             and r.get("candidate_slot") is None and r.get("origin") is None
                             for i,r in enumerate(choices)))
 

@@ -61,6 +61,40 @@ class OrderedView(unittest.TestCase):
         self.assertEqual(self.s.shown,{2:91,6:92,8:91})
         self.assertEqual([self.point.low[self.start+4*i+3]*2 for i in range(5)],self.deck)
 
+    def test_later_search_does_not_preempt_a_received_order_menu_during_replay(self):
+        s = self.s
+        self.names.update({2:91,4:92,6:91,8:99})
+        s.cursor,s.next = 3,0
+        s.want += [["CardMove",3<<16,30,16384,99]]
+        s.book = SimpleNamespace(about=[0]*6)
+        s.asked = [dict(ask=self.q["facts"]["ask"],end=5,said=[self.q])]
+        s.exchange = lambda *args:self.fail("a later exit crossed the observed order")
+        s.rig(0)
+        self.assertEqual(self.deck,[2,4,6,8,12])
+        # Comparison advances the pointer before the saved callback is
+        # submitted. That pending menu still protects the same offset.
+        s.cursor,s.next = 5,1
+        s.e.waiting = s.waiting
+        s.rig(0)
+        self.assertEqual(self.deck,[2,4,6,8,12])
+        # After submission the next unknown segment remains available.
+        s.waiting = s.e.waiting = None
+        exchanged = []
+        s.exchange = lambda p,z,i,j,pt:exchanged.append((i,j))
+        s.rig(0)
+        self.assertEqual(exchanged,[(0,3)])
+
+    def test_incomplete_or_different_order_is_not_an_opponent_deck_boundary(self):
+        s = self.s
+        request = dict(ask=self.q["facts"]["ask"],end=5,said=[self.q])
+        self.assertTrue(s.ordered_deck(request,0))
+        for obj,change in ((self.rows[0],dict(own_deck_candidate=True)),(self.rows[0],dict(candidate_pile=[1,15])),
+                            (self.rows[0],dict(args=[1])),(self.q["facts"],dict(said=dict(text=94,mix=[]))),
+                            (self.q["frame"]["selection"],dict(picked=[1])),(self.q["frame"],dict(subtype=10)),
+                            (self.q["frame"]["board"],dict(my_player=0))):
+            with patch.dict(obj,change):
+                self.assertFalse(s.ordered_deck(request,0))
+
     def test_an_earlier_sort_of_my_deck_does_not_pin_the_other_deck(self):
         s = self.s
         first = deepcopy(self.q)
