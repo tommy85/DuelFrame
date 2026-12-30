@@ -780,6 +780,34 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, dep
         identified[serial] = cell
         serials[id(cell)] = serial
 
+    def still_on_top(n, spot, xs, cell):
+        # A resolution highlight may point at the last target again.
+        # Undoing it as another promotion would rotate the original
+        # target group twice. Require the earlier public reference and
+        # either the same arrival or a unique, still open printing.
+        p,z,i = spot
+        if i != len(xs)-1 or not cell[0] or z == OUT and not cell[1]:
+            return False
+        for j in range(n-1,-1,-1):
+            v,a,b,c,mid = rows[j]
+            if (v in ("PhaseChange","TurnChange","Ended") or v == "ChainEnd" and c == 1
+                    or v == "CardMove" and (p,z) in (place(b)[:2],place(c)[:2])
+                    or v in ("CardHappen","CardFlipTurn") and place(a)[:2] == (p,z)):
+                return False
+            if v != "CardLockon" or (a & 1,b & 255) != (p,z):
+                continue
+            entry = getattr(rows[j],"target_entry",0)
+            if (c != 0 or b >> 8 != i or not entry or mid not in (0,cell[0])
+                    or getattr(rows[j],"prior_card",0) != cell[0]):
+                return False
+            if entry in identified or id(cell) in serials:
+                return identified.get(entry) is cell
+            if z == OUT and any(up is None for _,up in xs):
+                return False
+            names = [code for code,up in xs if z == GRAVE or up]
+            return all(names) and names.count(cell[0]) == 1
+        return False
+
     for (p, zone, index), entry in (final_entries or {}).items():
         if entry and (p,zone) in piles and 0 <= index < len(piles[p,zone]):
             identify(piles[p,zone][index], entry)
@@ -851,7 +879,9 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, dep
             if spot[1] in (GRAVE, OUT) and spot[2] < len(piles[spot[:2]]):  # it was put on the end when it was chosen: it lay further in before
                 xs = piles[spot[:2]]
                 original_slot = cell = xs[spot[2]]
-                if n in same:
+                if n in same or (departures is not None and view == "CardLockon" and z == 1
+                                 and not getattr(rows[n],"target_entry",0) and cid in (0,cell[0])
+                                 and still_on_top(n,spot,xs,cell)):
                     aimed[n] = cell
                     continue
                 if view == "CardHappen" and cid and cell[0] != cid:

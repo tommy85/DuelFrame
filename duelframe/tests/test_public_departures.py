@@ -151,6 +151,60 @@ class Departures(unittest.TestCase):
         aimed = aims(rows,end,(),shown=shown,chain=chain,departures={},final_entries=entries)
         self.assertIs(aimed[0],aimed[5])
 
+    def test_resolution_can_light_the_already_promoted_top_card(self):
+        t = self.fixture()
+        a,b = Card(70,wire.OPEN,arrival=1),Card(80,wire.OPEN,arrival=2)
+        t.field.pile(0,GRAVE).extend((b,a))
+        t.board["counts"][0][GRAVE] = 2
+        t.board["cards"] = [dict(player=0,locate=GRAVE,index=i,face_up=True,card_id=c)
+                            for i,c in enumerate([7,8])]
+        locks = [PublicMove(["CardLockon",0,GRAVE|1<<8,0,0]) for _ in range(2)]
+        for i,row in enumerate(locks):
+            row.target_entry,row.prior_card = i+1,i+7
+        t.rows = [*locks,["ChainSet",257,3,1,9],["CardLockon",1,3,0,0],["ChainSet",0,10,2,10],
+                  ["ChainRun",0,10,2,10],["ChainStep",0,10,0,10],["CardLockon",0,GRAVE|1<<8,1,0],
+                  ["ChainEnd",0,10,2,10],["ChainRun",257,3,1,9],["CardDisable",0,0,1,9]]
+        self.assertEqual(t.repeated_targets(0,locks),{0:a,1:b})
+        final = {}
+        end = {(0,GRAVE):[7,8]}
+        objects = aims(t.rows,end,(),departures={},final_slots=final)
+        self.assertIs(objects[1],objects[7])
+        self.assertIsNot(objects[1],objects[0])
+        self.assertEqual(final[0],(0,GRAVE,0))
+        self.assertEqual(final[1],(0,GRAVE,1))
+        for extra in (["ChainEnd",257,3,1,9],["CardHappen",slot(GRAVE),8,0,8]):
+            with self.subTest(extra=extra):
+                with self.assertRaisesRegex(ValueError,"inconsistent public target printing"):
+                    aims(t.rows[:7]+[extra]+t.rows[7:],end,(),departures={})
+        with self.assertRaisesRegex(ValueError,"inconsistent public target printing"):
+            aims(t.rows,end,(),departures={},final_entries={(0,GRAVE,1):3})
+        # A stored arrival can prove a repeated highlight even when
+        # the two targets have the same name.
+        locks[0].prior_card = 8
+        tied = aims(t.rows,{(0,GRAVE):[8,8]},(),departures={},
+                    final_entries={(0,GRAVE,0):1,(0,GRAVE,1):2})
+        self.assertIs(tied[7],tied[1])
+        self.assertIsNot(tied[7],tied[0])
+
+    def test_unknown_public_slots_cannot_prove_a_unique_highlight(self):
+        for zone in (GRAVE,BANISHED):
+            locks = [PublicMove(["CardLockon",0,zone|2<<8,0,0]) for _ in range(2)]
+            for i,row in enumerate(locks):
+                row.target_entry,row.prior_card = i+1,7+i
+            rows = [*locks,["CardLockon",0,zone|2<<8,1,0]]
+            end = {(0,zone):[0,7,8]}
+            faces = {(0,zone,i):True for i in (1,2)}
+            for flag in (None,True):
+                faces[0,zone,0] = flag
+                with self.assertRaisesRegex(ValueError,"inconsistent public target printing"):
+                    aims(rows,end,(),faces,departures={})
+                tied = aims(rows,end,(),faces,departures={},final_entries={(0,zone,2):2})
+                self.assertIs(tied[1],tied[2])
+            if zone == BANISHED:
+                faces[0,zone,0] = False
+                tied = aims(rows,end,(),faces,departures={})
+                self.assertIs(tied[1],tied[2])
+
     def test_unchanged_final_slot_cannot_be_rerouted_to_an_unbound_copy(self):
         locks = [PublicMove(["CardLockon",0,GRAVE | 2<<8,0,0]) for _ in range(2)]
         for i,row in enumerate(locks,1):
