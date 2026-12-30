@@ -930,7 +930,12 @@ class Rules:
                 card=mid,uid=uid,state=1).items()) or not matches(-2)):
             return False
         if offered is None:
-            if self.waiting != ("RunDialog",3,724 if race else 463,0,p):
+            wording = 724 if race else 463
+            if self.waiting == ("RunDialog",3,1,uid,p):
+                if (self.e.waiting != self.waiting
+                        or self.e.dialog()["mix"] != [[1,wording],[d.INS_CARD,mid]]):
+                    return False
+            elif self.waiting != ("RunDialog",3,wording,0,p):
                 return False
             calls = [("DuelDlgSetResult",1)]
         else:
@@ -5303,11 +5308,12 @@ class Rules:
                 if b == 1 and not c and self.opposing_tribute(e.dialog()["mix"]):
                     self.stats["opposing tribute confirmed by public summon"] += 1
                     return [say(1)]
-                if b in (463,724) and (change := self.resolved_change(race=b == 724)):
-                    stat = "level" if b == 463 else "race"
+                words = [v for k, v in e.dialog()["mix"] if k == 1][:1] if b == 1 else [b]
+                if (words in ([463],[724]) and (b != 1 or c)
+                        and (change := self.resolved_change(race=words == [724]))):
+                    stat = "level" if words == [463] else "race"
                     self.stats[f"public {stat} change at resolution"] += 1
                     return [change]
-                words = [v for k, v in e.dialog()["mix"] if k == 1][:1] if b == 1 else [b]
                 if b == 1 and words == [232] and self.paid_maintenance(c,e.dialog()["mix"]):
                     self.stats["maintenance confirmed by public LP debit"] += 1
                     return [say(1)]

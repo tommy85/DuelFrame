@@ -144,6 +144,45 @@ class LevelChanges(unittest.TestCase):
                     self.assertFalse(s.resolved_level(offered))
             self.assertEqual(run.call_count,3)
 
+    def test_named_dialog_must_refer_to_the_resolving_instance(self):
+        s = Shadow.__new__(Shadow)
+        s.him,s.me,s.stats,s.room = 1,0,Counter(),True
+        s.want,s.cursor,s.next = [["ChainEnd",257,3,1,710]],0,0
+        link = dict(uid=15,player=1,zone=3,number=1,state=1,card=710,targets=[])
+        s.public = SimpleNamespace(chain=[link],resolving=1,locked=[],said=None,activating=None)
+        s.card = lambda uid: 710
+        s.uid = lambda p,z,i: 15 if (p,z,i)==(1,3,0) else 23
+        s.whose = lambda at: 0
+        s.shown_draw_slot = lambda: None
+        s.own_activation_cost = lambda *args: None
+        s.e = Mock(return_value=1)
+        def apply(engine,calls,seen):
+            self.assertEqual(calls,[("DuelDlgSetResult",1)])
+            seen.extend([("ChainEnd",257,3,15<<16 | 1),("RunDialog",4,1,0)])
+            return seen[-1]
+        with patch.object(d,"aside",return_value=nullcontext()),patch.object(d,"after",side_effect=apply) as run:
+            for word,property_name,offset in ((463,"level_changes",9),(724,"race_changes",6)):
+                sample = (1,3,1,710,8,1)
+                s.asked = [{"end":1,property_name:{0:sample}}]
+                s.waiting = s.e.waiting = ("RunDialog",3,1,15,1)
+                mix = [[1,word],[d.INS_CARD,710]]
+                s.e.dialog.return_value = dict(mix=mix)
+                s.e.basic.side_effect = [[0]*offset+[8],[0]*offset+[1]]
+                self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+                run.assert_called_once()
+                run.reset_mock()
+                s.e.basic.side_effect = None
+                s.e.basic.return_value = [0]*offset+[8]
+                for dialog in ([[1,word],[d.INS_CARD,711]], [[1,word]], [[1,word],[5,710],[8,3]], [[1,42],[5,710]]):
+                    s.e.dialog.return_value = dict(mix=dialog)
+                    self.assertFalse(s.resolved_change(race=word==724))
+                s.e.dialog.return_value = dict(mix=mix)
+                s.e.waiting = ("RunDialog",3,1,23,1)
+                self.assertFalse(s.resolved_change(race=word==724))
+                s.waiting = s.e.waiting
+                self.assertFalse(s.resolved_change(race=word==724))
+                run.assert_not_called()
+
     def test_race_is_local_and_follows_only_the_same_public_monster(self):
         for change, accepted in (({}, True), (dict(face_up=False), False), (dict(locate=2), False),
                                  (dict(card_id=711), False), (dict(player=0), False)):
