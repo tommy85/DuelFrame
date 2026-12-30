@@ -8,7 +8,7 @@ import ctypes as C
 from functools import lru_cache
 
 from ..cards import RACES
-from . import engine as d, piles
+from . import engine as d, piles, public_costs
 from .base import (
     COUNTER_SAMPLE, COUNTER_TYPES,
     CARD_TYPES, DECK, DISTINCT_MONSTER, EXTRA, FUSION_LEVELS, GRAVE, HAND, LARGE, LOW, MONSTER,
@@ -3048,6 +3048,8 @@ def constraints(s):
     if s.want[at][0] in ("CardHappen","CardLockon") and (roles := destroyed_target(s,at,end)):
         return roles
     if roles := original_level_payment(s,at,end):
+        return roles
+    if roles := public_costs.classes(s,at,end,available):
         return roles
     if roles := detached_search(s,at,end):
         return roles
