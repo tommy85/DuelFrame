@@ -966,6 +966,7 @@ class Rules:
             original = slots.pop(place(old)[2])
             uid = self.uid(p, HAND, original)
             if (not uid or self.real(uid) not in (0, card) or self.shown.get(uid, card) != card
+                    or bool(self.e("DuelGetHandCardOpen", p, original) & 255) != bool(old>>14 & 1)
                     or self.e("DuelGetHandCardOpen", p, original) & 255 and self.card(uid) != card):
                 return False
         return True
@@ -4337,6 +4338,13 @@ class Rules:
                 self.stats["counter target from public removals"] += 1
                 return [do(*cost, 12)]
             left = [s for s in there if there[s] not in taken]
+            if (a == 8 and not taken and rows and rows[0][:2] == ["CardMove",10<<16] and self.next<len(self.asked)
+                    and not self.public.chain and not self.public.activating
+                    and self.e("DuelGetCurrentPhase")==5 and (slot := place(rows[0][2])) in there):
+                question = self.asked[self.next]
+                if self.end_discard(self.want[self.cursor:question["end"]],question):
+                    self.stats["hand limit discard at recorded index"] += 1
+                    return [do(*there[slot],12)]
             if (a == 8 and not taken and rows and rows[0][0] in ("CardLockon","CardMove")
                     and (slot := piles.revival_command(self,left))):
                 self.stats["ritual revival from public exits"] += 1

@@ -426,6 +426,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             return
         question = self.asked[self.next]
         if question["end"] != row + 1:
+            self.discarded_copies(m,p,have,want,question)
             return
         seen = dict(question["said"][0]["facts"]["hand"])
         if not seen:
@@ -442,6 +443,70 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             matches = [j for j, u in enumerate(want) if j not in seen and u in exposed and self.card(u) == card]
             if len(matches) == 1 and self.hand_swap(m, stays, want, i, matches[0]):
                 self.stats["hand copies identified by open slot"] += 1
+
+    def discarded_copies(self,m,p,have,want,question):
+        """Between the shuffle and the next window, each discard removes
+        a slot. Put the surviving open cards back at their pre-exit
+        indices. Only a unique open/closed pair of the same name can trade."""
+        start,stays = self.book.shuffles[m]
+        end = question["end"]
+        if (p != self.him or self.cursor != start+1 or not self.cursor < end <= len(self.want)
+                or not question.get("said") or not all(have) or len(set(have)) != len(have)):
+            return
+        packet = question["said"][0]
+        board = packet.get("frame",{}).get("board",{})
+        revealed = packet.get("facts",{}).get("hand")
+        if board.get("my_player") != self.me or not isinstance(revealed,list):
+            return
+        left = list(range(len(have)))
+        expected,discards = {},{}
+        grave = self.e("DuelGetCardNum",p,GRAVE)
+        for n in range(self.cursor,end):
+            view,a,b,c,mid = self.want[n]
+            if (view == "HandShuffle" and a&1 == p
+                    or view in ("CardHappen","CardFlipTurn") and place(a)[:2] == (p,HAND)
+                    or view == "CardLockon" and (a&1,b&255) == (p,HAND)):
+                return
+            if view != "CardMove":
+                continue
+            old,new = place(b),place(c)
+            if new[:2] == (p,HAND) or old[:2] == (p,GRAVE):
+                return
+            if old[:2] != (p,HAND):
+                if new[:2] == (p,GRAVE):
+                    return
+                continue
+            if (a != 10<<16 or old[2] >= len(left) or b>>14 not in (0,1)
+                    or new != (p,GRAVE,grave+len(discards)) or c>>14 != 1 or not mid):
+                return
+            i = left.pop(old[2])
+            if self.book.about[n] != stays[i] or self.real(want[i]) != mid or self.card(want[i]) != mid:
+                return
+            discards[new[2]] = mid
+            if b>>14:
+                expected[i] = mid
+        if (not discards or board["counts"][p][HAND] != len(left)
+                or board["counts"][p][GRAVE] != grave+len(discards)):
+            return
+        arrivals = [x for x in board["cards"] if (x["player"],x["locate"]) == (p,GRAVE)]
+        prefix = {i:self.card(self.uid(p,GRAVE,i)) for i in range(grave)}
+        if (len(arrivals) != grave+len(discards) or any(x["face_up"] is not True for x in arrivals)
+                or {x["index"]:x["card_id"] for x in arrivals} != {**prefix,**discards}):
+            return
+        for j,mid in revealed:
+            if (type(j) is not int or not 0<=j<len(left) or left[j] in expected or not mid
+                    or self.real(want[left[j]]) != mid or self.card(want[left[j]]) != mid):
+                return
+            expected[left[j]] = mid
+        opened = {u for i,u in enumerate(have) if self.e("DuelGetHandCardOpen",p,i)&255}
+        actual = {i for i,u in enumerate(want) if u in opened}
+        missing,extra = expected.keys()-actual,actual-expected.keys()
+        if len(missing) != 1 or len(extra) != 1:
+            return
+        i,j = next(iter(missing)),next(iter(extra))
+        if (self.real(want[j]) == expected[i] == self.card(want[j])
+                and self.hand_swap(m,stays,want,i,j)):
+            self.stats["hand copies identified by discards"] += 1
 
     def open_draw(self,m,p,have,want,i,mid,opened):
         """A face-up draw was mixed into an otherwise concealed hand.

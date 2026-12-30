@@ -90,6 +90,84 @@ class PublicExits(unittest.TestCase):
         s.exchange = exchange
         return hand, facts
 
+    def shuffled_discards(self):
+        s = self.s
+        s.cursor,s.next = 1,0
+        s.want = [["HandShuffle",1,0,0,0],["PhaseChange",1,5,0,0],
+                  ["CardMove",10<<16,27,16417,21],["CardMove",10<<16,27,16481,77],
+                  ["TurnChange",0,0,0,0],["PhaseChange",0,0,0,0]]
+        counts = [[0]*18,[0]*18]
+        counts[1][HAND] = counts[1][GRAVE] = 2
+        cards = [dict(player=1,locate=GRAVE,index=i,card_id=c,face_up=True) for i,c in enumerate((21,77))]
+        board = dict(my_player=0,counts=counts,cards=cards)
+        facts = dict(hand=[[0,77]])
+        q = dict(end=6,said=[dict(frame=dict(board=board),facts=facts)])
+        s.asked = [q]
+        s.e.side_effect = lambda op,p,i:int(op=="DuelGetHandCardOpen" and i==1)
+        names = {3:21,5:77,7:77,9:22}
+        s.real = s.card = names.get
+        book = s.book = Ledger(lambda *args:True)
+        start = [book.new(None) for _ in names]
+        for u,t in zip(names,start):
+            book.learn(t,names[u])
+        stays = book.mix(0,start)
+        book.about = [0,0,*stays[:2],0,0]
+        return list(names),stays,q,board,facts
+
+    def test_same_slot_can_discard_twice_before_the_next_visible_hand(self):
+        hand,stays,*_ = self.shuffled_discards()
+        want = hand[:]
+        for _ in range(2):
+            self.s.hand_disclosures(0,1,hand,want)
+            self.assertEqual(want,[3,7,5,9])
+            self.assertEqual([self.s.book.of[x] for x in stays],[1,3,2,4])
+        self.assertEqual(self.s.stats["hand copies identified by discards"],1)
+
+    def test_later_hand_requires_matching_exits_and_surviving_positions(self):
+        for issue in ("again","unrelated","index","serial","concealed","unseen","size","arrival","name","duplicate",
+                      "out of order","grave size"):
+            with self.subTest(issue=issue):
+                hand,stays,q,board,facts = self.shuffled_discards()
+                s = self.s
+                if issue == "again": s.want[1] = s.want[0]
+                if issue == "unrelated": s.want[2][1] = 0
+                if issue == "index": s.want[3][2] += 64
+                if issue == "serial": s.book.about[3] = stays[2]
+                if issue == "concealed": board["cards"][1]["face_up"] = False
+                if issue == "unseen": facts["hand"] = []
+                if issue == "size": board["counts"][1][HAND] = 3
+                if issue == "grave size": board["counts"][1][GRAVE] = 0
+                if issue == "out of order":
+                    s.want[2][3],s.want[3][3] = s.want[3][3],s.want[2][3]
+                    board["cards"][0]["index"],board["cards"][1]["index"] = 1,0
+                if issue == "arrival": board["cards"][1]["card_id"] = 88
+                if issue == "name": facts["hand"][0][1] = 88
+                if issue == "duplicate": facts["hand"] *= 2
+                want = hand[:]
+                s.hand_disclosures(0,1,hand,want)
+                self.assertEqual(want,hand)
+                self.assertEqual(s.book.swaps,0)
+
+    def test_same_discard_slot_only_after_a_real_exit(self):
+        s = self.s
+        s.cursor,s.next = 2,0
+        self.shuffled_discards()
+        s.cursor = 2
+        s.waiting = ("WaitInput",8,32,0,1)
+        s.public = SimpleNamespace(chain=[],activating=None,said=None)
+        s.stack,s.whose,s.shown = [],lambda n:0,{}
+        s.chosen = lambda *a:[0]
+        s.e.slots.return_value = [(1,HAND,0),(1,HAND,1)]
+        s.e.side_effect = lambda op,*a: {"DuelComGetCommandMask":4096,"DuelGetCurrentPhase":5}.get(op,0)
+        s.end_discard = Mock(return_value=True)
+        call = [("DuelComDoCommand",1,HAND,0,12)]
+        self.assertEqual(s.ways(),[call])
+        s.stack.append(SimpleNamespace(cursor=2,why="WaitInput 8 32",ways=[call],n=1))
+        self.assertNotIn(call,s.ways())
+        s.cursor += 1
+        self.assertEqual(s.ways(),[call])
+        self.assertEqual(s.end_discard.call_count,2)
+
     def mixed_visible_draw(self):
         s = self.s
         s.cursor,s.next = 3,0
