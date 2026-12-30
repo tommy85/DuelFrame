@@ -8,7 +8,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from duelframe.shadow import Follower, base, engine, pending, visible_board
 from duelframe.shadow.learn import bare
@@ -719,6 +719,61 @@ class Parts(unittest.TestCase):
         self.assertEqual(s.shown_(3),{})
         s.want = [["CardMove",0,69,33,55]]  # material without the host
         self.assertEqual(s.shown_(0),{(1,2):(4,7)})
+
+    def test_a_fully_public_resolution_never_enables_every_trigger_on_the_source(self):
+        s = Shadow.__new__(Shadow)
+        s.him,s.me,s.next = 1,0,0
+        s.want = [["RunSpSummon",16384,0,0,76],["CutinSuccess",0,0,4,76],
+                  ["RunSpSummon",16386,0,0,77],["CutinSuccess",0,0,4,77],
+                  ["ChainEnd",0,2,1,44],["CardHappen",16389,55,11<<16,55],
+                  ["ChainSet",257,2,1,55],["ChainRun",257,2,1,55],
+                  ["ChainStep",257,2,0,55],["CardMove",6<<16,16384,16416,76],
+                  ["ChainEnd",257,2,1,55]]
+        s.asked = [dict(end=len(s.want))]
+        s.uid = lambda *args:{(1,2,0):7,(0,0,0):4,(0,1,0):8}.get(args,0)
+        s.card = {7:55,4:76,8:77}.get
+        s.e = lambda op,*args:{"DuelGetCurrentPhase":2,"DuelWhichTurnNow":0,
+                              "DuelGetCardFace":1,"DuelGetCardNum":0}[op]
+        for at in (4,5):
+            self.assertEqual(s.first_link_source(at),0)
+        s.want.extend([["CardHappen",16389,55,11<<16,55],["ChainSet",257,2,1,55]])
+        s.pushed,s.public = {11},SimpleNamespace(chain=[],resolving=None,activating=None,locked=[])
+        s.battle_steps = {}
+        s.whose,s.pile = lambda row:7,lambda p,z:[7]
+        s.uids = [0]*len(s.want)
+        for s.cursor in (4,5):
+            self.assertEqual(s.next_used(0),(0,[]))
+        s.asked[0]["end"] = 13
+        self.assertEqual(s.next_used(0),(0,[]))
+        s.cursor = 11
+        self.assertEqual(s.next_used(0),(7,[7]))
+        s.cursor,s.pushed = 5,{5}
+        self.assertEqual(s.next_used(0),(7,[7]))
+        s.want.insert(11,["HandShuffle",1,0,0,0])
+        s.cursor,s.pushed = 11,{11}
+        s.asked[0]["end"] = 12
+        self.assertEqual(s.deed(True)[3],1)
+        s.whose = Mock(side_effect=AssertionError("cannot use a later observation"))
+        self.assertEqual(s.next_used(0),(0,[]))
+        s.asked[0]["end"] = 14
+        s.whose = Mock(return_value=7)
+        self.assertEqual(s.next_used(0),(7,[7]))
+        s.whose.assert_called_once_with(12)
+        del s.want[11:]
+        s.asked[0]["end"] = 11
+        s.asked[0]["end"] -= 1
+        self.assertEqual(s.first_link_source(5),7)
+        s.asked[0]["end"] += 1
+        for at,k in ((6,3),(7,1),(8,4),(9,2),(9,3),(9,4),(10,2)):
+            s.want[at][k] ^= 1
+            self.assertFalse(s.public_field_resolution(5,11,7))
+            s.want[at][k] ^= 1
+        s.want.insert(10,["CardMove",6<<16,16386,16480,77])
+        self.assertTrue(s.public_field_resolution(5,12,7))
+        s.want[10][2] = 16384
+        self.assertFalse(s.public_field_resolution(5,12,7))
+        s.want[10][2] = 2
+        self.assertFalse(s.public_field_resolution(5,12,7))
 
     def test_a_new_trigger_belongs_only_to_the_first_link_after_resolution(self):
         s = Shadow.__new__(Shadow)

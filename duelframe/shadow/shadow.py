@@ -1604,15 +1604,19 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             k = next(k for k in range(n, now) if self.want[k][0] == "CardHappen")
             out.append(self.uids[k])
             first = self.uids[k]
-        for row in range(now, min(len(self.want), now + 24)):
-            if row > now and self.want[row][0] in ("PhaseChange", "TurnChange"):
+        # A replay may contain later permissions for the same UID.
+        # They cannot authorize an earlier chain or cross a seat prompt.
+        end = self.asked[self.next]["end"] if self.next < len(self.asked) else now
+        for row in range(now, min(len(self.want),end)):
+            if row > now and (self.want[row][0] in ("PhaseChange", "TurnChange")
+                              or self.want[row][0] == "ChainEnd" and self.want[row][3] == 1):
                 break
             if row not in self.pushed:
                 continue
             self.cursor = row
             act = self.deed(True)
             self.cursor = now
-            if not act or 3 not in act[1] or act[0][1] > OUT:
+            if not act or 3 not in act[1] or act[0][1] > OUT or not row <= row+act[3] < end:
                 continue
             pile, u = self.pile(*act[0][:2]), self.whose(row + act[3])
             if row > now or act[0][1] in d.PILES:  # once it lies where it is used from; its place in a pile is the one it has once it is used
@@ -1799,6 +1803,34 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         uid = self.paid_trigger_source(pos)
         return uid if uid and self.uids[cut-1:cut+1] == [uid,uid] else 0
 
+    def public_field_resolution(self, start, end, source):
+        """A new link without a cost or target can already be fully
+        determined by visible field departures. Let the engine check
+        each triggering event. Permission for an entire UID would
+        also enable other pending events on that same copy."""
+        _,where,card,_,_ = self.want[start]
+        p,z,_ = place(where)
+        link = [257*p,z,1,card]
+        if (start+6 > end or end > len(self.want) or self.want[start+1:start+4] != [
+                ["ChainSet",*link],["ChainRun",*link],["ChainStep",257*p,z,0,card]]):
+            return False
+        departed,arrivals = set(),collections.Counter()
+        for row in self.want[start+4:end]:
+            if row[0] == "ChainEnd":
+                return bool(departed) and row == ["ChainEnd",*link]
+            _,reason,old,new,mid = row
+            slot = place(old)
+            owner,zone,index = place(new)
+            if (row[0] != "CardMove" or reason>>24&1 or not mid or not old>>14&1 or slot[1]>=HAND or slot[2]
+                    or zone not in (GRAVE,OUT) or new>>14 != 1
+                    or not (uid := self.uid(*slot)) or uid == source or uid in departed
+                    or uid&1 != owner or self.card(uid) != mid or not self.e("DuelGetCardFace",*slot)&255
+                    or index != self.e("DuelGetCardNum",owner,zone)+arrivals[owner,zone]):
+                return False
+            departed.add(uid)
+            arrivals[owner,zone] += 1
+        return False
+
     def first_link_source(self, at):
         """A completed chain can enable a new trigger before the next
         prompt is built. The public first link identifies its face-up
@@ -1842,6 +1874,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                     or place(cost[2]) != slot or cost[4] != row[4]):
                 return 0
         uid = self.uid(*slot)
+        if (uid and not summoned and self.public_field_resolution(pos,end,uid)):
+            return 0
         return uid if uid and self.card(uid) == row[4] else 0
 
     def disclosed_activation(self, at):
