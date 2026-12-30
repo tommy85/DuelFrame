@@ -2006,10 +2006,12 @@ def original_level_payment(s, at, end):
 
 
 def tribute_level(s, at, end):
-    """A field monster Tributes itself and another face-up monster.
+    """A field monster Tributes itself and other face-up monsters.
     Preserve the current Level sum only if each visible payer's current
     Type agrees with the source's printed Type. A shared temporary Type
-    change alone cannot establish a private recruitment class."""
+    change alone cannot establish a private recruitment class. A
+    Pendulum Monster can arrive face-up in the Extra Deck instead of
+    appending to the grave. Each pile has its own arrival indices."""
     p = s.him
     if (end < 4 or at >= end-1 or s.want[at][0] not in ("CardHappen","CardMove")
             or s.want[end-1][0] != "ChainSet" or not s.asked[s.next].get("said")
@@ -2030,13 +2032,13 @@ def tribute_level(s, at, end):
             or s.public.activating != (active if at > start else None)):
         return None
     pile = s.pile(p,GRAVE)
-    paid, zones, total = [], set(), 0
+    paid, zones, total = {}, set(), 0
+    grave,pendulums,extra = {},[],None
     race = PRINTED.get(mid,(0,0,0))[2]
-    for view,flags,src,dst,name in s.want[start+1:end-1]:
+    for n,(view,flags,src,dst,name) in enumerate(s.want[start+1:end-1],start+1):
         owner,zone,i = place(src)
         if (view != "CardMove" or flags != (1<<24 | 8<<16) or owner != p or zone >= 7 or i
                 or not src >> 14 & 1 or zone in zones or not name or s.e("DuelGetCardNum",p,zone) != 1
-                or dst != 1<<14 | (len(pile)+len(paid))<<6 | GRAVE<<1 | p
                 or not (u := s.uid(p,zone,0)) or u & 1 != p or u in paid or u in pile
                 or (zone == z) != (u == uid)
                 or s.card(u) != name or not s.e("DuelGetCardFace",p,zone,0) & 255):
@@ -2045,14 +2047,27 @@ def tribute_level(s, at, end):
         if (not race or len(basic) < 10 or RACES.get(basic[6]) != race or not 1 <= basic[9] <= 12
                 or not PRINTED.get(name,(0,))[0] & 1):
             return None
-        paid.append(u)
+        if place(dst)[1] == EXTRA:
+            if not PRINTED[name][0]&0x1000000:
+                return None
+            if extra is None:
+                extra = s.pile(p,EXTRA)
+            size = len(extra)+len(pendulums)
+            if dst != (1<<14 | size<<6 | EXTRA<<1 | p):
+                return None
+            pendulums.append([p,size,name])
+        else:
+            if dst != (1<<14 | (len(pile)+len(grave))<<6 | GRAVE<<1 | p):
+                return None
+            grave[u] = n
+        paid[u] = list(place(dst))
         zones.add(zone)
         total += basic[9]
     if uid not in paid or total > 12:
         return None
     deck = s.pile(p,DECK)
     if (not deck or any(not u or u & 1 != p for u in deck)
-            or len(set(deck)) != len(deck) or set(deck).intersection(pile+paid)):
+            or len(set(deck)) != len(deck) or set(deck).intersection(pile+list(paid))):
         return None
     q = s.asked[s.next]
     packet = q["said"][0]
@@ -2064,15 +2079,25 @@ def tribute_level(s, at, end):
             or facts.get("resolving") is not None or not facts.get("happened")
             or facts["happened"][-1] != dict(turn=board["turn"],player=p,zone=z,card=mid,effect=effect)
             or facts.get("chain") != [dict(player=p,zone=z,card=mid,effect=effect,number=1,state=0,
-                                           now=[p,GRAVE,len(pile)+paid.index(uid)],targets=[])]
+                                           now=paid[uid],targets=[])]
             or board["turn_player"] != p or board["phase"] not in (2,4) or s.e("DuelWhichTurnNow") != p
             or board["turn"] != s.e("DuelGetTurnNum") or board["phase"] != s.e("DuelGetCurrentPhase")
             or any(board["counts"][p][j] for j in zones)
             or any(c["player"] == p and c["locate"] in zones for c in board["cards"])
             or len(deck) != board["counts"][p][DECK]
-            or not piles.visible_order(s,packet,p,GRAVE,pile+paid,
-                                       payments={u: start+1+i for i,u in enumerate(paid)})):
+            or not piles.visible_order(s,packet,p,GRAVE,pile+list(grave),payments=grave)):
         return None
+    if extra is not None:
+        if (len(extra) != s.e("DuelGetCardNum",p,EXTRA) or not all(extra) or len(set(extra)) != len(extra)
+                or any(u&1 != p for u in extra) or set(extra).intersection(pile+list(paid)+deck)
+                or board["counts"][p][EXTRA] != len(extra)+len(pendulums)
+                or not isinstance(facts.get("extra"),list)):
+            return None
+        open_cards = [[p,i,s.card(u)] for i,u in enumerate(extra) if s.e("DuelGetCardFace",p,EXTRA,i)&255]
+        if (any(not isinstance(r,list) or len(r)!=3 or any(type(x) is not int for x in r)
+                or r[0] not in (0,1) for r in facts["extra"])
+                or [r for r in facts["extra"] if r[0]==p] != open_cards+pendulums):
+            return None
     return race,total
 
 

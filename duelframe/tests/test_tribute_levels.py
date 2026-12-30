@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from duelframe.shadow import eligibility as checks
 from duelframe.shadow.piles import Arrivals
-from duelframe.shadow.base import DECK, GRAVE, HAND, MONSTER
+from duelframe.shadow.base import DECK, EXTRA, GRAVE, HAND, MONSTER
 from duelframe.shadow.shadow import Shadow
 
 
@@ -57,6 +57,36 @@ class Levels(unittest.TestCase):
         self.assertFalse(checks.constraints(s))
         s.uids[0] = 4
         self.assertFalse(checks.tribute_level(s,1,4))
+
+    def test_public_pendulum_and_grave_payments_use_independent_orders(self):
+        s = self.s
+        self.extra = [12,14]
+        original = s.pile
+        s.pile = lambda p,z:self.extra if z==EXTRA else original(p,z)
+        s.card = {2:71,4:72,6:73,8:MONSTER,10:MONSTER,12:80,14:74}.get
+        s.e.side_effect = lambda fn,*args:(
+            len(self.extra) if fn=="DuelGetCardNum" and args[1]==EXTRA else
+            int(args[2]==1) if fn=="DuelGetCardFace" and args[1]==EXTRA else
+            {"DuelWhichTurnNow":0,"DuelGetTurnNum":2,"DuelGetCurrentPhase":2,"DuelGetCardFace":1,"DuelGetCardNum":1}[fn])
+        self.facts["extra"] = [[0,1,74],[0,2,72]]
+        self.counts[0][EXTRA] = 3
+        self.counts[0][GRAVE] = 2
+        self.cards.pop(1)
+        self.cards[-1]["index"] = 1
+        self.chain["now"] = [0,GRAVE,1]
+        s.want[1][3] = 1<<14 | 2<<6 | EXTRA<<1
+        s.want[2][3] = 1<<14 | 1<<6 | GRAVE<<1
+        self.assertIsNone(checks.tribute_level(s,0,4))
+        checks.PRINTED[72] = (0x1000021,1,4,4)
+        self.assertEqual(checks.tribute_level(s,0,4),(4,5))
+        for obj,key,value in ((self.extra,0,2),(self.extra,0,14),(self.extra,0,10),
+                              (self.facts["extra"][0],2,72),(self.facts["extra"][1],2,71),
+                              (self.facts["extra"][1],1,1),(self.counts[0],EXTRA,4),
+                              (self.chain,"now",[0,GRAVE,2]),(s.want[1],3,2<<6 | EXTRA<<1),
+                              (s.want[2],3,1<<14 | 2<<6 | GRAVE<<1)):
+            old,obj[key] = obj[key],value
+            self.assertIsNone(checks.tribute_level(s,0,4))
+            obj[key] = old
 
     def sent(self):
         s = self.s
