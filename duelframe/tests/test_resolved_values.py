@@ -116,7 +116,7 @@ class Resolution(unittest.TestCase):
         else:
             self.table[tuple(calls[0][1:4])][9] = self.applied
         seen.extend([("CardUpdate",0,0,0),*self.extra,
-                     ("ChainEnd",257,self.link["zone"],self.link["uid"]<<16 | 1)])
+                     ("ChainEnd",257,self.link["zone"],self.link["uid"]<<16 | self.link["number"])])
 
     def setUp(self):
         a = patch.object(values.d,"aside",return_value=nullcontext())
@@ -233,6 +233,57 @@ class Resolution(unittest.TestCase):
                     ["ChainRun",257,2,1,90],["ChainStep",257,2,0,90],["ChainEnd",257,2,1,90])
         self.assertFalse(values.increase(s,5))
         self.assertFalse(self.chosen)
+
+    def later_effect(self):
+        s = self.scene(True)
+        self.link["effect"] = 12
+        self.append(["CardHappen",16389,90,11<<16,90],["ChainSet",257,2,1,90],
+                    ["ChainRun",257,2,1,90],["ChainStep",257,2,0,90],["ChainEnd",257,2,1,90],
+                    ["TurnChange",0,0,0,0],["PhaseChange",0,0,0,0])
+        s.asked[0]["ask"] = self.facts["ask"] = ["WaitInput",1,0,-1]
+        self.board.update(turn_player=0,phase=0)
+        return s
+
+    def test_later_effect_on_a_survivor_only_orders_the_choices(self):
+        s = self.later_effect()
+        self.assertFalse(values.increase(s,5))
+        calls = values.increase(s,5,delayed=True)
+        choices = [[("DuelDlgSetResult",n)] for n in (0,1)]
+        self.assertEqual(calls,choices[1])
+        self.assertEqual(values.ordered(s,calls,choices),choices[::-1])
+
+    def test_delayed_values_require_the_initial_chain_to_close_first(self):
+        def setup(lower_zone=6, extra=()):
+            s = self.later_effect()
+            s.public.resolving = self.link["number"] = s.want[1][3] = 3
+            s.public.chain[:0] = [dict(player=1,zone=lower_zone,uid=13,number=1,state=0,card=90,effect=12),
+                                  dict(player=0,zone=13,uid=8,number=2,state=0,card=77,effect=11)]
+            s.want[2:2] = [["ChainRun",0,13,2,77],["ChainEnd",0,13,2,77],
+                           ["ChainRun",257,lower_zone,1,90],["ChainStep",257,lower_zone,0,90],
+                           *extra,["ChainEnd",257,lower_zone,1,90]]
+            self.facts["log"] = s.want.copy()
+            s.asked[0]["end"] = len(s.want)
+            return s
+        self.assertTrue(values.increase(setup(),5,delayed=True))
+        self.assertFalse(values.increase(setup(2),5,delayed=True))
+        for zone in (6,2):
+            s = setup(extra=[["ChainStep",257,zone,0,90]])
+            self.assertFalse(values.increase(s,5,delayed=True))
+            self.assertFalse(self.chosen)
+
+    def test_wrong_link_replaced_instance_or_other_turn_never_orders_the_choices(self):
+        for i,k,x in ((2,1,16387),(2,2,91),(2,3,12<<16),(2,4,99),(3,1,1),(3,2,3),
+                      (4,4,91),(5,3,1),(6,3,2),(7,1,1),(8,2,1)):
+            s = self.later_effect()
+            s.want[i][k] = x
+            self.assertFalse(values.increase(s,5,delayed=True),(i,k))
+        for patch_rows in ([["CardMove",0,16389,16417,90],["CardMove",3<<16,27,16389,90]],
+                           [["CardFlipTurn",5,0,0,0]], [["CardSwap",0,5,7,0]]):
+            s = self.later_effect()
+            s.want[2:2] = patch_rows
+            self.facts["log"] = s.want.copy()
+            s.asked[0]["end"] = len(s.want)
+            self.assertFalse(values.increase(s,5,delayed=True))
 
     def pair(self):
         s = self.scene()

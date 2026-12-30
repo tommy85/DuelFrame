@@ -6,7 +6,7 @@ printing, use another seat, or search unrelated intervening decisions.
 """
 from . import engine as d, payments, targets
 from .base import HAND, XYZ_RANKS
-from .eligibility import later_links
+from .eligibility import follow_links, later_links
 from .ledger import place
 from .piles import resolving_link
 
@@ -85,22 +85,34 @@ def receipt(s,*,support=False):
     return link,board,rows
 
 
-def survivor(s,slot,board,rows):
+def survivor(s,slot,board,rows,*,other_effect=0):
     """A negative result rejects contradictory evidence. None means
     that this monster cannot witness the result at the next prompt."""
     p,z,_ = slot
     mid = s.card(s.uid(*slot))
     q = s.asked[s.next]
+    declared = False
     for offset,(kind,a,b,c,name) in enumerate(rows[1:],1):
         if kind=="CardMove" and place(b)==slot:
             return None if name==mid and b>>14 in (1,3) else False
+        if kind=="ChainSet" and (a&1,b)==(p,z):
+            if not declared:
+                return False
+            declared = False
+        elif declared and kind in ("CardHappen","ChainSet","ChainRun","ChainEnd","PhaseChange","TurnChange"):
+            return False
+        elif kind=="CardHappen" and place(a)==slot:
+            if (not other_effect or name!=mid or b!=mid or a>>14 not in (1,3)
+                    or c&65535 or c>>16 in (0,other_effect)):
+                return False
+            declared = True
         if (kind=="CardMove" and place(c)==slot
-                or kind=="CardHappen" and place(a)==slot
-                or kind in ("ChainSet","ChainRun","ChainEnd") and (a&1,b)==(p,z)
+                or kind in ("ChainSet","ChainRun","ChainStep","ChainEnd") and (a&1,b)==(p,z)
+                   and (not other_effect or a!=p*257 or name!=mid)
                 or any(q.get(k,{}).get(s.cursor+offset,())[:2]==(p,z)
                        for k in ("level_changes","race_changes"))):
             return False
-    if not s.same_monster(rows,slot[:2]):
+    if declared or not s.same_monster(rows,slot[:2]):
         return False
     found = [x for x in board["cards"] if (x["player"],x["locate"],x["index"])==slot]
     if (len(found)!=1 or found[0].get("face_up") is not True or found[0].get("card_id")!=mid
@@ -138,20 +150,24 @@ def ordered(s,calls,alternatives):
     return [calls]+[r for r in alternatives if r!=calls]
 
 
+def draw_boundary(s,board,rows):
+    """The next actionable snapshot is the first draw of our turn."""
+    return (rows[-2:]==[["TurnChange",s.me,0,0,0],["PhaseChange",s.me,0,0,0]]
+            and not any(r[0]=="TurnChange" for r in rows[:-2])
+            and s.asked[s.next]["ask"]==["WaitInput",1,0,-1]
+            and board.get("turn_player")==s.me and board.get("phase")==0)
+
+
 def level_transfer(s,offered,*,delayed=False):
     """Exactly two different levels. The slot selected here is the
     monster to change. The other monster supplies the common level."""
     if (len(offered)!=2 or s.public.said!=dict(text=392,mix=[]) or not (info:=receipt(s))):
         return False
     link,board,rows = info
-    changes = [k for k,r in enumerate(rows) if r[0]=="TurnChange"]
-    if changes:
+    if any(r[0]=="TurnChange" for r in rows):
         # The first draw prompt can be the first observation available
         # after an opponent turn. It can only rank the two choices.
-        if (not delayed or changes!=[len(rows)-2] or rows[-2:]!=[
-                ["TurnChange",s.me,0,0,0],["PhaseChange",s.me,0,0,0]]
-                or s.asked[s.next]["ask"]!=["WaitInput",1,0,-1]
-                or board.get("turn_player")!=s.me or board.get("phase")!=0):
+        if not delayed or not draw_boundary(s,board,rows):
             return False
     p = s.him
     source = p,link["zone"],0
@@ -190,18 +206,38 @@ def common_level(s,link,prior,known):
     return verified(s,link,[("DuelComDoCommand",*change,12)],expected)
 
 
-def increase(s,uid):
+def increase(s,uid,*,delayed=False):
     """A self-modifier at resolution must explain both visible values."""
     if (not uid or s.waiting!=("RunDialog",3,1,uid,s.him) or s.e.waiting!=s.waiting
             or not (info:=receipt(s))):
         return False
     link,board,rows = info
     mid = link["card"]
-    if (link["uid"]!=uid or link.get("targets")!=[] or any(r[0]=="TurnChange" for r in rows)
+    if (link["uid"]!=uid or link.get("targets")!=[]
             or s.e.dialog()["mix"]!=[[1,445],[d.INS_CARD,mid]]):
         return False
     slot = s.him,link["zone"],0
-    card = survivor(s,slot,board,rows)
+    effect = 0
+    if any(r[0]=="TurnChange" for r in rows):
+        # Later effects can change the same values. A delayed match can
+        # prioritize a response only. ordered() retains the alternative.
+        if not delayed or not draw_boundary(s,board,rows):
+            return False
+        close = next(i for i,r in enumerate(rows) if r[0]=="ChainEnd" and r[3]==1)
+        original,later = rows[:close+1],rows[close+1:]
+        active = [(c["player"],c["zone"],c["number"],c["card"])
+                  for c in s.public.chain[:link["number"]]]
+        # Earlier links were declared before this observation. They
+        # cannot supply a new activation by the same field monster.
+        if (any(c[:2]==slot[:2] for c in active[:-1])
+                or any(r[0] in ("CardHappen","ChainSet") for r in original)
+                or any(r[1] not in (0,257) for r in rows if r[0] in
+                       ("ChainSet","ChainRun","ChainStep","ChainEnd"))
+                or not follow_links(original,[],active,set())
+                or slot[:2] in later_targets(rows) or not later_links(later,[])):
+            return False
+        effect = link.get("effect",0)
+    card = survivor(s,slot,board,rows,other_effect=effect)
     if not card:
         return False
     old = s.e.basic(*slot)

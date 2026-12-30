@@ -5287,7 +5287,7 @@ class Rules:
                 return [say(1)]
             if a == 3:
                 if (b==1 and c and rows and rows[0][0]=="ChainEnd"
-                        and (change:=observed_values.increase(self,c))):
+                        and (change:=observed_values.increase(self,c,delayed=True))):
                     self.stats["activation checked against visible attack and defense"] += 1
                     return observed_values.ordered(self,change,[say(1),say(0)])
                 if (b==1 and 0<c<65536 and rows and rows[0][0]=="CardHappen"
