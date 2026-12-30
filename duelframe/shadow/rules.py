@@ -5800,6 +5800,8 @@ class Rules:
             return [d.submit(e, view, b, dict(api="list", args=[promoted]))]
         if (b == 39 and not multi and low == high == 1 and getattr(self, "arrivals", None)
                 and (member := piles.material(self, cards, taken)) is not None):
+            if member is False or self.waiting!=("RunList",him,39,0,him) or e.waiting!=self.waiting:
+                return []
             self.stats["successive materials bound to public arrivals"] += 1
             return [d.submit(e, view, b, dict(api="list", args=[member]))]
         if b == 39 and not multi and (revealed := self.revealed_material(cards, taken, rows, about)) is not None:

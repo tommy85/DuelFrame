@@ -1428,6 +1428,83 @@ def revival_command(s, offered):
         return loc
 
 
+def field_hand_group(s,start,at,summon,stop):
+    """Highlights are in selection order. A mixed return can move the
+    hand cards first, compacting only that hand, then the public cards.
+    Bind each exit to its own marked slot, never to a card of like name."""
+    p = s.him
+    q = s.asked[s.next]
+    if (summon+3!=stop or not q.get("said") or not start<at or s.public.activating or s.public.locked
+            or s.next and s.asked[s.next-1]["end"]>start
+            or s.want[summon-1]!=["DeckShuffle",p,0,0,0]):
+        return None
+    facts,board = q["said"][0]["facts"],q["said"][0]["frame"]["board"]
+    base = facts.get("log_at")
+    if (type(base) is not int or not 0<=base<=start or facts.get("log")!=s.want[base:stop]
+            or board.get("my_player")!=s.me or facts.get("ask")!=q["ask"] or facts.get("hand")!=[]
+            or facts.get("chain")!=[] or facts.get("locked")!=[] or facts.get("activating") is not None
+            or facts.get("resolving") is not None):
+        return None
+    hand,grave = s.pile(p,HAND),s.pile(p,GRAVE)
+    combined = hand+grave
+    if (not all(combined) or len(set(combined))!=len(combined) or any(u&1!=p for u in hand)
+            or len(hand)!=s.e("DuelGetCardNum",p,HAND) or len(grave)!=s.e("DuelGetCardNum",p,GRAVE)):
+        return None
+    group,slots,field = [],{},{}
+    for view,owner,packed,kind,mid in s.want[start:at]:
+        z,i = packed&255,packed>>8
+        if (view,owner,kind,mid)!=("CardLockon",p,1,0) or not 0<=z<=HAND:
+            return None
+        if z==HAND:
+            if (not 0<=i<len(hand) or s.e("DuelGetHandCardOpen",p,i)&255
+                    or s.e("DuelGetCardFace",p,HAND,i)&255 or s.uid(p,HAND,i)!=hand[i]):
+                return None
+            u = hand[i]
+            slots[u] = i
+        else:
+            if (i or z in field or not (u:=s.uid(p,z,0)) or u&1!=p or u in combined
+                    or s.e("DuelGetCardNum",p,z)!=1 or not s.e("DuelGetCardFace",p,z,0)&255):
+                return None
+            field[z] = u
+        if u in group:
+            return None
+        group.append(u)
+    if not field or not slots:
+        return None
+    left = hand.copy()
+    for j,u in enumerate([u for u in group if u in slots]+[u for u in group if u not in slots],at):
+        if u in slots:
+            old,mid = p | HAND<<1 | left.index(u)<<6 | 1<<14,0
+            left.remove(u)
+        else:
+            old = s.want[j][2]
+            mid = s.card(u)
+            side,z,i = place(old)
+            if (not mid or mid in EXTRA_MONSTERS or old>>14 not in (1,3) or side!=p or i or field.get(z)!=u):
+                return None
+        if s.want[j]!=["CardMove",0,old,p | DECK<<1,mid]:
+            return None
+    move,placed,success = s.want[summon:stop]
+    old,new,mid = move[2:]
+    owner,z,index = place(new)
+    counts = board["counts"][p]
+    caller = current(s,summon)
+    if (not caller or caller not in grave or caller&1!=p or not mid or mid!=s.card(caller) or owner!=p or z>=5 or index
+            or [r for r in facts.get("pile_refs",()) if start<=r[0]<stop]!=[[summon,s.arrivals.by_row[summon][0]]]
+            or move!=["CardMove",3<<16,p | GRAVE<<1 | grave.index(caller)<<6 | 1<<14,new,mid]
+            or new>>14 not in (1,3) or placed!=["RunSpSummon",new,0,0,mid]
+            or success!=["CutinSuccess",p,0,5,mid] or z not in field and s.e("DuelGetCardNum",p,z)
+            or counts[z]!=1 or counts[GRAVE]!=len(grave)-1 or not concealed_hand(s,q,len(left))
+            or counts[DECK]!=s.e("DuelGetCardNum",p,DECK)+len(group)
+            or any(counts[k] for k in field if k!=z)):
+        return None
+    hosts = [c for c in board["cards"] if c["player"]==p and (c["locate"] in field or c["locate"]==z)]
+    if (len(hosts)!=1 or hosts[0]["locate"]!=z or hosts[0]["index"] or hosts[0]["card_id"]!=mid
+            or hosts[0]["face_up"] is not True or not visible_order(s,q["said"][0],p,GRAVE,[u for u in grave if u!=caller])):
+        return None
+    return group,slots
+
+
 def material_group(shadow, *, opening=False):
     """The same question can collect materials one at a time.
     Use only exits from this interval, in the order actually paid."""
@@ -1462,6 +1539,8 @@ def material_group(shadow, *, opening=False):
     summon = at + count + int(highlighted)
     if count < 2 or summon+3 > stop:
         return None
+    if highlighted and any(r[2]&255<HAND for r in shadow.want[start:at]):
+        return field_hand_group(shadow,start,at,summon,stop)
     all_hand = (highlighted and count>=3 and place(shadow.want[summon][2])[:2]==(p,HAND)
                 and shadow.want[summon+2][3] in (5,0x4005)
                 and all(r[2]&255==HAND for r in shadow.want[start:at]))
@@ -2276,20 +2355,30 @@ def material_classes(shadow, at):
 
 
 def material(shadow, cards, taken):
+    """A contradicted mixed payment returns False. None leaves other
+    group types and a completed selection to the ordinary handler."""
     if not (proof := material_group(shadow)):
         return None
     group, hand_slots = proof
-    if len(taken) >= len(group) or list(taken) != group[:len(taken)]:
+    mixed = bool(hand_slots) and any(r[0]=="CardLockon" and r[2]&255<HAND
+                                     for r in shadow.want[shadow.cursor:shadow.cursor+len(group)])
+    missing = False if mixed else None
+    if list(taken) != group[:len(taken)]:
+        return missing
+    if len(taken) == len(group):
         return None
     expected = group[len(taken)]
     indices = [i for i, item in enumerate(cards) if item[1] == expected]
     if len(indices) == 1:
         item = cards[indices[0]]
-        if item[2] != (HAND if expected in hand_slots else GRAVE):
-            return None
+        mark = shadow.want[shadow.cursor+len(taken)]
+        zone = mark[2]&255 if mark[0]=="CardLockon" and mark[3]==1 else GRAVE
+        if item[2] != zone or (expected in hand_slots)!=(zone==HAND):
+            return missing
         if (item[0] == shadow.card(expected) or expected in hand_slots
                 and item[0] and material_classes(shadow,shadow.cursor).get(expected) == item[0]):
             return indices[0]
+    return missing
 
 
 def departing_copy(s, p, zone, name, pile, options, same):

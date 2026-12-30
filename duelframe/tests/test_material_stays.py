@@ -429,6 +429,97 @@ class MaterialStays(unittest.TestCase):
                 self.assertEqual(s.book.swaps,0)
                 s.exchange.assert_not_called()
 
+    def field_and_hand(self):
+        s = self.s
+        s.public.activating,s.public.locked = None,[]
+        self.zones.update({HAND:[50,52,54],GRAVE:[40],10:[60]})
+        s.uid = lambda p,z,i:self.zones[z][i] if z in self.zones and i<len(self.zones[z]) else 0
+        s.e = Mock()
+        def read(op,p,z,*args):
+            if op=="DuelGetCardNum":
+                return 30 if z==DECK else len(self.zones.get(z,[]))
+            if op=="DuelGetCardFace":
+                return int(z!=HAND)
+            return 0
+        s.e.side_effect = read
+        s.card = {50:100,52:100,54:100,60:101,40:103}.get
+        s.free = s.loose = lambda u:u in self.zones[HAND]
+        s.first = lambda v:v
+        s.arrivals.by_row = {7:s.seat.stays[40]}
+        s.want = [["CardLockon",0,10,1,0],["CardLockon",0,HAND|2<<8,1,0],["CardLockon",0,HAND,1,0],
+                  ["CardMove",0,slot(HAND,2),slot(DECK,up=False),0],
+                  ["CardMove",0,slot(HAND,0),slot(DECK,up=False),0],
+                  ["CardMove",0,slot(10),slot(DECK,up=False),101],["DeckShuffle",0,0,0,0],
+                  ["CardMove",3<<16,slot(GRAVE),slot(2),103],["RunSpSummon",slot(2),0,0,103],
+                  ["CutinSuccess",0,0,5,103]]
+        counts = [[0]*18,[0]*18]
+        counts[0][HAND],counts[0][DECK],counts[0][2] = 1,33,1
+        self.board = dict(my_player=1,counts=counts,cards=[dict(player=0,locate=2,index=0,face_up=True,card_id=103)])
+        ask = ["RunDialog",4,1,3]
+        self.facts = dict(log=s.want,log_at=0,chain=[],locked=[],hand=[],ask=ask,pile_refs=[[7,4]])
+        s.asked = [dict(end=10,ask=ask,said=[dict(facts=self.facts,frame=dict(board=self.board))])]
+        return s
+
+    def test_hand_returns_can_precede_the_first_highlighted_field_card(self):
+        s = self.field_and_hand()
+        self.assertEqual(piles.material_group(s),([60,54,50],{54:2,50:0}))
+        self.assertEqual(s.anonymous_materials(0),(54,50))
+        cards = [(100,50,HAND),(100,54,HAND),(101,60,10)]
+        self.assertEqual(piles.material(s,cards,[]),2)
+        self.assertEqual(piles.material(s,cards,[60]),1)
+        self.assertEqual(piles.material(s,cards,[60,54]),0)
+        self.assertIs(piles.material(s,cards,[50,60]),False)
+        self.assertIs(piles.material(s,cards,[60,50,54]),False)
+        self.assertIs(piles.material(s,cards,[60,54,50,54]),False)
+        self.assertIsNone(piles.material(s,cards,[60,54,50]))
+        self.assertEqual(s.want[3][4],0)
+        s.want[1][2],s.want[2][2] = s.want[2][2],s.want[1][2]
+        s.want[3][2],s.want[4][2] = slot(HAND),slot(HAND,1)
+        self.assertEqual(piles.material_group(s),([60,50,54],{50:0,54:2}))
+
+    def test_no_alternative_when_a_pending_field_payment_is_missing_or_stale(self):
+        s = self.field_and_hand()
+        s.waiting = s.e.waiting = ("RunList",0,39,0,0)
+        s.e.list.return_value = dict(min=1,max=1,multi=False)
+        s.whose,s.stack,s.say,s.stats = lambda n:0,[],None,Counter()
+        cards = [[100,50,HAND,0,2050,0],[100,54,HAND,0,2050,0]]
+        s.items = lambda:cards
+        self.assertEqual(s.ways(),[])
+        cards.append([101,60,10,0,1,0])
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",1),("DuelListSetCardExData",2,1),("DuelListSetIndex",2)]])
+        with patch.object(s.e,"waiting",None):
+            self.assertEqual(s.ways(),[])
+        cards.append(cards[-1][:])
+        self.assertEqual(s.ways(),[])
+        cards.pop()
+        s.stack = [SimpleNamespace(why="RunList 0 39",cursor=0,n=1,offer=[50,54,60],
+                         ways=[[("DuelDlgSetResult",1),("DuelListSetCardExData",0,1),("DuelListSetIndex",0)]])]
+        self.assertEqual(s.ways(),[])
+
+    def test_mixed_receipt_never_uses_a_hidden_hand_identity(self):
+        s = self.field_and_hand()
+        read = s.card
+        def visible(uid):
+            if uid in self.zones[HAND]:
+                self.fail("read a hidden hand member")
+            return read(uid)
+        s.card = visible
+        self.assertEqual(piles.material_group(s),([60,54,50],{54:2,50:0}))
+
+    def test_mixed_return_needs_the_exact_field_and_grave_copies(self):
+        s = self.field_and_hand()
+        for n,k in ((0,2),(1,2),(2,2),(3,2),(4,2),(5,4),(5,3),(7,2),(8,4),(9,3)):
+            s.want[n][k] ^= 1
+            self.assertIsNone(piles.material_group(s))
+            s.want[n][k] ^= 1
+        for obj,change in ((self.facts,dict(pile_refs=[[7,3]])),(self.facts,dict(hand=[[0,101]])),
+                           (self.board["cards"][0],dict(card_id=101)),(self.board,dict(my_player=0)),
+                           (s.asked[0],dict(end=9))):
+            with patch.dict(obj,change):
+                self.assertIsNone(piles.material_group(s))
+        self.board["counts"][0][10] = 1
+        self.assertIsNone(piles.material_group(s))
+
     def paid_hand(self):
         s = self.s
         s.next = 0
