@@ -24,7 +24,9 @@ class TopMenu(NamedTuple):
                 and self.link not in tell.disabled | tell.negated
                 and self.size == len(pile) and len(set(self.items)) == len(self.items)
                 and self.items == tuple(reversed(pile[-len(self.items):]))
-                and all((x.code == c or opening and not x.code) and x.position == 8
+                # A starting card lies in face-down defense. A card sent
+                # back by the core lies face-down with both bits set.
+                and all((x.code == c or opening and not x.code) and x.position in (8,wire.CLOSED)
                         for x,c in zip(self.items,self.codes,strict=True)))
 
     def packet(self,t):

@@ -102,6 +102,27 @@ class OrderedTop(unittest.TestCase):
                                                    side,wire.REMOVED,0,wire.CLOSED)
                             self.assertEqual(t.out[1][:-4],expected)
 
+    def test_returned_card_in_ordered_top_display_keeps_its_position(self):
+        for me in (0,1):
+            for selected in (0,3):
+                with self.subTest(me=me,selected=selected):
+                    t,q = self.scene(me,0)
+                    self.top[0].position = wire.CLOSED
+                    if me:
+                        self.submit(q,selected)
+                        self.assertEqual(q.messages[-1],self.menu[:13]+bytes([wire.CLOSED])+self.menu[14:])
+                    t.rows = ([] if me else self.locks)+self.outcome(t,selected)
+                    t.CardLockon(0,*t.rows[0][1:])
+                    self.assertIs(t.field.pile(0,BANISHED)[0],self.top[selected])
+                    self.assertEqual([m[0] for m in t.out],[wire.CONFIRM_DECKTOP,wire.MOVE])
+                    self.assertEqual(t.out[1][8],wire.CLOSED if selected == 0 else 8)
+
+    def test_face_up_or_invalid_card_cannot_bind_a_hidden_top_selection(self):
+        for position in (0,1,4,5,9):
+            t,q = self.scene()
+            self.top[0].position = position
+            self.assertIsNone(TopMenu.read(q,range(4),q.now.data["selection"]))
+
     def test_neither_an_unordered_group_nor_a_partial_menu_can_name_a_position(self):
         for issue in ("ordinary","other zone","other seat","missing","same slot","order","prior move",
                       "masked","count","already chosen","own","disabled","later","ambiguous","other link"):
