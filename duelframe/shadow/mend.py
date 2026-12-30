@@ -516,7 +516,15 @@ class Mend:
             if came[n] not in (one, two):
                 continue
             view, action, src, dst, _ = self.want[n]
-            if view != "CardMove" or place(dst)[1] >= 7 or place(dst)[2]:
+            if view != "CardMove":
+                continue
+            if (place(src)[1]<7 and not place(src)[2] and not src>>14&1
+                    and place(dst)[1]==OUT and not dst>>14):
+                # A face-down banishment can retain a native reference
+                # for a delayed return beyond ChainEnd. Rebind at the
+                # effect that took this instance, not at its normal Set.
+                return self.begin(n)
+            if place(dst)[1] >= 7 or place(dst)[2]:
                 continue
             # A normal Set, even with a Tribute, has no summon history.
             # Rebind its hidden slot in place. A face-down Special

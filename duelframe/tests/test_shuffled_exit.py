@@ -67,6 +67,24 @@ class ShuffledExit(unittest.TestCase):
         s.want[7][1] = 3<<16
         self.assertEqual(s.rebound_monster(1,2,4,s.stack[-1].came),4)
 
+    def test_facedown_banishment_retains_the_effect_handle_after_a_set(self):
+        s = self.hand_history()
+        s.want[1:] = [["CardMove",5<<16,26,32776,0],["CardSet",0,4,1,0],
+                      ["PhaseChange",1,2,0,0],["CardHappen",16389,51,11<<16,51],
+                      ["CardLockon",0,4,0,0],["ChainSet",257,2,1,51],
+                      ["ChainRun",257,2,1,51],["ChainStep",257,2,0,51],
+                      ["CardMove",0,32776,34,0],["ChainEnd",257,2,1,51]]
+        came = s.stack[-1].came = [0,4,4,0,7,4,7,7,0,4,7]
+        self.assertIsNone(s.rebound_monster(1,2,4,came[:9]))
+        self.assertIsNone(s.rebound_monster(1,2,10,came))
+        for origin,dest in ((32776,16418),(32776,32),(32840,34),(49160,34)):
+            s.want[9][2:4] = origin,dest
+            self.assertIsNone(s.rebound_monster(1,2,4,came))
+        s.want[9][2:4] = 32776,34
+        self.assertEqual(s.rebound_monster(1,2,4,came),4)
+        self.assertTrue(s.turn_about())
+        self.assertEqual(s.book.changed,4)
+
     def test_late_pile_replacement_rebuilds_a_direct_summon_even_after_chain_end(self):
         for zone in (base.DECK, base.EXTRA):
             s = self.hand_history()
