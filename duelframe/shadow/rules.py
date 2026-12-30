@@ -5558,6 +5558,9 @@ class Rules:
             if a == 9:
                 return [say(1 << k) for k in sorted((k for k in range(1, 8) if c >> 16 + k & 1), key=lambda k: (k not in told, k))]
             if a == 13:
+                if b==301 and rows and rows[0][0]=="LifeDamage" and (amount:=payments.lp_units(self)):
+                    self.stats["numeric LP cost confirmed by debit"] += 1
+                    return [say(amount)]
                 if queued.empty_cost(self):
                     amount = queued.observed_count(self)
                     return [say(amount)] if amount else []

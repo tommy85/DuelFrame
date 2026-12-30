@@ -1,9 +1,61 @@
 """Follow payments from public moves and changes in counter balances."""
+from . import engine as d
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, OUT, PRINTED, RITUAL_MONSTERS, XYZ_RANKS
 from .eligibility import later_links, visible_source
 from .engine import COUNTERS, NOWHERE
 from .ledger import place
 from .piles import current, promoted_transfers, resolving_link, revival_evidence
+
+
+def lp_units(s):
+    """The LP quantity prompt uses hundreds. Verify just the reported
+    amount in the local engine before committing to that interpretation."""
+    p,at = s.him,s.cursor
+    if (not at or s.next>=len(s.asked) or s.waiting!=s.e.waiting
+            or s.waiting[:3]!=("RunDialog",13,301) or s.waiting[-1]!=p
+            or s.public.resolving or not s.public.activating):
+        return None
+    q = s.asked[s.next]
+    end = q["end"]
+    if (not q.get("said") or not at+2<=end<=len(s.want) or s.next and s.asked[s.next-1]["end"]>at-1):
+        return None
+    packet = q["said"][0]
+    base = packet["facts"].get("log_at")
+    if (type(base) is not int or not 0<=base<at or packet["facts"].get("log")!=s.want[base:end]
+            or not q.get("ask") or packet["facts"].get("ask")!=q["ask"]
+            or packet["frame"]["board"].get("my_player")!=s.me):
+        return None
+    active = s.public.activating
+    uid,z,mid,effect = (active.get(k) for k in ("uid","zone","card","effect"))
+    source,pay,applied = s.want[at-1:at+2]
+    delta = pay[2]
+    if (active.get("player")!=p or not uid or not mid or type(z) is not int or not 0<=z<HAND
+            or type(effect) is not int or s.uids[at-1]!=uid or s.uid(p,z,0)!=uid
+            or not s.e("DuelGetCardFace",p,z,0)&255 or s.card(uid)!=mid
+            or source!=["CardHappen",p|z<<1|1<<14,mid,effect<<16,mid]
+            or type(delta) is not int or type(applied[2]) is not int
+            or pay!=["LifeDamage",p,delta,513,0] or applied!=["LifeDamage",p,delta,512,0]
+            or not -s.e("DuelGetLP",p)<delta<0):
+        return None
+    spec = s.waiting[3]
+    low,step,high = spec>>16&15,spec>>20&15 or 1,spec>>24&255
+    amount,rem = divmod(-delta,100)
+    if spec&65535!=303 or rem or not low<=amount<=high or (amount-low)%step:
+        return None
+    expected = [s.e("DuelGetLP",who) for who in (0,1)]
+    expected[p] += delta
+    life = ("LifeDamage","LifeSet","LifeReset")
+    if (any(row[0] in life for row in s.want[at+2:end])
+            or packet["frame"]["board"].get("lp")!=expected):
+        return None
+    with d.aside(s.e):
+        seen = []
+        d.after(s.e,[("DuelDlgSetResult",amount)],seen)
+        events = [ev for ev in seen if ev[0]!="CardUpdate" and ev!=("CutinDamage",p,delta,2)]
+        if (events[:2]!=[tuple(pay[:4]),tuple(applied[:4])] or any(ev[0] in life for ev in events[2:])
+                or expected!=[s.e("DuelGetLP",who) for who in (0,1)]):
+            return None
+    return amount
 
 
 def counter_balance(s, packet, rows, zone, kind, units):
