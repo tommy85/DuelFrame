@@ -94,6 +94,92 @@ class Payment(unittest.TestCase):
         self.assertFalse(piles.bind_anonymous_material(s))
         self.assertEqual(s.book.swaps,1)
 
+    def deferred(self):
+        s = self.hand_summon()
+        self.names[4] = 81
+        s.real = lambda u:0 if u==2 else s.card(u)
+        s.loose = lambda u:u==2
+        s.book.name[self.stays[1]] = 81
+        s.want[:4] = [["CardMove",11<<16,30,218,0],["CardLockon",0,781,2,71],
+                      ["DeckShuffle",0,0,0,0],["ChainEnd",0,8,1,75],["HandShuffle",0,0,0,0]]
+        s.want.extend([["CardMove",4<<16,90,slot(9),81],["CardHappen",slot(9),81,11<<16,81]])
+        s.uids = [8,8]+[0]*13
+        s.cursor,s.asked[0]["end"],s.asked[1]["end"] = 5,0,15
+        s.asked[1]["ask"] = ["WaitInput",1,0,-1]
+        self.facts["ask"] = s.asked[1]["ask"]
+        s.asked[1]["said"][0]["frame"].update(window="WaitInput",subtype=1)
+        self.board["counts"][0][HAND] = 1
+        self.board["counts"][0][9] = 1
+        self.board["cards"].append(dict(player=0,locate=9,index=0,card_id=81,face_up=True))
+        s.stack[0].cursor = self.first_pick.cursor = 5
+        s.stack.append(self.first_pick)
+        s.book.shuffles[0] = 4,self.stays
+        s.book.about = [0]*5+s.book.about[4:12]+[self.stays[1]]*2
+        s.arrivals.by_row = {7:s.seat.stays[16]}
+        s.arrivals.raised = {5:s.seat.stays[16]}
+        s.whose = lambda at:8 if at==10 else 0
+        self.menu.append([81,4,HAND])
+        return s
+
+    def test_a_later_public_play_keeps_its_own_copy_in_the_two_step_payment(self):
+        s = self.deferred()
+        self.assertEqual(piles.deferred_hand_payment(s,5)[0],2)
+        self.assertEqual(self.hand,[2,4,6,8])
+        self.assertTrue(piles.bind_remaining_material(s))
+        self.assertEqual(self.hand,[6,4,2,8])
+        self.assertEqual([s.owner(s.book.of[t]) for t in self.stays],self.hand)
+        self.assertEqual(s.book.label(s.book.of[self.stays[2]]),0)
+        self.assertEqual(s.owner(s.book.of[s.book.about[13]]),4)
+        self.assertEqual(s.book.swaps,1)
+
+    def test_cannot_disqualify_a_candidate_from_a_different_question(self):
+        s = self.deferred()
+        for i,j in ((0,1),(1,2),(1,4),(2,1),(3,3),(4,1),(5,2),(6,2),(7,3),(8,2),
+                    (9,1),(10,2),(11,1),(12,4),(13,2),(13,4)):
+            s.want[i][j] ^= 1
+            self.assertFalse(piles.bind_remaining_material(s),(i,j))
+            s.want[i][j] ^= 1
+        s.asked[1]["end"] = 13
+        self.assertFalse(piles.bind_remaining_material(s))
+        s.asked[1]["end"] = 15
+        for dest in (slot(31),slot(9,1),slot(1)):
+            s.want[13][3] = s.want[14][1] = dest
+            self.assertFalse(piles.bind_remaining_material(s))
+        s.want[13][3] = s.want[14][1] = slot(9)
+        with patch.dict(self.facts,ask=["RunDialog",4,1,3]):
+            self.assertFalse(piles.bind_remaining_material(s))
+        with patch.dict(self.board["cards"][-1],card_id=91):
+            self.assertFalse(piles.bind_remaining_material(s))
+        self.board["counts"][0][HAND] = 2
+        self.assertFalse(piles.bind_remaining_material(s))
+        self.board["counts"][0][HAND] = 1
+        read = s.e.side_effect
+        s.e.side_effect = lambda op,*a:1 if op=="DuelGetCardFace" else read(op,*a)
+        self.assertFalse(piles.bind_remaining_material(s))
+        s.e.side_effect = read
+        s.uids[1] = 2
+        self.assertFalse(piles.bind_remaining_material(s))
+        self.assertEqual(self.hand,[2,4,6,8])
+        self.assertFalse(s.book.swaps)
+
+    def test_terminal_payment_cannot_use_a_namesake_as_the_later_activation(self):
+        s = self.deferred()
+        s.want.extend([["CardMove",12<<16,slot(9),slot(GRAVE,3),81],["DuelEnd",1,1,0,0]])
+        s.book.about.extend([self.stays[1],0])
+        pkt = s.asked[1]["said"][0]
+        pkt["frame"].update(window="DuelEnd",subtype=0)
+        s.asked[1].update(ask=["DuelEnd",1,1,0],end=17)
+        self.facts["ask"] = s.asked[1]["ask"]
+        self.board["counts"][0][9] = 0
+        self.board["counts"][0][GRAVE] = 4
+        self.board["cards"][-1].update(locate=GRAVE,index=3)
+        for n in (14,15):
+            s.book.about[n] = self.stays[2]
+            self.assertFalse(piles.bind_remaining_material(s))
+            s.book.about[n] = self.stays[1]
+        self.assertTrue(piles.bind_remaining_material(s))
+        self.assertEqual([s.owner(s.book.of[s.book.about[n]]) for n in (13,14,15)],[4,4,4])
+
     def test_incomplete_observations_or_inconsistent_history_do_not_move_a_card(self):
         s = self.s
         for entry,changes in ((piles.SERIES, {73:{50}}), (self.facts,dict(hand=[[2,81]])),

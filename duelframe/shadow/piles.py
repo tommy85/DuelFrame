@@ -1662,6 +1662,111 @@ def returned_to_hand(s, uid, way, m):
     return False
 
 
+def deferred_hand_payment(s,at):
+    """A summon may finish entirely between two questions. At the
+    second pick the preceding grave choice has a receipt, and the
+    caller is the card just publicly added before the hand shuffle.
+    No pre-shuffle position is assumed for the anonymous payment."""
+    p = s.him
+    if (at!=s.cursor or at<5 or s.next>=len(s.asked) or len(s.stack)<2
+            or s.next and s.asked[s.next-1]["end"] > at-5
+            or not at+8 < s.asked[s.next]["end"] <= len(s.want)
+            or s.public.activating or s.public.locked or s.public.said!=dict(text=78,mix=[])
+            or s.stack[-1].waiting!=("RunList",p,39,0,p)
+            or not (proof:=material_group(s))):
+        return None
+    group,slots = proof
+    if (len(group)!=2 or len(slots)!=1 or group[1] not in slots or group[0] in slots
+            or paid_prefix(s,group,waiting=("RunList",p,39,0,p))!=1):
+        return None
+    trigger,reveal,shuffle,finish,mix = s.want[at-5:at]
+    _,_,old,dest,mid = s.want[at+5]
+    caller = s.whose(at+5)
+    first,pick = s.stack[-2:]
+    hand,grave = s.pile(p,HAND),s.pile(p,GRAVE)
+    if (not caller or caller not in hand or caller in group or caller&1!=p
+            or dest>>14 not in (1,3) or s.e("DuelGetCardNum",p,place(dest)[1])
+            or place(old)[:2]!=(p,HAND) or not mid or s.real(caller)!=mid
+            or s.uids[at-5:at-3]!=[caller,caller]
+            or trigger[:3]!=["CardMove",11<<16,p|DECK<<1] or trigger[4] not in (0,mid)
+            or trigger[3]!=p|HAND<<1|(len(hand)-1)<<6
+            or reveal!=["CardLockon",p,(len(hand)-1)<<8|HAND,2,mid]
+            or shuffle!=["DeckShuffle",p,0,0,0] or finish[0]!="ChainEnd" or finish[1]&1!=p or finish[3]!=1
+            or mix!=["HandShuffle",p,0,0,0]
+            or first.cursor!=at or first.next!=s.next or not 1<=first.n<=len(first.ways)
+            or first.waiting!=("WaitInput",s.e("DuelGetCurrentPhase"),0,2,p)
+            or first.ways[first.n-1]!=[("DuelComDoCommand",p,HAND,hand.index(caller),2)]
+            or not set(pick.offer)<=set(hand+grave)
+            or any(s.e("DuelGetHandCardOpen",p,i)&255 or s.e("DuelGetCardFace",p,HAND,i)&255
+                   for i in range(len(hand)))):
+        return None
+    return shuffled_payment(s,at,caller,group,slots,hand,group[1])
+
+
+def remaining_back(s,proof,offered,hand):
+    """Every other remaining candidate must be accounted for by its
+    own subsequent public hand exit, within the same received interval."""
+    new,old,m,x,y,caller,group,slots = proof
+    if (offered.get(new)!=HAND or old in offered or caller in offered
+            or any(zone!=HAND for zone in offered.values())):
+        return False
+    q,p = s.asked[s.next],s.him
+    if not q.get("said"):
+        return False
+    packet = q["said"][0]
+    frame,facts = packet["frame"],packet["facts"]
+    board = frame["board"]
+    ask = q.get("ask")
+    if (not ask or len(ask)!=4 or facts.get("ask")!=ask or frame["window"]!=ask[0]
+            or frame["subtype"]!=(0 if ask[0]=="DuelEnd" else ask[2] if ask[0]=="RunList" else ask[1])
+            or board["my_player"]!=s.me):
+        return False
+    _,stays = s.book.shuffles[m]
+    remaining = [t for u,t in zip(hand,stays) if u not in (old,caller)]
+    others = set(offered)-{new}
+    moved = {}
+    for n in range(s.cursor+8,s.asked[s.next]["end"]):
+        view,a,b,c,mid = s.want[n]
+        if view=="HandShuffle" and a&1==s.him:
+            return False
+        if view!="CardMove":
+            continue
+        if place(c)[:2]==(s.him,HAND):
+            return False
+        if place(b) in moved:
+            if moved.pop(place(b)) != (mid,s.book.about[n]) or not b>>14&1:
+                return False
+        if place(c) in moved:
+            return False
+        if place(b)[:2]!=(s.him,HAND):
+            continue
+        i = place(b)[2]
+        if i>=len(remaining) or remaining.pop(i)!=s.book.about[n]:
+            return False
+        u = s.owner(s.book.of[s.book.about[n]])
+        if u in others:
+            owner,z,sub = slot = place(c)
+            if (not mid or s.real(u)!=mid or s.card(u)!=mid or c>>14!=1 or b>>14
+                    or owner!=p or not 7<=z<HAND or sub or a!=4<<16
+                    or slot in moved or CARD_TYPES.get(mid) not in (2,4)
+                    or n+1>=q["end"] or s.want[n+1][:3]!=["CardHappen",c,mid]
+                    or s.want[n+1][4]!=mid or s.book.about[n+1]!=s.book.about[n]):
+                return False
+            moved[slot] = mid,s.book.about[n]
+            others.remove(u)
+    if others or len(remaining)!=board["counts"][p][HAND] or facts.get("hand")!=[]:
+        return False
+    for slot,(mid,stay) in moved.items():
+        if (board["counts"][p][slot[1]]!=1 or
+                [(x["card_id"],x["face_up"] is True) for x in board["cards"]
+                 if (x["player"],x["locate"],x["index"])==slot] != [(mid,True)]):
+            return False
+    s.book.trade(m,x,y)
+    s.exchange(s.him,HAND,slots[old],hand.index(new))
+    s.stats["anonymous payment after a confirmed grave pick"] += 1
+    return True
+
+
 def bind_remaining_material(s):
     """At the actual hand pick, earlier confirmed grave choices can
     have excluded a namesake. Preserve every earlier and later material,
@@ -1699,6 +1804,8 @@ def bind_remaining_material(s):
                    or u not in (hand if z == HAND else grave) or s.first(s.card(u)) != name
                    for name,u,z,*_ in menu["items"])):
         return False
+    if payment := deferred_hand_payment(s,at):
+        return remaining_back(s,payment,offered,hand)
     candidates = [u for u in hand if u not in slots and offered.get(u) == HAND]
     if len(candidates) != 1 or candidates[0] == caller:
         return False
