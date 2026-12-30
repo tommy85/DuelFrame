@@ -569,6 +569,59 @@ class Whose:
             if view == "CardMove":
                 piles[p, z].remove(uid)
 
+    def repeated_display_order(self, items):
+        """Two adjacent links can show the same prefix, with an order
+        choice between them. Display ordinals survive that choice. Map
+        those public ordinals back to the offered instances exactly once."""
+        from .piles import resolving_link
+
+        p,at,n = self.him,self.cursor,len(items)
+        if (self.waiting[:2] != ("RunList",p) or self.waiting[3:] != (0,p)
+                or not order_menu(self.waiting[2],self.public.said)
+                or not order_size(self.waiting[2],n) or n < 2 or self.next >= len(self.asked)
+                or self.e.waiting != self.waiting
+                or any(len(x)!=6 or x[2]!=DECK or type(x[1]) is not int or x[1]<=0 or x[1]&1!=p
+                       or type(x[4]) is not int or x[4]&0x803F!=4 for x in items)
+                or not (link := resolving_link(self.public,p)) or link[2] < 2):
+            return None
+        cards = [x[:3] for x in items]
+        first,second = at-n-2,at+3
+        end = self.asked[self.next]["end"]
+        if (first < 0 or self.next and self.asked[self.next-1]["end"] > first
+                or not second+n < end <= len(self.want)):
+            return None
+        lower,active = self.public.chain[link[2]-2:link[2]]
+        player,z,number,mid = link
+        below = [player,z,number-1,mid]
+        step = ["ChainStep",player,z,0,mid]
+        if (not active.get("effect") or any(active.get(k) != lower.get(k) for k in ("player","zone","card","effect"))
+                or not active.get("uid") or not lower.get("uid") or self.uids[first] != active["uid"]
+                or self.want[first:first+2] != [["ChainRun",*link],step]
+                or self.want[at:second] != [["ChainEnd",*link],["ChainRun",*below],step]
+                or self.want[second+n] != ["ChainEnd",*below]):
+            return None
+        shown = self.public.shown[DECK][p]
+        prefix = self.uids[first+2:at]
+        menu = {u:i for i,(_,u,_) in enumerate(cards)}
+        if (len(menu) != n or len(shown) != n or set(menu) != set(prefix) or set(menu) != set(shown)
+                or set(shown.values()) != set(range(n)) or self.pile(p,DECK)[:n] != prefix
+                or any(not u or u&1!=p or zone!=DECK or not name or not matches_listing(self.card(u),name)
+                       for name,u,zone in cards)):
+            return None
+        indices = {}
+        for row,u in zip(self.want[first+2:at],prefix):
+            if row != ["CardLockon",p,DECK | shown[u]<<8,2,self.card(u)]:
+                return None
+            indices[shown[u]] = u
+        order = []
+        for row in self.want[second:second+n]:
+            index = row[2] >> 8
+            if (not (u := indices.pop(index,None))
+                    or row != ["CardLockon",p,DECK | index<<8,2,self.card(u)]):
+                return None
+            order.append(menu[u])
+        return order
+
     def ordered_own_deck(self, request):
         """An earlier sort of our own main deck cannot invalidate the
         other deck's order. Use only its first, still-unanswered menu."""
@@ -728,6 +781,21 @@ class Whose:
                 continue
             display.clear()
             if place(c)[:2] == zone:
+                if a & 1<<25:
+                    # A publicly identified card returned to the top must
+                    # stay above the unknown middle until displaced. An
+                    # ordinary return to a shuffled deck has no such pin.
+                    owner,source,_ = place(b)
+                    visible = owner == self.me or source == GRAVE or source != HAND and b >> 14 & 1
+                    if (a & 1<<26 or not mid or c != p | DECK<<1 or not visible or source == DECK or source > OUT
+                            or u in bottom or u in retained or u in top or mid != self.card(u)
+                            or departed.get(u) and departed[u] != mid):
+                        return None
+                    departed.pop(u,None)
+                    retained[u] = mid
+                    top.insert(0,u)
+                    size += 1
+                    continue
                 if (not a&1<<26 or place(b)[:2]==zone or u in bottom or u not in deck
                         or u in retained
                         or mid and mid!=self.card(u) or departed.get(u) and departed[u]!=self.card(u)):

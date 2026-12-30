@@ -5461,6 +5461,11 @@ class Rules:
                 p.offer[call[1]] for call in p.ways[p.n - 1] if call[0] == "DuelListSetCardExData" and call[2] == 1 and call[1] < len(p.offer)
             ] + taken
         cards = [x[:3] for x in xs]
+        if (multi and not taken and low == high == len(cards)
+                and rows and rows[0][0] == "ChainEnd" and all(x[2]==DECK for x in cards)
+                and (order := self.repeated_display_order(xs)) is not None):
+            self.stats["order bound to repeated public display"] += 1
+            return [d.submit(e,view,b,dict(api="multi",args=order))]
         if (b == 39 and not multi and not taken and low == high == 1
                 and rows and rows[0][0] == "CardLockon"
                 and (locked := piles.chained_grave_target(self)) is not None):

@@ -219,6 +219,65 @@ class OrderedView(unittest.TestCase):
         self.assertFalse(self.s.listed(self.q,Counter()))
         self.assertFalse(self.s.shown)
 
+    def test_a_named_return_to_the_top_preserves_its_slot_in_an_opposing_order(self):
+        s = self.s
+        s.want[1] = ["CardMove",1<<25,16392,30,99]
+        s.uids[1] = 4
+        self.deck[:2] = [4,2]
+        self.items[0],self.items[1] = self.items[1],self.items[0]
+        for i,u in enumerate(self.deck[:2]):
+            struct.pack_into("<HBB",self.point.low,self.start+4*i,self.names[u],0,u>>1)
+        self.assertFalse(s.ordered_top(self.q,self.items))
+        self.rows[0]["card_id"] = 99
+        for i,value in ((1,3<<25),(2,30),(2,8),(2,26),(2,16410),(2,34),(3,94),(4,0),(4,92)):
+            old,s.want[1][i] = s.want[1][i],value
+            self.assertFalse(s.ordered_top(self.q,self.items))
+            s.want[1][i] = old
+        self.assertTrue(s.ordered_top(self.q,self.items))
+        self.assertEqual(self.deck[0],4)
+        self.assertEqual([self.names[u] for u in self.deck[:3]],[99,92,91])
+
+    def test_two_successive_public_displays_bind_the_order_including_duplicate_printings(self):
+        s = self.s
+        s.waiting = ("RunList",0,9,0,0)
+        s.public.chain = [dict(number=i,state=i-1,player=0,zone=16,card=82,effect=12,uid=20+i*2)
+                          for i in (1,2)]
+        s.public.resolving = 2
+        self.names[2] = self.names[6] = 90
+        shown = [["CardLockon",0,base.DECK | i<<8,2,self.names[u]] for i,u in enumerate(self.deck[:3])]
+        s.want = [["ChainRun",0,16,2,82],["ChainStep",0,16,0,82],*shown,
+                  ["ChainEnd",0,16,2,82],["ChainRun",0,16,1,82],["ChainStep",0,16,0,82],
+                  *[shown[i][:] for i in (2,0,1)],["ChainEnd",0,16,1,82]]
+        s.uids = [24,0,2,4,6]
+        s.next,s.cursor = 0,5
+        s.asked = [dict(end=len(s.want))]
+        s.public.shown[base.DECK][0].update({2:0,4:1,6:2})
+        cards = [[self.names[u],u,base.DECK,0,0x804,0] for u in (4,2,6)]
+        s.e.waiting = s.waiting
+        self.assertEqual(s.repeated_display_order(cards),[2,1,0])
+        s.items = lambda:cards
+        s.stack,s.say,s.whose = [],None,lambda i:0
+        self.assertEqual(s.ways(),[[("DuelListSetCardExData",i,j) for j,i in enumerate([2,1,0],1)]
+                                   + [("DuelListSetIndex",3)]])
+        for value in (0x8804,0x802):
+            cards[0][4] = value
+            self.assertIsNone(s.repeated_display_order(cards))
+        cards[0][4] = 0x804
+        self.assertIsNone(s.repeated_display_order([cards[1],*cards[1:]]))
+        for at,col in ((0,3),(2,2),(4,4),(5,2),(6,4),(7,3),(8,2),(9,4),(10,3),(11,3)):
+            s.want[at][col] ^= 1
+            self.assertIsNone(s.repeated_display_order(cards),(at,col))
+            s.want[at][col] ^= 1
+        with patch.dict(s.public.chain[0],effect=11):
+            self.assertIsNone(s.repeated_display_order(cards))
+        with patch.dict(s.public.shown[base.DECK][0],{6:0}):
+            self.assertIsNone(s.repeated_display_order(cards))
+        s.asked[0]["end"] -= 1
+        self.assertIsNone(s.repeated_display_order(cards))
+        s.asked[0]["end"] += 1
+        s.want[9][2] = s.want[8][2]
+        self.assertIsNone(s.repeated_display_order(cards))
+
     def test_a_disclosed_return_reenters_as_the_same_copy_at_the_bottom(self):
         self.s.want[1:2] = [["CardLockon",0,base.DECK,2,98],["CardMove",9<<16,30,26,0],
                            ["CardMove",1<<26,26,30,98]]
