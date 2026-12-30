@@ -478,6 +478,65 @@ class Whose:
             if view == "CardMove":
                 piles[p, z].remove(uid)
 
+    def retained_deck_order(self,p,deck,names,point):
+        """Separate the pinned ends of a deck from its unknown middle.
+        The initial deal is a boundary just like a later shuffle. An
+        observed draw removes a known top, never a known bottom."""
+        start = next((i for i in range(self.cursor-1,-1,-1)
+                      if self.want[i] in (["DeckShuffle",p,0,0,0],["DuelStart",0,0,0,0])),None)
+        if (start is None or start >= point.cursor or
+                any(start < r["end"] < self.cursor and r["ask"][0]=="RunList"
+                    and (r["said"][0]["facts"].get("said") or {}).get("text")==245 for r in self.asked)):
+            return None
+        # An ordinal identifies a displayed object until the next
+        # movement. It is not a deck index. Keep confirmed names by
+        # instance across movements, independently of that ordinal.
+        zone = p,DECK
+        size = len(deck) + sum(int(place(b)[:2]==zone)-int(place(c)[:2]==zone)
+                               for view,_,b,c,_ in self.want[start+1:self.cursor] if view=="CardMove")
+        if size < 0:
+            return None
+        bottom,retained,departed,display = [],{},{},{}
+        for k in range(start+1,self.cursor):
+            view,a,b,c,mid = self.want[k]
+            reveal = view=="CardLockon" and (a&1,b&255)==(p,DECK)
+            if not reveal and (view!="CardMove" or (p,DECK) not in (place(b)[:2],place(c)[:2])):
+                continue
+            u = self.uids[k]
+            if k>=point.cursor or not u or u&1 != p:
+                return None
+            if reveal:
+                slot = b>>8
+                if (a!=p or c!=2 or not mid or not 0<=slot<size or u in bottom or u in departed
+                        or display.get(u,len(display))!=slot or retained.get(u,mid)!=mid):
+                    return None
+                display[u],retained[u] = slot,mid
+                continue
+            display.clear()
+            if place(c)[:2] == zone:
+                if (not a&1<<26 or place(b)[:2]==zone or u in bottom or u not in deck
+                        or u in retained
+                        or mid and mid!=self.card(u) or departed.get(u) and departed[u]!=self.card(u)):
+                    return None
+                departed.pop(u,None)
+                size += 1
+                bottom.append(u)
+            else:
+                if b != p | DECK<<1 or u in bottom or u in departed or size <= len(bottom):
+                    return None
+                size -= 1
+                known = retained.pop(u,0)
+                if (mid and known and mid!=known or a>>16&255==9 and place(c)[:2]!=(p,HAND)):
+                    return None
+                departed[u] = mid or known
+        if (size != len(deck) or departed.keys() & set(deck)
+                or len(names)+len(bottom)>len(deck) or bottom and bottom!=deck[-len(bottom):]
+                or any(u not in deck or self.card(u)!=mid for u,mid in retained.items())
+                or any(u in retained and retained[u]!=mid for u,mid in zip(deck,names))
+                or display != self.public.shown[DECK][p]):
+            return None
+        return len(bottom),set(retained)
+
     def ordered_top(self, q, items):
         """An ordered view of the other deck identifies each shown
         position. A known card outside the display must retain its name.
@@ -508,7 +567,7 @@ class Whose:
                 or self.want[self.cursor-2:self.cursor] !=
                    [["ChainRun",*link],["ChainStep",link[0],link[1],0,link[3]]]
                 or not self.uids[self.cursor-2] or self.public.chain[link[2]-1]["uid"]!=self.uids[self.cursor-2]
-                or self.public.said!=facts["said"] or self.public.shown[DECK][p]
+                or self.public.said!=facts["said"]
                 or self.waiting!=("RunList",self.me,n+6,0,self.me) or facts["ask"]!=list(self.waiting[:4])
                 or board.get("my_player")!=self.me or len(rows)!=n
                 or frame.get("selection")!=dict(min=n,max=n,count=n,multi=True,picked=[])
@@ -525,30 +584,10 @@ class Whose:
                 or len(deck)!=self.e("DuelGetCardNum",p,DECK) or any(u&1!=p for u in deck)
                 or [x[1] for x in items]!=deck[:n] or any(x[0]!=self.card(x[1]) for x in items)):
             return False
-        # No position known since the last shuffle may be overwritten.
-        # Cards subsequently placed on the bottom keep their positions.
-        bottom = 0
-        for at in range(self.cursor-1,-1,-1):
-            view,a,b,c,_ = self.want[at]
-            if view=="DeckShuffle" and a==p:
-                break
-            if view=="CardLockon" and (a&1,b&255)==(p,DECK):
-                return False
-            if view=="CardMove" and (p,DECK) in (place(b)[:2],place(c)[:2]):
-                if (not a & 1<<26 or place(c)[:2]!=(p,DECK) or place(b)[:2]==(p,DECK)
-                        or at>=point.cursor):
-                    return False
-                bottom += 1
-                uid = self.uids[at]
-                if (bottom>len(deck) or not uid or uid!=deck[-bottom]
-                        or self.want[at][4] and self.want[at][4]!=self.card(uid)):
-                    return False
-        else:
+        retained = self.retained_deck_order(p,deck,[r["card_id"] for r in rows],point)
+        if retained is None:
             return False
-        if (at>=point.cursor or n+bottom>len(deck)
-                or any(r["end"]>at and r["end"]<self.cursor and r["ask"][0]=="RunList"
-                       and (r["said"][0]["facts"].get("said") or {}).get("text")==245 for r in self.asked)):
-            return False
+        bottom,pinned = retained
         # Reapply the last answer with just this prefix ordered. Require
         # a matching saved deck so no intervening movement is reversed.
         start = SLOTS[DECK][p]
@@ -569,11 +608,11 @@ class Whose:
         if [x[0] for x in items]==names:
             return None
         pool = deck[:len(deck)-bottom]
-        free = set(available(self,DECK,MONSTER))-proven
+        free = set(available(self,DECK,MONSTER))-proven-pinned
         movable = {u for u in pool if u not in self.held and self.stay.get(u,-1)<self.cursor
                    and (self.cursor,u) not in self.excluded}
-        fixed = movable & proven
-        if not set(deck[:n]) <= fixed|free:
+        fixed = (movable & proven) - pinned
+        if not set(deck[:n]) <= fixed|free|pinned:
             return False
         # Reserve existing matches first, then use unbound slots for
         # missing names. Commit only after the whole group is feasible.

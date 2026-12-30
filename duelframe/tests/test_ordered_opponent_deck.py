@@ -60,6 +60,100 @@ class OrderedView(unittest.TestCase):
         self.assertEqual(self.s.shown,{2:91,6:92,8:91})
         self.assertEqual([self.point.low[self.start+4*i+3]*2 for i in range(5)],self.deck)
 
+    def test_first_order_after_the_deal_requires_no_explicit_shuffle(self):
+        self.s.want[0] = ["DuelStart",0,0,0,0]
+        self.assertTrue(self.s.ordered_top(self.q,self.items))
+        self.assertEqual([self.names[u] for u in self.deck],[91,92,91,99,98])
+
+    def insert(self, rows, uids):
+        s = self.s
+        s.want[2:2] = rows
+        s.uids[2:2] = uids
+        s.cursor += len(rows)
+        self.point.cursor += len(rows)
+
+    def test_a_still_shown_top_is_pinned_while_the_rest_can_be_ordered(self):
+        s = self.s
+        self.names[2] = self.items[0][0] = 91
+        self.insert([["CardLockon",0,base.DECK,2,91]],[2])
+        s.public.shown[base.DECK][0][2] = 0
+        self.assertTrue(s.ordered_top(self.q,self.items))
+        self.assertEqual(self.deck,[2,6,8,4,12])
+        self.assertEqual([self.names[u] for u in self.deck],[91,92,91,99,98])
+        self.assertEqual(s.public.shown[base.DECK][0],{2:0})
+
+    def test_consumed_reveal_and_a_further_deck_exit_do_not_pin_the_next_draw(self):
+        self.insert([["CardLockon",0,base.DECK,2,100],["CardMove",9<<16,30,26,0],
+                     ["CardMove",3<<16,30,16388,101]],[16,16,18])
+        self.assertTrue(self.s.ordered_top(self.q,self.items))
+        self.assertEqual([self.names[u] for u in self.deck],[91,92,91,99,98])
+
+    def test_an_ambiguous_departure_does_not_unpin_a_known_top(self):
+        s = self.s
+        self.insert([["CardLockon",0,base.DECK,2,100],["CardMove",9<<16,30,26,0]],[16,18])
+        before = self.names.copy()
+        self.assertFalse(s.listed(self.q,Counter()))
+        s.uids[3] = 16
+        s.want[3][4] = 101
+        self.assertFalse(s.listed(self.q,Counter()))
+        s.want[3][4] = 0
+        s.public.shown[base.DECK][0][16] = 0
+        self.assertFalse(s.listed(self.q,Counter()))
+        self.assertEqual(self.names,before)
+        self.assertEqual(self.deck,[2,4,6,8,12])
+
+    def test_a_disclosed_copy_must_be_in_the_pile_for_each_appearance(self):
+        for last in (["CardMove",3<<16,30,16388,100],["CardLockon",0,base.DECK,2,100]):
+            self.setUp()
+            self.insert([["CardLockon",0,base.DECK,2,100],["CardMove",9<<16,30,26,0],last],[16,16,16])
+            self.assertFalse(self.s.listed(self.q,Counter()))
+            self.assertFalse(self.s.shown)
+        self.s.want[4] = ["CardMove",3<<16,30,16388,100]
+        self.s.uids[4] = 18
+        self.s.want[2][2] = (8<<8)|base.DECK
+        self.assertFalse(self.s.listed(self.q,Counter()))
+        self.assertFalse(self.s.shown)
+
+    def test_a_disclosed_return_reenters_as_the_same_copy_at_the_bottom(self):
+        self.s.want[1:2] = [["CardLockon",0,base.DECK,2,98],["CardMove",9<<16,30,26,0],
+                           ["CardMove",1<<26,26,30,98]]
+        self.s.uids[1:2] = [12,12,12]
+        self.s.cursor += 2
+        self.point.cursor += 2
+        self.s.want[1][4] = 99
+        self.assertFalse(self.s.listed(self.q,Counter()))
+        self.s.want[1][4] = 98
+        self.assertTrue(self.s.ordered_top(self.q,self.items))
+        self.assertEqual(self.deck[-1],12)
+
+    def test_display_ordinals_can_repeat_and_restart_but_are_not_physical_depths(self):
+        show = ["CardLockon",0,base.DECK,2,99]
+        self.rows[1]["card_id"] = 99
+        self.insert([show,show.copy(),["CardMove",9<<16,30,26,0],show.copy()],[4,4,18,4])
+        self.s.public.shown[base.DECK][0][4] = 0
+        for k in (2,3,5):
+            self.s.want[k][2] += 256
+            self.assertFalse(self.s.listed(self.q,Counter()))
+            self.s.want[k][2] -= 256
+        self.assertTrue(self.s.ordered_top(self.q,self.items))
+        self.assertEqual(self.deck[1],4)
+        self.assertEqual(self.names[4],99)
+
+    def test_prior_view_or_overlapping_reservation_cannot_be_replaced(self):
+        s = self.s
+        self.names[2] = self.items[0][0] = 91
+        self.insert([["CardLockon",0,base.DECK,2,91]],[2])
+        s.public.shown[base.DECK][0][2] = 0
+        self.rows[0]["card_id"] = 92
+        self.assertFalse(s.listed(self.q,Counter()))
+        self.rows[0]["card_id"] = 91
+        s.asked.append(dict(end=3,ask=["RunList",1,9,0],said=[self.q]))
+        self.assertFalse(s.listed(self.q,Counter()))
+        s.asked.clear()
+        s.want[0] = ["Idle",0,0,0,0]
+        self.assertFalse(s.listed(self.q,Counter()))
+        self.assertFalse(s.shown)
+
     def test_inconsistent_list_or_bottom_history_cannot_fall_back_to_naming(self):
         before = self.names.copy()
         for obj,k,v in ((self.items[0],1,0),(self.items[1],2,base.HAND),(self.items[0],4,4),
