@@ -614,7 +614,8 @@ class Rules:
             levels, on_field = [], False
             targets = {(p & 1, z & 255) for name, p, z, flags, _ in rows[:n]
                        if name == "CardLockon" and not flags} if untargeted else set()
-            for r in reversed(rows[:n]):
+            for j in range(n-1,-1,-1):
+                r = rows[j]
                 if r[0] == "CardHappen":
                     continue
                 if r[0] != "CardMove" or r[1] >> 16 & 255 or not r[4]:
@@ -622,15 +623,29 @@ class Rules:
                 p, z, i = place(r[2])
                 if z < 7 and not i:
                     here = self.card(self.uid(p, z, i)) == r[4]
-                    if here and (p, z) in targets:
+                    # A later summon can use a newly arrived material,
+                    # even a namesake on the same square. Its eventual
+                    # Level sum is not evidence of this earlier change.
+                    if not here or (p,z) in targets or not self.same_monster(rows[:j],(p,z)):
                         return 0
-                    on_field |= here
-                    levels.append(self.e.basic(p, z, i)[9] if here else dll.DLL_CardGetLevel(r[4]))
+                    on_field = True
+                    levels.append(self.e.basic(p,z,i)[9])
                 elif z == HAND:
                     levels.append(dll.DLL_CardGetLevel(r[4]))
             if on_field and len(levels) >= 2:
                 return max(abs(rank - v) for v in levels) if rank else abs(sum(levels) - dll.DLL_CardGetLevel(card))
         return 0
+
+    @staticmethod
+    def same_monster(rows,slot):
+        """Only a continuous public stay supports a before/after comparison."""
+        for view,a,b,c,_ in rows:
+            if (view == "CardMove" and any(place(word) == (*slot,0) for word in (b,c))
+                    or view == "CardSwap" and slot in (place(b)[:2],place(c)[:2])
+                    or view == "CardFlipTurn" and place(a) == (*slot,0)
+                    or view == "MonstShuffle" and (a&1) == slot[0] and b & (1<<slot[1])):
+                return False
+        return True
 
     def resolved_level(self, offered=None):
         return self.resolved_change(offered, race=False)
@@ -712,9 +727,12 @@ class Rules:
         if self.next >= len(self.asked):
             return {}
         out = {}
-        for x in self.asked[self.next]["said"][0]["frame"]["board"]["cards"]:
+        q = self.asked[self.next]
+        interval = self.want[self.cursor:q["end"]]
+        for x in q["said"][0]["frame"]["board"]["cards"]:
             at = x["player"], x["locate"]
-            if at[1] < 7 and not x["index"] and x["card_id"] and self.card(self.uid(*at, 0)) == x["card_id"]:
+            if (at[1] < 7 and not x["index"] and x["card_id"] and self.card(self.uid(*at,0)) == x["card_id"]
+                    and self.same_monster(interval,at)):
                 v = self.e.basic(*at, 0)
                 out[at] = (v[2], x.get("atk", v[2])) if k else (v[10] or v[9], x.get("rank") or x.get("level") or v[10] or v[9])
         return out
@@ -4364,9 +4382,13 @@ class Rules:
             return (
                 [] if last.why == "RunDialog 4 1" and last.ways[last.n - 1] == say(1) else [[("DuelComCancelCommand2", 0)]]
             )  # after "respond?" a cancel only asks that again
-        if (view == "RunList" and getattr(self,"asked",None) and self.next < len(self.asked)
-                and (b in (106,107,108,138) or (getattr(self.public,"said",None) or {}).get("text") == 403
-                     or b in (6,39) and (getattr(self.public,"said",None) or {}).get("text")==88)):
+        if (getattr(self,"asked",None) and self.next < len(self.asked)
+                and (view == "RunDialog" and a in (3,13)
+                     and any(t in ((463,) if a == 3 else (218,362)) for t in
+                             ([v for k,v in e.dialog()["mix"] if k == 1] if b == 1 else [b]))
+                     or view == "RunList" and (b in (106,107,108,138)
+                         or (getattr(self.public,"said",None) or {}).get("text") == 403
+                         or b in (6,39) and (getattr(self.public,"said",None) or {}).get("text")==88))):
             # A deferred catch-up can hold several of our questions.
             # Events after the next one cannot identify the current
             # trigger, supply a missing summon receipt or identify a

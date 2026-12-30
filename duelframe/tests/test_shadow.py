@@ -602,8 +602,54 @@ class Parts(unittest.TestCase):
         self.assertEqual(s.yes([463], [end, next_link, *summon]), 1)
         self.assertEqual(s.yes([463], [end, next_link, ["CardLockon", 1, 2, 0, 0], *summon]), 0)
         self.assertEqual(s.yes([463], [end, next_link, ["CardLockon", 1, 5, 0, 0], *summon]), 1)
+        # Even if the same printing now occupies that square, a
+        # replacement material did not receive the earlier level change.
+        for change in (["CardMove",3<<16,27,16389,55],["CardMove",0,5,33,55],
+                       ["MonstShuffle",1,4,0,0],["CardSwap",0,5,9,0],["CardFlipTurn",5,0,0,55]):
+            self.assertEqual(s.yes([463],[end,next_link,change,*summon]),0)
+            self.assertEqual(s.tuned([end,next_link,change,*summon]),0)
+        self.assertEqual(s.yes([463],[end,["CardSwap",0,9,11,0],*summon]),1)
+        self.assertEqual(s.yes([463],[end,["CardMove",0,5,33,56],*summon[1:]]),0)
         s.shown_ = lambda kind: {(1, 4): (6, 3)}
         self.assertEqual(s.yes([463], [end]), 1)
+
+    def test_mixed_level_dialog_and_number_dialog_stop_at_the_current_prompt(self):
+        s = Shadow.__new__(Shadow)
+        s.him,s.me,s.next,s.cursor = 1,0,0,0
+        s.want = [["ChainEnd",257,2,1,55],["CardMove",0,5,33,55],
+                  ["CardMove",0,7,97,44],["CardMove",3<<16,29,1,77]]
+        s.asked = [dict(end=1)]
+        s.public = SimpleNamespace(chain=[],activating=None,resolving=None,locked=[])
+        s.whose = lambda i:self.assertEqual(i,0)
+        s.shown_ = lambda k:{}
+        s.shown_draw_slot = lambda:None
+        s.own_activation_cost = lambda *args:None
+        s.opposing_tribute = lambda mix:False
+        s.public_transfer = lambda *args:None
+        s.counter_quantity = s.paid_count = lambda:None
+        s.e = SimpleNamespace(d=SimpleNamespace(),work=bytearray(30000))
+        for a,word in ((3,463),(13,218),(13,362)):
+            s.e.dialog = lambda:dict(mix=[[1,word]])
+            for b in (word,1):
+                s.waiting = ("RunDialog",a,b,0 if a==3 else 4<<24|1<<16,1)
+                s.e.waiting = s.waiting
+                self.assertEqual(s.ways()[0],[("DuelDlgSetResult",0 if a==3 else 1)])
+
+    def test_value_comparison_requires_a_continuous_stay_up_to_this_question(self):
+        s = Shadow.__new__(Shadow)
+        s.next,s.cursor = 0,0
+        s.want = [["CardMove",3<<16,27,16389,55]]
+        record = dict(player=1,locate=2,index=0,level=7,atk=1500,card_id=55)
+        s.asked = [dict(end=0,said=[dict(frame=dict(board=dict(cards=[record])))])]
+        s.uid,s.card = lambda *args:9,lambda u:55
+        s.e = SimpleNamespace(basic=lambda *args:[0,0,1200]+[0]*6+[4,0])
+        self.assertEqual(s.shown_(0),{(1,2):(4,7)})
+        self.assertEqual(s.shown_(3),{(1,2):(1200,1500)})
+        s.asked[0]["end"] = 1
+        self.assertEqual(s.shown_(0),{})
+        self.assertEqual(s.shown_(3),{})
+        s.want = [["CardMove",0,69,33,55]]  # material without the host
+        self.assertEqual(s.shown_(0),{(1,2):(4,7)})
 
     def test_a_new_trigger_belongs_only_to_the_first_link_after_resolution(self):
         s = Shadow.__new__(Shadow)
