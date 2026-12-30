@@ -13,7 +13,7 @@ from secrets import randbelow
 import time
 
 from ..shadow import engine as d, needs
-from ..cards import NAME_SEARCHES, same_declared_name
+from ..cards import NAME_SEARCHES, matches_listing, same_declared_name
 from ..shadow import token_placement
 from ..shadow.client import FAILURES, OutOfSync
 from ..shadow import display
@@ -21,6 +21,33 @@ from .packets import CANCEL, COMMAND, LIST, PHASE, RESULT
 from .simulation import simulation
 
 OWN = 39  # the kind of the list of a pile's cards, once the pile was given the command
+
+
+def pile_source_row(seat, menu, rows, pile, source):
+    """Find the commanded copy in a single-choice list preceding an effect menu.
+
+    A different card with just one effect can already have a label. A row
+    for the chosen copy must still be unlabeled. Multiple rows for one
+    instance could instead be the effect menu itself.
+    """
+    pending = getattr(seat, "pile_activation", None)
+    n = len(menu["items"])
+    if len(rows) != n + 1 or rows[-1]["api"] != "pass" or rows[-1]["args"]:
+        return None
+    seen, chosen = set(), None
+    for k, row in enumerate(rows[:-1]):
+        uid = d.pile_activation_uid(seat, pending, row, menu)
+        if not uid or uid in seen or row["args"] != [k]:
+            return None
+        seen.add(uid)
+        text = row["text_id"]
+        if uid == pile:
+            if text or source != (tuple(row["candidate_slot"]), row["card_id"]):
+                return None
+            chosen = k
+        elif text and not matches_listing(row["card_id"], text & 0xFFFF):
+            return None
+    return chosen
 
 
 def sends(view, kind, row):
@@ -266,16 +293,8 @@ class Player:
                 # effect. The former still owes the effect question.
                 # Require the original slot and local instance before
                 # dispatching. Keep the prediction until the next menu.
-                pending = getattr(seat,"pile_activation",None)
-                menu = room.list()
-                candidates = [k for k,r in enumerate(rows)
-                              if d.pile_activation_uid(seat,pending,r,menu) == pile]
-                if (ask != ("RunList",me,OWN,0) or kind != OWN or len(candidates) != 1
-                        or any(r["api"] not in ("list","pass") or r["api"] == "list" and r.get("text_id") != 0
-                               for r in rows) or any(item[3] for item in menu["items"])):
-                    raise OutOfSync("the activation source changed before the effect menu")
-                k, = candidates
-                if source != (tuple(rows[k]["candidate_slot"]),rows[k]["card_id"]):
+                k = pile_source_row(seat, room.list(), rows, pile, source)
+                if ask != ("RunList",me,OWN,0) or kind != OWN or k is None:
                     raise OutOfSync("the activation source changed before the effect menu")
                 self.quiet(said,first,row=k)
                 plan.append(rows[k])

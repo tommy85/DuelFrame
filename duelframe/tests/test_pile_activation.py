@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock
 
+from duelframe.cards import name_catalogue
 from duelframe.shadow import engine as d
 from duelframe.live.player import Player, sends
 from duelframe.shadow.shadow import Shadow
@@ -127,6 +128,58 @@ class PileActivation(TestCase):
             player.question(*seat.prompt)
             self.assertEqual(player.unforeseen,unforeseen)
             self.assertIsNone(player.opens)
+
+    def test_a_single_effect_label_on_a_different_card_keeps_the_prediction(self):
+        alt,original = next(iter(name_catalogue().md_artworks.items()))
+        for other,chosen in ((810,809),(809,809),(alt,original),(original,alt)):
+            with self.subTest(other=other,chosen=chosen):
+                player,seat = self.opening()
+                rows = seat.request.return_value["frame"]["choices"]
+                seat.e.card.side_effect = {5:other,9:chosen}.__getitem__
+                base = name_catalogue().original_id(other)
+                rows[0].update(card_id=other,text_id=base + (10 << 16))
+                self.items[0][0],self.items[0][3] = base,rows[0]["text_id"]
+                self.pick["card_id"] = chosen
+                self.items[1][0] = name_catalogue().original_id(chosen)
+                player.pile_source = (1,d.GRAVE,1),chosen
+                player.opens = [chosen + (11 << 16),d.UNUSED]
+                player.question(*seat.prompt)
+                self.assertEqual(seat.commanded,9)
+                self.assertEqual(player.opens,[chosen + (11 << 16),d.UNUSED])
+                player.follower.answer.assert_called_once_with(seat.request.return_value,row=1)
+                player.frames.post.assert_not_called()
+
+    def test_other_pile_rows_must_describe_distinct_present_instances(self):
+        for change in ("stale","text","wrong label","slot","origin","index","absent","pass",
+                       "duplicate uid","labeled target","explicit art","old art"):
+            with self.subTest(change=change):
+                player,seat = self.opening()
+                rows = seat.request.return_value["frame"]["choices"]
+                rows[0]["text_id"] = self.items[0][3] = 809 + (10 << 16)
+                if change == "stale": self.items[0][1] = 4
+                if change == "text": self.items[0][3] += 1
+                if change == "wrong label": self.items[0][3] = rows[0]["text_id"] = 810 + (10 << 16)
+                if change == "slot": rows[0]["candidate_slot"][2] = 2
+                if change == "origin": self.items[0][2] = d.HAND
+                if change == "index": rows[0]["args"] = [1]
+                if change == "absent": del rows[0]
+                if change == "pass": rows[-1]["args"] = [0]
+                if change == "duplicate uid":
+                    rows[0] = dict(self.pick,args=[0])
+                    self.items[0] = self.items[1][:]
+                if change == "labeled target":
+                    self.items[0][3] = rows[0]["text_id"] = 0
+                    self.items[1][3] = self.pick["text_id"] = 809
+                if change in ("explicit art","old art"):
+                    alt,base = next(iter(name_catalogue().md_artworks.items()))
+                    self.items[0][0] = alt if change == "explicit art" else base
+                    rows[0]["card_id"] = base if change == "explicit art" else alt
+                    rows[0]["text_id"] = self.items[0][3] = base + (10 << 16)
+                    seat.e.card.side_effect = {5:base,9:809}.__getitem__
+                with self.assertRaisesRegex(OutOfSync,"activation source"):
+                    player.question(*seat.prompt)
+                player.hand.do.assert_not_called()
+                player.follower.answer.assert_not_called()
 
     def test_first_command_binds_print_and_zero_based_pile_location(self):
         player,seat = self.opening()

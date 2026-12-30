@@ -13,7 +13,7 @@ import ctypes as C
 import hashlib
 from contextlib import contextmanager
 
-from ..cards import NAME_SEARCHES, RACES, declarations, name_catalogue, declaration_prints
+from ..cards import NAME_SEARCHES, RACES, declarations, name_catalogue, declaration_prints, matches_listing
 from . import coin
 
 VIEWS = """Null DuelStart DuelEnd WaitFrame WaitInput PhaseChange TurnChange FieldChange CursorSet BgmUpdate BattleInit
@@ -459,8 +459,8 @@ def pile_activation_uid(seat,pending,row,menu=None):
             or not 0 <= args[0] < len(menu["items"])):
         return 0
     mid,uid,origin,words,*_ = menu["items"][args[0]]
-    if (not uid or origin != z or words != row["text_id"] or mid != row["card_id"]
-            or observed_uid(seat.e,*slot) != uid or seat.e.card(uid) != mid):
+    if (not uid or origin != z or words != row["text_id"] or not matches_listing(row["card_id"],mid)
+            or observed_uid(seat.e,*slot) != uid or seat.e.card(uid) != row["card_id"]):
         return 0
     return uid
 
