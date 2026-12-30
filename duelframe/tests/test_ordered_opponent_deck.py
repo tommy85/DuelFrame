@@ -105,7 +105,7 @@ class OrderedView(unittest.TestCase):
         s.asked = [dict(ask=ask,end=7,said=[dialog]),dict(ask=s.waiting[:4],end=8,said=[self.q])]
         return dialog
 
-    def test_top_or_bottom_direction_precedes_the_displayed_order(self):
+    def after_display(self):
         dialog = self.after_direction(1)
         ask = ["RunList",1,5,0]
         display = deepcopy(dialog)
@@ -117,10 +117,32 @@ class OrderedView(unittest.TestCase):
         self.s.next = 3
         self.point.next = 2
         self.s.asked.insert(0,dict(ask=ask,end=7,said=[display]))
+        return display
+
+    def test_the_room_acknowledgement_also_binds_the_complete_order(self):
+        display = self.after_display()
+        self.s.room = True
+        display["calls"] = [["DuelDlgSetResult",0]]
+        self.assertTrue(self.s.ordered_top(self.q,self.items))
+        self.assertEqual([self.names[u] for u in self.deck],[91,92,91,99,98])
+        self.assertEqual(display["calls"],[["DuelDlgSetResult",0]])
+
+    def test_top_or_bottom_direction_precedes_the_displayed_order(self):
+        display = self.after_display()
         with patch.dict(display["facts"],log=[]):
             self.assertFalse(self.s.ordered_top(self.q,self.items))
         with patch.dict(display["frame"],subtype=9):
             self.assertFalse(self.s.ordered_top(self.q,self.items))
+        link = [257,4,1,77]
+        with patch.dict(display,calls=[["DuelDlgSetResult",0]]):
+            self.assertIsNone(self.s.order_start(self.q,link,self.point))
+            self.s.room = True
+            self.assertEqual(self.s.order_start(self.q,link,self.point),3)
+            for change in (dict(row=0),dict(copies=[0]),dict(calls=[["DuelDlgSetResult",False]]),
+                           dict(calls=[["DuelDlgSetResult",1]]),dict(calls=[["DuelListSetIndex",0]]),
+                           dict(calls=[["DuelDlgSetResult",0]]*2),dict(unoffered=["RunList",0,5,0])):
+                with patch.dict(display,change):
+                    self.assertIsNone(self.s.order_start(self.q,link,self.point),change)
         self.assertTrue(self.s.ordered_top(self.q,self.items))
         self.assertEqual([self.names[u] for u in self.deck],[91,92,91,99,98])
 

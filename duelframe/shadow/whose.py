@@ -613,11 +613,18 @@ class Whose:
                 return None
             display = earlier["said"][0]
             witness = display["facts"]
+            # Closing the room's read-only panel produces the zero
+            # dialog acknowledgement. The offline driver emits no
+            # call. Neither receipt selects a row in the next menu.
+            calls = display.get("calls")
+            acknowledged = (getattr(self,"room",False) and calls == [["DuelDlgSetResult",0]]
+                            and type(calls[0][1]) is int)
             if (witness["ask"] != view or witness["chain"] != facts["chain"] or witness.get("resolving") != link[2]
                     or display["frame"].get("window") != "RunList" or display["frame"].get("subtype") != 5
                     or display["frame"].get("selection") is not None
                     or display["frame"]["board"] != q["frame"]["board"] or display["frame"]["choices"]
-                    or display.get("unoffered") != view or display.get("calls") != []):
+                    or "row" in display or "copies" in display
+                    or display.get("unoffered") != view or calls != [] and not acknowledged):
                 return None
         start = witness.get("log_at")
         if (type(start) is int and 0 <= start <= before-2 and witness.get("log") == self.want[start:at-1]
