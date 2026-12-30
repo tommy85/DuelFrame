@@ -260,7 +260,7 @@ class Numeric(unittest.TestCase):
         s.arrivals.entered.clear()
         self.assertIsNone(pending.equipment_count(s))
 
-    def test_next_prompt_inside_the_paid_cards_new_link_uses_the_original_grave_entry(self):
+    def grave_trigger(self):
         s = self.resolved()
         packet = s.asked[0]["said"][0]
         s.want = s.want[:14]
@@ -269,6 +269,44 @@ class Numeric(unittest.TestCase):
         packet["facts"]["chain"] = [link]
         self.board["counts"][0][GRAVE] = 3
         self.board["cards"].append(dict(player=0,locate=GRAVE,index=2,card_id=101,face_up=True))
+        return s, packet, link
+
+    def test_only_verified_automatic_draws_can_precede_the_grave_trigger(self):
+        s,pkt,link = self.grave_trigger()
+        s.want[12:12] = [["ManaSet",2816,2,6,0],["CardHappen",37,115,0,115],
+                         ["CardMove",9<<16,31,91,107]]
+        s.arrivals.by_row = {15:(2,0,GRAVE,101)}
+        s.asked[0]["end"] = 17
+        self.zones[HAND] = [20]
+        self.zones[11] = [22]
+        card = s.card
+        s.card = lambda u:{20:106,22:117}.get(u,card(u))
+        self.board.update(turn=1,turn_player=1,phase=1)
+        self.board["counts"][0][11] = 1
+        self.board["counts"][1][HAND] = 2
+        self.board["cards"].append(dict(player=0,locate=11,index=0,face_up=True,card_id=117))
+        self.board["cards"] += [dict(player=1,locate=HAND,index=i,card_id=name)
+                                 for i,name in enumerate((106,107))]
+        pkt["facts"].update(locked=[],field=[dict(at=[0,11],counters={"6":2})],
+                            happened=[dict(player=1,zone=18,turn=1,card=115,effect=0),
+                                      dict(player=0,zone=GRAVE,turn=1,card=101,effect=11)])
+        self.assertEqual(pending.equipment_count(s),2)
+        for i in range(12,17):
+            for j in range(1,5):
+                s.want[i][j] ^= 1
+                self.assertIsNone(pending.equipment_count(s),(i,j))
+                s.want[i][j] ^= 1
+        with patch.dict(pkt["facts"]["happened"][-1],effect=12):
+            self.assertIsNone(pending.equipment_count(s))
+        with patch.dict(self.zones,{11:[0]}):
+            self.assertIsNone(pending.equipment_count(s))
+        with patch.dict(self.board["cards"][-3],card_id=118):
+            self.assertIsNone(pending.equipment_count(s))
+        self.board["counts"][1][DECK] += 1
+        self.assertIsNone(pending.equipment_count(s))
+
+    def test_next_prompt_inside_the_paid_cards_new_link_uses_the_original_grave_entry(self):
+        s,packet,link = self.grave_trigger()
         self.assertEqual(pending.equipment_count(s),2)
         with patch.dict(packet["facts"],{"chain":[]}):
             self.assertIsNone(pending.equipment_count(s))
@@ -339,6 +377,37 @@ class Numeric(unittest.TestCase):
             s.want[n+i][j] ^= 64 if (i,j)==(1,1) else 1
         del s.want[n+1:n+3]
         s.asked[0]["end"] -= 2
+        self.assertIsNone(pending.equipment_count(s))
+
+    def test_hand_link_banishes_an_identified_grave_cost(self):
+        s = self.resolved()
+        n = len(s.want)
+        s.e.side_effect = lambda op,*a:int(op!="DuelGetHandCardOpen" and not
+                                             (op=="DuelGetCardNum" and a==(0,OUT)))
+        self.zones[HAND] = [20]
+        s.want[16][3] = slot(HAND,1,False)
+        self.board["counts"][0][HAND] = 1
+        payments.PRINTED[105] = (33,1,1,3)
+        s.want.extend([["CardMove",0,slot(4),slot(GRAVE,2),103],
+                       ["CardHappen",slot(HAND),105,11<<16,105],
+                       ["CardMove",1<<24,slot(GRAVE),slot(OUT),104],
+                       ["ChainSet",0,HAND,1,105],["ChainRun",0,HAND,1,105],
+                       ["ChainStep",0,HAND,0,105],["CardMove",3<<16,slot(HAND),slot(4),105],
+                       ["RunSpSummon",slot(4),0,0,105],["CutinSuccess",0,0,4,105],["ChainEnd",0,HAND,1,105]])
+        s.arrivals.entered.update({4:n+1,5:n+3})
+        s.arrivals.by_row[n+2] = 1,0,GRAVE,104
+        s.asked[0]["end"] = len(s.want)
+        self.board["counts"][0][OUT] = 1
+        self.board["cards"][1].update(locate=OUT,index=0)
+        self.board["cards"][2]["index"] = 0
+        self.board["cards"][-1].update(locate=GRAVE,index=1)
+        self.board["cards"].append(dict(player=0,locate=4,index=0,card_id=105,face_up=True))
+        self.assertEqual(pending.equipment_count(s),2)
+        for k in range(1,5):
+            s.want[n+2][k] ^= 1
+            self.assertIsNone(pending.equipment_count(s),k)
+            s.want[n+2][k] ^= 1
+        s.arrivals.by_row[n+2] = 3,0,GRAVE,104
         self.assertIsNone(pending.equipment_count(s))
 
     def test_a_hand_can_only_summon_a_card_still_present_after_its_public_changes(self):

@@ -1,6 +1,6 @@
 """Bind a whole public group paid for a summon between two exposed piles."""
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, OUT, PRINTED, RITUAL_MONSTERS, XYZ_RANKS
-from .eligibility import later_links
+from .eligibility import later_links, visible_source
 from .engine import NOWHERE
 from .ledger import place
 from .piles import current, promoted_transfers, resolving_link, revival_evidence
@@ -984,7 +984,7 @@ def observed_phases(s, rows, board, *, allow_turn=False):
             and board.get("phase") == phase)
 
 
-def revealed_hand_link(s, start, at, stop):
+def revealed_hand_link(s, packet, start, at, stop):
     """The summoned card is the public hand source of this link.
     No intervening cost can shift, shuffle or replace its hand slot."""
     p = s.him
@@ -998,6 +998,13 @@ def revealed_hand_link(s, start, at, stop):
         view,flags,old,new,mid = s.want[i]
         if view == "CardHappen":
             return (flags == source and old == mid == name and 0 < new>>16 < 65536 and not new&65535)
+        if (view == "CardMove" and flags == 1<<24 and mid and old>>14 == new>>14 == 1
+                and place(old)[:2] == (p,GRAVE) and place(new)[:2] == (p,OUT)):
+            # resolved_grave binds the departure and this verifies its
+            # new stay, including later compaction in the banished pile.
+            if not resolved_banishments(s,packet,stop):
+                return False
+            continue
         if (view != "CardMove" or flags != 1<<24 or place(old)[:2] not in ((p,EXTRA),(p,DECK))
                 or place(new)[:2] != (p,GRAVE) or new>>14 != 1 or not mid):
             return False
@@ -1055,7 +1062,7 @@ def field_history(s, packet, start, stop, spot, mid):
                         or not hand_origin(s,packet,n,stop)):
                     return False
                 flags = (0x84,0x4005)
-                if old>>14 == 1 and revealed_hand_link(s,start,n,stop):
+                if old>>14 == 1 and revealed_hand_link(s,packet,start,n,stop):
                     flags += (4,)
             elif 7 <= source[1] <= 11 and trap_move(s,packet,n,stop):
                 flags = (5,)
@@ -1077,12 +1084,59 @@ def field_history(s, packet, start, stop, spot, mid):
             and cards[0]["card_id"] == current and board["counts"][p][z] == 1 + cards[0].get("overlay",0))
 
 
+def intervening_draws(s,packet,start,end):
+    """Counter updates and automatic draws may precede a triggered
+    grave link. Only our explicitly observed draws qualify. Verify each
+    hand index and the full hand without assigning any opposing name."""
+    facts,board,p = packet["facts"],packet["frame"]["board"],s.me
+    if (start >= end or not observed_phases(s,(),board)
+            or facts.get("locked") != [] or facts.get("resolving") is not None
+            or facts.get("activating") is not None):
+        return False
+    original = s.pile(p,HAND)
+    hand = [s.card(uid) for uid in original]
+    if (len(hand) != s.e("DuelGetCardNum",p,HAND) or not all(hand) or not all(original)
+            or len(set(original)) != len(original)):
+        return False
+    records,updates = [],set()
+    n = start
+    while n < end:
+        view,addr,count,kind,name = s.want[n]
+        if view == "ManaSet":
+            slot = [addr&255,addr>>8]
+            fields = [r for r in facts.get("field",()) if r["at"] == slot]
+            cards = [c for c in board["cards"] if [c["player"],c["locate"]] == slot]
+            if (slot[0] not in (0,1) or not 0 <= slot[1] < HAND or name or not kind or count <= 0
+                    or (addr,kind) in updates or len(fields) != 1
+                    or not s.same_monster(s.want[s.cursor:end],tuple(slot)) or len(cards) != 1
+                    or board["counts"][slot[0]][slot[1]] != 1+cards[0].get("overlay",0)
+                    or not visible_source(s,board,(*slot,0),s.uid(*slot,0),cards[0]["card_id"])
+                    or fields[0].get("counters",{}).get(str(kind)) != count):
+                return False
+            updates.add((addr,kind))
+            n += 1
+            continue
+        if (not name or [view,addr,count,kind] != ["CardHappen",p | NOWHERE<<1,name,0]
+                or n+1 >= end or s.want[n+1][:4] != [
+                    "CardMove",9<<16,p | DECK<<1,p | HAND<<1 | len(hand)<<6] or not s.want[n+1][4]):
+            return False
+        records.append(dict(player=p,zone=NOWHERE,card=name,effect=0,turn=board["turn"]))
+        hand.append(s.want[n+1][4])
+        n += 2
+    if (not records or facts.get("happened",[])[:-1][-len(records):] != records
+            or board["counts"][p][DECK] != s.e("DuelGetCardNum",p,DECK)-len(records)
+            or board["counts"][p][DECK] < 0 or board["counts"][p][HAND] != len(hand)):
+        return False
+    actual = [(c["index"],c["card_id"]) for c in board["cards"] if (c["player"],c["locate"]) == (p,HAND)]
+    return sorted(actual) == list(enumerate(hand))
+
+
 def later_grave_link(s,packet,end,stop):
     """One of the payments can start a new chain before we have priority.
     Its public grave arrival identifies which copy started the new link.
     """
     p = s.him
-    if stop != end+11:
+    if stop < end+11 or stop > end+11 and not intervening_draws(s,packet,end+9,stop-2):
         return False
     action,row = s.want[stop-2:stop]
     ref = s.arrivals.by_row.get(stop-2)
@@ -1093,6 +1147,9 @@ def later_grave_link(s,packet,end,stop):
     if (not s.cursor <= paid < end or s.want[paid][4] != name
             or row != ["ChainSet",257*p,GRAVE,1,name] or not (link := s.arrival_link(packet,row))
             or not link.get("effect") or link.get("targets") != []):
+        return False
+    if stop > end+11 and packet["facts"]["happened"][-1] != dict(
+            player=p,zone=GRAVE,turn=packet["frame"]["board"]["turn"],card=name,effect=link["effect"]):
         return False
     index = packet["frame"]["board"]["counts"][p][GRAVE]-1
     return (index >= 0 and action == ["CardHappen",p | GRAVE<<1 | index<<6 | 1<<14,name,link["effect"]<<16,name]
