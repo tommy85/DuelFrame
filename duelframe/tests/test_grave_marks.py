@@ -150,6 +150,110 @@ class SequentialReveals(unittest.TestCase):
         s.arrivals.raised.clear()
         self.assertIsNone(revealed_graves(s,self.cards[:2]))
 
+    def observed_top(self, *, summon=False):
+        s = self.s
+        s.next, s.me = 1, 0
+        s.uid,s.e = lambda *args:0,lambda *args:0
+        s.pile = lambda p,z: [11,35,53] if z == GRAVE else []
+        s.arrival_board, s.same_monster = Rules.arrival_board, Rules.same_monster
+        s.uids = [53,77,77,0,0]
+        # The last deposit left again. It had covered a different copy.
+        s.want[:3] = [["CardMove",0,31,16545,91],["CardMove",0,31,16609,91],["CardMove",0,16609,27,91]]
+        s.arrivals.raised.pop(5)
+        s.arrivals.entered = {3:1,4:2}
+        s.arrivals.movement = {1:31,2:32,3:33,4:34}
+        s.arrivals.by_row = {2:(4,1,GRAVE,91)}
+        s.seat.pile_entry = {11:31,35:32,53:33}
+        if summon:
+            s.waiting = ("RunList",1,9,0,1)
+            s.want[7:8] = [self.mark[:],["CardMove",3<<16,16417,16387,91],["RunSpSummon",16387,0,0,91],
+                           ["CutinSuccess",1,0,132,91],["DeckShuffle",1,0,0,0]]
+            s.arrivals.raised[7] = (1,1,GRAVE,91)
+            s.arrivals.by_row[8] = (3,1,GRAVE,91)
+
+        def packet(seq,placed=False):
+            cards = [dict(player=1,locate=GRAVE,index=i,face_up=True,card_id=91) for i in range(len(seq))]
+            labels = [[1,GRAVE,i,91,90,m] for i,m in enumerate(seq)]
+            counts = [[0]*18 for _ in range(2)]
+            counts[1][GRAVE] = len(seq)
+            if placed:
+                counts[1][1] = 1
+                cards.append(dict(player=1,locate=1,index=0,face_up=True,card_id=91))
+            return dict(frame=dict(board=dict(my_player=0,counts=counts,cards=cards)),facts=dict(pile_names=labels))
+        before = packet([31,32,33])
+        after = packet([32,31],True) if summon else packet([31,33,32])
+        s.asked = [dict(end=3,said=[before]),dict(end=len(s.want),said=[after])]
+        return before,after
+
+    def test_numbered_top_before_the_link_survives_the_loss_of_a_later_deposit(self):
+        before,after = self.observed_top()
+        s = self.s
+        self.assertEqual(revealed_graves(s,self.cards),2)
+        for packet,index in ((before,2),(after,1)):
+            labels = packet["facts"]["pile_names"]
+            labels[index][-1] = 34
+            self.assertIsNone(revealed_graves(s,self.cards))
+            labels[index][-1] = 33
+        with patch.dict(s.asked[0],end=2):
+            self.assertIsNone(revealed_graves(s,self.cards))
+        s.uids[0] = 11
+        self.assertIsNone(revealed_graves(s,self.cards))
+
+    def test_original_top_summoned_after_two_grave_promotions_requires_the_matching_exit(self):
+        before,after = self.observed_top(summon=True)
+        s = self.s
+        self.assertEqual(reveal_indices(s,self.cards,3),[2,1,0])
+        with patch.dict(s.arrivals.by_row,{8:(2,1,GRAVE,91)}):
+            self.assertIsNone(reveal_indices(s,self.cards,3))
+        for at,key in ((8,1),(8,2),(8,3),(9,1),(10,3),(10,4)):
+            s.want[at][key] ^= 1
+            self.assertIsNone(reveal_indices(s,self.cards,3),(at,key))
+            s.want[at][key] ^= 1
+        with patch.dict(after["frame"]["board"]["cards"][-1],face_up=False):
+            self.assertIsNone(reveal_indices(s,self.cards,3))
+        after["facts"]["pile_names"].pop()
+        self.assertIsNone(reveal_indices(s,self.cards,3))
+
+    def test_the_destination_must_be_empty_even_if_its_occupant_has_the_same_name(self):
+        before,_ = self.observed_top(summon=True)
+        s,board = self.s,before["frame"]["board"]
+        for name in ("e","uid"):
+            with patch.object(s,name,lambda *args:1):
+                self.assertIsNone(reveal_indices(s,self.cards,3))
+        board["counts"][1][1] = 1
+        self.assertIsNone(reveal_indices(s,self.cards,3))
+        board["counts"][1][1] = 0
+        board["cards"].append(dict(player=1,locate=1,index=0,face_up=True,card_id=91))
+        self.assertIsNone(reveal_indices(s,self.cards,3))
+
+    def test_direct_deposit_cannot_override_the_observed_top_or_its_movement_number(self):
+        before,_ = self.observed_top(summon=True)
+        s = self.s
+        s.want[:3] = [["Idle",0,0,0,0],["Idle",0,0,0,0],s.want[0]]
+        s.arrivals.entered = {3:3}
+        s.uids[:3] = [0,0,53]
+        self.assertEqual(reveal_indices(s,self.cards,3),[2,1,0])
+        with patch.dict(s.seat.pile_entry,{53:34}):
+            self.assertIsNone(reveal_indices(s,self.cards,3))
+        before["facts"]["pile_names"][-1][-1] = 34
+        self.assertIsNone(reveal_indices(s,self.cards,3))
+
+    def test_a_grave_choice_and_a_shown_hand_slot_can_be_sequential(self):
+        s = self.s
+        s.pile = lambda p,z: [11,35,53] if z == GRAVE else [7,9]
+        s.want[6] = ["CardLockon",1,1 << 8 | HAND,2,91]
+        del s.arrivals.raised[6]
+        rows = [[90,7,HAND],[90,9,HAND],*self.cards]
+        self.assertEqual(revealed_graves(s,rows),4)
+        self.choose([u for _,u,_ in rows],4)
+        s.waiting = self.ask
+        self.assertEqual(revealed_graves(s),1)
+        self.step("RunDialog 3 93",[("DuelDlgSetResult",1)])
+        s.waiting = self.listing
+        self.assertEqual(revealed_graves(s,rows[:-1]),1)
+        s.want[6][-1] = 92
+        self.assertIsNone(revealed_graves(s,rows[:-1]))
+
     def combined(self):
         s = self.s
         s.waiting = ("RunList",1,9,0,1)

@@ -552,6 +552,41 @@ def back_index(shadow, cards, n):
             return matches[0]
 
 
+def observed_grave_top(s, pile, deposit):
+    """A previous seat prompt can confirm the current top even after
+    intervening departures since its deposit. Only the two resolving
+    chain rows may separate that prompt and this first highlight."""
+    p = s.him
+    top = s.seat.stays.get(pile[-1])
+    if (not top or deposit and deposit != top
+            or not (mark := s.arrivals.movement.get(top[0]))
+            or s.seat.pile_entry.get(pile[-1]) != mark):
+        return None
+    if not s.next:
+        return deposit
+    previous = s.asked[s.next-1]
+    if previous["end"] != s.cursor-2:
+        return deposit
+    if not previous.get("said"):
+        return None
+    packet = previous["said"][-1]
+    shown = s.arrival_board(packet,p,GRAVE,len(pile),require_marks=False)
+    if not shown or not visible_order(s,packet,p,GRAVE,pile):
+        return None
+    return top if deposit or shown[1].get(len(pile)-1) == mark else None
+
+
+def empty_monster_slot(s, dst):
+    p,z,depth = dst
+    if p != s.him or not 0 <= z < 5 or depth or s.e("DuelGetCardNum",p,z) or s.uid(*dst):
+        return False
+    if not s.next or s.asked[s.next-1]["end"] != s.cursor-2:
+        return True
+    board = s.asked[s.next-1]["said"][-1]["frame"]["board"]
+    return board["counts"][p][z] == 0 and not any(
+        (x["player"],x["locate"]) == (p,z) for x in board["cards"])
+
+
 def verified_reveal_order(s, pile, order, after, stop):
     """A missing first promotion is never proof on its own. Verify the
     original pile, including the numbered stay at the first disclosed
@@ -569,10 +604,30 @@ def verified_reveal_order(s, pile, order, after, stop):
     expected = [u for u in pile if u not in order]+order
     names = [s.card(u) for u in expected]
     appended = {}
+    left = False
     for at,(v,a,b,c,mid) in enumerate(s.want[after:stop],after):
         if v=="CardMove":
             if place(b)[:2]==(p,GRAVE):
-                return False
+                # The original top was revealed first and then summoned.
+                # Its named departure and the ordered surviving stays
+                # must independently corroborate the missing promotion.
+                ref = s.arrivals.by_row.get(at)
+                i = len(pile)-len(order)
+                dst = place(c)
+                if (at != after or len(order) < 2 or not ref or ref != s.seat.stays.get(order[0])
+                        or ref[1:] != (p,GRAVE,mid) or s.card(order[0]) != mid
+                        or b != p | GRAVE<<1 | i<<6 | 1<<14 or a != 3<<16
+                        or not empty_monster_slot(s,dst) or c>>14 not in (1,3)
+                        or at+2 >= stop or s.want[at+1] != ["RunSpSummon",c,0,0,mid]
+                        or s.want[at+2][:3] != ["CutinSuccess",p,0] or s.want[at+2][4] != mid
+                        or s.want[at+2][3] not in (4,0x84,0x4004)
+                        or not s.same_monster(s.want[at+3:stop],dst[:2])
+                        or board["counts"][p][dst[1]] != 1
+                        or [(x["index"],x["card_id"],x["face_up"]) for x in board["cards"]
+                            if (x["player"],x["locate"]) == dst[:2]] != [(0,mid,True)]):
+                    return False
+                del expected[i],names[i]
+                left = True
             if place(c)[:2]==(p,GRAVE):
                 if place(c)[2]!=len(names) or not mid or c>>14!=1:
                     return False
@@ -589,8 +644,10 @@ def verified_reveal_order(s, pile, order, after, stop):
     visible,marks = shown
     if (len(pile)-len(order) not in marks or visible!=dict(enumerate(names))):
         return False
+    if left and any(i not in marks for i in range(len(pile)-len(order),len(expected))):
+        return False
     if appended:
-        old = {s.seat.pile_entry.get(u) for u in expected}
+        old = {s.seat.pile_entry.get(u) for u in pile}
         movements = {at:s.arrivals.movement.get(serial) for serial,at in s.arrivals.entered.items()}
         if any(i in marks and (marks[i] in old or marks[i]!=movements.get(at))
                for i,at in appended.items()):
@@ -628,7 +685,15 @@ def _revealed_stays(s, *, together=False):
             or s.want[at-2:at] != [["ChainRun",257*p,zone,link,name],["ChainStep",257*p,zone,0,name]]):
         return None
     pile = s.pile(p,GRAVE)
-    hand = s.pile(p,HAND) if together else ()
+    includes_hand = together
+    for i in range(at,stop):
+        row = s.want[i]
+        if row[0] != "CardLockon" or row[1] != p:
+            break
+        if row[2]&255 == HAND:
+            includes_hand = True
+            break
+    hand = s.pile(p,HAND) if includes_hand else ()
     if (not pile or any(type(u) is not int or u <= 0 for u in (*pile,*hand))
             or len(set(pile) | set(hand)) != len(pile)+len(hand)):
         return None
@@ -637,7 +702,7 @@ def _revealed_stays(s, *, together=False):
         row = s.want[at]
         if row[0] != "CardLockon" or row[1] != p:
             break
-        if together and row[2] & 255 == HAND:
+        if includes_hand and row[2] & 255 == HAND:
             i = row[2] >> 8
             if (row[3] != 2 or not row[4] or not 0 <= i < len(hand) or at in history.raised
                     or (uid := hand[i]) in order
@@ -647,14 +712,15 @@ def _revealed_stays(s, *, together=False):
             at += 1
             continue
         stamp = history.raised.get(at)
-        if (not together and at==s.cursor and at not in history.raised and at+1<stop
+        if (at==s.cursor and at not in history.raised and at+1<stop
                 and at+1 in history.raised and s.want[at+1]==row
                 and getattr(history,"entered",None)):
             # Highlighting the existing top emits no GraveTop. The
             # preceding public deposit must still be that exact object.
             from .display import deposited_top
-            stamp = deposited_top(s,at,p)
+            stamp = observed_grave_top(s,pile,deposited_top(s,at,p))
             if (not stamp or s.seat.stays.get(pile[-1])!=stamp
+                    or not 0 < history.entered.get(stamp[0],0) <= at
                     or s.uids[history.entered[stamp[0]]-1]!=pile[-1]):
                 return None
         if (row != ["CardLockon",p,(len(pile)-1)<<8 | GRAVE,1,0]
@@ -675,8 +741,8 @@ def _revealed_stays(s, *, together=False):
     if (end == stop or s.want[end] != ["ChainEnd",257*p,zone,link,name]
             or any(r[0] == "CardLockon" and r[1] & 1 == p for r in s.want[at:end])):
         return None
-    if (not together and s.cursor not in history.raised
-            and not verified_reveal_order(s,pile,order,at,stop)):
+    if (s.cursor not in history.raised and s.want[s.cursor][2]&255 == GRAVE
+            and not verified_reveal_order(s,pile,[u for u in order if u in pile],at,stop)):
         return None
     return pile, order
 
@@ -719,6 +785,7 @@ def revealed_graves(s, cards=None):
     previous.reverse()
     if (asking and not previous) or len(previous) % 2 != int(asking):
         return None
+    hand = s.pile(p,HAND) if any(u not in pile for u in order) else ()
     available = None
     chosen = []
     for i,step in enumerate(previous):
@@ -731,7 +798,7 @@ def revealed_graves(s, cards=None):
                 return None
             continue
         if (step.why != f"RunList {p} 6" or not step.offer
-                or len(set(step.offer)) != len(step.offer) or not set(step.offer) <= set(pile)
+                or len(set(step.offer)) != len(step.offer) or not set(step.offer) <= set(pile).union(hand)
                 or available is not None and set(step.offer) != available):
             return None
         indices = [call[1] for call in calls if call[0]=="DuelListSetIndex"]
@@ -748,7 +815,7 @@ def revealed_graves(s, cards=None):
         return int(n < len(order)) if set(order[n:]) <= available else None
     if n == len(order):
         return None
-    offered = [u for name,u,z in cards if z == GRAVE and u in pile
+    offered = [u for name,u,z in cards if (z == GRAVE and u in pile or z == HAND and u in hand)
                and name and s.card(u) and s.first(name) == s.first(s.card(u))]
     if (len(cards) != len(offered) or len(set(offered)) != len(offered)
             or available is not None and set(offered) != available
