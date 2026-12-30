@@ -4696,6 +4696,12 @@ class Rules:
 
         if view == "WaitInput":
             there = {(p, z, i - (z in d.PILES)): (p, z, i) for p, z, i in e.slots() if e("DuelComGetCommandMask", p, z, i) & d.TARGET}
+            if (a==9 and rows and rows[0][0]=="CardMove"
+                    and (host:=declared.equip_host(self,there)) is not None):
+                if not host:
+                    return []
+                self.stats["equip host bound to public attachment"] += 1
+                return [do(*there[host],12)]
             if a == 8 and payments.hand_exit_prompt(self):
                 slot = payments.banished_hand(self,choosing=True)
                 if not slot or slot not in there:

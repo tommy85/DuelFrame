@@ -198,6 +198,78 @@ class DeclaredTargets(unittest.TestCase):
             s.cursor = s.asked[0]["end"]
             self.assertEqual(targets.eligibility(s,lambda *_:[14]),{})
 
+    def equip(self):
+        s = self.s
+        s.waiting = s.e.waiting = ("WaitInput",9,59,0,0)
+        s.e.side_effect = lambda fn,p,z,*args: (d.TARGET if fn=="DuelComGetCommandMask"
+            else 3 if fn=="DuelGetCardNum" and z==16 else int((p,z,0) in self.cells))
+        s.e.slots.return_value = [(0,3,0),(0,4,0)]
+        s.want[:] = [["ChainStep",0,4,0,50],["CardMove",0,16544,16398,43],
+                     ["CardEquip",1792,768,0,43],["ChainEnd",0,4,1,50]]
+        s.asked[0]["end"] = 4
+        self.f.update(pile_refs=[[1,16]],chain=[],equips=[[[0,7,0],[0,3,0]]])
+        counts = [[0]*18,[0]*18]
+        counts[0][7] = counts[0][3] = 1
+        self.board.update(counts=counts,cards=[
+            dict(player=0,locate=z,index=0,face_up=True,card_id=mid) for z,mid in ((7,43),(3,60))])
+        s.arrivals.by_row = {1:s.seat.stays[6]}
+        s.public.chain = [dict(number=1,player=0,zone=4,uid=8,state=1,card=50,
+                               targets=[dict(slot=(0,16,2),uid=6)])]
+        s.public.activating,s.public.resolving = None,1
+        s.public.said = dict(text=1,mix=[[1,69],[5,43]])
+        return s
+
+    def test_public_equip_host_is_chosen_before_spell_placement(self):
+        s = self.equip()
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",0,3,0,12)]])
+        s.e.slots.return_value = [(0,4,0)]
+        self.assertEqual(s.ways(),[])
+        self.cells[1,2,0] = 11
+        self.names[11] = 62
+        self.f["equips"][0][1] = [1,2,0]
+        self.board["counts"][1][2] = 1
+        self.board["cards"][1].update(player=1,locate=2,card_id=62)
+        s.e.slots.return_value = [(1,2,0),(0,4,0)]
+        s.want[2][2] = 513
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",1,2,0,12)]])
+
+    def test_equip_receipt_needs_its_source_location_and_link_in_one_interval(self):
+        s = self.equip()
+        options = {(0,3,0),(0,4,0)}
+        for obj,k,v in ((s.asked[0],"end",3),(self.f,"log_at",2),(self.f,"pile_refs",[[1,14]]),
+                        (s.public.chain[0]["targets"][0],"uid",4),(s.public.chain[0],"state",2),
+                        (s.public.said,"mix",[[5,41]])):
+            with patch.dict(obj,{k:v}):
+                self.assertIsNone(targets.equip_host(s,options))
+        for i,k in ((1,2),(1,3),(2,1),(2,4),(3,3)):
+            s.want[i][k] ^= 1
+            self.assertIsNone(targets.equip_host(s,options))
+            s.want[i][k] ^= 1
+        self.cells[0,7,0] = 14
+        self.assertIs(targets.equip_host(s,options),False)
+
+    def test_unchanged_equip_must_match_both_endpoints(self):
+        s = self.equip()
+        for obj,k,v in ((self.f,"equips",[[[0,7,0],[0,4,0]]]),(self.f,"chain",s.public.chain),
+                        (self.board["cards"][0],"card_id",50),(self.board["cards"][1],"card_id",50),
+                        (self.board["cards"][1],"face_up",False)):
+            with patch.dict(obj,{k:v}):
+                self.assertEqual(s.ways(),[])
+        with patch.dict(s.public.said,text=2):
+            self.assertIsNone(targets.equip_host(s,{(0,3,0)}))
+        s.want.append(["CardEquip",1792,1024,0,43])
+        self.f["equips"][0][1] = [0,4,0]
+        self.board["cards"].append(dict(player=0,locate=4,index=0,face_up=True,card_id=50))
+        self.board["counts"][0][4] = 1
+        s.asked[0]["end"] += 1
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",0,3,0,12)]])
+        s.want[-1][4] = 51
+        self.assertEqual(s.ways(),[])
+        s.want[-1] = s.want[2].copy()
+        self.assertEqual(s.ways(),[])
+        self.f["equips"][0][1] = [0,3,0]
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",0,3,0,12)]])
+
     def test_public_spell_reference_is_limited_to_shared_group(self):
         with patch.object(targets,"TUNERS",set()), patch.object(targets,"PRINTED",{41:(2,0,0,0)}), \
                 patch.object(targets,"SERIES",{50:{13},41:{13,14},90:{13},91:{14}}), \

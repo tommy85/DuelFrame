@@ -8,8 +8,9 @@ from dataclasses import dataclass
 
 from .base import (EXTRA, GRAVE, HAND, LARGE, PRINTED, SERIES, SYNCHROS, TUNERS,
                    XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS)
+from .engine import INS_CARD
 from .ledger import place
-from .piles import current
+from .piles import current, resolving_link
 
 
 @dataclass(frozen=True)
@@ -228,6 +229,71 @@ def selection(s,cards):
         return []
     mid,_,zone = cards[rows[0]]
     return rows if mid and zone==chosen.slot[1] and s.first(mid)==s.first(chosen.name) else []
+
+
+def equip_host(s,offered):
+    """The selection of a host precedes placement of the equip. The
+    following two public events identify both independently."""
+    p,at = s.him,s.cursor
+    if (s.waiting!=("WaitInput",9,59,0,p) or s.e.waiting!=s.waiting
+            or not getattr(s,"arrivals",None) or s.next>=len(s.asked)
+            or not (link:=resolving_link(s.public,p)) or s.public.locked):
+        return None
+    q = s.asked[s.next]
+    end = q["end"]
+    if not q.get("said") or at<0 or not at+3 <= end <= len(s.want):
+        return None
+    move,equip,close = s.want[at:at+3]
+    _,_,old,new,mid = move
+    packed = equip[2]
+    host = packed&255,packed>>8,0
+    owner,z,i = place(new)
+    pile = s.pile(p,GRAVE)
+    if (not mid or not pile or owner!=p or i or not 7<=z<=11
+            or move!=["CardMove",0,p | GRAVE<<1 | (len(pile)-1)<<6 | 1<<14,p | z<<1 | 1<<14,mid]
+            or equip!=["CardEquip",p | z<<8,packed,0,mid] or close!=["ChainEnd",*link]
+            or host[0] not in (0,1) or not 0<=host[1]<7
+            or s.public.said!=dict(text=1,mix=[[1,69],[INS_CARD,mid]])):
+        return None
+    packet = q["said"][0]
+    facts = packet["facts"]
+    base = facts.get("log_at")
+    if (packet["frame"]["board"].get("my_player")!=s.me or facts.get("ask")!=q["ask"]
+            or type(base) is not int or not 0<=base<=at or facts.get("log")!=s.want[base:end]
+            or not (uid:=current(s,at)) or uid!=pile[-1] or s.card(uid)!=mid
+            or [r for r in facts.get("pile_refs",()) if r[0]==at]!=[[at,s.arrivals.by_row[at][0]]]
+            or s.public.chain[link[2]-1].get("targets")!=[dict(slot=place(old),uid=uid)]):
+        return None
+    if (s.uid(*place(old))!=uid or s.e("DuelGetCardNum",p,z)
+            or not s.uid(*host) or not s.e("DuelGetCardFace",*host)&255):
+        return False
+    tail = s.want[at+3:end]
+    if link[2]==1 and not after_resolution(tail,facts.get("chain")):
+        return False
+    # Only a continuous stay supports checking the endpoint. A later
+    # equip action can transfer this same card to another monster.
+    source = p,z,0
+    if s.same_monster(tail,source[:2]):
+        board = packet["frame"]["board"]
+        last = host
+        for row in tail:
+            if row[:2]==equip[:2]:
+                if row[3:]!=[0,mid] or row[2]&255 not in (0,1) or not 0<=row[2]>>8<7:
+                    return False
+                last = row[2]&255,row[2]>>8,0
+        attached = [b for a,b in facts.get("equips",()) if a==list(source)]
+        if attached!=[list(last)]:
+            return False
+        for spot in {source,host,last}:
+            if spot!=source and not s.same_monster(tail,spot[:2]):
+                continue
+            name = mid if spot==source else s.card(s.uid(*spot))
+            cards = [c for c in board["cards"] if (c["player"],c["locate"])==spot[:2]]
+            if (not name or len(cards)!=1 or cards[0]["index"]!=0 or cards[0]["face_up"] is not True
+                    or cards[0]["card_id"]!=name
+                    or board["counts"][spot[0]][spot[1]]!=1+cards[0].get("overlay",0)):
+                return False
+    return host if host in offered else False
 
 
 def products(s,link):
