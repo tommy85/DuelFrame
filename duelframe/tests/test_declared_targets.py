@@ -270,6 +270,37 @@ class DeclaredTargets(unittest.TestCase):
         self.f["equips"][0][1] = [0,3,0]
         self.assertEqual(s.ways(),[[("DuelComDoCommand",0,3,0,12)]])
 
+    def test_select_the_original_equip_host_before_control_changes(self):
+        s = self.equip()
+        s.want.append(["CardMove",1<<16,49158,49153,60])
+        s.asked[0]["end"] += 1
+        self.board["counts"][0][3] = 0
+        self.board["counts"][1][0] = 1
+        self.board["cards"][1].update(player=1,locate=0,turned=True)
+        self.f["equips"][0][1] = [1,0,0]
+        options = {(0,3,0),(0,4,0)}
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",0,3,0,12)]])
+        self.assertIs(targets.equip_host(s,{(1,0,0)}),False)
+        for obj,k,v in ((self.f,"equips",[[[0,7,0],[0,3,0]]]),(self.board["cards"][1],"card_id",61),
+                        (self.board["cards"][1],"face_up",False),(self.board["cards"][1],"turned",False),
+                        (self.cells,(1,0,0),10)):
+            with patch.dict(obj,{k:v}):
+                self.assertFalse(targets.equip_host(s,options))
+        for k in (2,3,4):
+            s.want[-1][k] ^= 1
+            self.assertFalse(targets.equip_host(s,options))
+            s.want[-1][k] ^= 1
+        s.want[-1][2:4] = 16390,16385
+        with patch.dict(self.board["cards"][1],turned=False):
+            self.assertFalse(targets.equip_host(s,options))
+        s.want[-1][2:4] = 49158,49153
+        self.board["counts"][0][3] = 1
+        self.assertFalse(targets.equip_host(s,options))
+        s.want.append(["CardFlipTurn",16390,1,0,60])
+        s.asked[0]["end"] += 1
+        self.board["cards"].append(dict(player=0,locate=3,index=0,face_up=True,card_id=60,turned=False))
+        self.assertFalse(targets.equip_host(s,options))
+
     def test_a_closing_frame_does_not_publish_a_separate_equipment_table(self):
         s = self.equip()
         del self.f["equips"]

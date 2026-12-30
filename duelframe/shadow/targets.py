@@ -276,12 +276,36 @@ def equip_host(s,offered):
     if s.same_monster(tail,source[:2]):
         board = packet["frame"]["board"]
         last,linked = host,0
+        transferred = None
         for n,row in enumerate(tail,1):
             if row[:2]==equip[:2]:
                 if row[3:]!=[0,mid] or row[2]&255 not in (0,1) or not 0<=row[2]>>8<7:
                     return False
                 last = row[2]&255,row[2]>>8,0
                 linked = n
+                transferred = None
+            elif row[:2]==["CardMove",1<<16] and place(row[2])==last:
+                # The selected monster can change controller as a result
+                # of becoming equipped. The command is still addressed
+                # to its old cell. The later attachment follows the card.
+                dest = place(row[3])
+                if (linked or last!=host or dest[1]>=7 or dest[2] or dest==host
+                        or row[2]>>14 not in (1,3) or row[3]>>14!=row[2]>>14
+                        or bool(s.e("DuelGetCardTurn",*host)&255)!=bool(row[2]>>15)
+                        or not row[4] or s.card(s.uid(*host))!=row[4]
+                        or s.e("DuelGetCardNum",*dest[:2]) or s.uid(*dest)
+                        or not all(s.same_monster(tail[:n-1],slot[:2]) for slot in (host,dest))):
+                    return False
+                transferred,last,linked = (row[4],bool(row[3]>>15)),dest,n
+        if transferred:
+            name,turned = transferred
+            if (not s.same_monster(tail[linked:],last[:2]) or not open_copy(board,last,name)
+                    or not s.same_monster(tail[linked:],host[:2]) or board["counts"][host[0]][host[1]]
+                    or any((c["player"],c["locate"])==host[:2] for c in board["cards"])):
+                return False
+            card, = [c for c in board["cards"] if (c["player"],c["locate"],c["index"])==last]
+            if card.get("turned") is not turned or board["counts"][last[0]][last[1]]!=1+card.get("overlay",0):
+                return False
         # The closing observation includes the final board and log,
         # but no separate equipment table. An explicitly empty table
         # is still a contradiction, even at the end of a duel.
