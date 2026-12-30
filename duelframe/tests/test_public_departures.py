@@ -205,6 +205,43 @@ class Departures(unittest.TestCase):
                 tied = aims(rows,end,(),faces,departures={})
                 self.assertIs(tied[1],tied[2])
 
+    def test_later_activations_in_the_other_grave_do_not_reorder_the_targeted_grave(self):
+        t = self.fixture()
+        first,second = Card(70,wire.OPEN,arrival=1),Card(80,wire.OPEN,arrival=2)
+        t.field.pile(0,GRAVE).extend((first,second))
+        t.board["counts"][0][GRAVE] = t.board["counts"][1][GRAVE] = 2
+        t.board["cards"] = [dict(player=p,locate=GRAVE,index=i,face_up=True,card_id=c)
+                            for p,names in enumerate(((7,8),(7,7))) for i,c in enumerate(names)]
+        locks = [PublicMove(["CardLockon",0,GRAVE|1<<8,0,0]) for _ in range(2)]
+        for i,row in enumerate(locks):
+            row.target_entry,row.prior_card = i+1,7+i
+        source = PublicMove(["CardHappen",slot(GRAVE,2)|1,7,11<<16,7])
+        source.source_entry = 4
+        move = PublicMove(["CardMove",0,slot(GRAVE,2)|1,slot(DECK,up=False)|1,8])
+        move.entry = 5
+        t.rows = [*locks,source,move]
+        # The later source is one of two equal printings. It cannot
+        # be identified by reversing the other pile's names alone.
+        with self.assertRaisesRegex(ValueError,"ambiguous surviving"):
+            aims(t.rows,{(0,GRAVE):[7,8],(1,GRAVE):[7,7]},(),departures={})
+        self.assertEqual(t.repeated_targets(0,locks),{0:first,1:second})
+        locks[0].prior_card = 8
+        with self.assertRaisesRegex(ValueError,"inconsistent public target printing"):
+            t.repeated_targets(0,locks)
+
+    def test_cross_pile_move_updates_each_observed_endpoint_independently(self):
+        lock = PublicMove(["CardLockon",0,GRAVE,0,0])
+        lock.target_entry,lock.prior_card = 8,7
+        move = PublicMove(["CardMove",0,slot(GRAVE),slot(BANISHED),7])
+        move.entry,move.arrival = 8,9
+        for end in ({(0,GRAVE):[]},{(0,GRAVE):[],(0,BANISHED):[7]}):
+            departed = {}
+            chosen = aims([lock,move],end,(),{(0,BANISHED,0):True},departures=departed)
+            self.assertEqual(departed,{0:8})
+            self.assertEqual(chosen[0][0],7)
+        with self.assertRaisesRegex(ValueError,"inconsistent public arrival"):
+            aims([lock,move],{(0,BANISHED):[8]},(),{(0,BANISHED,0):True},departures={})
+
     def test_unchanged_final_slot_cannot_be_rerouted_to_an_unbound_copy(self):
         locks = [PublicMove(["CardLockon",0,GRAVE | 2<<8,0,0]) for _ in range(2)]
         for i,row in enumerate(locks,1):

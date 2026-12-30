@@ -767,7 +767,8 @@ def orders(q, start, me, before=None):
 def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, departures=None, final_entries=None):
     """Back from the piles at the end over the rows: the card each row that names a place of a pile is about, and whether it lay face-up. faces: which
     do at the end, shown: by row the link it was aimed at for, chain: where what the links aim at lies at the end.
-    final_slots, if supplied, records only the cells still in that pile at the snapshot."""
+    final_slots, if supplied, records only the cells still in that pile at the snapshot.
+    Only piles included in end participate. A cross-pile movement still affects each included end."""
     aimed, piles = {}, {z: [(card, faces.get((*z, i))) for i, card in enumerate(xs)] for z, xs in end.items()}
     if final_slots is not None:
         original = {z: tuple(xs) for z, xs in piles.items()}
@@ -820,7 +821,7 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, dep
         view, x, y, z, cid = rows[n]
         if view == "CardMove":
             frm, to = place(y), place(z)
-            if to[1] in (GRAVE, OUT) and (xs := piles[to[:2]]):
+            if to[:2] in piles and (xs := piles[to[:2]]):
                 i = min(to[2], len(xs) - 1)
                 if departures is not None and (getattr(rows[n], "arrival", 0) or to[1] == OUT):
                     # A later promotion changes the slot, not the recorded
@@ -844,14 +845,14 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, dep
                 elif cid and xs[i][0] != cid:
                     i = next((k for k in range(len(xs) - 1, -1, -1) if xs[k][0] == cid), i)  # one that was used since lies behind it
                 xs.pop(i)
-            if frm[1] in (GRAVE, OUT):
+            if frm[:2] in piles:
                 cell = (cid, y >> 14 & 1)
                 piles[frm[:2]].insert(frm[2], cell)
                 if departures is not None and getattr(rows[n], "entry", None):
                     identify(cell, rows[n].entry)
                     removed.append((cell, rows[n].entry))
                     restored.add(id(cell))
-        elif view == "CardFlipTurn" and departures is not None and place(x)[1] == OUT:
+        elif view == "CardFlipTurn" and departures is not None and place(x)[1] == OUT and place(x)[:2] in piles:
             p, zone, index = place(x)
             xs = piles[p,zone]
             up = bool(x >> 14 & 1)
@@ -876,7 +877,7 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, dep
                 removed.append((cell, entry))
         elif view in ("CardLockon", "CardHappen"):
             spot = (x & 1, y & 255, y >> 8) if view == "CardLockon" else place(x)
-            if spot[1] in (GRAVE, OUT) and spot[2] < len(piles[spot[:2]]):  # it was put on the end when it was chosen: it lay further in before
+            if spot[:2] in piles and spot[2] < len(piles[spot[:2]]):  # it was put on the end when it was chosen: it lay further in before
                 xs = piles[spot[:2]]
                 original_slot = cell = xs[spot[2]]
                 if n in same or (departures is not None and view == "CardLockon" and z == 1

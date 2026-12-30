@@ -1102,7 +1102,12 @@ class Teller:
         events = self.rows[k:]
         shown, chain = target_links(events, self.facts.get("chain"))
         departed = {}
-        aimed = aims(events, end, (), faces, shown, chain, final_slots=final, departures=departed,
+        # A different pile may change repeatedly before we get another
+        # question. Its activations are already identified by arrival
+        # when processed in order. Reconstruct only the promoted groups.
+        watched = {(p,slot & 255) for (p,slot),ns in groups.items() if len(ns)>1}
+        aimed = aims(events, {key:end[key] for key in watched}, (), faces, shown, chain,
+                     final_slots=final, departures=departed,
                      final_entries=serials)
         for (p, slot), ns in groups.items():
             if len(ns) == 1:
