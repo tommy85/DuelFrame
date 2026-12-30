@@ -6,7 +6,7 @@ import itertools
 from ..md_prompts import SHOW_CARDS
 from . import engine as d
 from . import pending as queued
-from . import piles, eligibility, payments, coin, continuation, extra, display
+from . import piles, eligibility, payments, coin, continuation, extra, display, battle
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, FIRST, GRAVE, HAND, OUT, RITUAL_MONSTERS, SYNCHROS, SYSTEM, TUNERS
 from .ledger import place, returned_top
 
@@ -4535,6 +4535,10 @@ class Rules:
         if view == "RunDialog" and a == 11 and b == 56 and (mark := coin.choice(self)) is not None:
             self.stats["coin choice bound to public field status"] += 1
             return [say(mark)]
+        if (view == "RunDialog" and a == 3 and b == battle.NEGATE_ATTACK
+                and (answer := battle.negation(self)) is not None):
+            self.stats["attack choice bound to public battle result"] += 1
+            return [say(answer)]
         if view == "WaitInput" and a == 1:
             return [do(him, DECK, 0, 13)]
         if view == "WaitInput" and a <= 6:

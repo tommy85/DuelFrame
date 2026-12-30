@@ -10,7 +10,7 @@ import traceback
 from contextlib import contextmanager
 
 from ..cards import RACES
-from . import engine as d, extra, eligibility, coin, display, token_placement
+from . import engine as d, extra, eligibility, coin, display, token_placement, battle
 from .base import ERRORS, EXTRA, HAND, OUT, PENDING_PHASE, Drawn, Fail, Lost, Off, Point, differ
 from .land import ASKED
 from .ledger import orders, place
@@ -199,7 +199,7 @@ class Course:
     def settled(self):
         """The last of my questions before the chain that is worked on, or what is done now without one: how he answered up to there the log has
         told."""
-        row = self.begin(len(self.want))
+        row = battle.boundary(self, self.begin(len(self.want)))
         return next(
             (
                 k
