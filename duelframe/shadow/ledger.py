@@ -701,15 +701,26 @@ class Ledger:
 
 def target_links(rows, links):
     """Associate lock events with the visible targets of their own chain link."""
-    chain, link, shown = {x["number"]: x["targets"] for x in links or ()}, None, {}
+    links = links or ()
+    records = {x["number"]:x for x in links}
+    unique = collections.Counter(x["number"] for x in links)
+    chain = {n:x["targets"] for n,x in records.items() if unique[n] == 1}
+    attached,link,shown = set(),None,{}
     for n in range(len(rows) - 1, -1, -1):
         if rows[n][0] == "ChainEnd" and rows[n][3] == 1:
             break
         if rows[n][0] == "ChainSet":
-            link = rows[n][3]
+            _,owner,zone,link,mid = rows[n]
+            # A layer number by itself cannot identify a target if a
+            # duplicate snapshot or another activation claims that number.
+            record = records.get(link,{})
+            if (link in attached or any(record.get(k,v) != v
+                    for k,v in (("player",owner&1),("zone",zone),("card",mid)))):
+                chain.pop(link,None)
+            attached.add(link)
         elif rows[n][0] == "CardLockon" and not rows[n][3] and link in chain:
             shown[n] = link
-    return shown, chain
+    return {n:link for n,link in shown.items() if link in chain}, chain
 
 
 def orders(q, start, me, before=None):
@@ -931,7 +942,16 @@ def aims(rows, end, same, faces={}, shown={}, chain={}, *, final_slots=None, dep
                                    and (spot[1] == GRAVE or c[1])]
                         if id(cell) in serials:
                             raise ValueError("conflicting public target entry")
-                        if len(options) == 1 and options[0] is cell:
+                        # A later link can raise one member of an
+                        # earlier group again. Its only lock and only
+                        # surviving target identify the instance even
+                        # when another copy has the same printing.
+                        link = shown.get(n)
+                        sole = (link is not None and z == 0 and spot[1] == GRAVE
+                                and len(mine) == 1 and mine[0] is cell and cell is original_slot
+                                and chain.get(link) == [list(spot)]
+                                and sum(number == link for number in shown.values()) == 1)
+                        if (len(options) == 1 and options[0] is cell) or sole:
                             identify(cell,entry)
                 if (j := at(mine, cell)) >= 0:
                     del mine[j]

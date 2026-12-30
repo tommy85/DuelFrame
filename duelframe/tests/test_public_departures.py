@@ -151,6 +151,52 @@ class Departures(unittest.TestCase):
         aimed = aims(rows,end,(),shown=shown,chain=chain,departures={},final_entries=entries)
         self.assertIs(aimed[0],aimed[5])
 
+    def test_later_link_retargets_the_first_of_two_equal_printings(self):
+        t = self.fixture()
+        a,b,c,d = (Card(code,wire.OPEN,arrival=i,status=status)
+                   for i,code,status in ((1,90,0),(2,70,8),(3,80,0),(4,70,0)))
+        pile = t.field.pile(0,GRAVE)
+        pile.extend((a,b,c,d))
+        t.board["counts"][0][GRAVE] = 4
+        t.board["cards"] = [dict(player=0,locate=GRAVE,index=i,face_up=True,card_id=m)
+                            for i,m in enumerate((9,7,8,7))]
+        def lock(entry,mid):
+            item = PublicMove(["CardLockon",0,GRAVE | 3<<8,0,0])
+            item.target_entry,item.prior_card = entry,mid
+            return item
+        rows = [lock(4,7),lock(2,7),lock(3,8),["ChainSet",0,GRAVE,1,7],
+                ["CardHappen",16384,22,11<<16,22],lock(4,7),["ChainSet",0,0,2,22]]
+        t.rows = rows
+        links = [dict(number=n,targets=[[0,GRAVE,3]]) for n in (1,2)]
+        t.facts["chain"] = links
+        self.assertEqual(t.repeated_targets(0,rows[:3]),{0:d,1:b,2:c})
+        self.assertEqual(t.observed_order(0,GRAVE),[a,d,b,c])
+        self.assertEqual(pile,[a,b,c,d])
+        shown,chain = target_links(rows,links)
+        slots = {}
+        aimed = aims(rows,{(0,GRAVE):[9,7,8,7]},(),shown=shown,chain=chain,final_slots=slots,departures={})
+        self.assertIs(aimed[0],aimed[5])
+        self.assertIsNot(aimed[1],aimed[5])
+        self.assertEqual([slots[i][2] for i in (0,1,2,5)],[3,1,2,3])
+        for bad in ([*links,dict(number=2,targets=[[0,GRAVE,1]])],
+                    [links[0],dict(links[1],player=1)],
+                    [links[0],dict(links[1],zone=5)],
+                    [links[0],dict(links[1],card=23)]):
+            invalid,remaining = target_links(rows,bad)
+            self.assertNotIn(5,invalid)
+            with self.assertRaisesRegex(ValueError,"inconsistent public target printing"):
+                aims(rows,{(0,GRAVE):[9,7,8,7]},(),shown=invalid,chain=remaining,departures={})
+        self.assertNotIn(5,target_links(rows+[rows[6]],links)[0])
+        self.assertEqual(shown,target_links(rows,[links[0],dict(links[1],player=0,zone=0,card=22)])[0])
+        with self.assertRaisesRegex(ValueError,"conflicting public target entry"):
+            aims(rows,{(0,GRAVE):[9,7,8,7]},(),shown=shown,chain=chain,departures={},
+                 final_entries={(0,GRAVE,3):5})
+        with self.assertRaisesRegex(ValueError,"inconsistent public target printing"):
+            aims(rows,{(0,GRAVE):[9,7,8,7]},(),shown=shown,chain={**chain,2:[]},departures={})
+        rows[5].prior_card = 8
+        with self.assertRaisesRegex(ValueError,"inconsistent public target printing"):
+            aims(rows,{(0,GRAVE):[9,7,8,7]},(),shown=shown,chain=chain,departures={})
+
     def test_resolution_can_light_the_already_promoted_top_card(self):
         t = self.fixture()
         a,b = Card(70,wire.OPEN,arrival=1),Card(80,wire.OPEN,arrival=2)
