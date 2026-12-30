@@ -55,6 +55,59 @@ class ShuffledExit(unittest.TestCase):
             s.want[7][2:4] = src, dst
             self.assertIsNone(s.rebound_monster(1, 2, 4, came))
 
+    def test_a_late_disclosure_moves_the_returned_copy_cutoff_with_the_payment(self):
+        s = self.hand_history()
+        s.him = 0
+        s.released = {4:3}
+        s.want[2] = ["CardMove",9<<16,30,26,0]
+        s.stack[-1].came[2] = 14
+        self.assertTrue(s.turn_about())
+        self.assertEqual(s.stack[-1].came[1:3],[2,14])
+        self.assertEqual(s.released,{2:3})
+        self.assertEqual(s.stats["hidden deck exits rebound after hand shuffle"],1)
+
+    def test_no_cutoff_transfer_without_a_hidden_return_and_separate_exit(self):
+        for test in ("prior","future","zone","face","same","other","extra","collision","controller","later",
+                     "wrong owner","not an exit","named","open hand"):
+            s = self.hand_history()
+            s.him = 0
+            s.released = {4:3}
+            came = s.stack[-1].came
+            came[2] = 14
+            if test=="prior":
+                s.released[4] = 1
+            elif test=="future":
+                s.released[4] = len(came)+1
+            elif test=="zone":
+                s.want[1][3] = 16416
+            elif test=="face":
+                s.want[1][3] |= 1<<14
+            elif test=="named":
+                s.want[1][4] = 42
+            elif test=="open hand":
+                s.want[1][2] |= 1<<14
+            elif test=="wrong owner":
+                came[2] = 15
+            elif test=="not an exit":
+                s.want[2][3] = 30
+            elif test=="same":
+                came[2] = 4
+            elif test=="other":
+                came[1] = 6
+            elif test=="extra":
+                s.want[2][2] = 28
+            elif test=="collision":
+                s.released[2] = 1
+            elif test=="controller":
+                s.want[0][1] = 1
+            else:
+                s.want[2:2] = [["CardMove",0,30,32,0]]
+                came.insert(2,4)
+                s.released[4] += 1
+            before = s.released.copy()
+            s.rebound_release(0,2,4,came)
+            self.assertEqual(s.released,before,test)
+
     def test_a_tribute_set_is_not_a_face_down_special_summon(self):
         s = self.hand_history()
         s.want[6:9] = [["CardMove",8<<16,16392,16416,60],["CardMove",5<<16,26,32776,0],

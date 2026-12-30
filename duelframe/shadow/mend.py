@@ -421,6 +421,7 @@ class Mend:
                 self.stats["attack participants rebound at declaration"] += 1
             monsters = self.want[row][0] == "MonstShuffle"
             if self.want[row][0] == "HandShuffle":
+                self.rebound_release(row,one,two,self.stack[-1].came)
                 # Changing a hand assignment can put a monster's past
                 # summons and material use on the wrong copy. These are
                 # native per-instance records, independent of its slot.
@@ -444,6 +445,42 @@ class Mend:
                     self.exchange_history(p, one, two, row + 1, monsters)
             self.stats["cards that lay the other way round"] += 1
         return bool(some)
+
+    def rebound_release(self,shuffle,one,two,came):
+        """A later draw can retire the old name of a card returned to
+        the Deck. If a hand shuffle now assigns that return to another
+        instance, its cutoff must move with the return. A continuously
+        Set card cannot have left the Deck during that field stay."""
+        if not getattr(self,"released",None) or not one or not two or one==two:
+            return
+        p = self.want[shuffle][1]
+        if (self.want[shuffle]!=["HandShuffle",p,0,0,0] or p!=self.him
+                or one&1!=p or two&1!=p):
+            return
+        move = {}
+        for old,new in ((one,two),(two,one)):
+            at = self.released.get(old,0)-1
+            if (not shuffle+1<at<len(came) or self.want[at][0]!="CardMove"
+                    or self.want[at][2]!=p | DECK<<1 or came[at] in (0,one,two) or came[at]&1!=p):
+                continue
+            owner,zone,_ = place(self.want[at][3])
+            if zone==DECK or zone>OUT or zone>=HAND and owner!=p:
+                continue
+            # A marker predating the exchanged portion, or a card
+            # already elsewhere by this exit, is not interchangeable.
+            prior = next((i for i in range(at-1,shuffle,-1)
+                          if came[i]==old and self.want[i][0]=="CardMove"),None)
+            if prior is None:
+                continue
+            _,_,src,dst,mid = self.want[prior]
+            if not mid and not src>>14 and place(src)[:2]==(p,HAND) and dst==p | DECK<<1:
+                move[new] = at+1
+        if not move or len(move)==1 and next(iter(move)) in self.released:
+            return
+        for other in (one,two):
+            self.released.pop(other,None)
+        self.released.update(move)
+        self.stats["hidden deck exits rebound after hand shuffle"] += len(move)
 
     def rebound_target(self, shuffle, one, two):
         """A late hand disclosure can exchange two face-down occupants.
