@@ -558,10 +558,10 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             face = bool(b >> 14 & 1)
             if i is None or not card or self.card(want[i]) != card or up[want[i]] == face:
                 continue
-            j = next((j for j in slots.values() if self.card(want[j]) == card and up[want[j]] == face
-                      and (want[i] in sources or want[j] in sources)), None)
-            if j is None:
+            matches = [j for j in slots.values() if self.card(want[j]) == card and up[want[j]] == face]
+            if len(matches) != 1 or not sources.intersection((want[i],want[matches[0]])):
                 continue
+            j, = matches
             if self.hand_swap(m, stays, want, i, j):
                 self.stats["hand copies identified by exit face"] += 1
 
@@ -723,8 +723,11 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         want = [u or spare.pop() for u in want] if want.count(0) == len(spare) else want
         if p == self.him:
             self.hand_disclosures(m, p, have, want)
-            if self.public.chain:
-                self.hand_faces(m, p, have, want)
+        if self.public.chain:
+            # We know our own names, but only the exit face distinguishes
+            # the activated copy from a namesake after a shuffle.
+            self.hand_faces(m, p, have, want)
+            if p == self.him:
                 self.hidden_chain_source(m, p, have, want)
         if self.say and have != want:
             self.say(

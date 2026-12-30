@@ -1717,6 +1717,40 @@ import duelframe.shadow
                     self.assertEqual([[5, 7][s.book.of[t] - 1] for t in mixed], want)
                 self.assertEqual(s.book.crossed, [])
 
+    def test_own_activated_hand_copy_leaves_from_the_exposed_slot_after_shuffle(self):
+        for p in (0,1):
+            for copies in (2,3):
+                for open_slots in ((0,),(0,1)):
+                    with self.subTest(p=p,copies=copies,open_slots=open_slots):
+                        s = Shadow.__new__(Shadow)
+                        s.me,s.him,s.say = p,1-p,None
+                        s.book,s.stats = Ledger(lambda card,kind:True),collections.Counter()
+                        hand = [2*i+p for i in range(1,copies+1)]
+                        original = hand.copy()
+                        sources = [s.book.new(i) for i in range(copies)]
+                        for t in sources:
+                            s.book.learn(t,39)
+                        mixed = s.book.mix(0,sources)
+                        # Only the first copy activated. An unrelated
+                        # exposed namesake still prevents a unique match.
+                        s.public = SimpleNamespace(chain=[dict(player=p,zone=base.HAND,uid=hand[0])])
+                        s.e = lambda name,player,z,i: int(i in open_slots)
+                        s.card = lambda uid:39
+                        s.want = [["HandShuffle",p,0,0,0],
+                                  ["CardMove",6<<16,16384|((copies-1)<<6)|26|p,16416|p,39]]
+                        s.book.about = [0,mixed[-1]]
+                        s.pile = lambda player,zone:hand.copy()
+                        s.owner = lambda w:original[w-1]
+                        def exchange(player,zone,i,j):
+                            hand[i],hand[j] = hand[j],hand[i]
+                        s.exchange = exchange
+                        s.arrange(0)
+                        expected = original.copy()
+                        if len(open_slots) == 1:
+                            expected[0],expected[-1] = expected[-1],expected[0]
+                        self.assertEqual(hand,expected)
+                        self.assertEqual([s.owner(s.book.of[t]) for t in mixed],expected)
+
     def test_two_unseen_banished_cards_return_in_effect_order(self):
         book = Ledger(lambda card, kind: True)
         book.read([
