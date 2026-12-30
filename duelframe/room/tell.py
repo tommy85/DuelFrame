@@ -427,6 +427,64 @@ class Teller:
             raise ValueError("ambiguous public pile departure")
         return others[0]
 
+    def vacant_until_snapshot(self, rows, player, zones, finished):
+        """The two seats can receive their next questions at different
+        links or even on different turns. Verify the intervening public
+        chain and reject any possible use of the two field cells."""
+        links = {n:source[:3] for n,source in self.chain_cards.items() if n < finished}
+        if links and (len(links) != finished-1 or set(links) != set(range(1,finished))):
+            return False
+        excluded = self.disabled | self.negated
+        resolving = bool(links)
+        stage = None
+        for kind,a,b,c,mid in rows:
+            if kind == "Idle":
+                continue
+            if kind in ("ChainSet","ChainRun","ChainStep","ChainEnd"):
+                actor = a&1,b,self.code(mid)
+                if not actor[2] or a != 257*actor[0] or actor[0] == player and b in zones:
+                    return False
+                if kind == "ChainSet":
+                    if resolving or c != len(links)+1:
+                        return False
+                    if c == 1:
+                        excluded = set()
+                    links[c] = actor
+                    continue
+                link = len(links)
+                if (not link or links.get(link) != actor or link in excluded
+                        or c != (0 if kind == "ChainStep" else link)):
+                    return False
+                if kind == "ChainRun":
+                    if stage is not None:
+                        return False
+                    resolving = True
+                elif stage is None or kind == "ChainStep" and stage != "ChainRun":
+                    return False
+                if kind == "ChainEnd":
+                    del links[link]
+                    resolving = bool(links)
+                    stage = None
+                else:
+                    stage = kind
+                continue
+            if kind in ("PhaseChange","TurnChange","BattleAttack"):
+                if links or (kind == "BattleAttack" and
+                             (a & 1 == player and a >> 8 in zones or b == player and c in zones)):
+                    return False
+            elif kind == "CardMove":
+                if any(place(v)[0] == player and place(v)[1] in zones for v in (b,c)):
+                    return False
+            elif kind == "CardHappen":
+                if place(a)[0] == player and place(a)[1] in zones:
+                    return False
+            elif kind == "CardLockon":
+                if a & 1 == player and b & 255 in zones:
+                    return False
+            elif kind not in ("HandShuffle","DeckShuffle"):
+                return False
+        return True
+
     def empty_relocation(self, k, reason, old, new, card):
         """A declined optional relocation can report two empty zones.
         An SDK move would create an unobserved face-down monster there."""
@@ -441,32 +499,8 @@ class Teller:
                 or (p, zone, self.code(source)) != self.running_link):
             return False
         zones = old >> 1, new >> 1
-        # We may get the next question inside an earlier chain link.
-        # Its public resolution markers do not occupy either endpoint.
-        link,stage = n,None
-        for kind, a, b, c, mid in self.rows[k+2:]:
-            if kind == "Idle":
-                continue
-            if kind in ("ChainRun","ChainStep","ChainEnd"):
-                if kind == "ChainRun":
-                    if stage is not None or link <= 1:
-                        return False
-                    link -= 1
-                elif stage is None or kind == "ChainStep" and stage != "ChainRun":
-                    return False
-                known = self.chain_cards.get(link)
-                if (not known or not known[2] or link in self.disabled or link in self.negated
-                        or a != 257*known[0] or (b,self.code(mid)) != known[1:3]
-                        or c != (0 if kind == "ChainStep" else link)):
-                    return False
-                stage = None if kind == "ChainEnd" else kind
-                continue
-            if (stage is not None or kind not in ("PhaseChange","BattleAttack")
-                    or link > 1 and link-1 in self.chain_cards):
-                return False
-            link = 0
-            if kind == "BattleAttack" and ((a & 1 == p and a >> 8 in zones) or (b == p and c in zones)):
-                return False
+        if not self.vacant_until_snapshot(self.rows[k+2:],p,zones,n):
+            return False
         for kind, _, b, c, _ in reversed(self.rows[:k]):
             if kind == "ChainStep":
                 break

@@ -61,6 +61,34 @@ class Relocation(unittest.TestCase):
             t.rows.pop()
         t.rows.extend([["ChainRun",257,12,1,77],["ChainStep",257,12,0,77]])
         self.assertTrue(t.empty_relocation(0,*t.rows[0][1:]))
+        del t.chain_cards[2]
+        del t.rows[2:5]
+        self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+
+    def test_both_seats_ignore_the_same_empty_move_despite_different_next_questions(self):
+        t = self.t
+        t.chain_cards = {2:(0,9,17,11),1:(0,16,17,12)}
+        t.rows.append(["ChainSet",0,6,2,77])
+        self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+        t.rows.pop()
+        t.rows.extend([["ChainRun",0,16,1,77],["ChainStep",0,16,0,77]])
+        self.assertTrue(t.empty_relocation(0,*t.rows[0][1:]))
+        t.rows.extend([["CardMove",0,30,16416,77],["DeckShuffle",0,0,0,0],
+                       ["ChainEnd",0,16,1,77],["PhaseChange",0,3,0,0],
+                       ["CardHappen",16396,77,720896,77],["CardLockon",1,4,0,0],
+                       ["ChainSet",0,6,1,77],["ChainRun",0,6,1,77],["ChainStep",0,6,0,77],
+                       ["CardMove",65536,16393,16389,77],["ChainEnd",0,6,1,77],
+                       ["BattleAttack",1536,1,2,0],["TurnChange",1,0,0,0]])
+        t.CardMove(0,*t.rows[0][1:])
+        self.assertEqual(t.out,[])
+        for row in (["CardMove",0,30,8,0],["CardMove",0,16384,16416,77],
+                    ["CardLockon",0,4,0,0],["CardHappen",16384,77,0,77],["MonstShuffle",0,1,0,0]):
+            with self.subTest(row=row):
+                t.rows.append(row)
+                self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+                t.rows.pop()
+        del t.rows[10]
+        self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
 
     def test_anonymous_monsters_and_later_moves_remain_real(self):
         t = self.t
