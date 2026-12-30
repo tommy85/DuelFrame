@@ -180,6 +180,83 @@ class Numeric(unittest.TestCase):
         self.assertTrue(pending.observed_payment(s,[("DuelDlgSetResult",2)]))
         self.assertEqual(pending.word(s.e.work,pending.COST_MASK),4)
 
+    def summon_trigger(self, *, grave=False, replacement=False):
+        s = self.resolved()
+        s.want = s.want[:12]
+        s.arrivals.by_row.clear()
+        self.board["counts"][0][GRAVE] = 3
+        self.board["cards"][-2]["card_id"] = 101
+        self.board["cards"].append(dict(player=0,locate=GRAVE,index=2,card_id=102,face_up=True))
+        self.board.update(turn=1,turn_player=0,phase=2)
+        s.e.side_effect = lambda op,*args: {"DuelGetCurrentPhase":2,"DuelWhichTurnNow":0}.get(op,1)
+        name = 103
+        if replacement:
+            name = 105
+            payments.PRINTED[name] = (33,1,1,3)
+            self.zones[DECK].append(20)
+            self.board["cards"][-2]["card_id"] = name
+            self.board["counts"][0][GRAVE] += 1
+            self.board["cards"].append(dict(player=0,locate=GRAVE,index=3,card_id=103,face_up=True))
+            s.arrivals.entered[4] = 14
+            s.want.extend([["CardHappen",slot(4),103,11<<16,103],
+                           ["CardMove",1<<24 | 8<<16,slot(4),slot(GRAVE,3),103],
+                           ["ChainSet",0,4,1,103],["ChainRun",0,4,1,103],["ChainStep",0,4,0,103],
+                           ["CardMove",3<<16,slot(DECK,up=False),slot(4),name],
+                           ["RunSpSummon",slot(4),0,0,name],["CutinSuccess",0,0,4,name],
+                           ["DeckShuffle",0,0,0,0],["ChainEnd",0,4,1,103]])
+        s.want.append(["CardHappen",slot(4),name,12<<16,name])
+        link = dict(number=1,state=0,card=name,effect=12,player=0,zone=4,now=[0,4,0],targets=[])
+        if grave:
+            # The first payment, not the last, moves to the top.
+            s.arrivals.by_row[len(s.want)] = (2,0,GRAVE,101)
+            s.want.append(["CardLockon",0,GRAVE | 2<<8,0,0])
+            link["targets"] = [[0,GRAVE,2]]
+            for row in self.board["cards"]:
+                if row["locate"] == GRAVE and row["index"] in (1,2):
+                    row["index"] = 3-row["index"]
+        s.want.append(["ChainSet",0,4,1,name])
+        s.asked[0]["end"] = len(s.want)
+        s.asked[0]["said"][0]["facts"].update(locked=[],chain=[link],
+            happened=[dict(turn=1,card=name,player=0,zone=4,effect=12)])
+        if replacement:
+            s.asked[0]["said"][0]["facts"]["happened"].insert(0,dict(turn=1,card=103,player=0,zone=4,effect=11))
+        return s,link
+
+    def test_a_new_activation_can_belong_to_the_replacement_in_the_summoned_zone(self):
+        for replaced in (False,True):
+            s,link = self.summon_trigger(replacement=replaced)
+            self.assertEqual(pending.equipment_count(s),2)
+            for field,value in (("targets",[[0,3,0]]),("effect",13),("now",[0,2,0])):
+                with patch.dict(link,{field:value}):
+                    self.assertIsNone(pending.equipment_count(s))
+            for at in (7,-2,-1):
+                s.want[at][4] += 1
+                self.assertIsNone(pending.equipment_count(s))
+                s.want[at][4] -= 1
+            if replaced:
+                for at,index in ((12,1),(12,2),(12,3),(12,4),(13,4),(14,2),(17,4),(18,4),(19,4),(21,4)):
+                    s.want[at][index] += 1
+                    self.assertIsNone(pending.equipment_count(s),(at,index))
+                    s.want[at][index] -= 1
+                s.want[13][1] = 0
+                self.assertIsNone(pending.equipment_count(s))
+                s.want[13][1] = 1<<24 | 8<<16
+                s.want[12][0] = "CardUpdate"
+                self.assertIsNone(pending.equipment_count(s))
+
+    def test_the_new_grave_target_requires_a_live_arrival_and_the_exact_promoted_order(self):
+        s, link = self.summon_trigger(grave=True)
+        self.assertEqual(pending.equipment_count(s),2)
+        for target in ([],[[1,GRAVE,2]],[[0,GRAVE,1]]):
+            with patch.dict(link,{"targets":target}):
+                self.assertIsNone(pending.equipment_count(s))
+        for ref in (None,(3,0,GRAVE,102),(2,1,GRAVE,101),(2,0,GRAVE,102)):
+            with patch.dict(s.arrivals.by_row,{len(s.want)-2:ref}):
+                self.assertIsNone(pending.equipment_count(s))
+        with patch.dict(self.board["cards"][-1],{"card_id":101}):
+            self.assertIsNone(pending.equipment_count(s))
+        self.assertEqual(pending.word(s.e.work,pending.COST_MASK),0)
+
     def new_field_link(self):
         s = self.resolved()
         self.zones[9] = [20]

@@ -1156,14 +1156,43 @@ def later_grave_link(s,packet,end,stop):
             and link.get("now") == [p,GRAVE,index])
 
 
-def later_field_link(s,packet,closed,stop,z,mid):
+def replacement_trigger(s,packet,middle,zone,first,current):
+    """A monster paid itself to summon a new occupant of the same slot.
+    Check the intervening activation and cost as well as the two field
+    stays and the full grave order verified by the caller.
+    """
+    p = s.him
+    changes = packet["facts"]["happened"]
+    if len(middle) < 10 or len(changes) < 2 or not s.same_monster(middle[:-10],(p,zone)):
+        return False
+    act,pay,opened,run,step,move,_,_,shuffle,close = middle[-10:]
+    effect = act[3] >> 16
+    link = [257*p,zone,1,first]
+    return (bool(effect) and changes[-2] == dict(player=p,zone=zone,card=first,
+                turn=packet["frame"]["board"]["turn"],effect=effect)
+            and act == ["CardHappen",p | zone<<1 | 1<<14,first,effect<<16,first]
+            and pay == ["CardMove",1<<24 | 8<<16,pay[2],pay[3],first]
+            and place(pay[2]) == (p,zone,0) and pay[2]>>14 in (1,3)
+            and place(pay[3])[:2] == (p,GRAVE) and pay[3]>>14 == 1
+            and opened == ["ChainSet",*link] and run == ["ChainRun",*link]
+            and step == ["ChainStep",257*p,zone,0,first]
+            and move == ["CardMove",3<<16,p | DECK<<1,move[3],current]
+            and place(move[3]) == (p,zone,0)
+            and shuffle == ["DeckShuffle",p,0,0,0] and close == ["ChainEnd",*link])
+
+
+def later_field_link(s,packet,closed,stop,z,mid,landed,monster):
     """The first response after a paid summon may belong to a different
     activation. Check its source and target against an uninterrupted
     field stay. Never use a later link to set the size of the cost."""
-    if closed+3 > stop:
+    if closed+2 > stop:
         return False
     p,board,facts = s.him,packet["frame"]["board"],packet["facts"]
-    act,detail,row = s.want[stop-3:stop]
+    start = stop-2 if s.want[stop-2][0] == "CardHappen" else stop-3
+    if start < closed:
+        return False
+    act,row = s.want[start],s.want[stop-1]
+    detail = s.want[stop-2] if start == stop-3 else None
     where,card = row[2],row[4]
     if (row != ["ChainSet",p*257,where,1,card] or not 0 <= where < HAND or not card
             or not (link := s.arrival_link(packet,row)) or not (effect := link.get("effect"))
@@ -1175,7 +1204,7 @@ def later_field_link(s,packet,closed,stop,z,mid):
         return False
     # The intervening chains must all have closed. A phase transition
     # is possible while this seat has nothing to activate.
-    middle = s.want[closed:stop-3]
+    middle = s.want[closed:start]
     if not observed_phases(s,middle,board) or not later_links(middle,()):
         return False
 
@@ -1185,11 +1214,14 @@ def later_field_link(s,packet,closed,stop,z,mid):
                 or not cells[0]["card_id"] or board["counts"][side][zone] != 1+cells[0].get("overlay",0)):
             return 0
         name = cells[0]["card_id"]
+        if (side,zone) == (p,landed):
+            if s.same_monster(middle,(p,landed)):
+                return name if name == monster else 0
+            return name if replacement_trigger(s,packet,middle,landed,monster,name) else 0
         if (side,zone) == (p,z):
-            # field_history already proved the entire occupancy here.
             return name
         address = side | zone<<1 | 1<<14
-        for i in range(stop-4,s.cursor-1,-1):
+        for i in range(start-1,s.cursor-1,-1):
             event = s.want[i]
             if s.same_monster([event],(side,zone)):
                 continue
@@ -1199,7 +1231,7 @@ def later_field_link(s,packet,closed,stop,z,mid):
                     and place(s.want[i-2][2])[:2] == (side,HAND) and not s.want[i-2][2]>>14
                     and s.want[i-2][3:] == [side | zone<<1,0] and side == p
                     and vacant(s,side,zone,i-2) and hand_origin(s,packet,i-2,stop,revealed=name)
-                    and i+6 <= stop-3 and s.want[i+1:i+6] == [
+                    and i+6 <= start and s.want[i+1:i+6] == [
                         ["CardHappen",address,name,0,name],["ChainSet",257*side,zone,1,name],
                         ["ChainRun",257*side,zone,1,name],["ChainStep",257*side,zone,0,name],
                         ["ChainEnd",257*side,zone,1,name]]):
@@ -1213,8 +1245,21 @@ def later_field_link(s,packet,closed,stop,z,mid):
 
     if visible(p,where) != card:
         return False
+    if detail is None:
+        return (where == landed and link.get("targets") == []
+                and (not middle or middle[-1][0] == "ChainEnd"))
     if detail[0] == "CardLockon":
         side,zone = detail[1:3]
+        if side == p and zone & 255 == GRAVE and where == landed:
+            # The activated monster and its target need not be the
+            # same cards as the preceding summon and its payment.
+            # resolved_grave also checks the promoted copy, order and
+            # all intermediate movements against the public pile.
+            index = zone >> 8
+            ref = s.arrivals.by_row.get(stop-2)
+            return (detail[3:] == [0,0] and link.get("targets") == [[p,GRAVE,index]]
+                    and 0 <= index < board["counts"][p][GRAVE] and bool(ref)
+                    and ref[1:3] == (p,GRAVE) and bool(ref[3]))
         return (side in (0,1) and 0 <= zone < 7 and detail[3:] == [0,0]
                 and link.get("targets") == [[side,zone,0]] and bool(visible(side,zone)))
     # The original monster itself was paid into the grave by this
@@ -1242,10 +1287,7 @@ def completed_equipment(s, packet, stop, z, mid):
         return None
     if s.want[end+3:end+5] == [["CardDisable",0,0,1,mid],["ChainEnd",*link]]:
         return end if packet["facts"].get("chain") == [] and s.want[stop-1][0] != "ChainSet" else None
-    if (end+9 > stop or s.want[end+3] != ["ChainStep",257*p,z,0,mid]
-            or (packet["facts"].get("chain") != [] or s.want[stop-1][0] == "ChainSet")
-            and not later_grave_link(s,packet,end,stop)
-            and not later_field_link(s,packet,end+9,stop,z,mid)):
+    if end+9 > stop or s.want[end+3] != ["ChainStep",257*p,z,0,mid]:
         return None
     move,summon,success,shuffle,close = s.want[end+4:end+9]
     dst,monster = move[3:]
@@ -1258,7 +1300,13 @@ def completed_equipment(s, packet, stop, z, mid):
             or success[:3] != ["CutinSuccess",p,0] or success[3] not in (4,0x4004) or success[4] != monster
             or shuffle != ["DeckShuffle",p,0,0,0] or close != ["ChainEnd",*link]):
         return None
-    return end if field_history(s,packet,end+9,stop,place(dst),monster) else None
+    if not field_history(s,packet,end+9,stop,place(dst),monster):
+        return None
+    if ((packet["facts"].get("chain") != [] or s.want[stop-1][0] == "ChainSet")
+            and not later_grave_link(s,packet,end,stop)
+            and not later_field_link(s,packet,end+9,stop,z,mid,place(dst)[1],monster)):
+        return None
+    return end
 
 
 def amount(s):
