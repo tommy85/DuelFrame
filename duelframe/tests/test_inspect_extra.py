@@ -235,6 +235,45 @@ class Inspections(unittest.TestCase):
                 self.assertIs(t.field.extra_shown[1][0], face)
                 self.assertEqual(struct.unpack("<I3B", t.out[-1][4:]), (code, 1-first, wire.EXTRA, 3))
 
+    def immediate_banish(self, me=0, first=0):
+        t,group = self.link(me,mode=None,first=first)
+        t.rows = [["CardLockon",1,14,2,4386],["CardMove",0,29|128|16384,35|16384,4386],
+                  ["ChainEnd",0,8,2,18196]]
+        t.CardLockon(0,*t.rows[0][1:])
+        return t,group
+
+    def test_disclosed_top_banish_uses_the_object_the_seat_saw(self):
+        for me in (0,1):
+            for first in (0,1):
+                t,group = self.immediate_banish(me,first)
+                pile = t.field.pile(1,EXTRA_DECK)
+                shown = pile[0]
+                t.CardMove(1,*t.rows[1][1:])
+                self.assertIs(t.field.pile(1,17)[0],shown)
+                self.assertEqual([c.code for c in pile],[me*code for code in group[1:]])
+                self.assertEqual(t.out[-2][8:11],t.out[-1][5:8])
+                self.assertEqual(t.out[-1][5:9],bytes((1-first,wire.EXTRA,0,8)))
+                if not me:
+                    # A later reveal can name either remaining unknown back.
+                    t.rows = [["CardLockon",1,14,2,7734],["CardLockon",1,270,2,11263]]
+                    t.CardLockon(0,*t.rows[0][1:])
+                    self.assertEqual([c.code for c in pile],group[1:])
+
+    def test_top_banish_needs_the_same_live_link_and_closed_pile(self):
+        for why in ("link","disabled","actor","source","destination","public","name","shuffle","gap"):
+            with self.subTest(why=why):
+                t,group = self.immediate_banish()
+                if why == "link": t.rows[-1][3] += 1
+                if why == "actor": t.rows[-1][1] = 257
+                if why == "disabled": t.disabled.add(2)
+                if why == "source": t.rows[1][2] -= 64
+                if why == "destination": t.rows[1][3] ^= 1
+                if why == "public": t.field.pile(1,EXTRA_DECK)[-1].position = wire.OPEN
+                if why == "name": t.rows[0][4] = 7734
+                if why == "shuffle": t.shuffle_extra(1)
+                if why == "gap": t.rows.insert(1,["Idle",0,0,0,0])
+                self.assertIsNone(t.disclosed_banish(len(t.rows)-2,1,group[0]))
+
     def test_new_unnamed_extra_highlight_clears_placement(self):
         for mixed in (False, True):
             t, _ = self.link(0, mode=None)

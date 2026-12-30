@@ -504,6 +504,8 @@ class Teller:
         x = top or self.leaving(b, code, getattr(row,"entry",0), getattr(row,"back",0),
                                 getattr(row,"extra_entry",0),
                                 summon=why == SPECIAL and mine and new[1] < 7 and not new[2]) or Card(code)
+        if old[1] == EXTRA_DECK and new[1] == BANISHED:
+            x = self.disclosed_banish(k,old[0],code) or x
         if (old[1] == EXTRA_DECK and old[0] != new[0] and new[1] < 7 and not new[2]
                 and why == SPECIAL and not b >> 14 & 1 and not getattr(row,"extra_entry",0)):
             matches = [obj for obj in self.confirmed_extra(old[0]) if obj.code == code]
@@ -1103,6 +1105,27 @@ class Teller:
                or self.field.extra_shown[owner].get(order) is not obj for order,i,obj,code in rows):
             return ()
         return tuple(obj for _,_,obj,_ in rows)
+
+    def disclosed_banish(self, k, owner, code):
+        """An immediately banished reveal can leave from the top of
+        MD's display. Preserve the closed object already sent in CONFIRM_CARDS."""
+        if not code or not k or k+1 >= len(self.rows):
+            return None
+        shown = self.confirmed_extra(owner)
+        if len(shown) != 1 or shown[0].code != code:
+            return None
+        lock,move,end = self.rows[k-1:k+2]
+        pile = self.field.pile(owner,EXTRA_DECK)
+        if (lock[:4] != ["CardLockon",owner,EXTRA_DECK,2] or self.code(lock[4]) != code
+                or getattr(lock,"extra_entry",0) or getattr(move,"extra_entry",0)
+                or move[:2] != ["CardMove",0] or move[2] >> 14 != 1 or move[3] >> 14 != 1
+                or place(move[2]) != (owner,EXTRA_DECK,len(pile)-1)
+                or place(move[3]) != (owner,BANISHED,len(self.field.pile(owner,BANISHED)))
+                or any(x.position & OPEN for x in pile)
+                or end[0] != "ChainEnd" or end[3] != self.resolving
+                or (end[1]&1,end[2],self.code(end[4])) != self.running_link):
+            return None
+        return shown[0]
 
     def bind_extra_display(self, owner, rows):
         # Main Deck Pendulums in this pile are already face-up. A
