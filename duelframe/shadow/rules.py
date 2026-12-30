@@ -3083,7 +3083,7 @@ class Rules:
             return None
         move,placed,up,shown,down,shuffle,end = self.want[at:at+7]
         mid,zone = shown[4],placed[2]
-        if (not mid or not 7 <= zone <= 11 or self.e("DuelGetCardNum",p,zone)
+        if (not mid or not 7 <= zone <= 11
                 or self.want[at-2:at] != [["ChainRun",*link],["ChainStep",p*257,link[1],0,link[3]]]
                 or not self.uids[at-2] or self.public.chain[link[2]-1].get("uid") != self.uids[at-2]
                 or move != ["CardMove",11<<16,p | DECK<<1,p | zone<<1,0]
@@ -3098,7 +3098,9 @@ class Rules:
                 and reserved&1 == p and self.whose(at) in (0,reserved)
                 and len(deck) == self.e("DuelGetCardNum",p,DECK) and all(deck)
                 and len(deck) == len(set(deck)) and self.uids[at-2] not in deck):
-            return reserved,mid
+            # A blocked destination contradicts this observed placement.
+            # It cannot be replaced with another selectable zone.
+            return False if self.e("DuelGetCardNum",p,zone) else (reserved,mid)
 
     def deck_placement(self):
         """A single public deck-to-field move binds both the selected
@@ -4718,6 +4720,16 @@ class Rules:
                     if len({s[0] for s in pair if s[1] < 7}) == 2 and len(visible) == 1:
                         return [do(*there[next(iter(visible))], 12)]
             if a == 7:
+                if (b and c == -1 and rows and rows[0][:3] == ["CardMove",11<<16,him | DECK<<1]
+                        and (named := self.reserved_set()) is not None):
+                    # The card name is published on the following flip,
+                    # but the very first move already states its zone.
+                    # A later use of the same card cannot relocate it.
+                    slot = place(rows[0][3])
+                    if not named or b != named[0] or slot not in there:
+                        return []
+                    self.stats["revealed set at published position"] += 1
+                    return [do(*there[slot],12)]
                 if (b and rows and rows[0][:2] == ["CardMove",13<<16]
                         and (placed := self.deck_placement()) and placed[0]==b and placed[2] in there):
                     self.stats["deck placement at published position"] += 1
@@ -5502,7 +5514,9 @@ class Rules:
             self.stats["hand and deck payment bound by public grave exits"] += 1
             return [d.submit(e, view, b, decision)]
         if (not multi and not taken and b == 6 and low == high == 1 and rows
-                and rows[0][:3] == ["CardMove",11<<16,him | DECK<<1] and (named := self.reserved_set())):
+                and rows[0][:3] == ["CardMove",11<<16,him | DECK<<1] and (named := self.reserved_set()) is not None):
+            if not named:
+                return []
             found = piles.menu_instance(cards,range(len(cards)),named[1],named[0],him,DECK,self.pile(him,DECK))
             if found is None:
                 return []

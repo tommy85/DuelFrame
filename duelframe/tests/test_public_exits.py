@@ -386,6 +386,28 @@ class PublicExits(unittest.TestCase):
         s.reserve(2,11)
         s.reserve(1,9)
         self.assertEqual(s.ways(),[[("DuelListSetCardExData",1,1),("DuelListSetIndex",1)]])
+        # Neither a later action in another slot nor an equally named
+        # card in the original menu supplies the destination.
+        s.want.append(["CardMove",4<<16,27,16407,91])
+        s.asked[0]["end"] += 1
+        s.e.slots.return_value = [(1,11,0),(1,7,0)]
+        s.e.side_effect = lambda op,*args:4096 if op=="DuelComGetCommandMask" else (2 if args==(1,DECK) else 0)
+        s.waiting = ("WaitInput",7,11,-1,1)
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",1,7,0,12)]])
+        s.waiting = ("WaitInput",7,9,-1,1)
+        self.assertEqual(s.ways(),[])
+        s.e.slots.return_value = [(1,11,0)]
+        s.waiting = ("WaitInput",7,11,-1,1)
+        self.assertEqual(s.ways(),[])
+        original = s.e.side_effect
+        s.e.side_effect = lambda op,*args:1 if op=="DuelGetCardNum" and args==(1,7) else original(op,*args)
+        self.assertIs(s.reserved_set(),False)
+        self.assertEqual(s.ways(),[])
+        s.waiting = ("RunList",1,6,0,1)
+        self.assertEqual(s.ways(),[])
+        s.e.side_effect = original
+        s.want.pop()
+        s.asked[0]["end"] -= 1
         for i,k in ((0,3),(2,1),(2,2),(2,3),(3,2),(4,4),(5,2),(6,1),(7,1),(8,3)):
             s.want[i][k] ^= 1
             self.assertIsNone(s.reserved_set(),(i,k))

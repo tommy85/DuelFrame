@@ -55,6 +55,18 @@ class ShuffledExit(unittest.TestCase):
             s.want[7][2:4] = src, dst
             self.assertIsNone(s.rebound_monster(1, 2, 4, came))
 
+    def test_a_tribute_set_is_not_a_face_down_special_summon(self):
+        s = self.hand_history()
+        s.want[6:9] = [["CardMove",8<<16,16392,16416,60],["CardMove",5<<16,26,32776,0],
+                       ["CardSet",0,4,1,0]]
+        s.stack[-1].came[6] = 12
+        self.assertIsNone(s.rebound_monster(1,2,4,s.stack[-1].came))
+        self.assertTrue(s.turn_about())
+        self.assertIsNone(s.book.changed)
+        self.assertEqual(s.stack[-1].came[6:8],[12,2])
+        s.want[7][1] = 3<<16
+        self.assertEqual(s.rebound_monster(1,2,4,s.stack[-1].came),4)
+
     def test_late_pile_replacement_rebuilds_a_direct_summon_even_after_chain_end(self):
         for zone in (base.DECK, base.EXTRA):
             s = self.hand_history()

@@ -380,8 +380,13 @@ class Mend:
         for n in range(since, len(came)):
             if came[n] not in (one, two):
                 continue
-            view, _, src, dst, _ = self.want[n]
+            view, action, src, dst, _ = self.want[n]
             if view != "CardMove" or place(dst)[1] >= 7 or place(dst)[2]:
+                continue
+            # A normal Set, even with a Tribute, has no summon history.
+            # Rebind its hidden slot in place. A face-down Special
+            # Summon still belongs to the summoned instance.
+            if action >> 16 & 255 == 5:
                 continue
             if place(src)[1] >= 7 or place(src)[2]:
                 return self.begin(n)
