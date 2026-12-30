@@ -438,11 +438,33 @@ class Teller:
         p = old & 1
         view, owner, zone, n, source = self.rows[k+1]
         if (view != "ChainEnd" or n != self.resolving or owner & 1 != p
-                or (p, zone, self.code(source)) != self.running_link
-                or any(row[0] not in ("Idle", "PhaseChange", "BattleAttack") for row in self.rows[k+2:])):
+                or (p, zone, self.code(source)) != self.running_link):
             return False
         zones = old >> 1, new >> 1
-        for kind, a, b, c, _ in self.rows[k+2:]:
+        # We may get the next question inside an earlier chain link.
+        # Its public resolution markers do not occupy either endpoint.
+        link,stage = n,None
+        for kind, a, b, c, mid in self.rows[k+2:]:
+            if kind == "Idle":
+                continue
+            if kind in ("ChainRun","ChainStep","ChainEnd"):
+                if kind == "ChainRun":
+                    if stage is not None or link <= 1:
+                        return False
+                    link -= 1
+                elif stage is None or kind == "ChainStep" and stage != "ChainRun":
+                    return False
+                known = self.chain_cards.get(link)
+                if (not known or not known[2] or link in self.disabled or link in self.negated
+                        or a != 257*known[0] or (b,self.code(mid)) != known[1:3]
+                        or c != (0 if kind == "ChainStep" else link)):
+                    return False
+                stage = None if kind == "ChainEnd" else kind
+                continue
+            if (stage is not None or kind not in ("PhaseChange","BattleAttack")
+                    or link > 1 and link-1 in self.chain_cards):
+                return False
+            link = 0
             if kind == "BattleAttack" and ((a & 1 == p and a >> 8 in zones) or (b == p and c in zones)):
                 return False
         for kind, _, b, c, _ in reversed(self.rows[:k]):

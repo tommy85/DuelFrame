@@ -28,6 +28,40 @@ class Relocation(unittest.TestCase):
             self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
             t.rows[row][field] = old
 
+    def test_resolving_a_lower_link_does_not_create_anonymous_monsters(self):
+        t = self.t
+        t.chain_cards = {2:(0,9,17,11),1:(1,16,17,12)}
+        t.rows.extend([["ChainRun",257,16,1,77],["ChainStep",257,16,0,77]])
+        t.CardMove(0,*t.rows[0][1:])
+        self.assertEqual(t.out,[])
+        self.assertIsNone(t.field.on(0,2))
+        self.assertIsNone(t.field.on(0,4))
+        for i,k,x in ((2,1,0),(2,2,9),(2,3,2),(3,3,1),(3,4,78)):
+            before = t.rows[i][k]
+            t.rows[i][k] = x
+            self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+            t.rows[i][k] = before
+        for extra in (["CardMove",0,8,16416,77],t.rows[2],t.rows[3],["PhaseChange",0,4,0,0]):
+            t.rows.append(extra)
+            self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+            t.rows.pop()
+        t.rows.append(["ChainEnd",257,16,1,77])
+        self.assertTrue(t.empty_relocation(0,*t.rows[0][1:]))
+        t.disabled.add(1)
+        self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+
+    def test_phase_cannot_pass_an_unresolved_link(self):
+        t = self.t
+        t.applied_link = t.resolving = t.rows[-1][3] = 3
+        t.chain_cards = {3:(0,9,17,11),2:(1,16,17,12),1:(1,12,17,13)}
+        t.rows.extend([["ChainRun",257,16,2,77],["ChainStep",257,16,0,77],["ChainEnd",257,16,2,77]])
+        for row in (["PhaseChange",1,3,0,0],["BattleAttack",513,0,2,0]):
+            t.rows.append(row)
+            self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+            t.rows.pop()
+        t.rows.extend([["ChainRun",257,12,1,77],["ChainStep",257,12,0,77]])
+        self.assertTrue(t.empty_relocation(0,*t.rows[0][1:]))
+
     def test_anonymous_monsters_and_later_moves_remain_real(self):
         t = self.t
         for z in (0,4):
