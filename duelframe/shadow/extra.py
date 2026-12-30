@@ -331,6 +331,7 @@ def align(s, at):
     # previously unbound cards can acquire names from these exits.
     targets = [None] * len(pile)
     anonymous = []
+    reserved = {}
     for uid in pile:
         if s.free(uid):
             if (s.stay.get(uid, -1) >= at
@@ -342,10 +343,26 @@ def align(s, at):
         card = s.card(uid)
         if not card or s.real(uid) not in (0, card) or s.shown.get(uid, card) != card:
             return
+        reserved.setdefault(card,[]).append(uid)
+    for card,group in reserved.items():
         slots = [i for name, i in zip(names, source) if name == card]
-        if len(slots) != 1 or targets[slots[0]] is not None:
+        if len(group) != len(slots):
             return
-        targets[slots[0]] = uid
+        if len(group)>1:
+            # Two public names may already have been reserved on
+            # anonymous backs. These are separate objects. Only the
+            # complete group of equally unbound copies is anonymous.
+            if any(not s.free(u) or u not in s.held or u in s.shown or s.real(u) for u in group):
+                return
+            # Preserve existing placements, then pair the remainder in
+            # local pile order without renaming or releasing a copy.
+            same = {i for i in slots if pile[i] in group}
+            for i in same:
+                targets[i] = pile[i]
+            slots = [i for i in slots if i not in same]
+            group = [u for u in group if u not in targets]
+        for i,u in zip(slots,group):
+            targets[i] = u
     # Keep as many earlier tentative matches as possible before
     # allocating the remaining anonymous positions.
     for name, i in zip(names, source):

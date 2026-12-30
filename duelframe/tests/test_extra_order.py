@@ -100,6 +100,50 @@ class WholePile(unittest.TestCase):
         s.name.assert_not_called()
         s.exchange.assert_not_called()
 
+    def repeated(self):
+        # The two anonymous reservations are names, not identities.
+        # The third object was publicly known and must retain its UID.
+        self.s.held.update((2,4,6))
+        self.names[2] = self.names[4]
+        self.s.want[6][4] = self.names[4]
+        return self.s
+
+    def test_complete_anonymous_group_preserves_each_reserved_copy(self):
+        s = self.repeated()
+        original = self.names.copy()
+        extra.align(s,4)
+        self.assertEqual(self.pile,[6,4,2])
+        self.assertEqual(self.names,original)
+        self.assertEqual(s.held,{2,4,6})
+        self.assertEqual([self.names[self.pile[i]] for i in (2,0,1)],[x[4] for x in s.want[4:7]])
+        self.assertEqual(s.stats["whole extra pile bound to public exits"],1)
+        s.name.assert_not_called()
+        s.exchange.assert_called_once_with(0,EXTRA,0,2)
+
+    def test_public_identity_or_incomplete_duplicates_do_not_become_anonymous(self):
+        for bad in ("partial","unreserved","shown","excluded","history","prior","phase"):
+            with self.subTest(bad=bad):
+                self.setUp()
+                s = self.repeated()
+                if bad=="partial":
+                    s.want[6][4] = self.names[5]
+                elif bad=="unreserved":
+                    s.held.remove(4)
+                elif bad=="shown":
+                    s.shown[2] = self.names[2]
+                elif bad=="excluded":
+                    s.excluded[6,4] = {self.names[4]}
+                elif bad=="history":
+                    s.real = lambda u:self.names[u] if u in (4,6) else 0
+                elif bad=="prior":
+                    s.free = lambda u:u==2
+                else:
+                    s.stay[2] = 4
+                extra.align(s,4)
+                self.assertEqual(self.pile,[2,4,6])
+                s.name.assert_not_called()
+                s.exchange.assert_not_called()
+
     def test_a_prompt_or_repeated_state_never_invokes_another_command(self):
         s = self.s
         s.e.step = Mock(return_value=0)
