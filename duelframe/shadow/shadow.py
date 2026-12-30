@@ -490,17 +490,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             return False
         way = book.of[stays[j]]
         start = book.first[way]
-        # A prior open slot may have repeated a known pre-shuffle
-        # name. In that case the ledger need not store it twice.
-        for prior in reversed(self.asked[:self.next]):
-            if prior["end"] <= book.shuffles[m][0]:
-                break
-            fixed = {k for side,z,k,t in prior["lies"] if (side,z)==(p,HAND) and t in (stays[i],stays[j])}
-            for seen in prior.get("said",()):
-                if (any(k in fixed and name for k,name in seen["facts"].get("hand",()))
-                        or any(x["player"]==p and x["locate"]==HAND and x["index"] in fixed and x["card_id"]
-                               for x in seen["frame"]["board"]["cards"])):
-                    return False
+        if piles.shown_after_shuffle(self,m,(stays[i],stays[j])):
+            return False
         if (start is None or not 0 <= start < book.shuffles[m][0] < at
                 or self.want[book.shuffles[m][0]] != ["HandShuffle",p,0,0,0]
                 or any(t in (stays[i],stays[j]) for t in book.about[book.shuffles[m][0]+1:at])

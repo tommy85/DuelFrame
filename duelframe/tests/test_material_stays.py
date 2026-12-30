@@ -429,6 +429,117 @@ class MaterialStays(unittest.TestCase):
                 self.assertEqual(s.book.swaps,0)
                 s.exchange.assert_not_called()
 
+    def paid_hand(self):
+        s = self.s
+        s.next = 0
+        hand = self.zones[HAND] = [50,52,54,56,58,60]
+        s.public.activating,s.public.locked = None,[]
+        s.want = [["HandShuffle",0,0,0,0]]
+        s.want += [["CardLockon",0,HAND|i<<8,1,0] for i in (3,0,2)]
+        s.want += [["CardMove",0,slot(HAND,i),slot(DECK,up=False),0] for i in (3,0,1)]
+        s.want += [["DeckShuffle",0,0,0,0],["CardMove",3<<16,slot(HAND,2,False),slot(2),109],
+                   ["RunSpSummon",slot(2),0,0,109],["CutinSuccess",0,0,5,109]]
+        s.cursor,s.asked = 1,[dict(end=len(s.want))]
+        s.whose = lambda n:60 if n==8 else 0
+        s.uid = lambda p,z,i:self.zones[z][i]
+        s.stats = Counter()
+        s.first = lambda mid:mid
+        s.waiting = ("RunList",0,39,0,0)
+        s.e = Mock(waiting=s.waiting)
+        s.e.side_effect = lambda fn,*args:len(self.zones[args[1]]) if fn=="DuelGetCardNum" else 0
+        book = s.book = Ledger(lambda *args:True)
+        origin = [book.new(None) for _ in hand]
+        for t,mid in zip(origin,(101,103,105,106,108,109)):
+            book.name[t] = mid
+        self.stays = book.mix(0,origin)
+        book.about = [0]*len(s.want)
+        for j,i in enumerate((3,0,2)):
+            book.about[j+1] = book.about[j+4] = self.stays[i]
+        ways = dict(zip(hand,range(1,7)))
+        s.way = ways.get
+        s.owner = {w:u for u,w in ways.items()}.get
+        s.card = s.real = lambda u:book.label(ways[u])
+        s.e.list.return_value = dict(multi=0,min=1,max=1,items=[[s.card(u),u,HAND] for u in (50,52,54)])
+        s.stack = [SimpleNamespace(cursor=1,next=0,n=1,waiting=("WaitInput",2,0,2,0),
+                                   ways=[[("DuelComDoCommand",0,HAND,5,2)]])]
+        def exchange(p,z,i,j):
+            self.assertEqual((p,z),(0,HAND))
+            hand[i],hand[j] = hand[j],hand[i]
+        s.exchange = exchange
+        return s
+
+    def test_three_hand_costs_are_bound_from_their_original_positions(self):
+        s = self.paid_hand()
+        self.assertEqual(piles.material_group(s),([56,50,54],{56:3,50:0,54:2}))
+        self.assertTrue(piles.bind_shuffled_material(s))
+        self.assertEqual(self.zones[HAND],[50,56,54,52,58,60])
+        self.assertEqual(piles.material_group(s),([52,50,54],{52:3,50:0,54:2}))
+        self.assertEqual([s.real(u) for u in self.zones[HAND]],[101,106,105,103,108,109])
+        self.assertEqual(s.book.swaps,1)
+        self.assertEqual(s.book.crossed,[])
+        self.assertFalse(piles.bind_shuffled_material(s))
+
+    def test_later_disclosure_rules_out_only_that_candidate(self):
+        s = self.paid_hand()
+        s.e.list.return_value["items"].append([108,58,HAND])
+        self.assertFalse(piles.bind_shuffled_material(s))
+        self.assertEqual(s.book.swaps,0)
+        s.book.name[self.stays[4]] = 108
+        self.assertTrue(piles.bind_shuffled_material(s))
+        self.assertEqual(self.zones[HAND],[50,56,54,52,58,60])
+
+    def test_group_preserves_both_positions_seen_after_the_same_shuffle(self):
+        for index in (1,3):
+            for source in ("facts","board","excluded"):
+                s = self.paid_hand()
+                u = self.zones[HAND][index]
+                if source=="excluded":
+                    s.excluded[s.cursor,u] = True
+                else:
+                    facts = dict(hand=[[index,s.card(u)]] if source=="facts" else [])
+                    cards = [dict(player=0,locate=HAND,index=index,card_id=s.card(u))] if source=="board" else []
+                    prior = dict(end=1,lies=[(0,HAND,index,self.stays[index])],
+                                 said=[dict(facts=facts,frame=dict(board=dict(cards=cards)))])
+                    s.asked.insert(0,prior)
+                    s.next = s.stack[0].next = 1
+                self.assertFalse(piles.bind_shuffled_material(s))
+                self.assertEqual(s.book.swaps,0)
+                if source=="excluded":
+                    del s.excluded[s.cursor,u]
+                else:
+                    prior["end"] = 0
+                self.assertTrue(piles.bind_shuffled_material(s))
+
+    def test_every_hand_payment_owns_a_distinct_stay_before_binding(self):
+        for other in (1,2,3):
+            s = self.paid_hand()
+            s.book.about[2] = s.book.about[5] = self.stays[other]
+            self.assertFalse(piles.bind_shuffled_material(s))
+            self.assertEqual(s.book.swaps,0)
+            self.assertEqual(self.zones[HAND],[50,52,54,56,58,60])
+
+    def test_hand_group_cannot_cross_an_observation_or_spend_another_copy(self):
+        for bad in ("source","slot","timing","bound","open","index","duplicate","missing","other","caller","order","mark"):
+            with self.subTest(bad=bad):
+                s = self.paid_hand()
+                if bad=="source": s.stack[0].ways[0][0] = ("DuelComDoCommand",0,HAND,1,2)
+                if bad=="slot": s.want[4][2] ^= 64
+                if bad=="timing": s.asked[0]["end"] -= 1
+                if bad=="bound": s.book.name[self.stays[3]] = 106
+                if bad=="open":
+                    read = s.e.side_effect
+                    s.e.side_effect = lambda fn,*args:1 if fn=="DuelGetHandCardOpen" else read(fn,*args)
+                if bad=="index": s.want[8][2] ^= 64
+                if bad=="duplicate": s.e.list.return_value["items"].append([103,52,HAND])
+                if bad=="missing": s.e.list.return_value["items"].pop()
+                if bad=="other": s.stack[0].next = 1
+                if bad=="caller": s.e.list.return_value["items"].append([109,60,HAND])
+                if bad=="order": s.want[0][0] = "DeckShuffle"
+                if bad=="mark": s.book.about[4] = 0
+                self.assertFalse(piles.bind_shuffled_material(s))
+                self.assertEqual(s.book.swaps,0)
+                self.assertEqual(self.zones[HAND],[50,52,54,56,58,60])
+
     def test_unique_hand_payment_preserves_both_revealed_names(self):
         s = self.known_hand()
         menu = s.e.list.return_value

@@ -1462,8 +1462,11 @@ def material_group(shadow, *, opening=False):
     summon = at + count + int(highlighted)
     if count < 2 or summon+3 > stop:
         return None
+    all_hand = (highlighted and count>=3 and place(shadow.want[summon][2])[:2]==(p,HAND)
+                and shadow.want[summon+2][3] in (5,0x4005)
+                and all(r[2]&255==HAND for r in shadow.want[start:at]))
     grave = shadow.pile(p,GRAVE)
-    if not grave or not all(grave) or len(grave) != len(set(grave)):
+    if not grave and not all_hand or not all(grave) or len(grave) != len(set(grave)):
         return None
     top = len(grave)-1
     banish = place(shadow.want[at][3])[1] == OUT
@@ -1502,7 +1505,13 @@ def material_group(shadow, *, opening=False):
                     or index != marked - sum(i < marked for i in hand_slots.values())
                     or hand[marked] in grave):
                 return None
-            if count - len(hand_slots) < 3:
+            if all_hand:
+                # With no grave receipt, require known instances on
+                # both sides of the shuffle. Never assign a new name.
+                if (shadow.real(hand[marked])!=shadow.card(hand[marked]) or not shadow.real(hand[marked])
+                        or shadow.e("DuelGetHandCardOpen",p,marked)&255):
+                    return None
+            elif count - len(hand_slots) < 3:
                 # The last hand payment leaves only one grave receipt.
                 # It must be the second of two cards, after that receipt,
                 # with the caller still present in the compacted hand.
@@ -1535,6 +1544,8 @@ def material_group(shadow, *, opening=False):
             return None
         if hand_slots and (src != p | HAND<<1 | index<<6 or shadow.whose(summon) != left[index]
                            or any(u & 1 != p for u in hand)):
+            return None
+        if all_hand and (shadow.real(left[index])!=name or len(hand)!=shadow.e("DuelGetCardNum",p,HAND)):
             return None
     elif highlighted:
         active = current(shadow,summon)
@@ -2039,14 +2050,125 @@ def bind_remaining_material(s):
     return True
 
 
+def shown_after_shuffle(s,m,stays):
+    """A public slot can repeat a name already known before shuffling.
+    Such a receipt need not create a second name in the ledger."""
+    for prior in reversed(s.asked[:s.next]):
+        if prior["end"]<=s.book.shuffles[m][0]:
+            break
+        fixed = {k for side,z,k,t in prior["lies"] if (side,z)==(s.him,HAND) and t in stays}
+        for seen in prior.get("said",()):
+            if (any(k in fixed and name for k,name in seen["facts"].get("hand",()))
+                    or any(c["player"]==s.him and c["locate"]==HAND and c["index"] in fixed and c["card_id"]
+                           for c in seen["frame"]["board"]["cards"])):
+                return True
+    return False
+
+
+def bind_group_hand(s,group,slots):
+    """Bind one missing hand member using the whole public group.
+
+    Another selected member cannot be its substitute. Prior disclosures
+    and a shared shuffle must leave exactly one admissible exchange
+    before we replay the already confirmed prefix in isolation.
+    """
+    p,at = s.him,s.cursor
+    if (not s.stack or s.waiting!=("RunList",p,39,0,p) or s.e.waiting!=s.waiting
+            or s.public.said!=dict(text=78,mix=[]) or len(slots)<2 or len(group)<3):
+        return False
+    hand,grave = s.pile(p,HAND),s.pile(p,GRAVE)
+    play = at+2*len(group)+1
+    move = s.want[play]
+    who,z,i = place(move[2])
+    origin = hand if z==HAND else grave
+    left = [u for u in origin if u not in group]
+    caller = s.whose(play) if z==HAND else current(s,play)
+    if (who!=p or z not in (HAND,GRAVE) or not caller or i>=len(left) or left[i]!=caller
+            or caller&1!=p or s.card(caller)!=move[4] or set(hand).intersection(grave)
+            or s.want[play+2][3] not in (5,0x4005)
+            or len(hand)!=s.e("DuelGetCardNum",p,HAND) or len(grave)!=s.e("DuelGetCardNum",p,GRAVE)):
+        return False
+    command = ("DuelComDoCommand",p,z,origin.index(caller)+(z==GRAVE),2)
+    prev = s.stack[-1]
+    if (prev.next!=s.next or prev.cursor!=at or not 1<=prev.n<=len(prev.ways)
+            or prev.waiting!=("WaitInput",2,0,2,p) and prev.waiting!=("WaitInput",4,0,2,p)
+            or prev.ways[prev.n-1]!=[command]):
+        return False
+    menu = s.e.list()
+    offered = {u:zone for _,u,zone,*_ in menu["items"]}
+    missing = [u for u in group if u not in offered]
+    if (len(missing)!=1 or missing[0] not in slots or menu["min"]!=1 or menu["max"]!=1 or menu["multi"]
+            or len(offered)!=len(menu["items"]) or caller in offered
+            or any(not u or not name or u&1!=p or zone not in (HAND,GRAVE) or s.first(s.card(u))!=name
+                   or u not in (hand if zone==HAND else grave) for name,u,zone,*_ in menu["items"])):
+        return False
+    old, = missing
+    mark = at+group.index(old)
+    book = s.book
+    used = set()
+    for offset,u in enumerate(group):
+        if u not in slots:
+            continue
+        evidence = book.about[at+offset]
+        w = s.way(u)
+        if (not evidence or evidence in used or book.about[at+offset+len(group)]!=evidence
+                or not w or book.of[evidence]!=w or s.owner(w)!=u or s.uid(p,HAND,slots[u])!=u):
+            return False
+        used.add(evidence)
+    stay,x = book.about[mark],s.way(old)
+    if (not stay or not x or book.of[stay]!=x or book.about[mark+len(group)]!=stay
+            or (m:=book.mixed[stay]) is None):
+        return False
+    shuffle = book.shuffles[m][0]
+    if not 0<=shuffle<at or s.want[shuffle]!=["HandShuffle",p,0,0,0]:
+        return False
+
+    def known(u,w):
+        return (w and s.owner(w)==u and s.real(u) and s.real(u)==s.card(u) and u not in s.held
+                and (at,u) not in s.excluded and s.stay.get(u,-1)<at and s.uid(p,HAND,hand.index(u))==u
+                and not s.e("DuelGetHandCardOpen",p,hand.index(u))&255
+                and not s.e("DuelGetCardFace",p,HAND,hand.index(u))&255)
+
+    if not known(old,x):
+        return False
+    candidates = []
+    for new in hand:
+        if new in slots or new==caller or offered.get(new)!=HAND:
+            continue
+        y = s.way(new)
+        if not known(new,y) or s.mixed(x,y)!=m:
+            continue
+        a,b = book.ways[x],book.ways[y]
+        first,second = book.cut(x,m),book.cut(y,m)
+        if (first>=len(a) or second>=len(b) or a[first]!=stay
+                or any(book.name[t] for t in a[first:]+b[second:])
+                or shown_after_shuffle(s,m,(a[first],b[second]))
+                or any(book.about[t] in (a[first],b[second]) for t in range(shuffle+1,at))
+                or not book.sound(a[:first]+b[second:]) or not book.sound(b[:second]+a[first:])):
+            continue
+        candidates.append((new,y))
+    if len(candidates)!=1:
+        return False
+    (new,y), = candidates
+    # At the first pick the actual offer is already the full proof.
+    if group[0]!=old and not material_conflict(s,menu,group,old,new):
+        return False
+    book.trade(m,x,y)
+    s.exchange(p,HAND,slots[old],hand.index(new))
+    s.stats["multiple hand materials bound by a shared shuffle"] += 1
+    return True
+
+
 def bind_shuffled_material(s):
     """One hand slot pays alongside a fully identified grave group.
     Match only previously revealed cards mixed in one hand shuffle.
     No identity is assigned to an anonymous card."""
-    if (not (proof := material_group(s)) or len(proof[1]) != 1
+    if (not (proof := material_group(s)) or not proof[1]
             or s.public.activating or s.public.locked):
         return False
     group, slots = proof
+    if len(slots)>1:
+        return bind_group_hand(s,group,slots)
     old, index = next(iter(slots.items()))
     p, book = s.him, s.book
     mark = s.cursor+group.index(old)
