@@ -396,10 +396,112 @@ def source_amount(s, count):
     return count
 
 
+def resolved_grave(s, packet, stop, actor, deck, grave):
+    """Check the inventory after a link already resolved between prompts.
+
+    An arrival serial stays with the same public copy. A grave departure
+    can be promoted to the end before it leaves, so its index alone is
+    insufficient. Compare the complete surviving order and any name tags.
+    """
+    if not s.same_monster(s.want[s.cursor:stop],actor[:2]):
+        return False
+    p,history = s.him,s.arrivals
+    entries = [s.seat.stays.get(u) for u in grave]
+    if any(not e or e[1:] != (p,GRAVE,s.card(u)) for u,e in zip(grave,entries)):
+        return False
+    pile = {e[0]:e[3] for e in entries}
+    if len(pile) != len(grave):
+        return False
+    incoming = {at-1:k for k,at in history.entered.items() if s.cursor < at <= stop}
+    size = len(deck)
+    for n in range(s.cursor,stop):
+        event,addr,old,new,mid = s.want[n]
+        if event in ("CardHappen","CardLockon"):
+            loc = place(addr) if event == "CardHappen" else (addr & 1,old & 255,old >> 8)
+            if loc[:2] != (p,GRAVE):
+                continue
+            ref = history.by_row.get(n) or history.raised.get(n)
+            if (not ref or ref[1:3] != (p,GRAVE) or pile.get(ref[0]) != ref[3]
+                    or mid and mid != ref[3] or event == "CardHappen" and (old != mid or not mid)
+                    or not 0 <= loc[2] < len(pile)):
+                return False
+            # Only a reference at the last slot promotes this copy.
+            if loc[2] == len(pile)-1:
+                pile[ref[0]] = pile.pop(ref[0])
+            elif list(pile)[loc[2]] != ref[0]:
+                return False
+            continue
+        if event != "CardMove":
+            continue
+        src,dst = place(old),place(new)
+        size += (dst[:2] == (p,DECK)) - (src[:2] == (p,DECK))
+        if size < 0:
+            return False
+        if src[:2] == (p,GRAVE):
+            ref = history.by_row.get(n)
+            if (not ref or ref[1:] != (p,GRAVE,mid) or not old>>14 & 1
+                    or src[2] >= len(pile) or src[2] != len(pile)-1 and list(pile)[src[2]] != ref[0]
+                    or pile.pop(ref[0],None) != mid):
+                return False
+        if dst[:2] == (p,GRAVE):
+            serial = incoming.get(n)
+            if (not serial or serial in pile or not mid or dst[2] != len(pile) or new>>14 != 1):
+                return False
+            pile[serial] = mid
+    board = packet["frame"]["board"]
+    counts = board["counts"][p]
+    if (counts[DECK] != size or counts[GRAVE] != len(pile)
+            or any(not c["face_up"] for c in board["cards"] if (c["player"],c["locate"]) == (p,GRAVE))):
+        return False
+    shown = s.arrival_board(packet,p,GRAVE,len(pile),require_marks=False)
+    if not shown:
+        return False
+    names, marks = shown
+    return all(names[i] == mid and (i not in marks or marks[i] == history.movement.get(serial))
+               for i,(serial,mid) in enumerate(pile.items()))
+
+
+def completed_equipment(s, packet, stop, z, mid):
+    """The next seat question can be after the entire activation.
+    Bound its cost by the first shuffle and matching single link, then
+    check that the paid amount is the Level actually summoned."""
+    p,at = s.him,s.cursor
+    if z >= 7 or packet["facts"].get("chain") != []:
+        return None
+    end = at
+    while end < stop and s.want[end][:2] == ["CardMove",1<<24]:
+        end += 1
+    count = end-at
+    link = [257*p,z,1,mid]
+    if (not 0 < count < 16 or end+9 > stop or s.want[end:end+4] != [
+            ["DeckShuffle",p,0,0,0],["ChainSet",*link],["ChainRun",*link],["ChainStep",257*p,z,0,mid]]):
+        return None
+    move,summon,success,shuffle,close = s.want[end+4:end+9]
+    dst,monster = move[3:]
+    if (move != ["CardMove",3<<16,p | DECK<<1,dst,monster]
+            or not monster or monster in EXTRA_MONSTERS or len(PRINTED.get(monster,())) < 4
+            or PRINTED[monster][0] & 0x4001 != 1 or PRINTED[monster][3] & 255 != count
+            or place(dst)[0] != p or place(dst)[1] >= 5 or place(dst)[2] or dst>>14 not in (1,3)
+            or s.uid(*place(dst))
+            or summon != ["RunSpSummon",dst,0,0,monster]
+            or success[:3] != ["CutinSuccess",p,0] or success[3] not in (4,0x4004) or success[4] != monster
+            or shuffle != ["DeckShuffle",p,0,0,0] or close != ["ChainEnd",*link]):
+        return None
+    # A replacement with the same print in the same slot does not
+    # certify that the summoned instance is still the one we see.
+    spot = place(dst)
+    board = packet["frame"]["board"]
+    cards = [c for c in board["cards"] if (c["player"],c["locate"]) == spot[:2]]
+    if (len(cards) != 1 or cards[0]["index"] or not cards[0]["face_up"] or cards[0]["card_id"] != monster
+            or board["counts"][p][spot[1]] != 1 + cards[0].get("overlay",0)):
+        return None
+    return end if s.same_monster(s.want[end+9:stop],spot[:2]) else None
+
+
 def amount(s):
     """The opposing field activation has already paid and set its link.
-    Require the entire published payment, its source, target and terminal
-    link snapshot inside the same interval as this numeric question."""
+    Require the entire payment and its link inside the public interval,
+    either still on the chain or already resolved at the next prompt."""
     p,at = s.him,s.cursor
     if (not s.waiting or s.waiting[:2] != ("RunDialog",13) or s.waiting[2] not in (97,330)
             or s.waiting[4] != p or s.waiting[3]&0xffff != 331 or s.e.waiting != s.waiting
@@ -419,11 +521,9 @@ def amount(s):
             or not 0 <= z < HAND or active["player"] != p or not effect or s.uid(p,z,0) != uid
             or s.waiting[2] == 330 and (start >= len(s.uids) or s.uids[start] != uid)
             or not s.e("DuelGetCardFace",p,z,0) & 255 or s.card(uid) != mid
-            or s.want[start] != ["CardHappen",p | z<<1 | 1<<14,mid,effect<<16,mid]
-            or s.want[stop-1] != ["ChainSet",p*257,z,1,mid]):
+            or s.want[start] != ["CardHappen",p | z<<1 | 1<<14,mid,effect<<16,mid]):
         return None
     packet = q["said"][0]
-    link = s.arrival_link(packet,s.want[stop-1])
     board = packet["frame"]["board"]
     def visible(zone, name):
         entries = [x for x in board["cards"] if (x["player"],x["locate"]) == (p,zone)]
@@ -431,17 +531,24 @@ def amount(s):
                 and name and entries[0]["card_id"] == name
                 and board["counts"][p][zone] == s.e("DuelGetCardNum",p,zone)
                 == 1 + (entries[0].get("overlay",0) if zone < 7 else 0))
-    if (board["my_player"] != 1-p or not link or link.get("effect") != effect
-            or link.get("now") != [p,z,0] or not visible(z,mid)):
+    if board["my_player"] != 1-p or not visible(z,mid):
         return None
     equip = s.waiting[2] == 330
+    resolved = s.want[stop-1] != ["ChainSet",p*257,z,1,mid]
+    if resolved:
+        if not equip or not (end := completed_equipment(s,packet,stop,z,mid)):
+            return None
+    else:
+        end = stop-1
+        link = s.arrival_link(packet,s.want[end])
+        if not link or link.get("effect") != effect or link.get("now") != [p,z,0]:
+            return None
     target = None
-    end = stop-1
-    if equip:
+    if equip and not resolved:
         if z >= 7 or link.get("targets") or s.want[end-1] != ["DeckShuffle",p,0,0,0]:
             return None
         end -= 1
-    elif s.want[end-1][0] == "CardLockon":
+    elif not equip and s.want[end-1][0] == "CardLockon":
         zone = s.want[end-1][2]
         if (not 0 <= zone < 7 or s.want[end-1] != ["CardLockon",p,zone,0,0]
                 or link.get("targets") != [[p,zone,0]] or not (target := s.uid(p,zone,0))
@@ -449,7 +556,7 @@ def amount(s):
                 or not visible(zone,s.card(target))):
             return None
         end -= 1
-    elif link.get("targets"):
+    elif not equip and link.get("targets"):
         return None
     count = end-at
     if not 1 <= count < 16:
@@ -457,18 +564,22 @@ def amount(s):
     source,dest = (DECK,GRAVE) if equip else (GRAVE,OUT)
     origin,pile = s.pile(p,source),s.pile(p,dest)
     if (len(origin) < count or not all(origin+pile) or uid in origin+pile or target in origin+pile
-            or len(set(origin+pile)) != len(origin)+len(pile)
-            or board["counts"][p][source] != len(origin)-count
-            or board["counts"][p][dest] != len(pile)+count):
+            or len(set(origin+pile)) != len(origin)+len(pile)):
         return None
-    received = [x for x in board["cards"] if x["player"]==p and x["locate"]==dest
-                and x["index"]>=len(pile)]
-    if len(received) != count or not all(x["face_up"] is True for x in received):
-        return None
+    if resolved:
+        if not resolved_grave(s,packet,stop,(p,z,0),origin,pile):
+            return None
+    else:
+        received = [x for x in board["cards"] if x["player"]==p and x["locate"]==dest
+                    and x["index"]>=len(pile)]
+        if (board["counts"][p][source] != len(origin)-count
+                or board["counts"][p][dest] != len(pile)+count
+                or len(received) != count or not all(x["face_up"] is True for x in received)):
+            return None
     names = set()
     for i,(view,flags,old,new,name) in enumerate(s.want[at:end]):
         if (view != "CardMove" or flags != 1<<24 or not name or new != p | dest<<1 | (len(pile)+i)<<6 | 1<<14
-                or [(x["index"],x["card_id"]) for x in received if x["index"]==len(pile)+i] != [(len(pile)+i,name)]):
+                or not resolved and [(x["index"],x["card_id"]) for x in received if x["index"]==len(pile)+i] != [(len(pile)+i,name)]):
             return None
         if equip:
             if (old != p | DECK<<1 or PRINTED.get(name,(0,))[0] & 0x40002 != 0x40002

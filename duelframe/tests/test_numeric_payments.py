@@ -122,6 +122,116 @@ class Numeric(unittest.TestCase):
         s.want[1][4] = 102
         self.assertIsNone(pending.equipment_count(s))
 
+    def resolved(self):
+        s = self.prepare()
+        payments.PRINTED[103] = (33,1,1,2)
+        packet = s.asked[0]["said"][0]
+        packet["facts"]["chain"] = []
+        summon = slot(4) | 1<<15
+        s.want.extend([["ChainRun",0,3,1,100],["ChainStep",0,3,0,100],
+                       ["CardMove",3<<16,slot(DECK,up=False),summon,103],
+                       ["RunSpSummon",summon,0,0,103],["CutinSuccess",0,0,4,103],
+                       ["DeckShuffle",0,0,0,0],["ChainEnd",0,3,1,100],
+                       ["CardHappen",slot(GRAVE,2),101,11<<16,101],["ChainSet",0,GRAVE,1,101],
+                       ["ChainRun",0,GRAVE,1,101],["ChainStep",0,GRAVE,0,101],
+                       ["CardMove",0,slot(GRAVE,2),26,101],["ChainEnd",0,GRAVE,1,101]])
+        # The first paid card is promoted and taken back. The visible
+        # index of that departure was the second paid card's old slot.
+        s.asked[0]["end"] = len(s.want)
+        s.seat.stays = {18:(1,0,GRAVE,104)}
+        s.arrivals = SimpleNamespace(entered={1:1,2:2,3:3}, movement={1:1,2:2,3:3},raised={},
+                                    by_row={i:(2,0,GRAVE,101) for i in (12,16)})
+        self.board["counts"][0][DECK] = 0
+        self.board["counts"][0][GRAVE] = 2
+        self.board["counts"][0][4] = 1
+        self.board["cards"][1:] = [dict(player=0,locate=GRAVE,index=i,face_up=True,card_id=c)
+                                   for i,c in enumerate((104,102))]
+        self.board["cards"].append(dict(player=0,locate=4,index=0,face_up=True,card_id=103))
+        return s
+
+    def test_later_links_do_not_change_the_paid_quantity(self):
+        s = self.resolved()
+        self.assertEqual(pending.equipment_count(s),2)
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",2)]])
+        self.assertTrue(pending.observed_payment(s,[("DuelDlgSetResult",2)]))
+        self.assertEqual(pending.word(s.e.work,pending.COST_MASK),4)
+
+    def test_complete_link_is_required_when_the_response_window_was_skipped(self):
+        s = self.resolved()
+        for i,j in ((1,3),(3,1),(4,2),(5,4),(6,3),(7,1),(8,1),(9,4),(10,1),(11,4),(16,4)):
+            s.want[i][j] ^= 1
+            self.assertIsNone(pending.equipment_count(s),(i,j))
+            s.want[i][j] ^= 1
+        with patch.dict(payments.PRINTED,{103:(33,1,1,3)}):
+            self.assertIsNone(pending.equipment_count(s))
+        s.asked[0]["end"] = 11
+        self.assertIsNone(pending.equipment_count(s))
+
+    def test_later_grave_exits_require_the_original_public_arrival(self):
+        s = self.resolved()
+        for entry in ((3,0,GRAVE,101),(2,1,GRAVE,101),(2,0,GRAVE,102)):
+            with patch.dict(s.arrivals.by_row,{16:entry}):
+                self.assertIsNone(pending.equipment_count(s))
+        s.arrivals.by_row.clear()
+        self.assertIsNone(pending.equipment_count(s))
+        self.assertEqual(pending.word(s.e.work,pending.COST_MASK),0)
+
+    def test_resolved_count_tracks_the_original_summon(self):
+        s = self.resolved()
+        for attr in (dict(card_id=104),dict(face_up=False),dict(player=1),dict(index=1)):
+            with patch.dict(self.board["cards"][-1],attr):
+                self.assertIsNone(pending.equipment_count(s))
+        self.board["counts"][0][4] = 0
+        self.assertIsNone(pending.equipment_count(s))
+        self.board["counts"][0][4] = 1
+        for kind in (2,0x4001):
+            with patch.dict(payments.PRINTED,{103:(kind,1,1,2)}):
+                self.assertIsNone(pending.equipment_count(s))
+        with patch.object(payments,"EXTRA_MONSTERS",{103}):
+            self.assertIsNone(pending.equipment_count(s))
+        for row in (["MonstShuffle",0,1<<4,0,0],["CardFlipTurn",slot(3),0,0,100],
+                    ["CardSwap",0,slot(4),slot(1),103]):
+            s.want.append(row)
+            s.asked[0]["end"] += 1
+            self.assertIsNone(pending.equipment_count(s))
+            s.want.pop()
+            s.asked[0]["end"] -= 1
+        s.want += [["CardMove",0,slot(4),26,103],["CardMove",3<<16,26,slot(4),103]]
+        s.asked[0]["end"] += 2
+        self.assertIsNone(pending.equipment_count(s))
+
+    def test_unchanged_occupancy_does_not_override_receipts(self):
+        s = self.resolved()
+        for z in (DECK,GRAVE):
+            self.board["counts"][0][z] += 1
+            self.assertIsNone(pending.equipment_count(s))
+            self.board["counts"][0][z] -= 1
+        for attr in (dict(card_id=101),dict(index=0),dict(face_up=False)):
+            with patch.dict(self.board["cards"][2],attr):
+                self.assertIsNone(pending.equipment_count(s))
+        s.asked[0]["said"][0]["facts"]["pile_names"] = [[0,GRAVE,1,102,105,4]]
+        self.assertIsNone(pending.equipment_count(s))
+
+    def test_only_a_top_reference_promotes_a_surviving_arrival(self):
+        s = self.resolved()
+        del s.want[16]
+        s.asked[0]["end"] -= 1
+        s.arrivals.by_row.pop(16)
+        self.board["counts"][0][GRAVE] += 1
+        promoted = dict(player=0,locate=GRAVE,index=2,face_up=True,card_id=101)
+        self.board["cards"].append(promoted)
+        self.assertEqual(pending.equipment_count(s),2)
+        promoted["index"],self.board["cards"][2]["index"] = 1,2
+        self.assertIsNone(pending.equipment_count(s))
+        s.want[12][1] = slot(GRAVE,1)
+        self.assertEqual(pending.equipment_count(s),2)
+        s.want[12] = ["CardLockon",0,GRAVE,0,0]
+        self.assertIsNone(pending.equipment_count(s))
+        s.want[12][2] += 1<<8
+        self.assertEqual(pending.equipment_count(s),2)
+        s.want[12][2] += 1<<8
+        self.assertIsNone(pending.equipment_count(s))
+
     def test_inconsistent_nonempty_payment_is_not_a_free_number(self):
         for issue in ("mask","operation","truncated","uid","amount"):
             s = self.prepare()
