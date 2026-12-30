@@ -388,14 +388,15 @@ def before_returns(s, n, p, index):
     for k in range(at,n):
         view,how,old,new,name = s.want[k]
         side,zone,where = place(old)
-        if (view != "CardMove" or side != p or not old >> 14 & 1 or not name):
+        if (view != "CardMove" or not old >> 14 & 1 or not name):
             return None
         # An Equip Card destroyed when its host is paid goes to its
-        # owner's graveyard. Only actual returns shift the open Extra Deck.
+        # owner's graveyard. Its current controller can be either player.
+        # Only the actual materials shift the open Extra Deck.
         if how == 6 << 16:
             owner = new & 1
-            if (not 7 <= zone <= 11 or where or s.e("DuelGetCardNum",p,zone) != 1
-                    or not s.e("DuelGetCardFace",p,zone,0) & 255 or not (uid := s.uid(p,zone,0))
+            if (not 7 <= zone <= 11 or where or old>>14!=1 or s.e("DuelGetCardNum",side,zone) != 1
+                    or not s.e("DuelGetCardFace",side,zone,0) & 255 or not (uid := s.uid(side,zone,0))
                     or uid in seen or uid in grave or uid in extra or uid & 1 != owner
                     or s.public.equips.get(uid) not in hosts or s.card(uid) != name):
                 return None
@@ -412,7 +413,7 @@ def before_returns(s, n, p, index):
             seen.add(uid)
             destroyed.add(uid)
             continue
-        if how:
+        if how or side!=p:
             return None
         if zone < 7 and where:
             if (zone not in detached or where != 1 or new != (p | GRAVE<<1 | (top+1)<<6 | 1<<14)):

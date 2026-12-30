@@ -136,6 +136,22 @@ class Projection(unittest.TestCase):
         s.asked[0]["end"] -= 2
         self.assertIsNone(piles.extra_source(s,10))
 
+    def test_the_other_player_can_equip_a_returning_material(self):
+        s = self.returning_equips()
+        s.want[10][2] |= 1
+        basic = s.uid
+        s.uid = lambda p,z,i:(19 if p else 21) if (z,i)==(9,0) else basic(p,z,i)
+        self.assertEqual(piles.extra_source(s,12),6)
+        for i,k,mask in ((10,2,1),(10,2,1<<15),(10,3,1),(8,2,1),(9,2,1)):
+            s.want[i][k] ^= mask
+            self.assertIsNone(piles.extra_source(s,12),(i,k))
+            s.want[i][k] ^= mask
+        with patch.dict(s.public.equips,{19:14}):
+            self.assertIsNone(piles.extra_source(s,12))
+        native = s.e
+        s.e = lambda op,p,z,*ix: 0 if (op,p,z)==("DuelGetCardFace",1,9) else native(op,p,z,*ix)
+        self.assertIsNone(piles.extra_source(s,12))
+
     def test_materials_need_the_correct_owner_and_public_face(self):
         s = self.s
         before = s.card
