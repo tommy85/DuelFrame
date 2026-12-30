@@ -7,7 +7,7 @@ import time
 from .events import QUEUES
 from .focus import active, now
 from .link import Link
-from .press import bind_display
+from .press import binary_dialog, bind_display
 from .simulation import simulation
 from ..shadow.client import OutOfSync
 from ..shadow.engine import HAND, INS_CARD, TARGET
@@ -119,6 +119,17 @@ class Direct:
     def do(self, ask, rows, plan, want):
         self.delivered_row = None
         bind_display(self.hand, ask, rows, plan, want)
+        # This panel has no engine command. Use the same UID-bound
+        # confirmation as mouse output and await its real receipt.
+        if self.hand.pending_display is not None:
+            return self.hand.do(ask,rows,plan,want)
+        self.hand.pending_dialog = binary_dialog(self.hand,ask,rows,plan,want)
+        try:
+            return self._drive(ask,plan)
+        finally:
+            self.hand.pending_dialog = False
+
+    def _drive(self,ask,plan):
         view, a, b, c = ask
         answers = [row for row in plan if row["api"] != "pick"]
         action = (answers[-1] if view == "RunDialog" else answers[0]) if answers else None
@@ -179,7 +190,7 @@ class Direct:
                     self.net.pump(0.01)
                     continue
                 order = command(self.room, self.seq, ask, action)
-                if (extra or blind) and self.hand.advanced():
+                if (extra or blind or self.hand.pending_dialog) and self.hand.advanced():
                     # Re-reading the visible question can overlap the
                     # receipt. Consume it before publishing any command.
                     continue

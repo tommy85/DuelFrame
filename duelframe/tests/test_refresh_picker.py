@@ -8,8 +8,8 @@ from unittest.mock import Mock, patch
 from duelframe.live.clicks import CheckedInput, Clicks
 from duelframe.live.focus import Suspended
 from duelframe.live.events import ROOM
-from duelframe.live.packets import CLOCK, EFFECT, LIST
-from duelframe.live.press import compact_choices, confirm_selection, pending_choices, list_control, state
+from duelframe.live.packets import CLOCK, EFFECT, LIST, RESULT
+from duelframe.live.press import binary_dialog, compact_choices, confirm_selection, pending_choices, list_control, state
 
 
 class Ref:
@@ -212,3 +212,95 @@ class UpdatedSelection(unittest.TestCase):
             self.assertEqual(len(self.hand.net.items),3)
         self.hand.pending_choices = None
         self.assertEqual(self.hand.answer(),())
+
+    def test_a_binary_decision_survives_only_a_pure_refresh(self):
+        h = self.hand
+        h.simulation,h.responding = None,True
+        ask = ("RunDialog",3,350,0)
+        rows = [dict(api="dialog",args=[i],text_id=350) for i in (1,0)]
+        want = RESULT,[1]
+        args = (ask,rows,rows[:1],want)
+        self.assertTrue(binary_dialog(h,*args))
+        for bad in ((ask,rows,rows[1:],want),(ask,rows[:1],rows[:1],want),
+                    (ask,[rows[0],dict(rows[1],card_id=42)],rows[:1],want),
+                    (ask,rows[:1]*2,rows[:1],want),(ask,rows,[dict(rows[0],value=1)],want),
+                    (("RunDialog",4,350,0),*args[1:]), (("RunDialog",3,351,0),*args[1:])):
+            self.assertFalse(binary_dialog(h,*bad))
+        refresh = "packet",struct.pack(">B4i",EFFECT,39,0,0,0),21
+        h.net.items = deque([refresh])
+        def receive(*_):
+            self.assertTrue(h.pending_dialog)
+            self.assertIsNone(h.answer())
+            self.assertFalse(h.list_refreshed)
+            self.assertFalse(h.changed_before_press())
+            h.net.items.append(("answer",*want))
+            self.assertTrue(h.changed_before_press())
+            return h.answer()
+        h._drive = receive
+        self.assertEqual(h.do(*args),want)
+        self.assertFalse(h.pending_dialog)
+        self.assertEqual(list(h.net.items),[refresh])
+        self.assertEqual(h.answer(),())
+        h.pending_dialog = True
+        for raw in (struct.pack(">B4i",EFFECT,39,1,0,0),struct.pack(">B4i",EFFECT,56,1,5,0),
+                    refresh[1]+struct.pack(">B4i",EFFECT,2,0,0,0),refresh[1][:-1]):
+            h.net.items = deque([refresh,("packet",raw,22),("answer",*want)])
+            self.assertEqual(h.answer(),())
+            self.assertEqual(len(h.net.items),3)
+
+    def test_binary_mouse_matches_the_current_question_and_checks_again_on_hover(self):
+        h = self.hand
+        h.pending_choices,h.pending_dialog = None,True
+        h.a = Mock()
+        ask = ("RunDialog",3,350,0)
+        opts = [SimpleNamespace(index=i,action_type="dialog") for i in (0,1)]
+        p = SimpleNamespace(kind="DIALOG",dialog_type="YesNo",options=opts,signature="d1",summary="question",
+                            raw_data=dict(dialog_source="confirmDialog",text_id=350))
+        h.prompt = Mock(return_value=p)
+        for value in (0,1):
+            plan = [dict(api="dialog",args=[value],text_id=350)]
+            self.assertEqual(h.move(p,ask,plan),dict(index=1-value,confirm_text=350))
+            for target,bad in ((p.raw_data,dict(text_id=351)),(p.raw_data,dict(dialog_source="selectDialog")),
+                               (vars(p),dict(options=opts[:1])),(vars(p),dict(options=opts[::-1])),
+                               (vars(p),dict(dialog_type="Ok"))):
+                with patch.dict(target,bad):
+                    self.assertIsNone(h.move(p,ask,plan))
+        h.ours = Mock()
+        h.reader = self.reader
+        h.reader._pid = 23
+        panel = Ref(17,isShowing=True)
+        worker = Ref(31,confirmDialog=panel)
+        h.a._get_live_roots.return_value = None,worker,None,None
+        left,right = Ref(23),Ref(24)
+        find = h.a._find_dialog_confirm_buttons
+        for pair in ((None,right),(left,None),(left,left)):
+            find.return_value = pair
+            with self.assertRaises(Suspended):
+                h.execute(p,h.move(p,ask,[dict(api="dialog",args=[0],text_id=350)]))
+        h.a._click_button.assert_not_called()
+        h.a._right_click_cancel.assert_not_called()
+        h.a.execute.assert_not_called()
+        find.return_value = (left,right)
+        def changed(*a,**kwargs):
+            kwargs["check"]()
+            p.raw_data["text_id"] = 352
+            kwargs["check"]()
+        h.a._click_button.side_effect = changed
+        with self.assertRaises(Suspended):
+            h.execute(p,h.move(p,ask,plan))
+        p.raw_data["text_id"] = 350
+        def swapped(*a,**kwargs):
+            find.return_value = (right,left)
+            kwargs["check"]()
+        h.a._click_button.side_effect = swapped
+        with self.assertRaises(Suspended):
+            h.execute(p,h.move(p,ask,plan))
+        find.return_value = (left,right)
+        def submitted(*a,**kwargs):
+            kwargs["check"]()
+            return True,""
+        h.a._click_button.side_effect = submitted
+        for value,target in ((1,right),(0,left)):
+            plan = [dict(api="dialog",args=[value],text_id=350)]
+            self.assertTrue(h.execute(p,h.move(p,ask,plan)).ok)
+            self.assertIs(h.a._click_button.call_args.args[1],target)

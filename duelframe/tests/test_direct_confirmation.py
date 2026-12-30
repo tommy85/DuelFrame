@@ -2,10 +2,13 @@
 from types import SimpleNamespace as Obj
 import unittest
 from unittest.mock import Mock, patch
-from collections import Counter
+from collections import Counter,deque
+import struct
 
 from duelframe.live.direct import Direct, confirmation
 from duelframe.live.events import ROOM
+from duelframe.live.clicks import Clicks
+from duelframe.live.packets import EFFECT
 from duelframe.shadow.client import OutOfSync
 
 
@@ -70,3 +73,60 @@ class LocalConfirmation(unittest.TestCase):
             direct.link.read.return_value = None
             self.assertEqual(direct.do(self.ask,[self.row],[self.row],(7,[1])),(7,[1]))
             direct.link.send.assert_not_called()
+
+    def test_read_only_room_list_uses_the_checked_button_without_an_engine_answer(self):
+        h = self.hand
+        h.mode,h.counts,h.simulation = ROOM,Counter(),None
+        h.reader._pid = 123
+        h.room = Obj(me=1,names=dict(listType=5,itemMax=3,selMin=0,selMax=0,itemUids=[7,8,13]))
+        h.do.return_value = (7,[0])
+        args = (("RunList",1,5,0),[],[],None)
+        with patch("duelframe.live.direct.Link"):
+            d = Direct(h)
+            self.assertEqual(d.do(*args),(7,[0]))
+            h.do.assert_called_once_with(*args)
+            d.link.send.assert_not_called()
+            self.assertEqual(d.seq,0)
+            h.room.names["selMax"] = 1
+            with patch.object(d,"_drive",return_value=()) as run:
+                self.assertEqual(d.do(*args),())
+                run.assert_called_once()
+            h.do.assert_called_once()
+
+    def test_the_next_engine_dialog_owns_its_receipt_even_after_a_refresh(self):
+        h = self.hand
+        h.mode,h.counts,h.simulation = ROOM,Counter(),None
+        h.reader._pid = 123
+        ask = ("RunDialog",3,350,0)
+        rows = [dict(api="dialog",args=[i],text_id=350) for i in (1,0)]
+        def verify(*_):
+            self.assertTrue(h.pending_dialog)
+            raise OutOfSync("stopped")
+        with patch("duelframe.live.direct.Link"):
+            direct = Direct(h)
+            with patch.object(direct,"_drive",side_effect=verify),self.assertRaises(OutOfSync):
+                direct.do(ask,rows,rows[:1],(7,[1]))
+            self.assertFalse(h.pending_dialog)
+
+    def test_delivery_rechecks_the_receipt_after_foreground_validation(self):
+        ask = ("RunDialog",3,350,0)
+        rows = [dict(api="dialog",args=[i],text_id=350) for i in (1,0)]
+        refresh = ("packet",struct.pack(">B4i",EFFECT,39,0,0,0),10)
+        newer = ("packet",struct.pack(">B4i",EFFECT,56,1,6,0),11)
+        for late,expected in ((("answer",7,[1]),(7,[1])),(newer,())):
+            h = Clicks.__new__(Clicks)
+            h.mode,h.counts,h.patience,h.simulation = ROOM,Counter(),5,None
+            h.reader,h.room,h.say = Obj(_pid=27),Obj(me=1),Mock()
+            h.net = Obj(shown=True,items=deque([refresh]),pump=Mock())
+            h.ours = Mock(side_effect=lambda:h.net.items.append(late))
+            h.tend = Mock()
+            with patch("duelframe.live.direct.Link"),patch("duelframe.live.direct.active",return_value=True), \
+                    patch("duelframe.live.direct.now",return_value=0):
+                d = Direct(h)
+                d.bound = True
+                d.link.read.return_value = None
+                self.assertEqual(d.do(ask,rows,rows[:1],(7,[1])),expected)
+                d.link.send.assert_not_called()
+            self.assertEqual(list(h.net.items),[refresh] if expected else [refresh,newer])
+            h.ours.assert_called_once()
+            self.assertFalse(h.pending_dialog)

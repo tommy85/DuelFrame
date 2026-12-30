@@ -70,6 +70,31 @@ def list_buttons(reader, panel, hud):
     return state, candidates
 
 
+def binary_dialog(hand, ask, rows, plan, want):
+    """A refresh can leave a room yes/no question pending. Recognize
+    only the selected reply to the same pair of published alternatives."""
+    from .packets import RESULT
+    if (getattr(hand,"mode",None) != ROOM or tuple(ask[:2]) != ("RunDialog",3)
+            or len(ask) != 4 or not ask[2] or ask[3] != 0 or len(rows) != 2
+            or len(plan) != 1 or plan[0] not in rows):
+        return False
+    for r in rows:
+        args = r.get("args")
+        if (r.get("api") != "dialog" or r.get("text_id") != ask[2] or r.get("value") is not None
+                or args not in ([0],[1]) or type(args[0]) is not int):
+            return False
+    return (rows[0]["args"] != rows[1]["args"] and rows[0].get("card_id",0) == rows[1].get("card_id",0)
+            and want == (RESULT,plan[0]["args"]))
+
+
+def binary_control(prompt, text):
+    """A change of panel, text or either button retires the binding."""
+    return bool(prompt and prompt.kind == "DIALOG" and prompt.dialog_type in ("Confirm","YesNo")
+                and prompt.raw_data.get("dialog_source") == "confirmDialog"
+                and prompt.raw_data.get("text_id") == text
+                and [(o.index,o.action_type) for o in prompt.options] == [(0,"dialog"),(1,"dialog")])
+
+
 def pending_choices(hand, ask, plan, want):
     """Pin the nonempty, named choices of the current seat only."""
     from .packets import LIST

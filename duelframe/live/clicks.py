@@ -13,7 +13,7 @@ from ..shadow import engine as d
 from ..windows.notices import ACKNOWLEDGEMENTS
 from .events import QUEUES, ROOM, SOLO, RoomEnded, local_mode
 from .focus import Focus, Suspended, active, now as active_time
-from .press import (address, bind_display, compact_choices, compact_display, confirm_selection, consume_display,
+from .press import (address, binary_control, binary_dialog, bind_display, compact_choices, compact_display, confirm_selection, consume_display,
                     display_source, list_buttons, list_control, pending_choices, press, press_display)
 from .simulation import Simulation, mouse_operation
 
@@ -267,6 +267,7 @@ class CheckedInput:
 class Clicks:
     simulation = None
     pending_choices = None
+    pending_dialog = False
     list_refreshed = False
     idle_box = None
     issued_notice = None
@@ -703,13 +704,13 @@ class Clicks:
         self.counts["notices"] += 1  # its answer goes with the next message of the server's: Live.next()
 
     def next_input(self):
-        """Keep a refresh queued for the table while the current list
-        is still accepting input. A second prompt is always a boundary.
+        """Keep a refresh queued for the table while a list or binary
+        dialog is accepting input. A second prompt is always a boundary.
         """
         from .packets import CLOCK, EFFECT, chain
         self.net.pump()
         for i,event in enumerate(self.net.items):
-            if not self.pending_choices or event[0] != "packet":
+            if not (self.pending_choices or self.pending_dialog) or event[0] != "packet":
                 return i
             data = event[1]
             commands,end = chain(data,0,len(data))
@@ -717,7 +718,8 @@ class Clicks:
                     or any(t != CLOCK and (t != EFFECT or row != (d.VIEWS.index("CardUpdate"),0,0,0))
                            for _,t,row,_ in commands)):
                 return i
-            self.list_refreshed = True
+            if self.pending_choices:
+                self.list_refreshed = True
         return None
 
     def changed_before_press(self):
@@ -726,7 +728,7 @@ class Clicks:
         if not self.responding:
             return False
         if not self.pending_choices:
-            return self.target_act in (3,8,9) and self.advanced()
+            return (self.pending_dialog or self.target_act in (3,8,9)) and self.advanced()
         before = self.list_refreshed
         return self.advanced() or before != self.list_refreshed
 
@@ -926,6 +928,7 @@ class Clicks:
         self.last_input_state = {}
         self.list_refreshed = False
         self.pending_choices = pending_choices(self, ask, plan, want)
+        self.pending_dialog = binary_dialog(self, ask, rows, plan, want)
         try:
             with mouse_operation(self):
                 got = self._drive(ask, rows, plan, want)
@@ -935,6 +938,7 @@ class Clicks:
         finally:
             self.last_input_state = None
             self.pending_choices = None
+            self.pending_dialog = False
             self.list_refreshed = False
             self.target_act = None
             self.battle_targets = None
@@ -1242,7 +1246,43 @@ class Clicks:
                         and BITS.get(o.meta.get("target_cmd")) == command for o in prompt.options)):
             return uid
 
+    def binary_button(self, prompt, text, index):
+        """Pin both controls to this exact question. A missing button
+        cannot authorize a generic right click or another dialog."""
+        if not self.pending_dialog or not binary_control(prompt,text) or index not in (0,1):
+            raise Suspended("unbound confirmation")
+        expected = prompt.signature,prompt.summary
+        def read():
+            self.ours()
+            current = self.prompt()
+            if (not self.pending_dialog or not binary_control(current,text)
+                    or expected != (current.signature,current.summary) or self.advanced()):
+                raise Suspended("confirmation changed")
+            worker = self.a._get_live_roots()[1]
+            panel = worker and worker.try_get("confirmDialog")
+            if not address(panel) or panel.try_get("isShowing") is not True:
+                raise Suspended("confirmation closed")
+            left,right = self.a._find_dialog_confirm_buttons(panel)
+            if (not address(left) or not address(right) or address(left)==address(right)
+                    or not all(self.reader._component_is_active(btn) and self.reader._btn_visible_on_screen(btn)
+                               and btn.try_get("_interactable",True) for btn in (left,right))):
+                raise Suspended("confirmation controls are unavailable")
+            return (address(panel),address(left),address(right)),(right,left)[index]
+        key,button = read()
+        def verify():
+            if read()[0] != key or self.advanced():
+                raise Suspended("confirmation controls changed")
+        hwnd = self.a.win.find_window(self.reader._pid)
+        if not hwnd or not self.a.win.input_available():
+            raise Suspended()
+        steps = []
+        label = "Confirm(No)" if index else "Confirm(Yes)"
+        ok,message = self.a._click_button(hwnd,button,label,steps,post_wait=0.35,check=verify,strict_hover=True)
+        return SimpleNamespace(ok=ok,message=message,steps=steps,chosen_label=label)
+
     def execute(self, prompt, move):
+        if "confirm_text" in move:
+            return self.binary_button(prompt,move["confirm_text"],move["index"])
         if "hand_source" in move:
             source, i = move["hand_source"], move["index"]
             player, index, _, printed = source
@@ -1430,6 +1470,11 @@ class Clicks:
         answers = [r for r in plan if r["api"] != "pick"]
         row = answers[-1] if view == "RunDialog" else answers[0]
         api, args = row["api"], list(row["args"])
+        if self.pending_dialog:
+            if (view == "RunDialog" and a == 3 and api == "dialog" and args in ([0],[1])
+                    and row.get("text_id") == b and binary_control(p,b)):
+                return dict(index=1-args[0],confirm_text=b)
+            return None
         if api == "blind" or view == "RunList" and b == 138:
             index = self.blind_control(p,ask,row)
             if index is None:
