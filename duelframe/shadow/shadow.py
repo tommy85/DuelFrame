@@ -192,6 +192,16 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         )
         p.mark, p.fails, p.first, p.cost, p.done, p.offer, p.rigged, p.no = 0, {}, None, 0, {}, [], None, next(self.serial)
         p.came = self.uids[: self.cursor]
+        if (self.waiting and self.waiting[0]=="RunList" and self.waiting[2]==9
+                and self.public.resolving and (self.public.said or {}).get("text")==754
+                and self.waiting==self.e.waiting):
+            # Our reply and a reconstructed reply use different offer
+            # formats. Keep only the local handles and zones at the time
+            # the menu was read. Neither names nor indices go on the wire.
+            menu = self.e.list()
+            if menu["multi"]:
+                p.disclosure = (self.public.resolving,menu["min"],menu["max"],
+                                tuple((x[1],x[2]) for x in menu["items"]))
         return p
 
     def back(self, p):

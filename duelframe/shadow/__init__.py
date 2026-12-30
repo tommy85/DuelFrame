@@ -148,7 +148,7 @@ class Follower:
         report = dict(questions=sum(len(x["said"]) for x in s.asked), rows=s.cursor, stats=dict(s.stats),
                       through_end=terminal is not None)
         if terminal is not None:
-            groups = display.candidates(s.want,terminal["log_at"])
-            if proof := display.selected(s.stack,s.cursor,groups):
-                report["selected_displays"] = proof
+            groups = [*display.candidates(s.want,terminal["log_at"]),
+                      *display.mixed_candidates(s.want,terminal["log_at"])]
+            display.confirmed(s,groups,report)
         return report

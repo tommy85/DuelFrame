@@ -3,7 +3,7 @@ The wire carries only a range of public log rows and its resolving link.
 """
 from __future__ import annotations
 
-from .engine import DECK, HAND
+from .engine import DECK, GRAVE, HAND
 
 
 def public_group(rows, owner):
@@ -39,7 +39,35 @@ def candidates(history, first):
             yield at,owner,run[3],end-at
 
 
-def selected(stack, cursor, groups):
+def mixed_candidates(history, first):
+    """A single group showing public grave cards and selected deck cards.
+    The ordinary deck-only confirmation and an excavation are separate.
+    """
+    for at in range(max(first,2),len(history)):
+        row = history[at]
+        if row[0]!="CardLockon" or row[3]!=1 or row[2]&255!=GRAVE:
+            continue
+        owner = row[1]
+        run,step = history[at-2:at]
+        if (owner not in (0,1) or run[0]!="ChainRun" or run[1]!=257*owner or not run[4]
+                or not 0<run[3]<256 or tuple(step)!=("ChainStep",run[1],run[2],0,run[4])):
+            continue
+        i = at
+        while i<len(history) and tuple(history[i])==("CardLockon",owner,row[2],1,0):
+            i += 1
+        j = i
+        while j<len(history) and history[j][0]=="CardLockon":
+            v,p,pos,kind,mid = history[j]
+            if (p!=owner or kind!=2 or pos!=DECK|((j-i)<<8)
+                    or type(mid) is not int or not 0<mid<=65535):
+                break
+            j += 1
+        if (at<i<j and i-at<=1+(row[2]>>8) and j-at<=255
+                and (j==len(history) or history[j][0]!="CardLockon")):
+            yield at,owner,run[3],j-at,i-at
+
+
+def selected(stack, cursor, groups, *, kind=11):
     """Only an accepted multi-selection for disclosure at this exact
     offset can distinguish a chosen group from a real top reveal.
     No private menu, response indices or unpublished names are exported.
@@ -50,12 +78,15 @@ def selected(stack, cursor, groups):
             continue
         points = [s for s in stack if s.cursor == at and s.n and s.waiting
                   and s.waiting[0] == "RunList"]
-        if len(points) != 1 or points[0].waiting != ("RunList",p,11,0,p):
+        if len(points) != 1 or points[0].waiting != ("RunList",p,kind,0,p):
             continue
         point, = points
+        if not 0 < point.n <= len(point.ways):
+            continue
         calls = point.ways[point.n-1]
         if (not calls or len(calls) != n+1 or tuple(calls[-1]) != ("DuelListSetIndex",n)
                 or any(len(call) != 3 or call[0] != "DuelListSetCardExData" or call[2] != i
+                       or type(call[1]) is not int or call[1]<0
                        for i,call in enumerate(calls[:-1],1))
                 or len({call[1] for call in calls[:-1]}) != n):
             continue
@@ -64,6 +95,65 @@ def selected(stack, cursor, groups):
             continue
         result.append([at,p,link,n])
     return result
+
+
+def deposited_top(s, at, p):
+    """The first highlighted card need not have been promoted. Only
+    accept the most recent public deposit, still on top and without
+    an intervening change to that pile. Never infer it by name alone.
+    """
+    slot = s.want[at][2]
+    for i in range(at-1,-1,-1):
+        v,a,b,c,mid = s.want[i]
+        if v=="CardMove" and (p|GRAVE<<1) in (b&63,c&63):
+            if c&63!=p|GRAVE<<1 or c>>14!=1 or (c>>6)&255!=slot>>8 or not mid:
+                return None
+            serial = next((k for k,j in s.arrivals.entered.items() if j==i+1),None)
+            if serial:
+                return serial,p,GRAVE,mid
+            return None
+        if (v=="CardLockon" and a&1==p and b&255==GRAVE
+                or v in ("CardHappen","CardFlipTurn") and a&63==p|GRAVE<<1):
+            return None
+
+
+def confirmed(s,groups,out):
+    """Emit public arrival numbers, never a local engine handle or an
+    unchosen option. Check the actual accepted selection and its rows."""
+    ordinary = selected(s.stack,s.cursor,(g for g in groups if len(g)==4))
+    if ordinary:
+        out["selected_displays"] = ordinary
+    for marker in groups:
+        if len(marker)!=5 or not selected(s.stack,s.cursor,[marker[:4]],kind=9):
+            continue
+        at,p,link,n,k = marker
+        point = next(t for t in s.stack if t.cursor==at and t.n and t.waiting
+                     and t.waiting[0]=="RunList")
+        if not getattr(point,"disclosure",None):
+            continue
+        active,low,high,offer = point.disclosure
+        ids = s.uids[at:at+n]
+        picks = [c[1] for c in point.ways[point.n-1][:-1]]
+        if (active!=link or not low<=n<=high or len(ids)!=n or not all(ids)
+                or len(set(ids))!=n or any(u&1!=p for u in ids)
+                or any(i>=len(offer)for i in picks)
+                or any(offer[i]!=(u,GRAVE if j<k else DECK)
+                       for j,(i,u) in enumerate(zip(picks,ids)))):
+            continue
+        entries = []
+        for j in range(at,at+k):
+            stamp = s.arrivals.raised.get(j)
+            if not stamp and j==at:
+                stamp = deposited_top(s,at,p)
+            if not stamp or stamp[1:3]!=(p,GRAVE) or not stamp[3] or stamp[0] in entries:
+                break
+            entry = s.arrivals.entered.get(stamp[0],0)
+            if (not 0<entry<=at or not s.uids[j] or s.uids[entry-1]!=s.uids[j]
+                    or s.want[entry-1][0]!="CardMove" or s.want[entry-1][4]!=stamp[3]):
+                break
+            entries.append(stamp[0])
+        if len(entries)==k:
+            out.setdefault("mixed_displays",[]).append([at,p,link,n,entries])
 
 
 def at_end(terminal):
@@ -78,5 +168,7 @@ def events(result):
     if (not isinstance(result,dict) or any(key in result for key in FAILURES)
             or result.get("through_end") is False):
         return []
-    return [dict(name="SelectedDisplay",log_at=at,player=p,link=link,count=n)
-            for at,p,link,n in result.get("selected_displays",())]
+    return ([dict(name="SelectedDisplay",log_at=at,player=p,link=link,count=n)
+             for at,p,link,n in result.get("selected_displays",())]
+            + [dict(name="SelectedDisplay",log_at=at,player=p,link=link,count=n,grave_entries=list(entries))
+               for at,p,link,n,entries in result.get("mixed_displays",())])

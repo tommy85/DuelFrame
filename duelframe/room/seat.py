@@ -89,6 +89,7 @@ class PublicMove(list):
     extra_entry = 0
     blind_display = None
     selected_display = None
+    highlighted_arrival = 0
     display_at = None
 
     def __init__(self, row):
@@ -110,6 +111,7 @@ class Standing(md.Standing):
         self.pending_events, self.received_displays = [], {}
         self.blind_groups, self.received_groups = {}, {}
         self.selected_groups, self.confirmed_groups = {}, {}
+        self.confirmed_graves = {}
         self.departures, self.received_departures = {}, {}
         self.covered_pick = None
 
@@ -138,8 +140,15 @@ class Standing(md.Standing):
                 history = history.copy()
                 new = [(at, stamp) for at, stamp in refs.items() if at >= first]
                 new_backs = [(at, stamp) for at, stamp in backs.items() if at >= first]
-                incoming, concealed = history.read(first, fresh, new, new_backs)
+                highlights = [[at+i,stamp] for at in sorted(self.selected_groups)
+                              for i,stamp in enumerate(self.confirmed_graves.get(at,()))]
+                incoming, concealed = history.read(first, fresh, new, new_backs,grave_marks=highlights)
                 rows = list(rows)
+                for at,stamp in highlights:
+                    row = PublicMove(rows[at-start])
+                    row.highlighted_arrival = history.movement[stamp]
+                    row.prior_card = history.raised[at][3]
+                    rows[at-start] = row
                 for at, original in enumerate(fresh, first):
                     extra = original[0] == "CardMove" and original[3] >> 1 & 31 == EXTRA and original[3] >> 14 & 1
                     if back_entrance(original) is not None or at in backs or extra:
@@ -212,12 +221,20 @@ class Standing(md.Standing):
         if (not all(type(v) is int for v in marker) or at < 2 or p not in (0,1)
                 or not 1 <= link <= 255 or not 2 <= n <= 255):
             raise ValueError("invalid selected display")
+        entries = event.get("grave_entries",[])
+        if ("grave_entries" in event and (not isinstance(entries,list) or not 0<len(entries)<n
+                or any(type(i) is not int or i<=0 for i in entries) or len(set(entries))!=len(entries))):
+            raise ValueError("invalid selected grave entries")
         if self.confirmed_groups.get(at) == marker:
+            if self.confirmed_graves.get(at,())!=tuple(entries):
+                raise ValueError("conflicting selected grave entries")
             return
         if (at < (self.heard or 0) or any(at < i+size and i < at+n
                 for groups in (self.received_groups,self.confirmed_groups) for i,_,_,size in groups.values())):
             raise ValueError("late or overlapping selected display")
         self.selected_groups[at] = self.confirmed_groups[at] = marker
+        if entries:
+            self.confirmed_graves[at] = tuple(entries)
 
     def blind_display(self, event):
         start, owner, link, n = (event.get(k) for k in ("log_at","player","link","count"))
@@ -276,19 +293,33 @@ class Standing(md.Standing):
         # Preserve the absolute slot only on a copy for the converter.
         # The public event log and sender's input stay immutable.
         original = rows
-        if self.selected_groups:
-            from ..shadow.display import candidates
+        if self.selected_groups or any(r[0]=="CardLockon" and r[3]==1 and r[2]&255==GRAVE for r in rows):
+            from ..shadow.display import candidates, mixed_candidates
             # A selection may have been made at the very end of the
             # preceding interval. Only its two public chain rows are needed.
             before = self.public_log[max(0,first-2):first]
             base = first-len(before)
-            found = {(base+at,p,link,n) for at,p,link,n in candidates([*before,*rows],len(before))}
-            if not set(self.selected_groups.values()) <= found:
+            history = [*before,*rows]
+            found = {(base+at,p,link,n,0) for at,p,link,n in candidates(history,len(before))}
+            for at,p,link,n,k in mixed_candidates(history,len(before)):
+                # A separate blind choice can begin after a public
+                # highlight. It authenticates exactly its own suffix.
+                deck = base+at+k
+                if (self.blind_groups.get(deck)==(deck,p,link,n-k)
+                        and self.selected_groups.get(base+at) is None):
+                    continue
+                if self.selected_groups.get(base+at)!=(base+at,p,link,n):
+                    raise ValueError("missing audit for mixed grave display")
+                found.add((base+at,p,link,n,k))
+            if any((*marker,len(self.confirmed_graves.get(at,()))) not in found
+                   for at,marker in self.selected_groups.items()):
                 raise ValueError("selection does not match a complete public display")
             rows = list(original)
             for start,p,link,n in self.selected_groups.values():
                 for i in range(start-first,start-first+n):
                     row = PublicMove(rows[i])
+                    if bool(row.highlighted_arrival)!=(first+i<start+len(self.confirmed_graves.get(start,()))):
+                        raise ValueError("missing grave display history")
                     row.selected_display = start,p,link,n
                     rows[i] = row
             self.selected_groups.clear()

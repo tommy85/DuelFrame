@@ -286,6 +286,7 @@ class Point:
         "cost",
         "done",
         "offer",
+        "disclosure",
         "rigged",
         "no",
         "came",
@@ -294,6 +295,7 @@ class Point:
 
     def __init__(self):
         self.applied = None
+        self.disclosure = None
 
     def count_response(self, calls, stats):
         """Measure distinct paths actually entered from this checkpoint.

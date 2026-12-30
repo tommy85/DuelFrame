@@ -216,6 +216,8 @@ class Course:
         self.asked[-1]["said"].append(q) if on else self.tell(q)
         wanted = wanted and not on
         groups = () if on else tuple(display.candidates(self.want,q["facts"]["log_at"]))
+        if not on:
+            groups += tuple(display.mixed_candidates(self.want,q["facts"]["log_at"]))
         token = not on and self.room and token_placement.missing(q, self.me, self.e.dealt)
         if groups and q["facts"]["ask"][0] == "RunList" and q["facts"]["ask"][2] == 138:
             groups = tuple(g for g in groups if g[0]+g[3] < len(self.want))
@@ -311,19 +313,16 @@ class Course:
     def look(self, q, out, groups=(), wanted=True):
         """The question is gone on to aside, for what only the engine knows of it, and all that is forgotten again."""
         out["main"] = 1
-        confirmed = []
         with self.isolated():
             out["aside"] = self.follow(q)
             out.update(self.apart(q))
             card = None if "differs" in out else token_placement.generated(self, self.said, q)
             if groups and "differs" not in out:
-                confirmed = display.selected(self.stack, self.cursor, groups)
+                display.confirmed(self,groups,out)
             if wanted:
                 out["ahead"] = self.ahead(q)
         if card:
             out["generated_token"] = card
-        if confirmed:
-            out["selected_displays"] = confirmed
 
     def apart(self, q):
         """Where the request here is another one than the real one. Once the cards had to be put, what lasts on them is put right first."""

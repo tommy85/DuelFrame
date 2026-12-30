@@ -1285,11 +1285,55 @@ class Teller:
             body.extend((code,p,wire.HAND,places[i]))
         self.say(wire.CONFIRM_CARDS,"3B"+"I3B"*n,self.player(self.me),0,n,*body)
 
+    def confirm_grave_group(self, marker, k):
+        """Highlight individual public copies for both seats. The
+        selected deck cards are disclosed to the other seat only.
+        They have no known position in the deck."""
+        _,owner,link,n = marker
+        rows = self.rows[k:k+n]
+        if (len(rows)!=n or self.resolving!=link or self.applied_link!=link
+                or not self.running_link or self.running_link[0]!=owner
+                or link in self.disabled or link in self.negated
+                or any(getattr(r,"selected_display",None)!=marker or getattr(r,"blind_display",None)
+                       for r in rows)):
+            raise ValueError("incomplete grave display or wrong resolving link")
+        pile = self.field.pile(owner,GRAVE)
+        top = len(pile)-1
+        shown = []
+        for row in rows:
+            entry = getattr(row,"highlighted_arrival",0)
+            if not entry:
+                break
+            copies = [x for x in pile if x.arrival==entry]
+            if (row!=["CardLockon",owner,top<<8 | GRAVE,1,0] or len(copies)!=1
+                    or copies[0] in shown or not copies[0].position&OPEN or not copies[0].code
+                    or copies[0].code!=self.code(row.prior_card)):
+                raise ValueError("unmatched grave display")
+            shown.append(copies[0])
+        deck = rows[len(shown):]
+        if (not shown or not 0<len(deck)<=len(self.field.pile(owner,DECK))
+                or any(r[:4]!=["CardLockon",owner,i<<8 | DECK,2] or not self.code(r[4])
+                       or getattr(r,"highlighted_arrival",0) for i,r in enumerate(deck))):
+            raise ValueError("invalid deck confirmation after grave display")
+        order = self.observed_order(owner,GRAVE)
+        if len(order)!=len(pile) or set(order)!=set(pile):
+            raise ValueError("stale grave display order")
+        self.field.promoted[self.player(owner),wire.GRAVE] = [x for x in order if x not in shown]+shown
+        for obj in sorted(shown,key=pile.index):
+            self.say(wire.BECOME_TARGET,"5B",1,*self.field.place(obj))
+        if self.me!=owner:
+            body = [v for i,r in enumerate(deck) for v in (self.code(r[4]),self.player(owner),wire.DECK,i)]
+            self.say(wire.CONFIRM_CARDS,"3B"+"I3B"*len(deck),self.player(self.me),0,len(deck),*body)
+        self.skip = k+n
+
     def CardLockon(self, k, a, b, c, card):
         """c: 0 a card that is aimed at, or chosen by an effect, 2 one both players are shown."""
         display = getattr(self.rows[k],"blind_display",None)
         selected = getattr(self.rows[k],"selected_display",None)
         self.extra_group = self.extra_choice = None
+        if selected and getattr(self.rows[k],"highlighted_arrival",0):
+            self.top_menu = self.top_choice = None
+            return self.confirm_grave_group(selected,k)
         rows = self.run(k, lambda row: row[3] == c and (c != 2 or row[1] == a)
                         and getattr(row,"blind_display",None) == display
                         and getattr(row,"selected_display",None) == selected)
