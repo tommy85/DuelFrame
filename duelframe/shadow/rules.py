@@ -674,9 +674,11 @@ class Rules:
                 )
             )
         if text in (463, 472):
-            changed = any(x != y for x, y in self.shown_(3 if text == 472 else 0).values())
+            changed = {slot for slot,(x,y) in self.shown_(3 if text == 472 else 0).items() if x != y}
+            if text == 463 and changed:
+                changed -= observed_values.later_targets(rows)
             if changed or text == 472:
-                return int(changed)
+                return int(bool(changed))
             # A later effect may target a material and change its Level.
             # A different activation (e.g. a revival) alone says nothing
             # about the Levels of the monsters already on the field.
@@ -5295,6 +5297,10 @@ class Rules:
                         return [say(0)]
                 if words and (transfer := self.public_transfer(words[0], rows)) is not None:
                     return [say(transfer)]
+                # Match the interval used by shown_ without expanding
+                # identity searches for unrelated commands.
+                if words and words[0] == 463 and self.next < len(self.asked):
+                    rows = self.want[self.cursor:self.asked[self.next]["end"]]
                 if (said := self.yes(words, rows)) is not None:
                     return [say(said), say(1 - said)]
             if a == 3 and b == 1:

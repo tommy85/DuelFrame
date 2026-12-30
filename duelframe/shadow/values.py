@@ -6,8 +6,50 @@ printing, use another seat, or search unrelated intervening decisions.
 """
 from . import engine as d, payments, targets
 from .base import HAND, XYZ_RANKS
+from .eligibility import later_links
 from .ledger import place
 from .piles import resolving_link
+
+
+def later_targets(rows):
+    """A surviving monster targeted by a subsequent effect cannot, by
+    itself, explain an earlier Level choice. Use only completed links
+    with a visible resolution step. Both answers remain legal."""
+    affected = set()
+    start = None
+    declaring = running = None
+    pending, resolved = {}, set()
+    for i,(kind,a,b,c,mid) in enumerate(rows):
+        if start is None:
+            if kind == "ChainEnd" and c == 1:
+                start = i+1
+            continue
+        if kind not in ("CardLockon","ChainSet"):
+            declaring = None
+        if kind == "CardHappen":
+            declaring = (place(a)[:2], mid, set())
+        elif kind == "CardLockon" and declaring and not c and 0 <= b < 7:
+            declaring[2].add((a & 1, b))
+        elif kind == "ChainSet":
+            if declaring and declaring[:2] == ((a & 1, b), mid) and mid and a in (0,257):
+                pending[a,b,c,mid] = declaring[2]
+            declaring = None
+        elif kind == "ChainRun":
+            running = (a, b, c, mid)
+        elif kind == "ChainStep" and running:
+            resolved.update(pending.get(running, ()))
+        elif kind == "ChainEnd":
+            running = declaring = None
+            if c == 1:
+                segment = rows[start:i+1]
+                if (resolved and all(r[1] in (0,257) for r in segment if r[0] in
+                                     ("ChainSet","ChainRun","ChainStep","ChainEnd"))
+                        and later_links(segment, []) and targets.snapshot(segment) == []):
+                    affected.update(resolved)
+                start = i+1
+                pending.clear()
+                resolved.clear()
+    return affected
 
 
 def receipt(s,*,support=False):

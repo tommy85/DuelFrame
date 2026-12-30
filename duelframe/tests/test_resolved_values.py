@@ -8,6 +8,71 @@ from duelframe.shadow import values
 from duelframe.shadow.rules import Rules
 
 
+class LaterTargets(unittest.TestCase):
+    def setUp(self):
+        self.rows = [["ChainEnd",257,2,1,90], ["CardHappen",16391,91,12<<16,91],
+                     ["CardLockon",1,2,0,0], ["ChainSet",257,3,1,91],
+                     ["ChainRun",257,3,1,91], ["ChainStep",257,3,0,91], ["ChainEnd",257,3,1,91]]
+        self.s = Rules()
+        self.s.e = Mock()
+        self.levels = {(1,2):(7,10),(1,4):(10,10),(1,6):(8,8)}
+        self.s.shown_ = lambda _: self.levels
+
+    def test_only_the_later_target_changed(self):
+        self.assertEqual(self.s.yes([463], self.rows), 0)
+        self.assertEqual(self.s.yes([472], self.rows), 1)
+        self.levels[0,2] = 7,10
+        self.assertEqual(self.s.yes([463], self.rows), 1)
+
+    def test_only_resolution_of_the_exact_link_can_explain_the_change(self):
+        for missing in range(len(self.rows)):
+            rows = self.rows[:missing] + self.rows[missing+1:]
+            self.assertEqual(self.s.yes([463], rows), 1)
+        for event in (["CardLockon",1,2,1,0], ["CardLockon",1,258,0,0], ["CardLockon",0,2,0,0]):
+            self.assertEqual(self.s.yes([463], self.rows[:2]+[event]+self.rows[3:]), 1)
+        for i in (1,3,4,5,6):
+            row = self.rows[i][:-1]+[92]
+            self.assertEqual(self.s.yes([463], self.rows[:i]+[row]+self.rows[i+1:]), 1)
+        for i in (3,4,5,6):
+            row = [self.rows[i][0], 1, *self.rows[i][2:]]
+            self.assertEqual(self.s.yes([463], self.rows[:i]+[row]+self.rows[i+1:]), 1)
+
+    def test_delayed_choice_stops_at_next_public_observation(self):
+        s = self.s
+        s.me, s.him, s.next, s.cursor = 0,1,0,0
+        s.want = self.rows[:1] + [["Idle",0,0,0,0]]*85 + self.rows[1:]
+        s.asked = [dict(end=len(s.want)-1)]
+        s.public = Obj(chain=[], activating=None, resolving=None, locked=[])
+        s.whose = lambda i: self.assertLess(i, 80)
+        s.e.waiting = s.waiting = ("RunDialog",3,463,0,1)
+        respond = lambda n: [("DuelDlgSetResult",n)]
+        self.assertEqual(s.ways(), [respond(1), respond(0)])
+        s.asked[0]["end"] += 1
+        self.assertEqual(s.ways(), [respond(0), respond(1)])
+
+    def test_reject_incomplete_and_interrupted_chains(self):
+        for split in (2,3,4,5,6):
+            interrupted = self.rows[:split] + [["PhaseChange",1,3,0,0]] + self.rows[split:]
+            self.assertEqual(self.s.yes([463], interrupted), 1)
+        for marker in (["CardDisable",0,0,1,91], self.rows[5]):
+            self.assertEqual(self.s.yes([463], self.rows[:5]+[marker]+self.rows[5:]), 1)
+        self.rows[5][3] = 1
+        self.assertEqual(self.s.yes([463], self.rows), 1)
+        self.rows[5][3] = 0
+        for index in (3,4,6):
+            self.rows[index][3] = 2
+        self.assertEqual(self.s.yes([463], self.rows + [["ChainEnd",257,3,1,91]]), 1)
+
+    def test_wait_for_the_bottom_link_before_using_a_later_target(self):
+        second = [r.copy() for r in self.rows[1:]]
+        for i in (2,3,5):
+            second[i][3] = 2
+        rows = [self.rows[0], ["ChainSet",0,4,1,92], *second]
+        self.assertEqual(self.s.yes([463], rows), 1)
+        rows += [["ChainRun",0,4,1,92], ["ChainStep",0,4,0,92], ["ChainEnd",0,4,1,92]]
+        self.assertEqual(self.s.yes([463], rows), 0)
+
+
 class Resolution(unittest.TestCase):
     def scene(self,stats=False):
         s = Rules()
