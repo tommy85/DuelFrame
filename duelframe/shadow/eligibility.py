@@ -808,6 +808,79 @@ def repeat_payment(s, at, end):
     return {free[0]:sample} if free else {}
 
 
+def fusion_on_flip(s,at,end):
+    """An opponent flipped a continuous trap and we received the
+    response to that very link. A previously witnessed Fusion Summon
+    in the same series can supply its eligibility class at this check.
+    Keep the original extra pile and its unknown identities intact.
+    """
+    p = s.him
+    if (at+1 != end or at < 3 or s.want[at][0] != "ChainSet" or not s.public.chain
+            or s.public.resolving or s.public.locked or not s.public.activating):
+        return {}
+    q = s.asked[s.next]
+    if q.get("ask") != ["RunDialog",4,1,3] or not q.get("said"):
+        return {}
+    prior,flip,happen,link = s.want[at-3:end]
+    _,player,z,number,mid = link
+    active = s.public.activating
+    uid = active.get("uid")
+    prev = s.public.chain[-1]
+    if (player != 257*p or not 7 <= z < HAND or not mid or not uid or uid&1 != p
+            or number != len(s.public.chain)+1 or prev.get("player") != s.me
+            or prior != ["ChainSet",257*s.me,prev["zone"],number-1,prev["card"]]
+            # The flip has no UID in the native log. The immediately
+            # adjacent activation and the current slot do have it.
+            or s.uids[at-3] != prev.get("uid") or s.uids[at-2] not in (0,uid) or s.uids[at-1] != uid
+            or flip != ["CardFlipTurn",1<<14|z<<1|p,1,0,mid]
+            or happen != ["CardHappen",flip[1],mid,0,mid]
+            or active != dict(player=p,zone=z,uid=uid,card=mid,effect=0)
+            or PRINTED.get(mid,(0,))[0]&0x20004 != 0x20004 or not SERIES.get(mid)):
+        return {}
+    packet = q["said"][0]
+    frame,facts = packet["frame"],packet["facts"]
+    board = frame["board"]
+    chain = facts.get("chain",())
+    offset = facts.get("log_at")
+    if (type(offset) is not int or not 0 <= offset <= at-2 or facts.get("log") != s.want[offset:end]
+            or facts.get("ask") != q["ask"] or facts.get("locked") != [] or facts.get("activating") is not None
+            or facts.get("resolving") is not None or len(chain) != number
+            or chain[-1] != dict(player=p,zone=z,number=number,card=mid,effect=0,state=0,now=[p,z,0],targets=[])
+            or board.get("my_player") != s.me or board.get("phase") not in (2,4)
+            or board["phase"] != s.e("DuelGetCurrentPhase") or board.get("turn") != s.e("DuelGetTurnNum")
+            or board.get("turn_player") != s.e("DuelWhichTurnNow")
+            or (frame.get("window"),frame.get("subtype")) != ("RunDialog",4)
+            or [(r.get("api"),r.get("args"),r.get("card_id")) for r in frame.get("choices",())]
+               != [("dialog",[1],mid),("dialog",[0],mid)]
+            or not visible_source(s,board,(p,z,0),uid,mid) or not pending_links(s,board,chain[:-1],uid)):
+        return {}
+    # Only an earlier public Extra Deck exit and its own successful
+    # summon support a class. An incidental mention is insufficient.
+    products = {s.first(x) for group in SERIES[mid] for x in FUSION_GROUPS.get(group,())}
+    prior_types = set()
+    for k in range(2,at-3):
+        event,owner,unused,flags,name = s.want[k]
+        if (event != "CutinSuccess" or owner != p or unused or not flags&0x800 or not name
+                or s.first(name) not in products):
+            continue
+        move,summon = s.want[k-2:k]
+        dst = move[3]
+        handle = s.uids[k]
+        if (handle and handle&1 == p and s.uids[k-2:k] == [handle,handle]
+                and move == ["CardMove",3<<16,p | EXTRA<<1,dst,name] and dst>>14 in (1,3)
+                and place(dst)[0] == p and place(dst)[1] < 7 and not place(dst)[2]
+                and summon == ["RunSpSummon",dst,0,0,name]):
+            prior_types.add(s.first(name))
+    extra = s.pile(p,EXTRA)
+    if (not prior_types or len(extra) != s.e("DuelGetCardNum",p,EXTRA)
+            or not visible_extra(s,board,facts,extra)):
+        return {}
+    slots = [u for u in available(s,EXTRA,LARGE)
+             if u&1 == p and u not in s.seat.stays and u not in s.seat.visible and not s.way(u)]
+    needed = sorted(prior_types - {s.first(s.card(u)) for u in extra if u not in slots})
+    return dict(zip(slots,needed)) if len(needed)<=len(slots) else {}
+
+
 def prior_fusion(s, at, end):
     """A confirmed grave target may require an eligible Extra Deck
     monster before the target can even appear. A previous public Fusion
@@ -2690,6 +2763,8 @@ def constraints(s):
         return role
     if branches := grave_branches(s,at,end):
         return branches
+    if roles := fusion_on_flip(s,at,end):
+        return roles
     if s.want[at][0] in ("CardHappen","CardLockon") and (roles := destroyed_target(s,at,end)):
         return roles
     if roles := original_level_payment(s,at,end):

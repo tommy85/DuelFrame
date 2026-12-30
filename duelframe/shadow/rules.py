@@ -651,6 +651,128 @@ class Rules:
     def resolved_level(self, offered=None):
         return self.resolved_change(offered, race=False)
 
+    def summoned_level(self, uid, rows):
+        """A hand effect just summoned its own source. The level prompt
+        refers to the field instance, even though its link is in hand.
+        A later Synchro group can include a new arrival, whose printed
+        Level must not be attributed to another earlier occupant.
+        """
+        p,at = self.him,self.cursor
+        if (not uid or at < 3 or not rows or rows[0][0] != "ChainEnd"
+                or self.next >= len(self.asked)
+                or at+len(rows) > self.asked[self.next]["end"] or self.want[at:at+len(rows)] != rows
+                or self.waiting != ("RunDialog",3,1,uid,p) or getattr(self.e,"waiting",None) != self.waiting):
+            return None
+        link = piles.resolving_link(self.public,p)
+        move,summon,success = self.want[at-3:at]
+        printed,dst = move[4],move[3]
+        slot = place(dst)
+        if (not link or link[1] != HAND or link[3] != printed or not printed or slot[0] != p or slot[1] >= 7 or slot[2]
+                or self.public.chain[link[2]-1]["uid"] != uid or self.uids[at-3:at] != [uid]*3
+                or rows[0] != ["ChainEnd",*link] or self.e.dialog()["mix"] != [[1,463],[5,printed]]
+                or move[:2] != ["CardMove",3<<16] or place(move[2])[:2] != (p,HAND) or not dst>>14&1
+                or summon != ["RunSpSummon",dst,0,0,printed] or success != ["CutinSuccess",p,0,4,printed]
+                or self.uid(*slot) != uid or self.card(uid) != printed or not self.e("DuelGetCardFace",*slot)&255):
+            return None
+        total = self.public_synchro_gap(rows,slot,printed)
+        if not total:
+            return None
+        # The public materials require a specific level, not a general
+        # indication that some card changed. Verify the local operation
+        # in isolation and restore the engine before answering.
+        calls = [("DuelDlgSetResult",1)]
+        with d.aside(self.e):
+            seen = []
+            d.after(self.e,calls,seen,stop_at="ChainEnd")
+            close = ("ChainEnd",257*p,HAND,uid<<16 | link[2])
+            if ([v for v in seen if v[0]!="CardUpdate"] != [close]
+                    or self.uid(*slot) != uid or self.card(uid) != printed
+                    or not self.e("DuelGetCardFace",*slot)&255 or self.e.basic(*slot)[9] != total):
+                return None
+        return calls
+
+    def public_synchro_gap(self,rows,slot,printed):
+        """Return the one required Level for this still-present source.
+        Require a complete contiguous group and the actual summon, all
+        before the next prompt. No hand or face-down material is inferred.
+        """
+        p = self.him
+        for n,row in enumerate(rows):
+            if row[0] in ("TurnChange","PhaseChange"):
+                return None
+            if row[:3] != ["CardMove",3<<16,p | EXTRA<<1]:
+                continue
+            product = row[4]
+            if (product not in SYNCHROS or n+2 >= len(rows) or not row[3]>>14&1
+                    or place(row[3])[0] != p or place(row[3])[1] >= 7 or place(row[3])[2]
+                    or rows[n+1] != ["RunSpSummon",row[3],0,0,product]
+                    or rows[n+2] != ["CutinSuccess",p,0,0x805,product]):
+                return None
+            materials = {}
+            for j in range(n-1,-1,-1):
+                part = rows[j]
+                if part[:2] != ["CardMove",0]:
+                    break
+                pos,name = place(part[2]),part[4]
+                if (pos[0] != p or pos[1] >= 7 or pos[2] or not part[2]>>14&1 or not name or pos in materials
+                        or place(part[3])[:2] != (p,GRAVE) or not part[3]>>14&1):
+                    return None
+                materials[pos] = name
+            if len(materials) < 2 or materials.get(slot) != printed:
+                return None
+            before = rows[:n-len(materials)]
+            destination = place(row[3])
+            if destination not in materials and (self.uid(*destination) or not self.same_monster(before,destination[:2])):
+                return None
+            if destination[1] >= 5:
+                other = 1-p,11-destination[1]
+                if self.uid(*other,0) or not self.same_monster(before,other):
+                    return None
+            size = self.e("DuelGetCardNum",p,GRAVE)
+            for prior in rows[:n]:
+                if prior[0] != "CardMove":
+                    continue
+                src,dst = place(prior[2]),place(prior[3])
+                if src[:2] == (p,GRAVE):
+                    if not src[2] < size:
+                        return None
+                    size -= 1
+                if dst[:2] == (p,GRAVE):
+                    if dst[2] != size or prior[3]>>14 != 1:
+                        return None
+                    size += 1
+            if any(r[0]=="CardLockon" and not r[3] and (r[1]&1,r[2]&255,r[2]>>8) in materials for r in before):
+                return None
+            need = self.e.d.DLL_CardGetLevel(product)
+            for where,mid in materials.items():
+                u = self.uid(*where)
+                if u:
+                    if (self.card(u) != mid or not self.e("DuelGetCardFace",*where)&255
+                            or not self.same_monster(before,where[:2])):
+                        return None
+                    level = self.e.basic(*where)[9]
+                else:
+                    # The only evidence for this previously empty slot
+                    # must be a public summon from the main deck.
+                    arrivals = [k for k,r in enumerate(before) if r[0] == "CardMove" and place(r[3]) == where]
+                    if len(arrivals) != 1:
+                        return None
+                    k = arrivals[0]
+                    cell = before[k][3]
+                    if (not cell>>14&1 or before[k:k+3] != [["CardMove",3<<16,p | DECK<<1,cell,mid],
+                            ["RunSpSummon",cell,0,0,mid],["CutinSuccess",p,0,4,mid]]
+                            or not self.same_monster(before[:k]+before[k+1:],where[:2])):
+                        return None
+                    level = self.e.d.DLL_CardGetLevel(mid)
+                if not 1 <= level <= 255:
+                    return None
+                if where != slot:
+                    need -= level
+            if 1 <= need <= 255 and need != self.e.basic(*slot)[9]:
+                return need
+            return None
+        return None
+
     def resolved_change(self, offered=None, *, race):
         """Verify one action from the observed change at this link.
 
@@ -4801,6 +4923,9 @@ class Rules:
                     self.stats[f"public {stat} change at resolution"] += 1
                     return [change]
                 words = [v for k, v in e.dialog()["mix"] if k == 1][:1] if b == 1 else [b]
+                if b == 1 and c and words == [463] and (change := self.summoned_level(c,rows)):
+                    self.stats["summoned level confirmed by public materials"] += 1
+                    return [change]
                 if b == 96 and self.end_step_announced():
                     return [say(0)]
                 if b == 125 and self.stack and self.stack[-1].cursor == self.cursor:

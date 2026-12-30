@@ -1483,9 +1483,11 @@ def question_state(e):
     return bytes(work)
 
 
-def after(e, calls, seen=None):
+def after(e, calls, seen=None, *, stop_at=None):
     """What the engine asks a player next, the view and its values, once some calls are made and what asks nothing is answered as the
-    client does. None where nothing is asked. seen takes what happens until then."""
+    client does. None where nothing is asked. seen takes what happens until then.
+    An isolated observation can stop at the batch containing a given view,
+    before a subsequent link has a chance to change the same object."""
     from .base import FIRST
     notices = set()
     while True:
@@ -1497,6 +1499,8 @@ def after(e, calls, seen=None):
             if seen is not None:
                 seen += new
             ask = next((x for x in new if x[0] in ASKING.values()), None)
+            if stop_at and any(x[0] == stop_at for x in new):
+                return ask
             if ask or over:
                 break
         if not ask or ask[0] != "RunDialog" or ask[1] not in NOTICES:
