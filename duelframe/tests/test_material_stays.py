@@ -1,6 +1,7 @@
 """Successive prompts must use the copies that actually left the pile."""
 from collections import Counter
 from contextlib import nullcontext
+import pickle
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -476,6 +477,84 @@ class MaterialStays(unittest.TestCase):
         s.want[1][2],s.want[2][2] = s.want[2][2],s.want[1][2]
         s.want[3][2],s.want[4][2] = slot(HAND),slot(HAND,1)
         self.assertEqual(piles.material_group(s),([60,50,54],{50:0,54:2}))
+
+    def test_grave_command_supersedes_the_previous_hint_only_for_this_caller(self):
+        s = self.s
+        s.public.said,s.public.locked,s.public.activating = dict(text=51,mix=[]),[],None
+        grave = self.zones[GRAVE] = [10,20,30,40,42,44]
+        s.seat.stays.update({42:(5,0,GRAVE,103),44:(6,0,GRAVE,101)})
+        s.uid = lambda p,z,i:self.zones[z][i]
+        s.e = lambda op,*args: ({"DuelWhichTurnNow":0,"DuelGetCurrentPhase":2}[op]
+                               if not args else len(self.zones[args[1]]) if op=="DuelGetCardNum" else 0)
+        s.cursor = len(grave)
+        s.want = [["CardMove",0,slot(DECK,up=False),slot(GRAVE,i),s.card(u)] for i,u in enumerate(grave)]
+        s.want += [["CardLockon",0,HAND,1,0]] + [["CardLockon",0,5<<8|GRAVE,1,0]]*4
+        s.want.append(["CardMove",0,slot(HAND),slot(DECK,up=False),0])
+        s.arrivals.entered = {i:i for i in range(1,7)}
+        s.arrivals.by_row,s.arrivals.raised = {},{}
+        for i,u in enumerate((10,20,30,44)):
+            s.arrivals.by_row[12+i] = s.arrivals.raised[7+i] = s.seat.stays[u]
+            dest = EXTRA if u==30 else DECK
+            s.want.append(["CardMove",0,slot(GRAVE,5-i),slot(dest,up=False),s.card(u)])
+        s.arrivals.by_row[17] = s.seat.stays[40]
+        s.want.extend([["DeckShuffle",0,0,0,0],["CardMove",3<<16,slot(GRAVE),slot(2),103],
+                       ["RunSpSummon",slot(2),0,0,103],["CutinSuccess",0,0,5,103]])
+        refs = [[n,v[0]] for n,v in s.arrivals.by_row.items()]
+        ask = ["RunDialog",4,1,3]
+        facts = dict(log=s.want,log_at=0,ask=ask,pile_refs=refs)
+        s.asked = [dict(end=20,ask=ask,said=[dict(facts=facts,frame=dict(board=dict(my_player=1)))])]
+        command = [("DuelComDoCommand",0,GRAVE,4,2)]
+        offset = piles.SLOTS[GRAVE][0]+12
+        low = bytearray(offset+4)
+        low[offset:] = bytes([103,0,0,20])
+        point = SimpleNamespace(cursor=6,next=0,n=1,ways=[command],waiting=("WaitInput",2,0,2,0),
+                                low=low,came=grave.copy(),applied={tuple(command)},
+                                mind=pickle.dumps([{},dict(stays=s.seat.stays)]))
+        s.stack = [point]
+        self.assertIsNone(piles.material_group(s))
+        self.assertEqual(s.anonymous_materials(6),(50,))
+        for wrong in ((0,GRAVE,5,2),(0,GRAVE,4,3),(1,GRAVE,4,2),(0,HAND,4,2)):
+            with patch.object(point,"ways",[[("DuelComDoCommand",*wrong)]]):
+                self.assertIsNone(s.anonymous_materials(6))
+        for name,value in (("next",1),("applied",set()),("came",grave[:3]),("mind",pickle.dumps([{},dict(stays={})]))):
+            with patch.object(point,name,value):
+                self.assertIsNone(s.anonymous_materials(6))
+        for obj,i,value in ((low,offset+3,21),(s.want[17],2,slot(GRAVE,1)),
+                            (s.want[17],2,slot(GRAVE,0,False)),(s.want[19],3,4)):
+            old,obj[i] = obj[i],value
+            self.assertIsNone(s.anonymous_materials(6))
+            obj[i] = old
+        with patch.dict(facts,pile_refs=refs[:-1]):
+            self.assertIsNone(s.anonymous_materials(6))
+        with patch.dict(s.public.said,mix=[[1,3]]):
+            self.assertIsNone(s.anonymous_materials(6))
+
+    def test_one_each_from_grave_hand_and_field_preserves_the_remaining_caller(self):
+        s = self.field_and_hand()
+        s.want[:6] = [["CardLockon",0,GRAVE,1,0],["CardLockon",0,HAND,1,0],
+                      ["CardLockon",0,10,1,0],["CardMove",0,slot(GRAVE),slot(DECK,up=False),103],
+                      ["CardMove",0,slot(HAND),slot(DECK,up=False),0],
+                      ["CardMove",0,slot(10),slot(DECK,up=False),101]]
+        s.want[7][2] = slot(HAND,1,False)
+        s.whose = lambda i:54 if i==7 else 0
+        self.facts["pile_refs"] = [[3,4]]
+        s.arrivals.by_row = {3:s.seat.stays[40]}
+        s.arrivals.raised = {0:s.seat.stays[40]}
+        s.card = {40:103,50:100,52:103,54:103,60:101}.get
+        self.assertEqual(piles.material_group(s),([40,50,60],{50:0}))
+        self.assertEqual(s.anonymous_materials(0),(50,))
+        cards = [(100,50,HAND),(101,60,10),(103,40,GRAVE)]
+        self.assertEqual(piles.material(s,cards,[]),2)
+        self.assertEqual(piles.material(s,cards,[40]),0)
+        self.assertEqual(piles.material(s,cards,[40,50]),1)
+        self.assertIs(piles.material(s,cards,[40,60]),False)
+        with patch.dict(s.arrivals.raised,{0:(9,0,GRAVE,103)}):
+            self.assertIsNone(piles.material_group(s))
+        for row,k,value in ((0,2,GRAVE|1<<8),(1,2,HAND|1<<8),(3,2,slot(GRAVE,1)),(3,4,101),
+                            (4,4,100),(5,2,slot(9)),(7,2,slot(HAND,0,False)),(9,3,0)):
+            old,s.want[row][k] = s.want[row][k],value
+            self.assertIsNone(piles.material_group(s),(row,k))
+            s.want[row][k] = old
 
     def test_no_alternative_when_a_pending_field_payment_is_missing_or_stale(self):
         s = self.field_and_hand()

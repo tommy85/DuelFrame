@@ -116,14 +116,7 @@ class Mend:
                         # saved command, not a handle from a later state.
                         receipt = self.arrivals.by_row[end]
                         arrival = self.arrivals.entered[receipt[0]]-1
-                        if arrival>=len(point.came):
-                            return None
-                        saved = point.came[arrival]
-                        offset = SLOTS[GRAVE][self.him]+4*(src[2]-1)
-                        cell = point.low[offset:offset+4]
-                        if (not saved or saved&1!=self.him or len(cell)!=4 or not any(cell[:2])
-                                or cell[3]*2+(cell[2]&1)!=saved
-                                or pickle.loads(point.mind)[1]["stays"].get(saved)!=receipt):
+                        if not piles.saved_grave_entry(point,receipt,arrival,self.him,src[2]-1):
                             return None
                     return j
                 break

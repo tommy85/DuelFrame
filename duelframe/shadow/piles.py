@@ -1,7 +1,9 @@
 """Public arrival numbers for the lifetime of an exposed pile card."""
 
+import pickle
+
 from . import engine as d
-from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, LEVEL_CLASSES, MONSTER, OUT, PRINTED, RITUAL_MONSTERS, SERIES
+from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, LEVEL_CLASSES, MONSTER, OUT, PRINTED, RITUAL_MONSTERS, SERIES, SLOTS
 from .ledger import place
 
 
@@ -1482,9 +1484,10 @@ def revival_command(s, offered):
 
 
 def field_hand_group(s,start,at,summon,stop):
-    """Highlights are in selection order. A mixed return can move the
-    hand cards first, compacting only that hand, then the public cards.
-    Bind each exit to its own marked slot, never to a card of like name."""
+    """Bind each exit to its own mark. A field and hand payment can
+    move the hand cards first. With explicit grave receipts the group
+    is paid in the observed order and the caller leaves the remaining
+    hand. Neither procedure discloses the private payment's name."""
     p = s.him
     q = s.asked[s.next]
     if (summon+3!=stop or not q.get("said") or not start<at or s.public.activating or s.public.locked
@@ -1503,19 +1506,29 @@ def field_hand_group(s,start,at,summon,stop):
     if (not all(combined) or len(set(combined))!=len(combined) or any(u&1!=p for u in hand)
             or len(hand)!=s.e("DuelGetCardNum",p,HAND) or len(grave)!=s.e("DuelGetCardNum",p,GRAVE)):
         return None
-    group,slots,field = [],{},{}
-    for view,owner,packed,kind,mid in s.want[start:at]:
+    group,slots,field,paid = [],{},{},[]
+    for offset,(view,owner,packed,kind,mid) in enumerate(s.want[start:at]):
         z,i = packed&255,packed>>8
-        if (view,owner,kind,mid)!=("CardLockon",p,1,0) or not 0<=z<=HAND:
+        if (view,owner,kind,mid)!=("CardLockon",p,1,0):
             return None
-        if z==HAND:
+        if z==GRAVE:
+            # The displayed top index may repeat. Both the promotion
+            # and the departure must identify this visit to the grave.
+            row = at+offset
+            u = current(s,row)
+            if (not u or i!=len(grave)-1 or u not in grave or u&1!=p
+                    or s.arrivals.by_row[row][1:]!=(p,GRAVE,s.card(u))
+                    or getattr(s.arrivals,"raised",{}).get(start+offset)!=s.arrivals.by_row[row]):
+                return None
+            paid.append(u)
+        elif z==HAND:
             if (not 0<=i<len(hand) or s.e("DuelGetHandCardOpen",p,i)&255
                     or s.e("DuelGetCardFace",p,HAND,i)&255 or s.uid(p,HAND,i)!=hand[i]):
                 return None
             u = hand[i]
             slots[u] = i
         else:
-            if (i or z in field or not (u:=s.uid(p,z,0)) or u&1!=p or u in combined
+            if (not 0<=z<HAND or i or z in field or not (u:=s.uid(p,z,0)) or u&1!=p or u in combined
                     or s.e("DuelGetCardNum",p,z)!=1 or not s.e("DuelGetCardFace",p,z,0)&255):
                 return None
             field[z] = u
@@ -1524,11 +1537,19 @@ def field_hand_group(s,start,at,summon,stop):
         group.append(u)
     if not field or not slots:
         return None
-    left = hand.copy()
-    for j,u in enumerate([u for u in group if u in slots]+[u for u in group if u not in slots],at):
+    left,remaining = hand.copy(),grave.copy()
+    order = group if paid else [u for u in group if u in slots]+[u for u in group if u not in slots]
+    refs = []
+    for j,u in enumerate(order,at):
         if u in slots:
             old,mid = p | HAND<<1 | left.index(u)<<6 | 1<<14,0
             left.remove(u)
+        elif u in paid:
+            old,mid = p | GRAVE<<1 | (len(remaining)-1)<<6 | 1<<14,s.card(u)
+            if not mid or mid in EXTRA_MONSTERS:
+                return None
+            refs.append([j,s.arrivals.by_row[j][0]])
+            remaining.remove(u)
         else:
             old = s.want[j][2]
             mid = s.card(u)
@@ -1541,21 +1562,85 @@ def field_hand_group(s,start,at,summon,stop):
     old,new,mid = move[2:]
     owner,z,index = place(new)
     counts = board["counts"][p]
-    caller = current(s,summon)
-    if (not caller or caller not in grave or caller&1!=p or not mid or mid!=s.card(caller) or owner!=p or z>=5 or index
-            or [r for r in facts.get("pile_refs",()) if start<=r[0]<stop]!=[[summon,s.arrivals.by_row[summon][0]]]
-            or move!=["CardMove",3<<16,p | GRAVE<<1 | grave.index(caller)<<6 | 1<<14,new,mid]
+    if paid:
+        # The summon names a separate hand card, after compaction.
+        position = place(old)[2]
+        if (position>=len(left) or old!=p | HAND<<1 | position<<6
+                or s.whose(summon)!=left[position]):
+            return None
+        caller = left.pop(position)
+        if s.uid(p,HAND,hand.index(caller))!=caller:
+            return None
+    else:
+        caller = current(s,summon)
+        if not caller or caller not in remaining or old!=p | GRAVE<<1 | remaining.index(caller)<<6 | 1<<14:
+            return None
+        refs.append([summon,s.arrivals.by_row[summon][0]])
+        remaining.remove(caller)
+    if (caller&1!=p or not mid or mid!=s.card(caller) or owner!=p or z>=5 or index
+            or [r for r in facts.get("pile_refs",()) if start<=r[0]<stop]!=refs
+            or move!=["CardMove",3<<16,old,new,mid]
             or new>>14 not in (1,3) or placed!=["RunSpSummon",new,0,0,mid]
             or success!=["CutinSuccess",p,0,5,mid] or z not in field and s.e("DuelGetCardNum",p,z)
-            or counts[z]!=1 or counts[GRAVE]!=len(grave)-1 or not concealed_hand(s,q,len(left))
+            or counts[z]!=1 or counts[GRAVE]!=len(remaining) or not concealed_hand(s,q,len(left))
             or counts[DECK]!=s.e("DuelGetCardNum",p,DECK)+len(group)
             or any(counts[k] for k in field if k!=z)):
         return None
     hosts = [c for c in board["cards"] if c["player"]==p and (c["locate"] in field or c["locate"]==z)]
     if (len(hosts)!=1 or hosts[0]["locate"]!=z or hosts[0]["index"] or hosts[0]["card_id"]!=mid
-            or hosts[0]["face_up"] is not True or not visible_order(s,q["said"][0],p,GRAVE,[u for u in grave if u!=caller])):
+            or hosts[0]["face_up"] is not True or not visible_order(s,q["said"][0],p,GRAVE,remaining)):
         return None
     return group,slots
+
+
+def saved_grave_entry(point,receipt,arrival,p,index):
+    """A local identifier can change after a hand reassignment. Compare
+    the public stay in the command's own snapshot and grave slot."""
+    if not 0<=arrival<len(point.came) or index<0:
+        return False
+    saved = point.came[arrival]
+    offset = SLOTS[GRAVE][p]+4*index
+    cell = point.low[offset:offset+4]
+    return (bool(saved) and saved&1==p and len(cell)==4 and any(cell[:2])
+            and cell[3]*2+(cell[2]&1)==saved
+            and pickle.loads(point.mind)[1]["stays"].get(saved)==receipt)
+
+
+def grave_summon_command(s, start, summon, stop):
+    """At command submission the previous hint may still be visible.
+    Match the exact grave entry being summoned before permitting the
+    indicated material, even if the next question comes much later."""
+    p = s.him
+    if (not getattr(s,"stack",None) or s.public.activating or s.public.locked
+            or s.next and s.asked[s.next-1]["end"]>start
+            or s.e("DuelWhichTurnNow")!=p or s.e("DuelGetCurrentPhase") not in (2,4)):
+        return False
+    point = s.stack[-1]
+    if ((point.cursor,point.next,point.waiting)!=(start,s.next,("WaitInput",2,0,2,p))
+            or not 1<=point.n<=len(point.ways)):
+        return False
+    caller = current(s,summon)
+    grave = s.pile(p,GRAVE)
+    if (not caller or caller&1!=p or grave.count(caller)!=1 or not all(grave)
+            or len(grave)!=len(set(grave)) or len(grave)!=s.e("DuelGetCardNum",p,GRAVE)):
+        return False
+    index = grave.index(caller)
+    receipt = s.arrivals.by_row[summon]
+    calls = point.ways[point.n-1]
+    if (s.uid(p,GRAVE,index)!=caller or calls!=[("DuelComDoCommand",p,GRAVE,index+1,2)]
+            or not point.applied or tuple(calls) not in point.applied
+            or not saved_grave_entry(point,receipt,s.arrivals.entered.get(receipt[0],0)-1,p,index)
+            or s.want[summon+2][3] not in (5,0x4005)):
+        return False
+    q = s.asked[s.next]
+    if not q.get("said"):
+        return False
+    packet = q["said"][0]
+    facts = packet["facts"]
+    base = facts.get("log_at")
+    return (type(base) is int and 0<=base<=start and facts.get("log")==s.want[base:stop]
+            and facts.get("ask")==q["ask"] and packet["frame"]["board"].get("my_player")==s.me
+            and [summon,s.arrivals.by_row[summon][0]] in facts.get("pile_refs",()))
 
 
 def material_group(shadow, *, opening=False):
@@ -1571,10 +1656,7 @@ def material_group(shadow, *, opening=False):
     at = start
     highlighted = shadow.want[at][0] == "CardLockon"
     if highlighted:
-        before_list = (opening and hint.get("text") == 275 and shadow.e("DuelWhichTurnNow") == p
-                       and shadow.e("DuelGetCurrentPhase") in (2,4))
-        if (shadow.public.resolving or shadow.public.chain or hint.get("mix")
-                or hint.get("text") != 78 and (not opening or hint and not before_list)):
+        if shadow.public.resolving or shadow.public.chain or hint.get("mix"):
             return None
         while at < stop and shadow.want[at][0] == "CardLockon":
             at += 1
@@ -1592,6 +1674,11 @@ def material_group(shadow, *, opening=False):
     summon = at + count + int(highlighted)
     if count < 2 or summon+3 > stop:
         return None
+    if highlighted and hint.get("text")!=78:
+        before_list = (opening and hint.get("text")==275 and shadow.e("DuelWhichTurnNow")==p
+                       and shadow.e("DuelGetCurrentPhase") in (2,4))
+        if not opening or hint and not before_list and not grave_summon_command(shadow,start,summon,stop):
+            return None
     if highlighted and any(r[2]&255<HAND for r in shadow.want[start:at]):
         return field_hand_group(shadow,start,at,summon,stop)
     all_hand = (highlighted and count>=3 and place(shadow.want[summon][2])[:2]==(p,HAND)
@@ -1681,9 +1768,10 @@ def material_group(shadow, *, opening=False):
             return None
     elif highlighted:
         active = current(shadow,summon)
+        remaining = [u for u in grave if u not in group]
         if (not active or active in group or not exposed(src)
                 or place(src)[:2] != (p,GRAVE) or shadow.arrivals.by_row[summon][1:] != (p,GRAVE,name)
-                or place(src)[2] >= len(grave) - sum(u in grave for u in group)):
+                or active not in remaining or src!=(p | GRAVE<<1 | remaining.index(active)<<6 | 1<<14)):
             return None
     elif src != p | EXTRA << 1 or name not in EXTRA_MONSTERS:
         return None
