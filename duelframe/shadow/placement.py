@@ -74,6 +74,8 @@ def next_request(s, current, index, subject, paid):
     if not ask or e.waiting[-1] != me:
         return None
     tributes = []
+    selected, repeated = set(),{}
+    fresh = tuple(row["args"][:3]) if row["api"] == "target" else None
     for view, a, b, c in seen:
         if view == "CardMove":
             old, new = place(b), place(c)
@@ -88,19 +90,45 @@ def next_request(s, current, index, subject, paid):
                         or not c >> 14 & 1 or s.card(uid) != name):
                     return None
                 tributes.append((old, new, name))
+                if old in repeated and not repeated.pop(old):
+                    return None
+        elif view == "CutinSummon":
+            if repeated:
+                return None
+            selected = {pos for pos,(_,_,marked) in paid.items()
+                        if marked and a == me and type(subject) is int and 0 < subject == c}
         elif view == "TributeSet" and a != me:
             # The position/zone window can open after a monster is
             # marked for release, before the actual CardMove. Bind the
             # native mark to the already selected public instance.
             pos = (a,b,0)
-            if (a != 1-me or not 0 <= b < 7 or not c or pos not in paid
-                    or row["api"] != "target" or pos != tuple(row["args"][:3])):
+            if a != 1-me or not 0 <= b < 7 or not c or pos not in paid:
                 return None
             name, uid, marked = paid[pos]
-            if marked or uid != c:
+            if uid != c:
                 return None
+            if marked:
+                # The summon animation can repeat the mark of an
+                # already selected monster. Never count it twice, or
+                # let the repeat alone reserve a still-occupied slot.
+                if pos not in selected or pos in repeated:
+                    return None
+                repeated[pos] = False
+            elif pos != fresh:
+                return None
+            else:
+                fresh = None
             paid[pos] = name,uid,True
+        elif view == "TributeRun" and a != me and repeated:
+            pos = a,b,0
+            if pos not in repeated or repeated[pos] or paid[pos][1] != c:
+                return None
+            repeated[pos] = True
         elif view == "TributeReset":
+            if repeated:
+                return None
+            selected.clear()
+            fresh = None
             # The engine can clear the selection before the next
             # question. A later move still needs its own receipt.
             for pos,(name,uid,marked) in paid.items():
@@ -119,7 +147,7 @@ def next_request(s, current, index, subject, paid):
     if not confirmation and (view != "WaitInput" or kind not in (7, 8) or kind == 7 and card != subject):
         return None
     s.said = out = seat.request(True)
-    if not out["armed"] or not public_step(current, out, me, tributes):
+    if repeated or not out["armed"] or not public_step(current, out, me, tributes):
         return None
     # after() already advanced through every event in this batch.
     # CardMove above has consumed any monster that actually left.

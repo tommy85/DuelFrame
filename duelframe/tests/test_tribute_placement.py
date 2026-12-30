@@ -79,7 +79,7 @@ class TributePlacement(unittest.TestCase):
                     self.assertIs(result, after)
 
     def test_opposing_zone_can_be_reserved_by_a_selected_tribute_before_it_moves(self):
-        for fault in ("","wrong uid","wrong slot","wrong side","no mark","duplicate","reset","replaced","other zone",
+        for fault in ("","wrong uid","wrong slot","wrong side","no mark","duplicate","reset","remark","replaced","other zone",
                       "unknown","different printing","new object","named zone","extra occupants"):
             with self.subTest(fault=fault):
                 before,after = deepcopy(self.before),deepcopy(self.before)
@@ -111,6 +111,8 @@ class TributePlacement(unittest.TestCase):
                         seen.append(mark)
                     if fault == "reset":
                         seen.append(("TributeReset",1,4,23))
+                    if fault == "remark":
+                        seen.extend([("CutinSummon",0,6,90),("TributeReset",1,4,23),mark])
                     return s.e.waiting[:4]
                 with patch.object(d,"after",side_effect=play):
                     result = next_request(s,before,0,90,{})
@@ -135,3 +137,35 @@ class TributePlacement(unittest.TestCase):
             with patch.object(d,"after",side_effect=play):
                 result = next_request(s,before,0,90,{(1,4,0):(71,23,True)})
             self.assertIs(result,None if reset else after)
+
+    def test_animation_repeat_needs_the_same_selection_execution_and_public_exit(self):
+        for fault in ("","source","missing cutin","wrong player","earlier","uid","wrong run",
+                      "reset","twice","no run","no move","wrong move"):
+            with self.subTest(fault=fault):
+                s = SimpleNamespace(me=0,uid=Mock(side_effect=[23,0]),answer=Mock(),card=Mock(return_value=71),
+                                    e=Mock(),public=Mock(),seat=Mock())
+                s.e.waiting = ("WaitInput",7,90,-1,0)
+                s.seat.earlier.return_value = s.e.waiting[:4]
+                s.seat.request.return_value = self.after
+                marker = ("TributeSet",1,4,23)
+                cutin = ("CutinSummon",int(fault=="wrong player"),6,91 if fault=="source" else 90)
+                play = [marker,("RunDialog",19,0,0)]
+                if fault == "earlier":
+                    play.insert(0,cutin)
+                elif fault != "missing cutin":
+                    play.append(cutin)
+                play.append(("TributeSet",1,4,25) if fault=="uid" else marker)
+                if fault == "twice":
+                    play.append(marker)
+                if fault == "reset":
+                    play.append(("TributeReset",1,4,23))
+                if fault != "no run":
+                    play.append(("TributeRun",1,4,25 if fault=="wrong run" else 23))
+                if fault != "no move":
+                    play.append(("CardMove",8<<16 | (25 if fault=="wrong move" else 23),16393,16417))
+                def advance(engine,calls,seen):
+                    seen.extend(play)
+                    return s.e.waiting[:4]
+                with patch.object(d,"after",side_effect=advance):
+                    result = next_request(s,self.before,0,90,{})
+                self.assertIs(result,None if fault else self.after)
