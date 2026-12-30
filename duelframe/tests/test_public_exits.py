@@ -328,6 +328,68 @@ class PublicExits(unittest.TestCase):
         s.want[0][1] = 1
         self.assertIsNone(s.blind_placement(2))
 
+    def test_deck_selection_and_destination_use_the_same_public_move(self):
+        s = self.s
+        s.cursor,s.next,s.stack,s.say = 2,0,[],None
+        s.free = lambda u:False
+        s.want = [["ChainRun",257,3,1,90],["ChainStep",257,3,0,90],
+                  ["CardMove",13<<16,31,16407,91],["DeckShuffle",1,0,0,0],["ChainEnd",257,3,1,90]]
+        s.asked = [dict(end=5)]
+        s.uids,s.held = [7,0,0,0,0],{9}
+        s.whose = lambda n:0
+        s.card = {7:90,9:91,11:92}.get
+        s.public.said = dict(text=450,mix=[])
+        s.public.resolving = 1
+        s.public.chain = [dict(number=1,state=1,uid=7,player=1,zone=3,card=90)]
+        pile = [9,11]
+        s.pile = lambda p,z:pile
+        s.e.side_effect = lambda op,*args:4096 if op=="DuelComGetCommandMask" else (len(pile) if args==(1,DECK) else 0)
+        s.e.slots.return_value = [(1,7,0),(1,11,0)]
+        s.waiting = ("WaitInput",7,9,-1,1)
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",1,11,0,12)]])
+        s.e.list.return_value = dict(min=1,max=1,multi=False)
+        s.items = lambda:[[92,11,DECK,0,2052,0],[91,9,DECK,0,2052,0]]
+        s.waiting = ("RunList",1,6,0,1)
+        self.assertEqual(s.ways(),[[("DuelListSetCardExData",1,1),("DuelListSetIndex",1)]])
+        for bad in ((92,9,DECK),(91,9,HAND),(91,9,DECK)):
+            s.items = lambda:[[*bad,0,2052,0],[91,9,DECK,0,2052,0]]
+            self.assertEqual(s.ways(),[])
+        for obj,k,change in ((s.want[2],2,30),(s.want[2],3,23),(s.want[2],4,93),
+                             (s.want[3],1,0),(s.want[4],3,2),(s.uids,0,5),(s.asked[0],"end",4)):
+            old = obj[k]
+            obj[k] = change
+            self.assertIsNone(s.deck_placement())
+            obj[k] = old
+        s.card = {7:90,9:91,11:91}.get
+        self.assertIsNone(s.deck_placement())
+        pile.pop()
+        s.held.clear()
+        self.assertIsNone(s.deck_placement())
+
+    def test_tribute_follows_the_visible_release_and_completed_normal_summon(self):
+        s = self.s
+        s.public.said,s.public.chain,s.public.activating = dict(text=18,mix=[]),[],None
+        s.waiting,s.stack = ("WaitInput",8,31,2,1),[]
+        s.want = [["CardMove",8<<16,16391,16417,71],["CardMove",2<<16,91,16391,72],
+                  ["RunSummon",16391,0,0,72],["CutinSuccess",1,0,0,72]]
+        s.asked = [dict(end=4)]
+        s.e.slots.return_value = [(1,2,0),(1,3,0)]
+        s.e.side_effect = lambda op,p,z,*a:4096 if op=="DuelComGetCommandMask" else (2 if z==HAND else int(z!=GRAVE))
+        s.whose = lambda n:[3,5,5,5][n]
+        s.uid = lambda p,z,i:{(1,3,0):3,(1,HAND,1):5}.get((p,z,i),0)
+        s.card = {3:71,5:72}.get
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",1,3,0,12)]])
+        for obj,k,change in ((s.want[0],2,7),(s.want[0],3,16481),(s.want[1],2,27),(s.want[1],2,155),
+                             (s.want[2],4,71),(s.want[3],0,"ChainSet"),(s.asked[0],"end",2)):
+            old = obj[k]
+            obj[k] = change
+            self.assertIsNone(s.single_tribute([(1,3,0)]))
+            obj[k] = old
+        s.uid = lambda p,z,i:{(1,3,0):2,(1,HAND,1):5}.get((p,z,i),0)
+        s.whose = lambda n:[2,5,5,5][n]
+        s.card = {2:71,5:72}.get
+        self.assertIsNone(s.single_tribute([(1,3,0)]))
+
     def test_future_moves_cannot_override_the_observed_placement(self):
         s = self.s
         s.cursor, s.waiting = 2, ("RunList", 1, 138, 0, 1)

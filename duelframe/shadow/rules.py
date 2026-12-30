@@ -2776,6 +2776,61 @@ class Rules:
             if slot in remaining and slot in left and source[4] and source[4] == group[slot]:
                 return slot
 
+    def single_tribute(self, slots):
+        """A released monster followed immediately by the public
+        Normal Summon it paid for identifies one command."""
+        p,at = self.him,self.cursor
+        if (self.next >= len(self.asked) or at+4 > self.asked[self.next]["end"]
+                or self.public.chain or self.public.activating
+                or ROLE.get((self.public.said or {}).get("text")) != 8):
+            return None
+        cost,move,summon,success = self.want[at:at+4]
+        owner,z,i = slot = place(cost[2])
+        hand,zone,index = place(move[2])
+        dest = place(move[3])
+        if (cost[:2] != ["CardMove",8<<16] or not cost[4] or slot not in slots
+                or owner!=p or z>=7 or i or cost[2]>>14 not in (1,3)
+                or self.e("DuelGetCardNum",p,z)!=1 or not self.e("DuelGetCardFace",*slot)&255
+                or cost[3] != 1<<14 | self.e("DuelGetCardNum",p,GRAVE)<<6 | GRAVE<<1 | p
+                or move[:2] != ["CardMove",2<<16] or not move[4] or (hand,zone)!=(p,HAND)
+                or index >= self.e("DuelGetCardNum",p,HAND)
+                or dest[0]!=p or dest[1]>=7 or dest[2] or move[3]>>14 not in (1,3)
+                or dest!=slot and self.e("DuelGetCardNum",p,dest[1])
+                or summon != ["RunSummon",move[3],0,0,move[4]]
+                or success != ["CutinSuccess",p,0,0,move[4]]):
+            return None
+        payer,called = self.uid(*slot),self.uid(p,HAND,index)
+        if (payer and called and payer!=called and payer&1 == p and called&1 == p
+                and self.card(payer)==cost[4] and self.card(called)==move[4]
+                and self.whose(at)==payer and self.whose(at+1)==called):
+            return slot
+
+    def deck_placement(self):
+        """A single public deck-to-field move binds both the selected
+        list entry and its destination. An unobserved slot is not a name."""
+        p,at = self.him,self.cursor
+        if (self.next>=len(self.asked) or at<2 or at+3>self.asked[self.next]["end"]
+                or (self.public.said or {}).get("text")!=450):
+            return None
+        move,shuffle,end = self.want[at:at+3]
+        link = piles.resolving_link(self.public,p)
+        owner,z,i = slot = place(move[3])
+        mid = move[4]
+        if (not link or move[:3] != ["CardMove",13<<16,p|DECK<<1] or not mid
+                or owner!=p or not 7<=z<HAND or i or move[3]>>14 != 1
+                or self.e("DuelGetCardNum",p,z) or shuffle!=["DeckShuffle",p,0,0,0]
+                or end!=["ChainEnd",*link] or self.want[at-2]!=["ChainRun",*link]
+                or self.want[at-1]!=["ChainStep",link[0],link[1],0,link[3]]
+                or not self.uids[at-2] or self.public.chain[link[2]-1].get("uid")!=self.uids[at-2]):
+            return None
+        deck = self.pile(p,DECK)
+        ids = [u for u in deck if u and self.card(u)==mid]
+        if (len(deck)!=self.e("DuelGetCardNum",p,DECK) or len(ids)!=1
+                or ids[0]&1!=p or ids[0] not in self.held or ids[0]==self.uids[at-2]
+                or not all(deck) or len(set(deck))!=len(deck) or self.whose(at) not in (0,ids[0])):
+            return None
+        return ids[0],mid,slot
+
     def tribute_member(self, rows, left, taken):
         """A released Xyz monster drops its materials before the next
         Tribute. None of those movements is another Tribute selection."""
@@ -4311,6 +4366,10 @@ class Rules:
                     if len({s[0] for s in pair if s[1] < 7}) == 2 and len(visible) == 1:
                         return [do(*there[next(iter(visible))], 12)]
             if a == 7:
+                if (b and rows and rows[0][:2] == ["CardMove",13<<16]
+                        and (placed := self.deck_placement()) and placed[0]==b and placed[2] in there):
+                    self.stats["deck placement at published position"] += 1
+                    return [do(*there[placed[2]],12)]
                 if (b and rows and rows[0][0] == "ChainEnd" and rows[0][3] == self.public.resolving
                         and self.stack and self.stack[-1].cursor == self.cursor):
                     # If taking control of the selected monster requires
@@ -4338,6 +4397,10 @@ class Rules:
                 self.stats["counter target from public removals"] += 1
                 return [do(*cost, 12)]
             left = [s for s in there if there[s] not in taken]
+            if (a==8 and not taken and len(rows)>=4 and rows[0][:2]==["CardMove",8<<16]
+                    and (released:=self.single_tribute(left))):
+                self.stats["tribute bound to normal summon"] += 1
+                return [do(*there[released],12)]
             if (a == 8 and not taken and rows and rows[0][:2] == ["CardMove",10<<16] and self.next<len(self.asked)
                     and not self.public.chain and not self.public.activating
                     and self.e("DuelGetCurrentPhase")==5 and (slot := place(rows[0][2])) in there):
@@ -4959,6 +5022,14 @@ class Rules:
                 and (decision := self.sequential_send(cards, b)) is not None):
             self.stats["hand and deck payment bound by public grave exits"] += 1
             return [d.submit(e, view, b, decision)]
+        if (not multi and not taken and b==6 and low==high==1 and rows and rows[0][:2]==["CardMove",13<<16]
+                and (placed:=self.deck_placement())):
+            found = piles.menu_instance(cards,range(len(cards)),placed[1],placed[0],him,DECK,self.pile(him,DECK))
+            if found is not None:
+                self.stats["deck selection bound to field move"] += 1
+                return [d.submit(e,view,b,dict(api="list",args=[found]))]
+            if any(u==placed[0] for _,u,_ in cards):
+                return []
         if (not multi and not taken and b == 6 and low == high == 1 and rows and rows[0][0] == "DeckShuffle"
                 and self.next < len(self.asked) and self.cursor+4 <= self.asked[self.next]["end"]
                 and (top := returned_top(rows)) and top[0][0] == him):
