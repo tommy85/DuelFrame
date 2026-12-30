@@ -433,6 +433,80 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         want[i], want[j] = want[j], want[i]
         return True
 
+    def transferred_set(self, calls):
+        """A Set does not disclose the name. The success flag can
+        establish original ownership. Bind a unique card transferred
+        from our own deck, without renaming any of their hand cards."""
+        p,at = self.him,self.cursor
+        if (self.waiting != ("WaitInput",2,0,2,p) or self.e.waiting != self.waiting
+                or not 0 < self.next < len(self.asked) or self.asked[self.next-1]["end"] != at
+                or self.public.chain or self.public.activating or self.public.resolving or self.public.locked):
+            return False
+        q = self.asked[self.next]
+        if q["end"] != at+3 or at+3 > len(self.want) or not q.get("said"):
+            return False
+        move,placed,success = self.want[at:at+3]
+        i,zone = place(move[2])[2],place(move[3])[1]
+        if (zone >= 5 or calls != [("DuelComDoCommand",p,HAND,i,6)] or self.uid(p,zone,0)
+                or move != ["CardMove",5<<16,p|HAND<<1|i<<6,p|zone<<1|1<<15,0]
+                or placed != ["CardSet",p,zone,1,0] or success != ["CutinSuccess",p,0,0x1000,0]):
+            return False
+        packet = q["said"][0]
+        facts,board = packet["facts"],packet["frame"]["board"]
+        hand,book = self.pile(p,HAND),self.book
+        if (not i < len(hand) or not all(hand) or len(set(hand)) != len(hand)
+                or hand[i]&1 != p or not self.loose(hand[i])
+                or facts.get("log_at") != at or facts.get("log") != [move,placed,success]
+                or facts.get("hand") != [] or facts.get("chain") != [] or facts.get("locked") != []
+                or facts.get("resolving") or facts.get("activating") or board["my_player"] != self.me
+                or board["turn_player"] != self.e("DuelWhichTurnNow") or board["turn_player"] != p
+                or board["turn"] != self.e("DuelGetTurnNum") or board["phase"] != self.e("DuelGetCurrentPhase")
+                or board["phase"] not in (2,4) or board["counts"][p][HAND] != len(hand)-1
+                or any(x["player"]==p and x["locate"]==HAND and x["card_id"] for x in board["cards"])
+                or board["counts"][p][zone] != 1
+                or [(x["index"],x["face_up"],x["card_id"]) for x in board["cards"]
+                    if (x["player"],x["locate"]) == (p,zone)] != [(0,False,0)]):
+            return False
+        own = [k for k,u in enumerate(hand) if u&1 == self.me]
+        if len(own) != 1:
+            return False
+        j, = own
+        before = [(k,t) for side,z,k,t in self.asked[self.next-1]["lies"] if (side,z)==(p,HAND)]
+        stays = [t for k,t in sorted(before)]
+        if (sorted(k for k,t in before) != list(range(len(hand))) or len(set(stays)) != len(hand)
+                or book.about[at] != stays[i] or not stays[i] or not stays[j]):
+            return False
+        m = book.mixed[stays[i]]
+        if (m is None or m != book.mixed[stays[j]] or not {stays[i],stays[j]} <= set(book.shuffles[m][1])
+                or any(book.name[stays[k]] or self.owner(book.of[stays[k]]) != hand[k] or (at,hand[k]) in self.excluded
+                       or self.e("DuelGetHandCardOpen",p,k)&255 or self.e("DuelGetCardFace",p,HAND,k)&255
+                       for k in (i,j))):
+            return False
+        way = book.of[stays[j]]
+        start = book.first[way]
+        # A prior open slot may have repeated a known pre-shuffle
+        # name. In that case the ledger need not store it twice.
+        for prior in reversed(self.asked[:self.next]):
+            if prior["end"] <= book.shuffles[m][0]:
+                break
+            fixed = {k for side,z,k,t in prior["lies"] if (side,z)==(p,HAND) and t in (stays[i],stays[j])}
+            for seen in prior.get("said",()):
+                if (any(k in fixed and name for k,name in seen["facts"].get("hand",()))
+                        or any(x["player"]==p and x["locate"]==HAND and x["index"] in fixed and x["card_id"]
+                               for x in seen["frame"]["board"]["cards"])):
+                    return False
+        if (start is None or not 0 <= start < book.shuffles[m][0] < at
+                or self.want[book.shuffles[m][0]] != ["HandShuffle",p,0,0,0]
+                or any(t in (stays[i],stays[j]) for t in book.about[book.shuffles[m][0]+1:at])
+                or self.uids[start] != hand[j] or self.want[start][:3] != ["CardMove",11<<16,self.me|DECK<<1]
+                or place(self.want[start][3])[:2] != (p,HAND) or self.want[start][4]
+                or any(self.uids[n] == hand[j] and self.want[n][0] == "CardMove" for n in range(start+1,at))
+                or not book.name[book.about[start]] or book.name[book.about[start]] != self.card(hand[j])
+                or not self.hand_swap(m,stays,hand,i,j)):
+            return False
+        self.exchange(p,HAND,i,j)
+        return True
+
     def shuffled_hand_exit(self, at):
         """Bind the local object, before the engine moves it, to the
         public exit of one of our identically printed hand copies.
@@ -2128,6 +2202,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 extra.paired_selection(self, calls)
             if align_revival(self, calls):
                 self.stats["revival position bound by public departure"] += 1
+            if calls and calls[0][0] == "DuelComDoCommand" and calls[0][-1] == 6 and self.transferred_set(calls):
+                self.stats["sets bound by original ownership"] += 1
             if self.waiting and self.waiting[:2] == ("RunList",self.me):
                 local = (piles.target_receipt(self,calls) if self.waiting[2] == 6
                          else piles.target_group(self,calls))
