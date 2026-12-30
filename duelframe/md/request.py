@@ -27,6 +27,7 @@ import numpy as np
 
 from ..cards import RACES as RACES
 from ..layout import MESSAGES, TYPES
+from ..md_prompts import ORDER
 from ..seat import Unclear
 from ..traits import HALVES, LAID as LAID, TYPED
 
@@ -51,7 +52,6 @@ SCALES = 7, 11  # the Pendulum Zones: the left one, which has YGOPro's Pendulum 
 # do, a cost of the phase and the end of what lasted until then.
 NOWHERE, WAITS, DUE = 18, 1, (0, 2, 4)
 BLIND = 138  # RunList: one of cards the seat may not see
-ORDER = 245  # a list's text: "Select the cards you wish to return to the Deck in order of your choice."
 ATTACKED = 15, 16, 163, 222  # the texts of the choice of an attack's target (YGOPro's hint 549; 222 where an attack is declared)
 FUSED = 12, 92  # the texts of the choice of a Fusion Summon's materials (YGOPro's hint 511)
 VARIED, FUSION = 92, 91  # those of a Fusion Monster that takes a varying number of them; the list of the Fusion Monsters

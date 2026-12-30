@@ -3,6 +3,8 @@
 import collections
 import itertools
 
+from ..cards import matches_listing
+from ..md_prompts import CHOOSE_DECK_END, COUNTED_LIST_BASE, DECK_BOTTOM, DECK_TOP, ORDER, order_menu, order_size
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, FILLER, FILLERS, GRAVE, HAND, MONSTER, OUT, SLOTS, Drawn, Lost, Off
 from .ledger import place
 from .piles import current
@@ -18,14 +20,31 @@ class Whose:
 
     def real(self, uid, n=None):
         w = self.way(uid, n)
-        return self.book.label(w) if w else 0
+        if not w:
+            return 0
+        label = self.book.label(w)
+        draws = getattr(getattr(self,"seat",None),"ordered_draws",{})
+        if draws and (entry := draws.get(self.book.first[w])) and entry[0] == uid:
+            return label if label and matches_listing(label,entry[1]) else entry[1]
+        return label
 
     def free(self, uid):
-        return uid > 0 and uid & 1 == self.him and uid not in self.shown and not self.real(uid)
+        return (uid > 0 and uid & 1 == self.him and uid not in self.shown and not self.real(uid)
+                and uid not in getattr(getattr(self,"seat",None),"order_pins",()))
 
     def enter(self, n, w, uid):
         """A card of his comes into the log: it is the one the ledger says."""
+        if evidence := getattr(getattr(self,"seat",None),"ordered_draws",{}).get(n):
+            if evidence[0] != uid:
+                raise Lost("ordered draw changed instance at row %d" % n)
+            crossed = self.book.ordered_draw(n,evidence[1])
+            if crossed is False:
+                raise Lost("ordered draw contradicts hand history at row %d" % n)
+            if crossed and self.binding() is not None:
+                raise Lost("ordered draw cannot bind the prior hand at row %d" % n)
         card, was = self.book.label(w), self.real(uid, n)
+        if self.bind_ordered_draw(n,w,uid,was):
+            return
         if (
             was
             and (was != card and card or not card and (kind := self.book.must(w)) and not self.suits(was, kind))
@@ -45,6 +64,33 @@ class Whose:
             raise Drawn(uid, card, n)
         self.binds[uid].add(n)
         self.bind(w, uid, was)
+
+    def bind_ordered_draw(self,n,w,uid,was):
+        """An observed draw from a sorted prefix is not a free hand slot.
+        A later disclosure can refine the printing, never the card name.
+        Keep this evidence in the shadow only, outside the public log.
+        """
+        evidence = getattr(getattr(self,"seat",None),"ordered_draws",{}).get(n)
+        if not evidence:
+            return 0
+        original,known = evidence
+        if original != uid:
+            raise Lost("ordered draw changed instance at row %d" % n)
+        for candidate in (was,self.shown.get(uid),self.book.label(w)):
+            if not candidate or matches_listing(known,candidate):
+                continue
+            if not matches_listing(candidate,known):
+                raise Lost("ordered draw changed name at row %d" % n)
+            known = candidate
+        kind = self.book.must(w)
+        if kind and not self.suits(known,kind):
+            raise Lost("ordered draw has a conflicting class at row %d" % n)
+        self.binds[uid].add(n)
+        if self.card(uid) != known:
+            self.name(uid,known)
+        self.seat.ordered_draws[n] = uid,known
+        self.shown[uid] = known
+        return known
 
     def fourth(self, uid, card, n, on=None):
         """Whether a card that comes out of his deck can only be one that went back there: of no card has he more than three. on: the names so far."""
@@ -296,6 +342,14 @@ class Whose:
         if z not in (DECK, EXTRA) or self.cursor != self.stack[-1].cursor:
             return 0
         gone = set(self.uids[n : self.cursor])
+        if z == DECK:
+            # An exit from a witnessed prefix cannot be reassigned
+            # to another copy. Keep a still-reserved copy in its place.
+            shown = self.reserved_order()
+            if uid in shown or any(k <= n and any(u == uid for u,_ in prefix)
+                                  for k,(_,prefix,_,_) in getattr(getattr(self,"seat",None),"deck_orders",{}).items()):
+                return 0
+            gone.update(shown)
         some = [u for u in self.pile(self.him, z) if u not in gone]
         two = (next((u for u in some if self.card(u) == card), 0) if card else 0) or next((u for u in some if self.loose(u)), 0)
         if not two:
@@ -322,6 +376,9 @@ class Whose:
             # card has only a class and is returned face down a second time.
             was = 0 if (n, uid) in self.waive else on.get(uid, 0)
             card, kind = self.book.label(w), self.book.must(w)
+            if known := self.bind_ordered_draw(n,w,uid,was):
+                on[uid] = known
+                continue
             if (
                 was
                 and (card and was != card or not card and kind and not self.suits(was, kind))
@@ -385,6 +442,7 @@ class Whose:
             set(),
         )  # back: the cards that will have gone back there by then; series: those shown one after another are several
         exposed = {z: {i: u for u, i in self.public.shown[z][him].items()} for z in (DECK, EXTRA)}
+        pinned = self.reserved_order()
         for n in range(self.cursor, end):
             view, a, b, c, card = self.want[n]
             if view == "DeckShuffle" and a & 1 == him:
@@ -448,6 +506,10 @@ class Whose:
                     self.shown[uid] = card
                     self.stats["extra artwork identified"] += 1
             if not uid:
+                if z == DECK and pinned:
+                    # Equality above may reuse this exact printing.
+                    # Nothing below may rename or release it.
+                    xs = [u for u in xs if u not in pinned]
                 uid = next((u for u in xs if self.loose(u) and self.card(u) in FILLERS), 0) or next((u for u in xs if self.loose(u)), 0)
                 if not uid:
                     uid = self.available(xs, z, unseen=True)
@@ -487,9 +549,10 @@ class Whose:
         facts,frame = packet["facts"],packet["frame"]
         choices = frame.get("choices") or ()
         n = len(choices)
-        return bool(n and request["ask"] == ["RunList",self.me,n+6,0] and n+6 < 39
-                    and facts.get("ask") == request["ask"] and facts.get("said") == dict(text=245,mix=[])
-                    and frame.get("window") == "RunList" and frame.get("subtype") == n+6
+        kind = n + COUNTED_LIST_BASE
+        return bool(request["ask"] == ["RunList",self.me,kind,0] and order_size(kind,n)
+                    and facts.get("ask") == request["ask"] and facts.get("said") == dict(text=ORDER,mix=[])
+                    and frame.get("window") == "RunList" and frame.get("subtype") == kind
                     and frame["board"].get("my_player") == self.me and n <= frame["board"]["counts"][self.me][DECK]
                     and frame.get("selection") == dict(min=n,max=n,count=n,multi=True,picked=[])
                     and all(r.get("api") == "pick" and r.get("args") == [i]
@@ -499,17 +562,103 @@ class Whose:
                             and r.get("candidate_slot") is None and r.get("origin") is None
                             for i,r in enumerate(choices)))
 
+    def opposing_order_link(self, q, items, menu):
+        """Identify the same own-side order of the other deck in both views."""
+        from .piles import resolving_link
+
+        link = resolving_link(self.public,self.me)
+        frame,facts = q["frame"],q["facts"]
+        rows,n = frame["choices"],len(items)
+        chain = facts.get("chain",())
+        if (not link or not order_size(self.waiting[2],n) or self.waiting[3:] != (0,self.me)
+                or not order_menu(self.waiting[2],facts.get("said")) or self.public.said != facts["said"]
+                or frame.get("window") != "RunList" or frame.get("subtype") != self.waiting[2]
+                or frame["board"].get("my_player") != self.me
+                or len(chain) != len(self.public.chain)
+                or any(a.get(k) != b.get(k) for a,b in zip(chain,self.public.chain)
+                       for k in ("number","player","zone","card","effect","state"))
+                or facts.get("resolving") != link[2] or facts.get("ask") != list(self.waiting[:4])
+                or (menu["multi"],menu["min"],menu["max"]) != (1,n,n) or len(rows) != n
+                or frame.get("selection") != dict(min=n,max=n,count=n,multi=True,picked=[])
+                or any(len(x)!=6 or x[2]!=DECK or type(x[1]) is not int or x[1]<=0 or x[1]&1!=self.him
+                       or type(x[4]) is not int or x[4]&0x803F!=0x8004 for x in items)
+                or any(r.get("api")!="pick" or r.get("args")!=[i] or r.get("own_deck_candidate") is not False
+                       or type(r.get("card_id")) is not int or r["card_id"] not in CARD_TYPES
+                       or r["card_id"] in EXTRA_MONSTERS
+                       or any(r.get(k) is not None for k in ("candidate_slot","candidate_pile","origin"))
+                       for i,r in enumerate(rows))):
+            return
+        return link
+
+    def pending_order(self):
+        """Our verified view of the other deck, before the order takes effect."""
+        if (not getattr(self,"waiting",None) or self.waiting[:2] != ("RunList",self.me)
+                or not order_menu(self.waiting[2],self.public.said) or not self.next or not self.cursor
+                or self.waiting != self.e.waiting or self.want[self.cursor-1][:3] != ["RunDialog",self.me,4]
+                or self.want[self.cursor-1][3:] not in ([DECK_TOP,0],[DECK_BOTTOM,0])):
+            return
+        request = self.asked[self.next-1]
+        q = request["said"][0]
+        menu = self.e.list()
+        items = menu["items"]
+        if (request["end"] != self.cursor or request["ask"] != list(self.waiting[:4])
+                or q["facts"].get("log_at") != self.cursor-1
+                or q["facts"].get("log") != [self.want[self.cursor-1]]
+                or not self.opposing_order_link(q,items,menu)
+                or any(row["card_id"] != x[0] or not matches_listing(self.card(x[1]),x[0])
+                       for x,row in zip(items,q["frame"]["choices"]))):
+            return
+        prefix = tuple((x[1],self.card(x[1])) for x in items)
+        deck = self.pile(self.him,DECK)
+        if (len({u for u,_ in prefix}) == len(prefix) and [u for u,_ in prefix] == deck[:len(prefix)]
+                and q["frame"]["board"]["counts"][self.him][DECK] == len(deck)):
+            return prefix
+
+    def remember_order(self, calls):
+        """Only our submitted permutation can pin the next top or bottom."""
+        if not calls or not (prefix := self.pending_order()):
+            return
+        n = len(prefix)
+        last = self.asked[self.next-1]["said"][-1]
+        row = last.get("row")
+        choices = last["frame"]["choices"]
+        if (type(row) is not int or not 0 <= row < len(choices) or choices[row]["api"] != "multi"
+                or len(calls) != n+1 or calls[-1] != ("DuelListSetIndex",n)):
+            return
+        order = [c[1] for c in calls[:-1] if len(c) == 3]
+        if (any(type(i) is not int for i in order) or sorted(order) != list(range(n))
+                or choices[row]["args"] != order
+                or calls[:-1] != [("DuelListSetCardExData",i,j) for j,i in enumerate(order,1)]):
+            return
+        below = self.want[self.cursor-1][3] == DECK_BOTTOM
+        self.seat.deck_orders[self.cursor] = (self.next-1, prefix, below, tuple(order))
+        self.seat.order_pins.update(u for u,_ in prefix)
+
+    def reserved_order(self):
+        """Only displayed instances still in this deck on this branch."""
+        active = getattr(getattr(self,"seat",None),"order_pins",())
+        pending = self.pending_order()
+        return set(active).union(u for u,_ in pending) if pending else active
+
     def retained_deck_order(self,p,deck,names,point):
         """Separate the pinned ends of a deck from its unknown middle.
         The initial deal is a boundary just like a later shuffle. An
         observed draw removes a known top, never a known bottom."""
         start = next((i for i in range(self.cursor-1,-1,-1)
                       if self.want[i] in (["DeckShuffle",p,0,0,0],["DuelStart",0,0,0,0])),None)
-        if (start is None or start >= point.cursor or
-                any(start < r["end"] < self.cursor and r["ask"][0]=="RunList"
-                    and (r["said"][0]["facts"].get("said") or {}).get("text")==245
-                    and (p != self.him or not self.ordered_own_deck(r)) for r in self.asked)):
+        if start is None or start >= point.cursor:
             return None
+        witnessed = getattr(getattr(self,"seat",None),"deck_orders",{})
+        orders = {}
+        for j,r in enumerate(self.asked):
+            k = r["end"]
+            if (start < k < self.cursor and r["ask"][0]=="RunList"
+                    and (r["said"][0]["facts"].get("said") or {}).get("text")==ORDER):
+                if p == self.him and self.ordered_own_deck(r):
+                    continue
+                if p != self.him or k not in witnessed or witnessed[k][0] != j or k >= point.cursor:
+                    return None
+                orders[k] = witnessed[k][1:]
         # An ordinal identifies a displayed object until the next
         # movement. It is not a deck index. Keep confirmed names by
         # instance across movements, independently of that ordinal.
@@ -518,8 +667,22 @@ class Whose:
                                for view,_,b,c,_ in self.want[start+1:self.cursor] if view=="CardMove")
         if size < 0:
             return None
-        bottom,retained,departed,display = [],{},{},{}
+        top,bottom,retained,departed,display = [],[],{},{},{}
+        draws = getattr(getattr(self,"seat",None),"ordered_draws",{})
         for k in range(start+1,self.cursor):
+            if k in orders:
+                prefix,below,order = orders[k]
+                group = [u for u,_ in prefix]
+                if (len(prefix)+len(bottom)>size or group[:len(top)]!=top[:len(group)]
+                        or any(u in departed or u in bottom or retained.get(u,mid)!=mid for u,mid in prefix)):
+                    return None
+                retained.update(prefix)
+                top = top[len(prefix):]
+                placed = [group[i] for i in order]
+                if below:
+                    bottom.extend(placed)
+                else:
+                    top[:0] = placed
             view,a,b,c,mid = self.want[k]
             reveal = view=="CardLockon" and (a&1,b&255)==(p,DECK)
             if not reveal and (view!="CardMove" or (p,DECK) not in (place(b)[:2],place(c)[:2])):
@@ -546,15 +709,26 @@ class Whose:
             else:
                 if b != p | DECK<<1 or u in bottom or u in departed or size <= len(bottom):
                     return None
+                if u in top:
+                    if a>>16&255 == 9 and top[0] != u:
+                        return None
+                    top.remove(u)
+                elif top and a>>16&255 == 9:
+                    return None
                 size -= 1
                 known = retained.pop(u,0)
+                if k in draws:
+                    instance,printing = draws[k]
+                    if instance != u or not matches_listing(printing,known):
+                        return None
+                    known = printing
                 if (mid and known and mid!=known or a>>16&255==9 and place(c)[:2]!=(p,HAND)):
                     return None
                 departed[u] = mid or known
-        if (size != len(deck) or departed.keys() & set(deck)
+        if (size != len(deck) or departed.keys() & set(deck) or top != deck[:len(top)]
                 or len(names)+len(bottom)>len(deck) or bottom and bottom!=deck[-len(bottom):]
                 or any(u not in deck or self.card(u)!=mid for u,mid in retained.items())
-                or any(u in retained and retained[u]!=mid for u,mid in zip(deck,names))
+                or any(u in retained and not matches_listing(retained[u],mid) for u,mid in zip(deck,names))
                 or display != self.public.shown[DECK][p]):
             return None
         return len(bottom),set(retained)
@@ -566,7 +740,7 @@ class Whose:
         pair = [["ChainRun",*link],["ChainStep",link[0],link[1],0,link[3]]]
         if self.want[at-2:at] == pair and 0 <= point.cursor <= at-2:
             return at-2
-        dialog = ["RunDialog",6,294,0]
+        dialog = ["RunDialog",6,CHOOSE_DECK_END,0]
         if (point.cursor != at-1 or point.waiting != (*dialog,self.me) or point.why != "mine"
                 or self.next < 2 or point.next != self.next-1 or not 1 <= point.n <= len(point.ways)):
             return None
@@ -581,9 +755,9 @@ class Whose:
                 or p["facts"]["ask"] != dialog or p["facts"]["chain"] != facts["chain"]
                 or p["facts"].get("resolving") != link[2] or p["frame"]["board"] != q["frame"]["board"]
                 or [(r["api"],r["args"],r["text_id"]) for r in p["frame"]["choices"]]
-                    != [("dialog",[0],438),("dialog",[1],439)]
+                    != [("dialog",[0],DECK_TOP),("dialog",[1],DECK_BOTTOM)]
                 or point.ways[point.n-1] != [("DuelDlgSetResult",result)]
-                or self.want[at-1] != ["RunDialog",self.me,4,438+result,0]
+                or self.want[at-1] != ["RunDialog",self.me,4,(DECK_TOP,DECK_BOTTOM)[result],0]
                 or facts.get("log_at") != at-1 or facts.get("log") != [self.want[at-1]]):
             return None
         # A draw and its confirmation on our side may precede the
@@ -636,39 +810,20 @@ class Whose:
         position. A known card outside the display must retain its name.
         The ordering the player will choose is not evidence here."""
         from .eligibility import available
-        from .piles import resolving_link
         p = self.him
-        if (self.waiting[:2] != ("RunList",self.me) or not 7 <= self.waiting[2] < 39
-                or (q.get("facts",{}).get("said") or {}).get("text") != 245):
+        if (self.waiting[:2] != ("RunList",self.me)
+                or not order_menu(self.waiting[2],q.get("facts",{}).get("said"))):
             return None
-        frame,facts = q["frame"],q["facts"]
+        frame = q["frame"]
         rows,n = frame["choices"],len(items)
         if (not items or not any(x[2]==DECK for x in items)
                 or all(x[2]==DECK and x[1] and x[1]&1==self.me for x in items)):
             return None
-        if (frame.get("window")!="RunList" or frame.get("subtype")!=self.waiting[2]
-                or any(len(x)!=6 or x[2]!=DECK or type(x[1]) is not int or x[1]<=0 or x[1]&1!=p
-                       or type(x[4]) is not int or x[4]&0x803F!=0x8004 for x in items)):
-            return False
         board = frame["board"]
-        link = resolving_link(self.public,self.me)
-        offer = self.e.list()
-        resolving = [x for x in facts.get("chain",()) if x.get("state")==1]
-        if (not link or facts.get("resolving")!=link[2] or self.cursor<2 or not self.stack
-                or len(resolving)!=1 or any(resolving[0].get(k)!=self.public.chain[link[2]-1].get(k)
-                                           for k in ("player","zone","card","effect","number"))
-                or (offer["multi"],offer["min"],offer["max"]) != (1,n,n)
+        link = self.opposing_order_link(q,items,self.e.list())
+        if (not link or self.cursor<2 or not self.stack
                 or (start := self.order_start(q,link,self.stack[-1])) is None
-                or not self.uids[start] or self.public.chain[link[2]-1]["uid"]!=self.uids[start]
-                or self.public.said!=facts["said"]
-                or self.waiting!=("RunList",self.me,n+6,0,self.me) or facts["ask"]!=list(self.waiting[:4])
-                or board.get("my_player")!=self.me or len(rows)!=n
-                or frame.get("selection")!=dict(min=n,max=n,count=n,multi=True,picked=[])
-                or any(r.get("api")!="pick" or r.get("args")!=[i] or r.get("own_deck_candidate") is not False
-                       or type(r.get("card_id")) is not int or r["card_id"] not in CARD_TYPES
-                       or r["card_id"] in EXTRA_MONSTERS
-                       or any(r.get(k) is not None for k in ("candidate_slot","candidate_pile","origin"))
-                       for i,r in enumerate(rows))):
+                or not self.uids[start] or self.public.chain[link[2]-1]["uid"]!=self.uids[start]):
             return False
         deck = self.pile(p,DECK)
         point = self.stack[-1]
@@ -688,7 +843,10 @@ class Whose:
         if any(not any(low[k:k+2]) or low[k+3]*2+(low[k+2]&1)!=u
                for i,u in enumerate(deck) for k in (start+4*i,)):
             return False
-        names = [r["card_id"] for r in rows]
+        # A public menu exposes the common card number. Resolve only
+        # the name, without replacing the physical instance or its art.
+        names = [self.card(u) if matches_listing(self.card(u),r["card_id"]) else r["card_id"]
+                 for u,r in zip(deck,rows)]
         # The two sources of earlier disclosures can be populated at
         # different times. One must never silently overwrite the other.
         proven = set()
@@ -705,6 +863,7 @@ class Whose:
         movable = {u for u in pool if u not in self.held and self.stay.get(u,-1)<self.cursor
                    and (self.cursor,u) not in self.excluded}
         fixed = (movable & proven) - pinned
+        pinned.update(u for u,mid in zip(deck,names) if u in movable and self.card(u)==mid and u not in free)
         if not set(deck[:n]) <= fixed|free|pinned:
             return False
         # Reserve existing matches first, then use unbound slots for
@@ -718,11 +877,12 @@ class Whose:
         for i,mid in enumerate(names):
             if plan[i] is not None:
                 continue
-            matches = [u for u in pool if u in fixed and u not in used and self.card(u)==mid]
+            matches = [u for u in pool if u in fixed and u not in used and matches_listing(self.card(u),mid)]
             if len(matches)>1:
                 return False
             if matches:
                 plan[i] = matches[0]
+                names[i] = self.card(matches[0])
                 used.add(matches[0])
         spare = iter(u for u in pool if u in free and u not in used)
         plan = [u or next(spare,None) for u in plan]

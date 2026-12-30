@@ -4,6 +4,8 @@ before."""
 
 import collections
 
+from ..cards import matches_listing
+
 HAND, EXTRA, DECK, GRAVE, OUT = 13, 14, 15, 16, 17
 place = lambda v: (v & 1, v >> 1 & 31, v >> 6 & 255)
 
@@ -36,6 +38,7 @@ class Ledger:
         self.rows, self.never = [], collections.defaultdict(set)  # by stay the cards it cannot be
         self.excluded = {}  # a post-shuffle stay and preceding stays ruled out by a public target
         self.meant = set()  # the stays of cards in a pile that were used or aimed at in this chain
+        self.ordered = {}  # private evidence from an earlier order and a subsequent draw
         self.highlight = None  # last unnamed payment target and only the marks it added
         self.face = {}  # by stay whether a banished card lies face-up
         self.entries = {}  # stay -> one-based row of the latest grave or banishment arrival
@@ -76,6 +79,15 @@ class Ledger:
         if self.excluded and any(previous in self.excluded.get(current, ()) for previous, current in zip(stays, stays[1:])):
             return False
         names = {self.name[s] for s in stays} - {0}
+        if self.ordered:
+            for s in stays:
+                if s not in self.ordered:
+                    continue
+                known = self.ordered[s]
+                if any(not matches_listing(mid,known) and not matches_listing(known,mid) for mid in names):
+                    return False
+                if not names:
+                    names.add(known)
         if not names:
             kinds = {self.kind[s] for s in stays} - {None, 0}
             return len(kinds - {"s", "n"}) < 2 and not (
@@ -86,6 +98,37 @@ class Ledger:
             and all(self.fits(*names, self.kind[s]) for s in stays if self.kind[s] and not self.name[s])
             and not any(names & self.never[s] for s in stays if s in self.never)
         )
+
+    def ordered_draw(self, row, printing):
+        """Constrain the original hand stay, before any hand shuffle.
+
+        A newly arrived packet can cover the draw, a shuffle and a
+        disclosure. Resolve the identities across those later shuffles
+        before the shadow executes them. No saved position has crossed
+        them yet, so there is no historical exchange to apply.
+        """
+        stay = self.about[row]
+        way = self.of[stay]
+        if not stay or self.first[way] != row or self.ways[way][0] != stay:
+            return False
+        prior = self.ordered.get(stay)
+        if prior and not matches_listing(printing,prior):
+            if not matches_listing(prior,printing):
+                return False
+            printing = prior
+        self.ordered[stay] = printing
+        if self.sound(self.ways[way]):
+            return ()
+        at = len(self.crossed)
+        if not self.settle(way,after=row):
+            if prior:
+                self.ordered[stay] = prior
+            else:
+                del self.ordered[stay]
+            return False
+        ahead = self.crossed[at:]
+        del self.crossed[at:]
+        return tuple(ahead)
 
     def new(self, row):
         self.ways.append([])
@@ -186,13 +229,15 @@ class Ledger:
         self.forgotten += i > 0
         return i > 0
 
-    def settle(self, w):
+    def settle(self, w, *, after=None):
         """Once cards are shuffled nobody knows which is which. Where two things are said of the card on a way it was another one from the last
         shuffle on that allows it: one that is known to be that card, else one of which nothing is known. That is said once and not gone back on;
         where no such card is there, the cards are put as they lie at the next free choice (land.py)."""
         stays = self.ways[w]
         for i in range(len(stays) - 1, 0, -1):
             m = self.mixed[stays[i]]
+            if after is not None and m is not None and self.shuffles[m][0] <= after:
+                continue
             best = None
             for x in dict.fromkeys(self.of[y] for y in self.shuffles[m][1]) if m is not None else ():
                 if x == w:
@@ -208,6 +253,8 @@ class Ledger:
                 self.swap(m, w, best[1])
                 return True
         plan = self.assignment(w)
+        if after is not None and any(self.shuffles[m][0] <= after for m,_,_ in plan):
+            return False
         for m, source, target in plan:
             self.swap(m, source, target)
         return bool(plan)

@@ -10,7 +10,8 @@ import ctypes as C
 import itertools
 import pickle
 
-from ..cards import same_declared_name
+from ..cards import matches_listing, same_declared_name
+from ..md_prompts import order_menu, order_size
 
 from . import engine as d
 from . import eligibility, extra, pending, piles, reciprocal
@@ -100,6 +101,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         self.arrivals = Arrivals()
         self.inspections = {}
         self.seat.verified_inspections = set()
+        self.seat.deck_orders = {}
+        self.seat.order_pins = set()
+        self.seat.ordered_draws = {}
         self.book, self.uids, self.binds, self.told, self.waive = (
             Ledger(self.fits, self.suits),
             [],
@@ -369,7 +373,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
 
     def items(self):
         """The open list's cards, each by the number of its own picture."""
-        return [[c if x[0] > 0 < x[1] and (c := self.card(x[1])) and self.first(c) == x[0] else x[0], *x[1:]] for x in self.e.list()["items"]]
+        return [[c if x[0] > 0 < x[1] and matches_listing(c := self.card(x[1]),x[0]) else x[0], *x[1:]]
+                for x in self.e.list()["items"]]
 
     def uid(self, p, z, i):
         return self.e("DuelGetCardUniqueID", p, z, i) if i < self.e("DuelGetCardNum", p, z) else 0
@@ -1165,13 +1170,17 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         exposed = self.public.shown[DECK][p]
         by_index = {index: uid for uid, index in exposed.items()}
         offsets = {}
+        # An anonymous draw must keep a known prefix intact until
+        # each observed instance leaves the deck or the deck shuffles.
+        pinned = self.reserved_order() if p == self.him else ()
 
         def put(k, card, kind=None, original=False, display=None):
-            if k >= len(deck):
+            if k >= len(deck) or deck[k] in pinned:
                 return
 
             def available(uid):
-                return display is None or (uid == by_index[display] if display in by_index else uid not in exposed)
+                return uid not in pinned and (display is None or (
+                    uid == by_index[display] if display in by_index else uid not in exposed))
 
             def good(uid):
                 if original:
@@ -1199,7 +1208,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                         if (
                             available(deck[j]) and self.loose(deck[j])
                             if card
-                            else deck[j] not in self.held
+                            else deck[j] not in pinned and deck[j] not in self.held
                             and self.stay.get(deck[j], -1) < self.cursor
                             and (not kind or self.fits(self.card(deck[j]), kind))
                         )
@@ -1229,11 +1238,10 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 # Fixed-size selections start at kind 7 for a single
                 # card. The same ordering instruction can return a
                 # smaller group after removing a revealed card.
-                if ((data["facts"].get("said") or {}).get("text") != 245 or not 7 <= kind < 39
-                        or len(rows) > kind-6 or kind not in (10, 11) and len(rows) != kind-6):
+                if not order_menu(kind,data["facts"].get("said")) or not order_size(kind,len(rows),remainder=True):
                     continue
                 if (request["ask"][1] != self.me or not group or group.get("picked") != []
-                        or not rows or len(rows) == 1 and kind != 7 or group.get("multi") is not True
+                        or group.get("multi") is not True
                         or any(type(group.get(key)) is not int or group[key] != len(rows) for key in ("count","min","max"))
                         or any(r.get("args") != [n] or r.get("api") != "pick" or r.get("own_deck_candidate") is not True
                                or type(r.get("card_id")) is not int or not 0 < r["card_id"] <= 65535
@@ -1426,6 +1434,19 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             self.stats["face-down exits identified"] += 1
         if row[0] == "DeckShuffle":
             self.turned.append(row[1] & 1)
+            if row[1] & 1 == self.him:
+                self.seat.deck_orders = {}
+                self.seat.order_pins = set()
+        elif (row[0] == "CardMove" and place(row[2])[:2] == (self.him,DECK)
+              and uid in getattr(self.seat,"order_pins",())):
+            if (row[1] == 9<<16 and row[2] == self.him | DECK<<1
+                    and place(row[3])[:2] == (self.him,HAND)):
+                # This proof belongs to the draw, even if the remaining
+                # deck shuffles before the next hand disclosure.
+                known = next(mid for _,prefix,_,_ in reversed(self.seat.deck_orders.values())
+                             for u,mid in prefix if u == uid)
+                self.seat.ordered_draws[n] = uid,known
+            self.seat.order_pins.remove(uid)
         if row[0] in ("HandShuffle", "MonstShuffle"):
             self.due = next(m for m in range(len(self.book.shuffles) - 1, -1, -1) if self.book.shuffles[m][0] == n)
         elif uid & 1 == self.him and self.book.about[n] and self.book.first[w := self.book.of[self.book.about[n]]] == n:
@@ -2239,6 +2260,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             if calls and calls[0][0] == "DuelComDoCommand" and calls[0][-1] == 6 and self.transferred_set(calls):
                 self.stats["sets bound by original ownership"] += 1
             if self.waiting and self.waiting[:2] == ("RunList",self.me):
+                self.remember_order(calls)
                 local = (piles.target_receipt(self,calls) if self.waiting[2] == 6
                          else piles.target_group(self,calls))
                 if local != calls:

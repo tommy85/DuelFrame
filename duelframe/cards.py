@@ -57,6 +57,17 @@ def same_declared_name(left, right):
     return bool(prints.get(left) and prints[left] == prints.get(right))
 
 
+def matches_listing(printing, listed):
+    """Does a menu name match this physical card's printing?
+
+    A generic name can represent any of its illustrations. An explicit
+    alternative illustration is more specific. Neither proves identity,
+    so callers must independently verify the instance and its position.
+    """
+    return (type(printing) is int and type(listed) is int and printing > 0 and listed > 0
+            and (printing == listed or name_catalogue().original_id(printing) == listed))
+
+
 @lru_cache(maxsize=1)
 def previous_monster_names():
     """Exact older 143 enumeration, before excluding names changed by rule."""
