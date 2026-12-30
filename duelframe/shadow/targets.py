@@ -6,11 +6,11 @@ hidden deck identity or simulator result is evidence for this transaction.
 """
 from dataclasses import dataclass
 
-from .base import (EXTRA, GRAVE, HAND, LARGE, PRINTED, SERIES, SYNCHROS, TUNERS,
+from .base import (EXTRA, GRAVE, HAND, LARGE, OUT, PRINTED, SERIES, SYNCHROS, TUNERS,
                    XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS)
 from .engine import INS_CARD
 from .ledger import place
-from .piles import current, resolving_link
+from .piles import current, resolving_link, visible_order
 
 
 @dataclass(frozen=True)
@@ -321,6 +321,83 @@ def equip_host(s,offered):
     return host if host in offered else False
 
 
+def own_grave_visit(s,n,before,after,*,leaves=False):
+    """A selection or activation promotes one numbered visit. Verify
+    the complete permutation, including nonselected copies. A source
+    banished as cost instead disappears from this ordered pile."""
+    p = s.me
+    pile = s.pile(p,GRAVE)
+    uid = current(s,n)
+    if (not uid or uid not in pile or uid&1!=p or not all(pile)
+            or len(set(pile))!=len(pile) or s.e("DuelGetCardNum",p,GRAVE)!=len(pile)
+            or s.arrivals.by_row[n][1:]!=(p,GRAVE,s.card(uid))):
+        return None
+    prior = pile.index(uid)
+    if s.uid(p,GRAVE,prior)!=uid:
+        return None
+    final = [x for x in pile if x!=uid]
+    if not leaves:
+        final.append(uid)
+    for view in (*before,after):
+        order = final if view is after else pile
+        if not visible_order(s,view,p,GRAVE,order):
+            return None
+    return Target(uid,s.card(uid),(p,GRAVE,prior),(p,GRAVE,len(pile)-1))
+
+
+def grave_payment(s,n,source,before,after):
+    """Only an explicit self-banish can move this source before ChainSet."""
+    p = s.me
+    k = s.e("DuelGetCardNum",p,OUT)
+    old = 1<<14 | source.published[2]<<6 | GRAVE<<1 | p
+    new = 1<<14 | k<<6 | OUT<<1 | p
+    board = after["frame"]["board"]
+    if (s.want[n]!=["CardMove",1<<24,old,new,source.name] or current(s,n)!=source.uid
+            or s.arrivals.by_row[n]!=s.arrivals.by_row[n-1]
+            or any(v["frame"]["board"]["counts"][p][OUT]!=k for v in before)
+            or board["counts"][p][OUT]!=k+1 or not open_copy(board,(p,OUT,k),source.name)):
+        return None
+    entry = s.seat.stay_count+1
+    pile = s.pile(p,OUT)
+    if len(pile)!=k or not all(pile) or len(set(pile))!=k or source.uid in pile:
+        return None
+    closed = {i for i in range(k) if not s.e("DuelGetCardFace",p,OUT,i)&255}
+    for view in (*before,after):
+        shown = s.arrival_board(view,p,OUT,k+int(view is after),require_marks=False,closed=closed)
+        if not shown:
+            return None
+        names,marks = shown
+        for i,u in enumerate(pile):
+            if (s.uid(p,OUT,i)!=u or names[i]!=s.card(u) and (i not in closed or names[i])):
+                return None
+            if i in marks:
+                stay = s.seat.stays.get(u)
+                if (not stay or stay[1:]!=(p,OUT,names[i]) or s.arrivals.movement.get(stay[0])!=marks[i]
+                        or getattr(s.seat,"pile_entry",{}).get(u)!=marks[i]):
+                    return None
+    if (s.arrivals.entered.get(entry)!=n+1
+            or s.arrivals.movement.get(entry)!=s.seat.pile_serial+1
+            or shown[1].get(k,s.seat.pile_serial+1)!=s.seat.pile_serial+1):
+        return None
+    return p,OUT,k
+
+
+def grave_lock(s,n,before,after):
+    """A numbered public lock follows our list. Its published address
+    is the new top, not the slot that was offered for selection."""
+    view = before[-1]
+    frame = view["frame"]
+    options = frame["choices"]
+    picked = own_grave_visit(s,n,before,after)
+    if (not picked or s.want[n]!=["CardLockon",s.me,GRAVE | picked.published[2]<<8,0,0]
+            or view["facts"].get("said")!=dict(text=94,mix=[])
+            or frame.get("selection")!=dict(min=1,max=1,count=len(options),multi=False,picked=[])
+            or not any(x.get("api")=="list" and x.get("args")==[j] and x.get("card_id")==picked.name
+                       and x.get("candidate_slot")==list(picked.slot) for j,x in enumerate(options))):
+        return None
+    return picked
+
+
 def pending_sources(s):
     """Replaying a simultaneous trigger group may start at our optional
     list. Its opponent links become evidence only once this same seat
@@ -354,7 +431,8 @@ def pending_sources(s):
     # Our target prompt can split the declaration of our own first
     # link. Any other seat question ends the group.
     target = s.asked[j]
-    if target.get("ask",[])[:2]==["WaitInput",9]:
+    listed = target.get("ask")==["RunList",s.me,6,0]
+    if listed or target.get("ask",[])[:2]==["WaitInput",9]:
         if (not target.get("said") or target["end"]!=at+1 or j+1>=len(s.asked)):
             return ()
         part = target["said"][0]
@@ -362,7 +440,8 @@ def pending_sources(s):
         if (f.get("log_at")!=at or f.get("log")!=s.want[at:at+1]
                 or f.get("ask")!=target["ask"] or f.get("chain")!=[]
                 or f.get("resolving") is not None or f.get("locked")!=[]
-                or part["frame"].get("window")!="WaitInput" or part["frame"].get("subtype")!=9
+                or (part["frame"].get("window"),part["frame"].get("subtype"))!=
+                   (("RunList",6) if listed else ("WaitInput",9))
                 or part["frame"]["board"].get("my_player")!=s.me):
             return ()
         before.append(part)
@@ -397,19 +476,15 @@ def pending_sources(s):
                 or announce!=["CardHappen",announce[1],mid,effect<<16,mid]
                 or owner==s.me and number!=1 or z not in (*range(HAND),GRAVE)):
             return ()
-        if owner==s.me:
-            if not any(r.get("api")=="list" and r.get("card_id")==mid
-                       and r.get("text_id")==((effect-1)<<16|mid) and r.get("candidate_slot")==list(slot) for r in choices):
+        payment = None
+        if owner==s.me and z==GRAVE:
+            source = own_grave_visit(s,n,before,after,leaves=True)
+            if (start!=at or not source or source.name!=mid or source.published!=slot
+                    or not (payment:=grave_payment(s,n+1,source,before,after))):
                 return ()
-            if start!=at:
-                f = target["said"][0]["facts"]
-                if (target["ask"]!=["WaitInput",9,mid,0]
-                        or f.get("activating")!=dict(player=owner,zone=z,card=mid,effect=effect,now=list(slot))):
-                    return ()
-        elif start!=at and number==1:
-            return ()
-        uid = 0
-        if z==GRAVE:
+            prior_slot,uid = source.slot,source.uid
+            refs.extend([[k,s.arrivals.by_row[k][0]] for k in (n,n+1)])
+        elif z==GRAVE:
             uid = current(s,n)
             pile = s.pile(owner,z)
             if (not uid or i!=len(pile)-1 or len(set(pile))!=len(pile)
@@ -430,7 +505,18 @@ def pending_sources(s):
             uid = s.uid(*slot)
             if i or not uid or not s.e("DuelGetCardFace",*slot)&255:
                 return ()
-        if (uid in seen or s.card(uid)!=mid or not open_copy(board,slot,mid)
+        if owner==s.me:
+            if not any(r.get("api")=="list" and r.get("card_id")==mid
+                       and r.get("text_id")==((effect-1)<<16|mid) and r.get("candidate_slot")==list(prior_slot) for r in choices):
+                return ()
+            if start!=at:
+                f = target["said"][0]["facts"]
+                if (not listed and target["ask"]!=["WaitInput",9,mid,0]
+                        or f.get("activating")!=dict(player=owner,zone=z,card=mid,effect=effect,now=list(slot))):
+                    return ()
+        elif start!=at and number==1:
+            return ()
+        if (uid in seen or s.card(uid)!=mid or not open_copy(board,payment or slot,mid)
                 or any(not open_copy(prev["frame"]["board"],prior_slot,mid)
                        or prev["frame"]["board"]["counts"][owner][z]!=s.e("DuelGetCardNum",owner,z)
                        for prev in before)):
@@ -440,7 +526,17 @@ def pending_sources(s):
             allow.append(uid)
         n+=1
         locks = []
-        if n<end and s.want[n][0]=="CardLockon":
+        if payment:
+            paid = True
+            n+=1
+        elif listed and owner==s.me:
+            picked = grave_lock(s,n,before,after)
+            if not picked:
+                return ()
+            locks.append(list(picked.published))
+            refs.append([n,s.arrivals.by_row[n][0]])
+            n+=1
+        elif n<end and s.want[n][0]=="CardLockon":
             lock = s.want[n]
             if (owner!=s.me or start==at or lock[1]!=p or not 0<=lock[2]<HAND or lock[3:]!=[0,0]
                     or not any(r["api"]=="target" and r["args"]==[p,lock[2],0,12]
@@ -464,7 +560,7 @@ def pending_sources(s):
             n+=1
         if (n>=end or s.want[n]!=["ChainSet",257*owner,z,number,mid]
                 or link!=dict(player=owner,zone=z,number=number,card=mid,effect=effect,state=0,
-                              now=list(slot),targets=locks)):
+                              now=list(payment or slot),targets=locks)):
             return ()
         n+=1
     if n!=end or [r for r in log.get("pile_refs",()) if at<=r[0]<end]!=refs:

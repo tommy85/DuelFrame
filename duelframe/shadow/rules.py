@@ -2371,7 +2371,11 @@ class Rules:
             if type(i) is not int or i in visible or not 0 <= i < size:
                 return None
             if i in closed:
-                if z != OUT or x.get("face_up") is not False or x.get("card_id") != 0:
+                # Face-down banishment hides the name from the other
+                # seat. The owner can still see that same card.
+                mid = x.get("card_id")
+                if (z != OUT or x.get("face_up") is not False or type(mid) is not int or mid < 0
+                        or mid and p != packet["frame"]["board"].get("my_player")):
                     return None
             elif not x["card_id"] or z == OUT and not x.get("face_up"):
                 return None

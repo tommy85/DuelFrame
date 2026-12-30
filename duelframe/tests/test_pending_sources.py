@@ -155,3 +155,118 @@ class PendingSources(unittest.TestCase):
             self.assertFalse(targets.pending_sources(s))
             facts["pile_names"][0][-1] = 8
             self.assertEqual(targets.pending_sources(s),(5,7))
+
+    def grave(self,s,names,final,banished=None):
+        uids = [6+2*i for i in range(len(names))]
+        for i,(u,m) in enumerate(zip(uids,names)):
+            s.seat.stays[u] = (10+i,0,16,m)
+        s.seat.stay_count += len(names)
+        main,locate,name,engine = s.pile,s.uid,s.card,s.e.side_effect
+        s.pile = lambda p,z:uids if (p,z)==(0,16) else main(p,z)
+        s.uid = lambda p,z,i:uids[i] if (p,z)==(0,16) else locate(p,z,i)
+        s.card = lambda u:names[uids.index(u)] if u in uids else name(u)
+        s.e.side_effect = lambda op,p,z,*a: (len(names) if z==16 else 0) if p==0 and z in (16,17) else engine(op,p,z,*a)
+        for q in s.asked:
+            b = q["said"][0]["frame"]["board"]
+            order = final if q is s.asked[-1] else names
+            b["counts"][0][16] = len(order)
+            b["cards"].extend(dict(player=0,locate=16,index=i,card_id=m,face_up=True) for i,m in enumerate(order))
+        if banished:
+            for q in s.asked:
+                b = q["said"][0]["frame"]["board"]
+                b["counts"][0][4] = 0
+                b["cards"].pop(0)
+            b["counts"][0][17] = 1
+            b["cards"].append(dict(player=0,locate=17,index=0,card_id=banished,face_up=True))
+
+    def test_my_numbered_grave_target_precedes_their_paid_trigger(self):
+        s = self.group(target=True)
+        self.grave(s,[94,95,94],[95,94,94])
+        t = s.asked[1]
+        f = t["said"][0]
+        f["facts"].update(ask=["RunList",0,6,0],said=dict(text=94,mix=[]))
+        t["ask"] = f["facts"]["ask"]
+        options = [dict(api="list",args=[j],card_id=94,candidate_slot=[0,16,i]) for j,i in enumerate((0,2))]
+        f["frame"].update(window="RunList",subtype=6,choices=options,
+                          selection=dict(min=1,max=1,count=2,multi=False,picked=[]))
+        s.want[2] = ["CardLockon",0,16 | 2<<8,0,0]
+        self.facts.update(log=s.want[2:],pile_refs=[[2,10]])
+        self.facts["chain"][0]["targets"] = [[0,16,2]]
+        s.arrivals.by_row[2] = s.seat.stays[6]
+        s.arrivals.entered[13] = 6
+        s.arrivals.movement[13] = 9
+        self.assertEqual(targets.pending_sources(s),(7,))
+        for obj,key,val in ((options[0],"candidate_slot",[0,16,2]),(f["frame"]["selection"],"max",2),
+                            (self.facts,"pile_refs",[[2,12]]),(s.arrivals.by_row,2,s.seat.stays[10]),
+                            (self.facts["chain"][0],"targets",[[0,16,0]])):
+            with patch.dict(obj,{key:val}):
+                self.assertFalse(targets.pending_sources(s))
+        s.arrivals.by_row[2] = s.seat.stays[10]
+        self.facts["pile_refs"] = [[2,12]]
+        self.assertFalse(targets.pending_sources(s))  # the other copy would leave the pile unchanged
+
+    def self_banish(self):
+        s = self.group()
+        self.grave(s,[90,94],[94],banished=90)
+        initial = s.asked[0]["said"][0]["frame"]
+        initial["choices"][0]["candidate_slot"] = [0,16,0]
+        s.want[1:3] = [["CardHappen",16480,90,11<<16,90],["CardMove",1<<24,16480,16418,90],
+                       ["ChainSet",0,16,1,90]]
+        self.facts.update(log=s.want[1:],pile_refs=[[1,10],[2,10],[4,9]])
+        self.facts["happened"][0]["zone"] = 16
+        self.facts["chain"][0].update(zone=16,now=[0,17,0])
+        s.asked[-1]["end"] = len(s.want)
+        s.pushed = {4,6}
+        s.arrivals.by_row = {1:s.seat.stays[6],2:s.seat.stays[6],4:s.seat.stays[5]}
+        s.arrivals.entered[12] = 3
+        s.arrivals.movement[12] = 9
+        return s
+
+    def test_my_numbered_grave_source_can_leave_before_the_second_trigger(self):
+        s = self.self_banish()
+        initial = s.asked[0]["said"][0]["frame"]
+        self.assertEqual(targets.pending_sources(s),(5,7))
+        for obj,key,val in ((initial["choices"][0],"candidate_slot",[0,16,1]),
+                            (s.arrivals.by_row,2,s.seat.stays[8]),(s.arrivals.entered,12,4),
+                            (self.end["board"]["cards"][-1],"face_up",False),
+                            (self.facts["chain"][0],"now",[0,16,1])):
+            with patch.dict(obj,{key:val}):
+                self.assertFalse(targets.pending_sources(s))
+
+    def test_my_earlier_banishments_keep_visibility_name_and_arrival(self):
+        for face,name in ((True,93),(False,93),(False,0)):
+            s = self.self_banish()
+            main,slot,card,engine = s.pile,s.uid,s.card,s.e.side_effect
+            s.pile = lambda p,z:[12] if (p,z)==(0,17) else main(p,z)
+            s.uid = lambda p,z,i:12 if (p,z,i)==(0,17,0) else slot(p,z,i)
+            s.card = lambda u:93 if u==12 else card(u)
+            s.e.side_effect = lambda op,p,z,*a: (int(face) if op=="DuelGetCardFace" else 1) if (
+                p,z)==(0,17) else engine(op,p,z,*a)
+            s.want[2][3] += 64
+            self.facts["chain"][0]["now"][-1] += 1
+            self.end["board"]["cards"][-1]["index"] = 1
+            if face:
+                s.seat.stays[12] = (8,0,17,93)
+                s.seat.pile_entry = {12:7}
+                s.arrivals.movement[8] = 7
+            for q in s.asked:
+                view = q["said"][0]
+                b = view["frame"]["board"]
+                b["counts"][0][17] += 1
+                b["cards"].append(dict(player=0,locate=17,index=0,face_up=face,card_id=name))
+                if face:
+                    view["facts"]["pile_names"] = [[0,17,0,93,99,7]]
+            self.assertEqual(targets.pending_sources(s),(5,7))
+            for q in s.asked:
+                view = q["said"][0]
+                obj = view["frame"]["board"]["cards"][-1]
+                for key,value in (("card_id",94),("face_up",not face)):
+                    with patch.dict(obj,{key:value}):
+                        self.assertFalse(targets.pending_sources(s))
+                if face:
+                    with patch.dict(view["facts"],pile_names=[[0,17,0,93,99,6]]):
+                        self.assertFalse(targets.pending_sources(s))
+                elif name:
+                    with patch.dict(view["frame"]["board"],my_player=1):
+                        size = view["frame"]["board"]["counts"][0][17]
+                        self.assertIsNone(s.arrival_board(view,0,17,size,require_marks=False,closed={0}))
