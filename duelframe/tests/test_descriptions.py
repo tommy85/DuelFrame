@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import unittest
 
 from duelframe import Cards
-from duelframe.md.view import Converter, tables
+from duelframe.md.view import ACTIVATE, UNUSED, Converter, tables
 from duelframe.room.ask import Question, Step
 from duelframe.room.field import Card, Field
 from duelframe.room.tell import Teller
@@ -106,6 +106,38 @@ class NativeDescriptions(unittest.TestCase):
                                              (code * 16 + 2, (Step("option", destroy),))])
         question.now.semantic[0][3] = None
         self.assertEqual(question.lines(0)[0][0], 0)
+
+    def test_only_enabled_grave_effect_has_the_native_activation_bytes(self):
+        # A face-up Warrior without any equipped monster permits only
+        # Turpin's equip effect. The other enabled line is Cancel.
+        code = 89809665
+        mid = self.mid[code]
+        q = Question.__new__(Question)
+        q.tell, q.convert = self.teller, Converter(self.cards, *tables())
+        q.tell.me = 0
+        q.tell.slots = {(0,16,15):(0,16,15,1)}
+        q.convert.window = False
+        q.now = SimpleNamespace(semantic=[[11, ACTIVATE, code, (0,16,15)]], seen=[6])
+        q.aux, q.actions = [[0] * 7], [dict(api="command",card_id=mid,args=[0,16,16,3])]
+        q.ops = [ACTIVATE]
+        summon, equip = 10 << 16 | mid, 11 << 16 | mid
+        q.facts = dict(texts=[[0, 0]], opens={})
+        for enabled in ([equip, UNUSED], [UNUSED, equip]):
+            q.facts["opens"]["6"] = enabled
+            effects = q.commands(ACTIVATE)
+            self.assertEqual(effects, [(0, code * 16 + 1, ())])
+            self.assertEqual(q.listed(effects, "I", lambda k, text: (text,)),
+                             bytes.fromhex("01 01635a05 00100f 1130a655"))
+            self.assertEqual(q.command(b"\x05\0\0\0", [[]]*5 + [effects], {}), (0, ()))
+        q.facts["opens"]["6"] = [summon, UNUSED]
+        self.assertEqual(q.lines(0), [(code * 16, ())])
+        q.facts["opens"]["6"] = [equip, UNUSED, summon]
+        self.assertEqual(q.commands(ACTIVATE), [(0, code * 16, (Step("option", summon),)),
+                                              (0, code * 16 + 1, (Step("option", equip),))])
+        for offered in ([equip], [UNUSED], [UNUSED, UNUSED], [equip, UNUSED, UNUSED],
+                        [UNUSED, 10 << 16 | self.mid[67159705]], [mid, UNUSED]):
+            q.facts["opens"]["6"] = offered
+            self.assertEqual(q.lines(0), [(0, ())])
 
     def test_plain_activation_and_the_face_up_effect_remain_distinct(self):
         t, code = self.teller, 80604091

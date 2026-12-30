@@ -262,11 +262,23 @@ class Question:
             system = self.tell.system_description(word & 0xffff, (word >> 16) + 1, at)
         if system:
             return [(system, ())]
-        words = tuple(t for t in (self.facts.get("opens") or {}).get(str(self.now.seen[k]), ()) if t != UNUSED)
+        offered = (self.facts.get("opens") or {}).get(str(self.now.seen[k]), ())
+        words = tuple(t for t in offered if t != UNUSED)
+        if len(offered) == 2 and len(words) == 1 and not self.convert.window:
+            # The command already means "activate". With just one enabled
+            # effect plus "do not activate", the client confirms that
+            # effect itself. No option step may carry into a later dialog.
+            word, = words
+            if (entry["api"] == "command" and at is not None and code
+                    and all(type(x) is int for x in offered) and NUMBERED <= word >> 16 <= 0xffff
+                    and self.tell.code(word & 0xffff) == self.base(code)):
+                return [(self.opened(code, word, at) or 0, ())]
+        if len(words) <= 1:
+            return [(0, ())]
         if len(words) > 1 and (grant := self.material_lines(code, at, words)):
             return grant
         out = [(self.opened(code, text, at), (Step("option", text),)) for text in words]
-        return out if len(out) > 1 and all(text is not None for text, _ in out) else [(0, ())]
+        return out if all(text is not None for text, _ in out) else [(0, ())]
 
     def material_lines(self, code, at, words):
         """Bind effects from a single host and its visible granting materials."""
