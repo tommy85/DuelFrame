@@ -43,6 +43,37 @@ class Rules:
                 and not self.e("DuelGetCardFace",p,z,i) & 255):
             return address
 
+    def published_priority(self, q):
+        """Has this seat already received priority without another
+        activation on the current interval? Never read its answer."""
+        if not q.get("said") or q.get("end") != self.cursor:
+            return False
+        packet = q["said"][0]
+        facts,frame = packet["facts"],packet["frame"]
+        ask,board = q.get("ask"),frame["board"]
+        if (not ask or len(ask) != 4 or facts.get("ask") != ask
+                or (frame.get("window"),frame.get("subtype")) != tuple(ask[:2])
+                or board.get("my_player") != self.me or board.get("turn") != self.e("DuelGetTurnNum")
+                or board.get("turn_player") != self.e("DuelWhichTurnNow")
+                or board.get("phase") != self.e("DuelGetCurrentPhase")
+                or self.public.resolving or self.public.activating or facts.get("locked") != []
+                or facts.get("activating") is not None or facts.get("resolving") is not None):
+            return False
+        # An optional trigger list can close on a response to an
+        # existing link. Check that there is no additional link. Any
+        # prior targets and locations are checked at the actual prompt.
+        chain = facts.get("chain")
+        keys = ("number","player","zone","card","effect","state")
+        if (not isinstance(chain,list) or len(chain) != len(self.public.chain)
+                or any(x.get("number")!=i or x.get("state")!=0
+                       or any(x.get(k) != y.get(k) for k in keys)
+                       for i,(x,y) in enumerate(zip(chain,self.public.chain),1))):
+            return False
+        if ask == ["WaitInput",3,0,2]:
+            return not chain and board["phase"] == 3 and board["turn_player"] == self.me
+        return (ask[:3] == ["RunDialog",4,1] and ask[3] in (0,1,2,3,4)
+                and (facts.get("asking") or {}).get("text")==1)
+
     def public_card_type(self, rows):
         """A type declaration can be followed by sending a whole group
         of that type from hand or field. Require every name up to ChainEnd."""
@@ -4310,6 +4341,14 @@ class Rules:
             return (
                 [] if last.why == "RunDialog 4 1" and last.ways[last.n - 1] == say(1) else [[("DuelComCancelCommand2", 0)]]
             )  # after "respond?" a cancel only asks that again
+        if (view == "RunList" and getattr(self,"asked",None) and self.next < len(self.asked)
+                and (getattr(self.public,"said",None) or {}).get("text") == 403):
+            # A deferred catch-up can hold several of our questions.
+            # Events after the next one cannot explain this trigger.
+            end = self.asked[self.next]["end"]
+            if not self.cursor <= end <= len(self.want):
+                return []
+            rows = rows[:end-self.cursor]
         about = [self.whose(n) for n in range(self.cursor, self.cursor + len(rows))]
         if view == "WaitInput" and a == 8 and rows and rows[0][0] == "CardLockon" and rows[0][3] == 0:
             # Choosing a pile, then one item within it, then opening the
@@ -4918,22 +4957,53 @@ class Rules:
         if (
             (self.public.said or {}).get("text") in (276, 402, 403) and xs and not multi and all(x[3] for x in xs)
         ):  # effects triggered together: the one that is activated next, or none
-            if self.public.said["text"] == 403 and rows and rows[0][0] == "BattleAttack":
+            optional = self.public.said["text"] == 403
+            can_pass = 39 <= b <= 71 or low == 0
+            if optional and not rows and getattr(self,"asked",None) and self.next < len(self.asked):
+                # Our own response or priority window was already
+                # published with no new opposing activation.
+                here = self.asked[self.next]
+                if here["end"] == self.cursor and here.get("ask",[])[:2] in (["WaitInput",3],["RunDialog",4]):
+                    if (not can_pass or self.e.waiting != self.waiting or self.waiting != ("RunList",him,b,0,him)
+                            or not self.published_priority(here)):
+                        return []
+                    return [d.submit(e,view,b,dict(api="pass",args=[]))]
+            if optional and rows and rows[0][0] == "BattleAttack":
                 # A new attack has already started. An activation after
                 # it cannot belong to the preceding optional trigger list.
-                if (self.next >= len(self.asked) or not self.cursor+2 <= self.asked[self.next]["end"] <= len(self.want)
+                if (self.next >= len(self.asked) or not self.cursor < self.asked[self.next]["end"] <= len(self.want)
                         or e.waiting != self.waiting or self.waiting != ("RunList",him,b,0,him)
-                        or not (39 <= b <= 71 or low == 0)
+                        or not can_pass
                         or self.public.chain or self.public.resolving or self.public.activating
                         or e("DuelGetCurrentPhase") != 3):
                     return []
                 attacker,player = rows[0][1],e("DuelWhichTurnNow")
-                defender,target = rows[1][2:4]
                 if (player not in (0,1) or attacker&255 != player or not 0 <= attacker>>8 < 7
                         or not self.uid(player,attacker>>8,0)
-                        or rows[0][2:] != [1-player,-1,0] or rows[1][:3] != rows[0][:3] or rows[1][4]
-                        or not 0 <= target <= 7 or target < 7 and not self.uid(defender,target,0)):
+                        or rows[0][2:] != [1-player,-1,0]):
                     return []
+                if len(rows)==1:
+                    # A replay asks whether to continue the attack
+                    # before the target can be selected again.
+                    q = self.asked[self.next]
+                    if player != self.me or q.get("ask") != ["RunDialog",3,223,0] or not q.get("said"):
+                        return []
+                    packet = q["said"][0]
+                    frame,facts = packet["frame"],packet["facts"]
+                    board = frame["board"]
+                    if (facts.get("ask") != q["ask"] or (facts.get("asking") or {}).get("text") != 223
+                            or frame.get("window") != "RunDialog" or frame.get("subtype") != 3
+                            or board.get("my_player") != player or board.get("turn_player") != player
+                            or board.get("turn") != e("DuelGetTurnNum") or board.get("phase") != 3
+                            or facts.get("chain") != [] or facts.get("locked") != []
+                            or facts.get("activating") is not None or facts.get("resolving") is not None
+                            or not eligibility.visible_object(self,board,(player,attacker>>8,0),self.uid(player,attacker>>8,0))):
+                        return []
+                else:
+                    defender,target = rows[1][2:4]
+                    if (rows[1][:3] != rows[0][:3] or rows[1][4] or not 0 <= target <= 7
+                            or target < 7 and not self.uid(defender,target,0)):
+                        return []
                 self.stats["optional trigger closed by attack"] += 1
                 return [d.submit(e,view,b,dict(api="pass",args=[]))]
             n = next(
@@ -4964,7 +5034,7 @@ class Rules:
                 None,
             )
             give = lambda k: d.submit(e, view, b, dict(api="list", args=[k]))
-            stop = [d.submit(e, view, b, dict(api="pass", args=[]))] if self.public.said["text"] == 403 else []
+            stop = [d.submit(e, view, b, dict(api="pass", args=[]))] if optional and can_pass else []
             if stop and rows and any(r[0] in ("BattleRun", "RunSummon", "RunSpSummon")
                                      for r in itertools.takewhile(lambda r: r[0] not in ("CardHappen", "ChainSet"), rows)):
                 return stop  # calculation or a summon began without a new link

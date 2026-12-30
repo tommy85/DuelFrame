@@ -121,3 +121,61 @@ class Windows(unittest.TestCase):
         s.cursor = 7
         s.asked[1]["end"] = 8
         self.assertEqual(s.ways(),[[("DuelDlgSetResult",1),("DuelListSetCardExData",0,1),("DuelListSetIndex",0)]])
+
+    def trigger(self):
+        s = self.s
+        s.waiting = s.e.waiting = ("RunList",1,39,0,1)
+        s.public.said = dict(text=403,mix=[])
+        s.e.list.return_value = dict(min=1,max=1,multi=0,items=[[91,13,EXTRA,10<<16|91,144,0]])
+        s.want[4:] = [["BattleAttack",512,1,-1,0],["BattleAttack",512,1,4,0],
+                      ["BattleRun",0,0,3,0],["CardHappen",spot(EXTRA,1,1),91,11<<16,91]]
+        s.arrivals.by_row = {7:s.seat.stays[13]}
+        s.e.side_effect = lambda fn,*a:{"DuelGetCurrentPhase":3,"DuelWhichTurnNow":0}.get(fn,1)
+        return s
+
+    def test_an_earlier_priority_window_does_not_read_the_following_attack(self):
+        s = self.trigger()
+        def none_after_window(n):
+            self.fail("a later card is outside the current observation")
+        s.whose = none_after_window
+        for ask in (["WaitInput",3,0,2],["RunDialog",4,1,1]):
+            board = dict(my_player=0,turn_player=0,turn=1,phase=3)
+            frame = dict(window=ask[0],subtype=ask[1],board=board)
+            facts = dict(ask=ask,asking=dict(text=1) if ask[0]=="RunDialog" else None,
+                         chain=[],locked=[],activating=None,resolving=None)
+            s.asked[1] = dict(end=4,ask=ask,said=[dict(frame=frame,facts=facts)])
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",0),("DuelListSetIndex",0)]])
+            for table,change in ((s.asked[1],dict(ask=ask[:2])),(s.asked[1],dict(said=[])),
+                                 (board,dict(phase=2)),(board,dict(my_player=1)),
+                                 (frame,dict(window="RunList")),(facts,dict(ask=[]))):
+                with patch.dict(table,change):
+                    self.assertEqual(s.ways(),[],change)
+        prior = dict(player=1,zone=4,card=12,effect=11,number=1,state=0,targets=[])
+        s.public.chain = [dict(prior,uid=9)]
+        self.assertEqual(s.ways(),[])
+        facts["chain"] = [dict(prior,now=[1,4,0])]
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",0),("DuelListSetIndex",0)]])
+        with patch.dict(facts["chain"][0],effect=12):
+            self.assertEqual(s.ways(),[])
+        s.waiting = s.e.waiting = ("RunList",1,6,0,1)
+        self.assertEqual(s.ways(),[])
+
+    def test_attack_replay_confirmation_precedes_the_new_target(self):
+        s = self.trigger()
+        ask = ["RunDialog",3,223,0]
+        counts = [[0]*18 for _ in range(2)]
+        counts[0][2] = 1
+        board = dict(my_player=0,turn_player=0,turn=1,phase=3,counts=counts,
+                     cards=[dict(player=0,locate=2,index=0,card_id=91,face_up=True)])
+        facts = dict(ask=ask,asking=dict(text=223),chain=[],locked=[],activating=None,resolving=None)
+        frame = dict(board=board,window="RunDialog",subtype=3)
+        s.asked[1] = dict(end=5,ask=ask,said=[dict(frame=frame,facts=facts)])
+        s.whose = lambda n:self.assertEqual(n,4) or 0
+        for future in (["BattleAttack",512,1,6,0],["PhaseChange",0,4,0,0]):
+            s.want[5] = future
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",0),("DuelListSetIndex",0)]])
+        for table,change in ((board,dict(turn=2)),(board,dict(phase=4)),(board,dict(turn_player=1)),
+                             (board["cards"][0],dict(card_id=92)),(facts,dict(asking=dict(text=222))),
+                             (facts,dict(chain=[{}])),(s.asked[1],dict(ask=["RunDialog",3,1,0]))):
+            with patch.dict(table,change):
+                self.assertEqual(s.ways(),[],change)
