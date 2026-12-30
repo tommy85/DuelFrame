@@ -1,5 +1,6 @@
 """Distinct monster returns preserve every publicly recovered hand copy."""
 from collections import Counter
+from contextlib import nullcontext
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -159,7 +160,10 @@ class Payment(unittest.TestCase):
         self.board = dict(my_player=1,turn=3,turn_player=0,phase=2,counts=counts,cards=[
                          dict(player=0,locate=z,index=0,card_id=code,face_up=True) for z,code in ((3,91),(GRAVE,95))])
         packet = dict(frame=dict(board=self.board,window="RunDialog",subtype=4),facts=self.facts)
-        s.asked = [dict(end=4),dict(ask=ask,end=16,said=[packet])]
+        prior = dict(facts=dict(hand=[]),frame=dict(board=dict(my_player=1,counts=[[0]*18 for _ in (0,1)],cards=[])))
+        prior["frame"]["board"]["counts"][0][HAND] = len(self.hand)
+        s.asked = [dict(end=4,said=[prior],lies=[(0,HAND,i,t) for i,t in enumerate(self.stays)]),
+                   dict(ask=ask,end=16,said=[packet])]
         catalog = patch.multiple(piles,
                       CARD_TYPES={71:1,72:1,73:1,81:2,91:1},SERIES={k:{60} for k in (71,72,73,91)},
                       PRINTED={91:(0x2000021,1,1,11)},EXTRA_MONSTERS=frozenset())
@@ -180,6 +184,67 @@ class Payment(unittest.TestCase):
         self.assertEqual(self.grave,[10,12,14,16])
         self.assertFalse(piles.bind_anonymous_material(s))
         self.assertEqual(s.book.swaps,1)
+
+    def test_mixed_deck_returns_do_not_create_extra_cards_in_the_main_deck(self):
+        s = self.s
+        counts = self.board["counts"][0]
+        with patch.object(piles,"EXTRA_MONSTERS",frozenset({72,73})):
+            for j in (9,10):
+                s.want[j][3] = slot(EXTRA,up=False)
+            counts[DECK],counts[EXTRA] = 22,14
+            self.assertEqual(piles.pending_material(s,4)[0],2)
+            counts[DECK] += 1
+            self.assertFalse(piles.pending_material(s,4))
+            counts[DECK] -= 1
+            counts[EXTRA] -= 1
+            self.assertFalse(piles.pending_material(s,4))
+            s.want[10][3] = slot(DECK,up=False)
+            counts[DECK] += 1
+            self.assertFalse(piles.pending_material(s,4))
+            self.assertEqual((s.book.swaps,self.hand),(0,[2,4,6,8]))
+
+    def test_surplus_menu_requires_the_actual_prefix_and_keeps_the_unused_visit(self):
+        s = self.s
+        s.want[4],s.want[5] = s.want[5],s.want[4]
+        s.want[8],s.want[9] = s.want[9],s.want[8]
+        s.arrivals.by_row[8] = s.arrivals.by_row.pop(9)
+        self.facts["pile_refs"][0][0] = 8
+        for i in (4,8):
+            s.book.about[i],s.book.about[i+1] = s.book.about[i+1],s.book.about[i]
+        s.seat.stays[12] = (2,0,GRAVE,95)
+        self.menu.append([95,12,GRAVE])
+        s.way = {u:w for w,u in s.here.items()}.get
+        s.uid = lambda p,z,i:s.pile(p,z)[i]
+        self.names[8] = s.book.name[s.book.ways[s.way(8)][0]] = 74
+        self.menu.append([74,8,HAND])
+        menu = s.e.list.return_value
+        rest = dict(menu,items=[x for x in self.menu if x[1]!=16])
+        def next_payment(e,calls,seen):
+            self.assertEqual(calls[-1],("DuelListSetIndex",3))
+            seen.append(("RunList",0,39,0))
+            return seen[0]
+        with patch.object(piles.d,"aside",return_value=nullcontext()),patch.object(piles.d,"after",side_effect=next_payment):
+            for index in (0,2,3):
+                with patch.dict(s.asked[0]["said"][0]["facts"],hand=[[index,81]]):
+                    self.assertFalse(piles.bind_anonymous_material(s))
+            with patch.dict(s.book.excluded,{self.stays[0]:{s.book.ways[s.way(8)][0]}}):
+                self.assertFalse(piles.bind_anonymous_material(s))
+            with patch.dict(s.book.confirmed_names,{s.book.ways[self.free][0]:74}):
+                self.assertFalse(piles.bind_anonymous_material(s))
+            s.held.add(8)
+            self.assertFalse(piles.bind_anonymous_material(s))
+            s.held.clear()
+            self.assertEqual(s.book.swaps,0)
+            s.e.list.side_effect = [menu,dict(rest,items=rest["items"][1:])]
+            self.assertFalse(piles.bind_anonymous_material(s))
+            self.assertEqual(s.book.swaps,0)
+            s.e.list.side_effect = [menu,rest]
+            self.assertTrue(piles.bind_anonymous_material(s))
+        self.assertEqual(self.hand,[6,4,2,8])
+        self.assertFalse(s.real(2))
+        self.assertEqual(s.book.label(self.free),0)
+        self.assertEqual(s.book.label(s.way(8)),74)
+        self.assertEqual(s.seat.stays[12],(2,0,GRAVE,95))
 
     def deferred(self):
         s = self.hand_summon()

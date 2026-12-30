@@ -1861,6 +1861,9 @@ def pending_material(s, at):
     frame,facts = packet["frame"],packet["facts"]
     board = frame["board"]
     counts = board["counts"][p]
+    # material_group verified each named grave exit and its actual
+    # destination. A concealed hand exit always goes to the main Deck.
+    returned_extra = sum(place(row[3])[1]==EXTRA for row in s.want[at+n:at+2*n])
     if (q.get("ask") != ["RunDialog",4,1,3] or facts.get("ask") != q["ask"]
             or frame.get("window") != "RunDialog" or frame.get("subtype") != 4
             or facts.get("hand") != [] or facts.get("chain") != [] or facts.get("locked") != []
@@ -1870,8 +1873,9 @@ def pending_material(s, at):
             or [(x["index"],x["card_id"],x["face_up"] is True) for x in board["cards"]
                 if (x["player"],x["locate"]) == dest[:2]] != [(0,source,True)]
             or s.e("DuelGetCardNum",p,HAND) != len(hand) or s.e("DuelGetCardNum",p,GRAVE) != len(pile)
-            or counts[HAND] != len(hand)-len(slots)-int(from_hand) or counts[DECK] != s.e("DuelGetCardNum",p,DECK)+n
-            or counts[EXTRA] != s.e("DuelGetCardNum",p,EXTRA)
+            or counts[HAND] != len(hand)-len(slots)-int(from_hand)
+            or counts[DECK] != s.e("DuelGetCardNum",p,DECK)+n-returned_extra
+            or counts[EXTRA] != s.e("DuelGetCardNum",p,EXTRA)+returned_extra
             or any(s.e("DuelGetHandCardOpen",p,i) & 255 for i in range(len(hand)))
             or not visible_order(s,packet,p,GRAVE,[u for u in left if u != caller])):
         return False
@@ -1894,8 +1898,8 @@ def pending_material(s, at):
         if u == old:
             continue
         name = s.card(u)
-        if (CARD_TYPES.get(name) != 1 or s.first(name) in names or name in EXTRA_MONSTERS
-                or u in slots and s.real(u) != name):
+        if (CARD_TYPES.get(name) != 1 or s.first(name) in names
+                or u in slots and (s.real(u) != name or name in EXTRA_MONSTERS)):
             return False
         groups = groups.intersection(SERIES.get(name,()))
         names.add(s.first(name))
@@ -1988,8 +1992,6 @@ def continuous_hand(s,shuffle,at,size):
     p = s.him
     if not 0<=shuffle<at or s.want[shuffle]!=["HandShuffle",p,0,0,0]:
         return False
-    if shuffle==at-1:
-        return True
     for view,a,b,c,_ in s.want[shuffle+1:at]:
         if (view in ("TurnChange","PhaseChange","DuelEnd")
                 or view in ("HandShuffle","HandOpen") and a&1==p
@@ -2042,6 +2044,42 @@ def shuffled_payment(s,at,caller,group,slots,hand,old):
     return False
 
 
+def interchangeable_payment(s,m,old,new,others,hand):
+    """When several candidates could have paid, do not choose a name.
+    An anonymous back can represent the slot only if all possible
+    assignments among these histories remain consistent after the
+    same shuffle. Never add a name to the log or to the ledger."""
+    book,p = s.book,s.him
+    shuffle,positions = book.shuffles[m]
+    if len(positions)!=len(hand) or len(set(positions))!=len(hand):
+        return False
+    group = {old,new} | (others & set(hand))
+    histories,stays = [],set()
+    for u in group:
+        w = s.way(u)
+        i = hand.index(u)
+        if (not w or s.owner(w)!=u or s.uid(p,HAND,i)!=u or u in s.held
+                or (s.cursor,u) in s.excluded or s.stay.get(u,-1)>=s.cursor
+                or s.e("DuelGetHandCardOpen",p,i)&255 or s.e("DuelGetCardFace",p,HAND,i)&255
+                or u!=new and (not s.real(u) or s.real(u)!=s.card(u))
+                or u==new and (s.real(u) or not s.loose(u))):
+            return False
+        way = book.ways[w]
+        stay = positions[i]
+        if (stay not in way or book.mixed[stay]!=m or book.of[stay]!=w
+                or any(book.name[t] or book.kind[t] or book.never.get(t)
+                       or t in book.confirmed_names for t in way[way.index(stay):])):
+            return False
+        cut = way.index(stay)
+        if (u!=new)!=any(book.name[t] or t in book.confirmed_names for t in way[:cut]):
+            return False
+        stays.add(stay)
+        histories.append((way[:cut],way[cut:]))
+    return (len(stays)==len(group) and not shown_after_shuffle(s,m,stays)
+            and not any(t in stays for t in book.about[shuffle+1:s.cursor])
+            and all(book.sound(a+b) for a,_ in histories for _,b in histories))
+
+
 def bind_anonymous_material(s):
     """Require the exact command and remaining payment menu. A hand
     summon can offer additional cards until the grave pick is made."""
@@ -2069,11 +2107,20 @@ def bind_anonymous_material(s):
             or previous.ways[previous.n-1] != [command]):
         return False
     menu = s.e.list()
-    if (menu["min"] != 1 or menu["max"] != 1 or menu["multi"] or len(menu["items"]) != len(wanted)
-            or {row[1] for row in menu["items"]} != wanted
-            or any(not mid or s.first(s.card(uid)) != mid or zone != (HAND if uid in hand else GRAVE)
+    offered = {row[1] for row in menu["items"]}
+    if (menu["min"] != 1 or menu["max"] != 1 or menu["multi"] or len(menu["items"])!=len(offered)
+            or not wanted<=offered or old in offered or caller in offered
+            or any(not uid or uid&1!=p or not mid or uid not in hand+grave
+                   or s.first(s.card(uid)) != mid or zone != (HAND if uid in hand else GRAVE)
                    for mid,uid,zone,*_ in menu["items"])):
         return False
+    if offered!=wanted:
+        # Other eligible cards need not be paid. Check only the already
+        # observed prefix up to the missing slot. The sole anonymous
+        # witness may stand there without assigning a printed identity.
+        if (caller in hand or group[0]==old or not interchangeable_payment(s,m,old,new,offered-wanted,hand)
+                or not material_conflict(s,menu,group,old,new)):
+            return False
     s.book.trade(m,x,y)
     s.exchange(p,HAND,slots[old],hand.index(new))
     s.stats["anonymous payment bound at hand shuffle"] += 1
