@@ -78,6 +78,63 @@ class GraveBranches(unittest.TestCase):
         s.cursor = 6
         self.assertFalse(checks.grave_branches(s,6,7))
 
+    def test_sequential_locks_in_response_to_a_targeting_link(self):
+        s = self.s
+        earlier = dict(number=1,player=0,zone=6,effect=11,card=42,state=0)
+        target = dict(slot=(1,6,0),uid=21)
+        s.public.chain = [dict(earlier,uid=20,targets=[target])]
+        self.facts["chain"][0]["number"] = 2
+        shown = dict(earlier,now=[0,6,0],targets=[[1,6,0]])
+        self.facts["chain"].insert(0,shown)
+        s.want[-1][3] = 2
+        s.want.insert(0,["ChainSet",0,6,1,42])
+        s.uids.insert(0,20)
+        s.asked[0]["end"] += 1
+        s.arrivals.by_row = {k+1:v for k,v in s.arrivals.by_row.items()}
+        for row in self.facts["pile_refs"]:
+            row[0] += 1
+        board = s.asked[0]["said"][0]["frame"]["board"]
+        self.cards.update({20:42,21:43})
+        for p in (0,1):
+            board["counts"][p][6] = 1
+            self.visible.append(dict(player=p,locate=6,index=0,face_up=True,card_id=42+p))
+        base,slot = s.e.side_effect,s.uid
+        s.e.side_effect = lambda fn,*args: (1 if fn in ("DuelGetCardNum","DuelGetCardFace")
+                                           and args[1] == 6 else base(fn,*args))
+        s.uid = lambda p,z,i: 20+p if z==6 else slot(p,z,i)
+        s.cursor = 1
+        self.assertEqual(checks.constraints(s),{13:61,15:62,17:64})
+        s.cursor,s.public.activating = 3,self.active
+        self.assertEqual(checks.constraints(s),{13:61,15:62,17:64})
+        def protected(uid):
+            if uid in (21,23):
+                self.fail("read a hidden or stale target")
+            return self.cards.get(uid)
+        with patch.object(s,"card",protected):
+            with patch.dict(target,uid=23):
+                self.assertFalse(checks.constraints(s))
+            with patch.dict(self.visible[-1],face_up=False):
+                self.assertFalse(checks.constraints(s))
+            with patch.dict(self.visible[-1],card_id=0):
+                self.assertFalse(checks.constraints(s))
+            current = s.e.side_effect
+            s.e.side_effect = lambda fn,*a: 0 if fn=="DuelGetCardFace" and a==(1,6,0) else current(fn,*a)
+            self.assertFalse(checks.constraints(s))
+            s.e.side_effect = current
+        for obj,change in ((shown,dict(effect=12)),(shown,dict(state=1)),(shown,dict(targets=[])),
+                           (target,dict(uid=23)),(s.public.chain[0],dict(uid=22))):
+            with patch.dict(obj,change):
+                self.assertFalse(checks.constraints(s))
+        for i in (5,6):
+            s.cursor = i
+            previous = s.uids[i-1]
+            s.public.locked.append(dict(slot=(1,GRAVE,3),uid=previous))
+            self.pile.remove(previous)
+            self.pile.append(previous)
+            self.assertEqual(checks.constraints(s),{13:61,15:62,17:64})
+        s.uids[0] = 22
+        self.assertFalse(checks.constraints(s))
+
     def test_existing_products_are_kept_and_protected_slots_are_never_replaced(self):
         s = self.s
         self.cards[13] = 61

@@ -382,21 +382,29 @@ def paid_link(paid, debit, link, player, zone, card, number=1):
 
 def visible_source(s, board, slot, uid, mid, *, exposed=True):
     """Validate a public link source before using its reported location."""
-    if (not isinstance(slot,(list,tuple)) or len(slot) != 3 or any(type(x) is not int for x in slot)
-            or not uid or not mid):
-        return False
+    return bool(mid and visible_object(s,board,slot,uid,exposed=exposed) == mid)
+
+
+def visible_object(s,board,slot,uid,*,exposed=True):
+    """Read the printing only after the address, handle and public face
+    have been established. A target can be stale or face-down."""
+    if not isinstance(slot,(list,tuple)) or len(slot) != 3 or any(type(x) is not int for x in slot) or not uid:
+        return 0
     player, zone, index = slot
     if (player not in (0,1) or not (0 <= zone < HAND or zone in (GRAVE,OUT))
             or index < 0 or zone < HAND and index):
-        return False
+        return 0
     size = board["counts"][player][zone]
     if (type(size) is not int or not index < size or size != s.e("DuelGetCardNum",player,zone)
-            or s.uid(player,zone,index) != uid or s.card(uid) != mid
+            or s.uid(player,zone,index) != uid
             or exposed and zone != GRAVE and not s.e("DuelGetCardFace",player,zone,index) & 255):
-        return False
+        return 0
     cells = [c for c in board["cards"]
              if (c["player"],c["locate"],c["index"]) == (player,zone,index)]
-    return len(cells) == 1 and cells[0]["card_id"] == mid and cells[0]["face_up"] is True
+    if len(cells) != 1 or cells[0]["face_up"] is not True or not cells[0]["card_id"]:
+        return 0
+    mid = cells[0]["card_id"]
+    return mid if s.card(uid) == mid else 0
 
 
 def field_response(s, at, *, paid):
@@ -567,8 +575,16 @@ def paid_response(s, packet, start, at):
             or facts["chain"][-1] != dict(player=p,zone=z,number=number,card=mid,effect=effect,
                                            state=0,now=[p,z,0],targets=[[p,GRAVE,lock[2]>>8]])):
         return False
+    return pending_links(s,board,facts["chain"][:-1],uid)
+
+
+def pending_links(s,board,earlier,uid):
+    """Only use an observed response if the unresolved sources and
+    targets below it still refer to the same public objects."""
+    if len(earlier) != len(s.public.chain):
+        return False
     seen = {uid}
-    for k,(local,shown) in enumerate(zip(lower,facts["chain"]),1):
+    for k,(local,shown) in enumerate(zip(s.public.chain,earlier),1):
         if (not isinstance(shown,dict) or local["number"] != k or local["state"] != 0 or local["uid"] in seen
                 or any(local[key] != shown.get(key) for key in ("player","zone","number","card","effect","state"))
                 or not visible_source(s,board,shown.get("now"),local["uid"],local["card"])
@@ -576,7 +592,7 @@ def paid_response(s, packet, start, at):
             return False
         for t in local["targets"]:
             _,zone,index = t["slot"]
-            if (zone >= HAND or index or not visible_source(s,board,t["slot"],t["uid"],s.card(t["uid"]))):
+            if zone >= HAND or index or not visible_object(s,board,t["slot"],t["uid"]):
                 return False
         seen.add(local["uid"])
     return True
@@ -1308,7 +1324,7 @@ def grave_branches(s, at, end):
     first one. The confirmed link terminates the current observation."""
     p = s.him
     if (end < 6 or at >= end-1 or s.want[at][0] not in ("CardFlipTurn","CardHappen","RunDialog","CardLockon")
-            or s.want[end-1][0] != "ChainSet" or s.public.chain or s.public.resolving
+            or s.want[end-1][0] != "ChainSet" or s.public.resolving
             or not s.asked[s.next].get("said") or not getattr(s,"arrivals",None)):
         return {}
     lower = s.asked[s.next-1]["end"] if s.next else 0
@@ -1320,11 +1336,12 @@ def grave_branches(s, at, end):
     flip, action, notice = s.want[marker-2:marker+1]
     owner, zone, index = place(flip[1])
     source, effect = flip[4], action[3] >> 16
+    number = len(s.public.chain)+1
     if (owner != p or not 7 <= zone <= 11 or index or not effect or CARD_TYPES.get(source) != 4
             or flip != ["CardFlipTurn",1<<14 | zone<<1 | p,1,0,source]
             or action != ["CardHappen",flip[1],source,effect<<16,source]
             or notice != ["RunDialog",p,4,1<<16 | source,0]
-            or s.want[end-1] != ["ChainSet",257*p,zone,1,source]):
+            or s.want[end-1] != ["ChainSet",257*p,zone,number,source]):
         return {}
     uid = s.uid(p,zone,0)
     active = dict(player=p,zone=zone,uid=uid,card=source,effect=effect)
@@ -1354,6 +1371,13 @@ def grave_branches(s, at, end):
             or [(c["index"],c["card_id"],c["face_up"] is True) for c in board["cards"]
                 if (c["player"],c["locate"]) == (p,zone)] != [(0,source,True)]):
         return {}
+    if s.public.chain:
+        below = s.public.chain[-1]
+        if (marker < lower+3 or s.uids[marker-3] != below["uid"]
+                or s.want[marker-3] != ["ChainSet",below["player"]*257,below["zone"],number-1,below["card"]]
+                or facts["chain"][-1] != receipt
+                or not pending_links(s,board,facts["chain"][:-1],uid)):
+            return {}
     picked, refs = [], []
     for k in range(marker+1,end-1):
         if (s.want[k] != ["CardLockon",p,(size-1)<<8 | GRAVE,0,0]
