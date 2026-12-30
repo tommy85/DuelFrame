@@ -387,6 +387,60 @@ class PendingSources(unittest.TestCase):
         self.facts["chain"][0]["now"] = [0,16,0]
         self.assertFalse(targets.pending_sources(s))
 
+    def deck_pick(self):
+        s = self.group()
+        prior = s.asked[0]["said"][0]
+        prior["frame"]["board"]["counts"][0][15] = 2
+        ask = ["RunList",0,7,0]
+        active = dict(player=0,zone=4,card=90,effect=11,now=[0,4,0])
+        pick = deepcopy(prior)
+        pick["facts"].update(ask=ask,log_at=1,log=s.want[1:2],activating=active,said=dict(text=289,mix=[]))
+        pick["frame"].update(subtype=7,choices=[dict(api="pick",args=[0],card_id=95,own_deck_candidate=True)],
+                             selection=dict(min=1,max=1,count=1,multi=True,picked=[]))
+        confirm = deepcopy(pick)
+        confirm["facts"].update(log_at=2,log=[])
+        confirm["frame"]["selection"]["picked"] = [0]
+        confirm["frame"]["choices"] = [dict(api="multi",args=[0],card_id=0)]
+        s.asked.insert(1,dict(ask=ask,said=[pick,confirm],end=2))
+        s.want[2:2] = [["CardMove",1<<24,30,16416,95],["DeckShuffle",0,0,0,0]]
+        s.asked[-1]["end"] = len(s.want)
+        self.facts.update(log_at=2,log=s.want[2:],pile_refs=[[5,9]])
+        self.end["board"]["counts"][0][15:17] = [1,1]
+        self.end["board"]["cards"].append(dict(player=0,locate=16,index=0,card_id=95,face_up=True))
+        s.pushed = {5,7}
+        s.arrivals.by_row = {5:s.seat.stays[5]}
+        s.arrivals.entered[10] = 3
+        name,engine = s.card,s.e.side_effect
+        s.card = lambda u:95 if u==6 else 96 if u==8 else name(u)
+        s.pile = lambda p,z:{(0,15):[6,8],(1,16):[5]}.get((p,z),[])
+        s.e.side_effect = lambda op,p,z,*a:len(s.pile(p,z)) if op=="DuelGetCardNum" and z>=15 else engine(op,p,z,*a)
+        return s,pick,confirm
+
+    def test_single_deck_payment_requires_both_menu_states_and_a_public_arrival(self):
+        s,pick,confirm = self.deck_pick()
+        self.assertEqual(targets.pending_sources(s),(5,7))
+        option,done = pick["frame"]["choices"][0],confirm["frame"]["choices"][0]
+        with patch.dict(option,candidate_pile=[0,15]):
+            self.assertEqual(targets.pending_sources(s),(5,7))
+        for obj,k,bad in ((option,"candidate_pile",[1,17]),(option,"origin",[1,17,0]),(option,"text_id",1),
+                          (done,"card_id",96),(done,"origin",[1,17,0]),(done,"candidate_slot",[1,17,0]),
+                          (done,"candidate_pile",[0,15]),(done,"own_deck_candidate",True),(done,"args",[False])):
+            with patch.dict(obj,{k:bad}):
+                self.assertFalse(targets.pending_sources(s))
+        for obj,key,bad in ((pick["frame"]["choices"][0],"own_deck_candidate",False),
+                            (pick["frame"]["choices"][0],"card_id",96),(confirm["facts"],"log_at",1),
+                            (confirm["frame"]["selection"],"picked",[]),(s.arrivals.entered,10,4),
+                            (self.end["board"]["cards"][-1],"card_id",96),
+                            (s.asked[1],"said",[pick]),(confirm["frame"]["board"],"my_player",1)):
+            with patch.dict(obj,{key:bad}):
+                self.assertFalse(targets.pending_sources(s))
+        for row,i in ((2,1),(2,2),(2,3),(2,4),(3,1)):
+            s.want[row][i] ^= 1
+            self.assertFalse(targets.pending_sources(s))
+            s.want[row][i] ^= 1
+        self.end["board"]["counts"][0][15] = 2
+        self.assertFalse(targets.pending_sources(s))
+
     def test_hand_cost_is_banished_without_naming_an_older_back(self):
         s = self.group(target=True)
         engine,card = s.e.side_effect,s.card

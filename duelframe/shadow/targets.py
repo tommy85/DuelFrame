@@ -6,7 +6,7 @@ hidden deck identity or simulator result is evidence for this transaction.
 """
 from dataclasses import dataclass
 
-from .base import (EXTRA, GRAVE, HAND, LARGE, OUT, PRINTED, SERIES, SYNCHROS, TUNERS,
+from .base import (DECK, EXTRA, GRAVE, HAND, LARGE, OUT, PRINTED, SERIES, SYNCHROS, TUNERS,
                    XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS)
 from .engine import INS_CARD
 from .ledger import place
@@ -508,6 +508,66 @@ def trigger_boundary(s,packet,base,at):
     return True
 
 
+def deck_payment(s,n,before,after):
+    """The pick and confirmation describe one payment. Only the owner
+    can see that Deck menu. Bind it to a public move and a shuffle,
+    never to the submitter's private reply or the original Deck index."""
+    p = s.me
+    pile,deck = s.pile(p,GRAVE),s.pile(p,DECK)
+    size = len(pile)
+    mid = s.want[n][4]
+    dest = 1<<14 | size<<6 | GRAVE<<1 | p
+    if (not mid or s.want[n:n+2]!=[["CardMove",1<<24,p|DECK<<1,dest,mid],["DeckShuffle",p,0,0,0]]
+            or not deck or len(deck)!=s.e("DuelGetCardNum",p,DECK) or size!=s.e("DuelGetCardNum",p,GRAVE)
+            or not all(deck) or len(set(deck))!=len(deck) or set(deck).intersection(pile)
+            or not any(s.card(u)==mid for u in deck)):
+        return False
+    pick,confirm = before[-2:]
+    initial,final = pick["frame"],confirm["frame"]
+    fc,fp = confirm["facts"],pick["facts"]
+    if (initial.get("selection")!=dict(min=1,max=1,count=1,multi=True,picked=[])
+            or final.get("selection")!=dict(min=1,max=1,count=1,multi=True,picked=[0])
+            or len(initial["choices"])!=1 or len(final["choices"])!=1
+            or fc.get("log_at")!=n or fc.get("log")!=[] or fc.get("resolving") is not None
+            or fc.get("locked")!=[] or fc.get("chain")!=[] or fc.get("activating")!=fp["activating"]
+            or fc.get("ask")!=fp["ask"] or fc.get("said")!=fp.get("said")
+            or final.get("window")!="RunList" or final.get("subtype")!=7):
+        return False
+    option,done = initial["choices"][0],final["choices"][0]
+    if (option.get("api")!="pick" or option.get("args")!=[0] or type(option["args"][0]) is not int
+            or type(option.get("card_id")) is not int or option.get("card_id")!=mid
+            or option.get("own_deck_candidate") is not True or option.get("candidate_slot") is not None
+            or option.get("candidate_pile") not in (None,[p,DECK]) or option.get("origin") is not None
+            or option.get("text_id") or done.get("api")!="multi" or done.get("args")!=[0]
+            or type(done["args"][0]) is not int or done.get("card_id") or done.get("text_id")
+            or done.get("own_deck_candidate") or any(done.get(k) is not None
+                for k in ("candidate_slot","candidate_pile","origin"))):
+        return False
+    for prev in before:
+        if (prev["frame"]["board"]["counts"][p][DECK]!=len(deck)
+                or not visible_order(s,prev,p,GRAVE,pile)):
+            return False
+    board = after["frame"]["board"]
+    added = s.seat.stay_count+1
+    mark = s.seat.pile_serial+1
+    shown = s.arrival_board(after,p,GRAVE,size+1,require_marks=False)
+    if (board["counts"][p][DECK]!=len(deck)-1 or board["counts"][p][GRAVE]!=size+1
+            or not shown or not open_copy(board,place(dest),mid)
+            or s.arrivals.entered.get(added)!=n+1 or s.arrivals.movement.get(added)!=mark
+            or shown[1].get(size,mark)!=mark):
+        return False
+    for i,u in enumerate(pile):
+        if not open_copy(board,(p,GRAVE,i),s.card(u)):
+            return False
+        if i in shown[1]:
+            stay = s.seat.stays.get(u)
+            if (not stay or stay[1:]!=(p,GRAVE,shown[0][i])
+                    or s.arrivals.movement.get(stay[0])!=shown[1][i]
+                    or getattr(s.seat,"pile_entry",{}).get(u)!=shown[1][i]):
+                return False
+    return True
+
+
 def pending_sources(s):
     """Replaying a simultaneous trigger group may start at our optional
     list. Its opponent links become evidence only once this same seat
@@ -552,7 +612,8 @@ def pending_sources(s):
     # A target prompt can split the declaration of our own link.
     target = s.asked[j]
     listed = target.get("ask")==["RunList",s.me,6,0]
-    if listed or target.get("ask",[])[:2]==["WaitInput",9]:
+    cost_list = target.get("ask")==["RunList",s.me,7,0]
+    if listed or cost_list or target.get("ask",[])[:2]==["WaitInput",9]:
         if (not target.get("said") or target["end"]!=at+1 or j+1>=len(s.asked)):
             return ()
         part = target["said"][0]
@@ -561,10 +622,14 @@ def pending_sources(s):
                 or f.get("ask")!=target["ask"] or f.get("chain")!=previous
                 or f.get("resolving") is not None or f.get("locked")!=[]
                 or (part["frame"].get("window"),part["frame"].get("subtype"))!=
-                   (("RunList",6) if listed else ("WaitInput",9))
+                   (("RunList",target["ask"][2]) if listed or cost_list else ("WaitInput",9))
                 or part["frame"]["board"].get("my_player")!=s.me):
             return ()
         before.append(part)
+        if cost_list:
+            if len(target["said"])!=2:
+                return ()
+            before.append(target["said"][1])
         start,j = at+1,j+1
     q = s.asked[j]
     end = q["end"]
@@ -640,7 +705,7 @@ def pending_sources(s):
                 return ()
             if start!=at:
                 f = target["said"][0]["facts"]
-                if (not listed and target["ask"]!=["WaitInput",9,mid,0]
+                if (not listed and not cost_list and target["ask"]!=["WaitInput",9,mid,0]
                         or f.get("activating")!=dict(player=owner,zone=z,card=mid,effect=effect,now=list(slot))):
                     return ()
         elif start!=at and number==first:
@@ -658,6 +723,11 @@ def pending_sources(s):
         if payment:
             paid = True
             n+=1
+        elif cost_list and owner==s.me:
+            if n+2>=end or not deck_payment(s,n,before,after):
+                return ()
+            paid = True
+            n+=2
         elif listed and owner==s.me:
             picked = grave_lock(s,n,before,after)
             if not picked:
@@ -681,7 +751,7 @@ def pending_sources(s):
                 return ()
             locks.append([p,lock[2],0])
             n+=1
-        if owner==s.me and start!=at and not locks:
+        if owner==s.me and start!=at and not cost_list and not locks:
             return ()
         if n<end and s.want[n][0]=="CardMove":
             _,cost,old,new,price = s.want[n]
