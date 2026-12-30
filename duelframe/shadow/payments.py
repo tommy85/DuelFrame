@@ -1,5 +1,6 @@
 """Bind a whole public group paid for a summon between two exposed piles."""
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, OUT, PRINTED, RITUAL_MONSTERS, XYZ_RANKS
+from .eligibility import later_links
 from .ledger import place
 from .piles import current, promoted_transfers, resolving_link, revival_evidence
 
@@ -501,7 +502,7 @@ def hand_capacity(supply, claims):
     return True
 
 
-def hand_origin(s, packet, at, stop):
+def hand_origin(s, packet, at, stop, *, revealed=0):
     """Replay the public hand positions, retaining every disclosed name.
     A shuffle removes position information but cannot create a new name.
     Track the remaining possibilities as counts, without choosing a hidden
@@ -537,6 +538,10 @@ def hand_origin(s, packet, at, stop):
             continue
         old,new = place(src),place(dst)
         if old[:2] == (p,HAND):
+            if n == at and revealed:
+                if name and name != revealed:
+                    return False
+                name = revealed
             if not disclose(old[2],name):
                 return False
             slots.pop(old[2])
@@ -786,6 +791,101 @@ def later_grave_link(s,packet,end,stop):
             and link.get("now") == [p,GRAVE,index])
 
 
+def later_field_link(s,packet,closed,stop,z,mid):
+    """The first response after a paid summon may belong to a different
+    activation. Check its source and target against an uninterrupted
+    field stay. Never use a later link to set the size of the cost."""
+    if closed+3 > stop:
+        return False
+    p,board,facts = s.him,packet["frame"]["board"],packet["facts"]
+    act,detail,row = s.want[stop-3:stop]
+    where,card = row[2],row[4]
+    if (row != ["ChainSet",p*257,where,1,card] or not 0 <= where < HAND or not card
+            or not (link := s.arrival_link(packet,row)) or not (effect := link.get("effect"))
+            or link.get("now") != [p,where,0] or facts.get("locked") != []
+            or facts.get("activating") is not None or facts.get("resolving") is not None
+            or not facts.get("happened") or facts["happened"][-1] !=
+               dict(player=p,zone=where,card=card,turn=board["turn"],effect=effect)
+            or act != ["CardHappen",p | where<<1 | 1<<14,card,effect<<16,card]):
+        return False
+    # The intervening chains must all have closed. A phase transition
+    # is possible while this seat has nothing to activate.
+    middle = s.want[closed:stop-3]
+    player,phase = s.e("DuelWhichTurnNow"),s.e("DuelGetCurrentPhase")
+    for event in middle:
+        if event[0] in ("TurnChange","DuelEnd"):
+            return False
+        if event[0] == "PhaseChange":
+            dest = event[2]
+            if (event[1:] != [player,dest,0,0]
+                    or dest not in {2:(3,5),3:(4,5),4:(5,)}.get(phase,())):
+                return False
+            phase = dest
+    if (not later_links(middle,()) or board["turn"] != s.e("DuelGetTurnNum")
+            or board["turn_player"] != player or board["phase"] != phase):
+        return False
+
+    def vacant(side,zone,before):
+        occupied = bool(s.uid(side,zone,0))
+        for event in s.want[s.cursor:before]:
+            if event[0] == "CardMove":
+                if place(event[2]) == (side,zone,0):
+                    if not occupied:
+                        return False
+                    occupied = False
+                if place(event[3]) == (side,zone,0):
+                    if occupied:
+                        return False
+                    occupied = True
+            elif event[0] == "CardSwap" and (side,zone) in (place(event[2])[:2],place(event[3])[:2]):
+                return False
+        return not occupied
+
+    def visible(side,zone):
+        cells = [c for c in board["cards"] if (c["player"],c["locate"]) == (side,zone)]
+        if (len(cells) != 1 or cells[0]["index"] or cells[0]["face_up"] is not True
+                or not cells[0]["card_id"] or board["counts"][side][zone] != 1+cells[0].get("overlay",0)):
+            return 0
+        name = cells[0]["card_id"]
+        if (side,zone) == (p,z):
+            # field_history already proved the entire occupancy here.
+            return name
+        address = side | zone<<1 | 1<<14
+        for i in range(stop-4,s.cursor-1,-1):
+            event = s.want[i]
+            if s.same_monster([event],(side,zone)):
+                continue
+            if (7 <= zone < HAND and event == ["CardFlipTurn",address,1,0,name]
+                    and i >= s.cursor+2 and s.want[i-1] == ["CardSet",side,zone,0,0]
+                    and s.want[i-2][:2] == ["CardMove",5<<16]
+                    and place(s.want[i-2][2])[:2] == (side,HAND) and not s.want[i-2][2]>>14
+                    and s.want[i-2][3:] == [side | zone<<1,0] and side == p
+                    and vacant(side,zone,i-2) and hand_origin(s,packet,i-2,stop,revealed=name)
+                    and i+6 <= stop-3 and s.want[i+1:i+6] == [
+                        ["CardHappen",address,name,0,name],["ChainSet",257*side,zone,1,name],
+                        ["ChainRun",257*side,zone,1,name],["ChainStep",257*side,zone,0,name],
+                        ["ChainEnd",257*side,zone,1,name]]):
+                return name
+            return 0
+        uid = s.uid(side,zone,0)
+        if (uid and s.e("DuelGetCardFace",side,zone,0)&255 and s.card(uid) == name
+                and s.e("DuelGetCardNum",side,zone) == board["counts"][side][zone]):
+            return name
+        return 0
+
+    if visible(p,where) != card:
+        return False
+    if detail[0] == "CardLockon":
+        side,zone = detail[1:3]
+        return (side in (0,1) and 0 <= zone < 7 and detail[3:] == [0,0]
+                and link.get("targets") == [[side,zone,0]] and bool(visible(side,zone)))
+    # The original monster itself was paid into the grave by this
+    # second effect. Its departure and grave order are checked separately.
+    return (link.get("targets") == [] and s.same_monster(s.want[s.cursor:stop-2],(p,z))
+            and detail == ["CardMove",1<<24,p | z<<1 | 1<<14,detail[3],mid]
+            and place(detail[3])[:2] == (p,GRAVE) and detail[3]>>14 == 1)
+
+
 def completed_equipment(s, packet, stop, z, mid):
     """The next seat question can be after the entire activation.
     Bound its cost by the first shuffle and matching single link, then
@@ -806,7 +906,8 @@ def completed_equipment(s, packet, stop, z, mid):
         return end if packet["facts"].get("chain") == [] and s.want[stop-1][0] != "ChainSet" else None
     if (end+9 > stop or s.want[end+3] != ["ChainStep",257*p,z,0,mid]
             or (packet["facts"].get("chain") != [] or s.want[stop-1][0] == "ChainSet")
-            and not later_grave_link(s,packet,end,stop)):
+            and not later_grave_link(s,packet,end,stop)
+            and not later_field_link(s,packet,end+9,stop,z,mid)):
         return None
     move,summon,success,shuffle,close = s.want[end+4:end+9]
     dst,monster = move[3:]

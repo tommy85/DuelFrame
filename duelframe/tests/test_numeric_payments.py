@@ -180,6 +180,86 @@ class Numeric(unittest.TestCase):
         self.assertTrue(pending.observed_payment(s,[("DuelDlgSetResult",2)]))
         self.assertEqual(pending.word(s.e.work,pending.COST_MASK),4)
 
+    def new_field_link(self):
+        s = self.resolved()
+        self.zones[9] = [20]
+        card = s.card
+        s.card = lambda u:112 if u == 20 else card(u)
+        s.want.extend([["PhaseChange",1,3,0,0],["CardHappen",slot(9),112,13<<16,112],
+                       ["CardLockon",0,3,0,0],["ChainSet",0,9,1,112]])
+        s.asked[0]["end"] = len(s.want)
+        self.board.update(turn=1,turn_player=1,phase=3)
+        s.e.side_effect = lambda op,*args: 2 if op=="DuelGetCurrentPhase" else 1
+        self.board["cards"].append(dict(player=0,locate=9,index=0,face_up=True,card_id=112))
+        self.board["counts"][0][9] = 1
+        facts = s.asked[0]["said"][0]["facts"]
+        link = dict(number=1,state=0,now=[0,9,0],targets=[[0,3,0]],card=112,player=0,zone=9,effect=13)
+        facts.update(locked=[],chain=[link],happened=[dict(turn=1,card=112,player=0,zone=9,effect=13)])
+        return s, facts, link
+
+    def test_a_new_field_effect_has_a_separate_target_and_announcement(self):
+        s, facts, link = self.new_field_link()
+        self.assertEqual(pending.equipment_count(s),2)
+        for obj,key,bad in ((self.board,"phase",2),(link,"number",2),(link,"effect",12),(link,"targets",[]),
+                            (link,"now",[0,7,0]),(facts,"happened",[]),(facts,"locked",[[0,3,0]]),
+                            (facts,"resolving",1),(facts,"activating",{}),
+                            (self.board["cards"][-1],"face_up",False),(self.board["cards"][-1],"card_id",113)):
+            with patch.dict(obj,{key:bad}):
+                self.assertIsNone(pending.equipment_count(s),key)
+        for n,k in ((-5,3),(-4,1),(-4,3),(-4,4),(-3,1),(-3,2),(-3,3),(-2,1),(-2,2),(-1,1),(-1,2),(-1,3),(-1,4)):
+            s.want[n][k] ^= 1
+            self.assertIsNone(pending.equipment_count(s),(n,k))
+            s.want[n][k] ^= 1
+        s.want.insert(-4,["PhaseChange",1,4,0,0])
+        s.asked[0]["end"] += 1
+        self.assertIsNone(pending.equipment_count(s))
+        s.want.pop(-5)
+        s.asked[0]["end"] -= 1
+        with patch.dict(self.zones,{9:[0]}):
+            self.assertIsNone(pending.equipment_count(s))
+
+    def test_a_new_field_source_must_have_really_entered_and_paid(self):
+        s, facts, link = self.new_field_link()
+        del self.zones[9]
+        self.zones[HAND] = [20]
+        self.board["counts"][0][HAND] = 1
+        # The original hand card is set. The publicly recovered card
+        # entered at index 1 and stays in hand.
+        s.want[-6][3] = slot(HAND,1,False)
+        link["targets"] = []
+        n = len(s.want)-3
+        s.want[n:n] = [["CardMove",5<<16,26,18,0],["CardSet",0,9,0,0],
+                       ["CardFlipTurn",slot(9),1,0,112],["CardHappen",slot(9),112,0,112],
+                       ["ChainSet",0,9,1,112],["ChainRun",0,9,1,112],
+                       ["ChainStep",0,9,0,112],["ChainEnd",0,9,1,112]]
+        s.want[-2] = ["CardMove",1<<24,slot(3),slot(GRAVE,2),100]
+        s.arrivals.entered[4] = len(s.want)-1
+        s.asked[0]["end"] = len(s.want)
+        self.board["counts"][0][3] = 0
+        self.board["counts"][0][GRAVE] = 3
+        self.board["cards"][0].update(locate=GRAVE,index=2)
+        self.assertEqual(pending.equipment_count(s),2)
+        # Only the subsequent flip discloses the former hand card.
+        lookup, engine = s.card, s.e.side_effect
+        def visible(uid):
+            self.assertNotEqual(uid,20)
+            return lookup(uid)
+        with patch.object(s,"card",visible), patch.object(s.e,"side_effect",
+                lambda op,*args:0 if op=="DuelGetHandCardOpen" else engine(op,*args)):
+            self.assertEqual(pending.equipment_count(s),2)
+        with patch.dict(self.zones,{9:[22]}):
+            self.assertIsNone(pending.equipment_count(s))
+        for index in (1,200):
+            s.want[n][2] = slot(HAND,index,False)
+            self.assertIsNone(pending.equipment_count(s))
+        s.want[n][2] = slot(HAND,0,False)
+        for i,j in ((n,3),(n+1,2),(n+2,4),(n+3,1),(n+5,3),(n+6,2),(n+7,3),(-2,1),(-2,2),(-2,3),(-2,4)):
+            s.want[i][j] ^= 1
+            self.assertIsNone(pending.equipment_count(s),(i,j))
+            s.want[i][j] ^= 1
+        s.arrivals.entered.clear()
+        self.assertIsNone(pending.equipment_count(s))
+
     def test_next_prompt_inside_the_paid_cards_new_link_uses_the_original_grave_entry(self):
         s = self.resolved()
         packet = s.asked[0]["said"][0]
