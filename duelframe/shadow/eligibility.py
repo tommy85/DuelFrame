@@ -2253,6 +2253,143 @@ def empty_grave_resolution(s,at,end):
     return roles
 
 
+def unresolved_hand_candidate(s, at, end):
+    """An earlier shuffle split the hand and a concealed set monster.
+
+    A name known before the split does not prove which pile it is in.
+    If this resolution summoned only numbered grave entries, keep the
+    ambiguous hand slot out of its mandatory continuation. Never assign
+    the name to the set monster or exchange their individual histories.
+    """
+    p = s.him
+    if (at < 2 or at+7 > end or s.public.said != dict(text=285,mix=[])
+            or s.public.locked or s.public.activating or not s.stack
+            or s.stack[-1].waiting != ("RunList",p,6,0,p)):
+        return {}
+    link = piles.resolving_link(s.public,p)
+    if (not link or s.want[at-2:at] != [["ChainRun",*link],["ChainStep",link[0],link[1],0,link[3]]]
+            or not s.uids[at-2] or s.public.chain[link[2]-1]["uid"] != s.uids[at-2]):
+        return {}
+    q = s.asked[s.next]
+    if not q.get("said"):
+        return {}
+    packet = q["said"][0]
+    facts,board = packet["facts"],packet["frame"]["board"]
+    base = facts.get("log_at")
+    if (type(base) is not int or not 0 <= base <= at-2 or facts.get("log") != s.want[base:end]
+            or facts.get("hand") or board["my_player"] != s.me):
+        return {}
+    hand = s.pile(p,HAND)
+    grave = list(s.pile(p,GRAVE))
+    if (not hand or not all(hand+grave) or len(set(hand+grave)) != len(hand+grave)
+            or len(hand) != board["counts"][p][HAND]
+            or any(x["player"] == p and x["locate"] == HAND and x["card_id"] for x in board["cards"])):
+        return {}
+    k = at
+    group,names,refs,zones = [],set(),[],set()
+    while k+3 <= end and s.want[k][:2] == ["CardMove",3<<16]:
+        move,confirm,success = s.want[k:k+3]
+        src,dst,name = move[2:]
+        side,z,index = place(dst)
+        offset = place(src)[2]
+        u = piles.current(s,k)
+        if (not u or u&1 != p or not name or s.first(name) in names
+                or src != p|GRAVE<<1|offset<<6|1<<14 or offset >= len(grave) or grave[offset] != u
+                or side != p or z >= 7 or z in zones or index or dst>>14 not in (1,3)
+                or not s.same_monster(s.want[k+3:end],(p,z))
+                or board["counts"][p][z] != 1 or s.uid(p,z,0)
+                or [(x["index"],x["card_id"],x["face_up"]) for x in board["cards"]
+                    if x["player"] == p and x["locate"] == z] != [(0,name,True)]
+                or confirm != ["RunSpSummon",dst,0,0,name] or success != ["CutinSuccess",p,0,0x84,name]):
+            return {}
+        grave.pop(offset)
+        group.append(u)
+        names.add(s.first(name))
+        zones.add(z)
+        refs.append([k,s.arrivals.by_row[k][0]])
+        k += 3
+    if (len(group) < 2 or k >= end or s.want[k] != ["ChainEnd",*link]
+            or [x for x in facts.get("pile_refs",()) if at <= x[0] < k] != refs
+            or len(grave) != board["counts"][p][GRAVE]
+            or sorted((x["index"],x["card_id"]) for x in board["cards"]
+                      if x["player"] == p and x["locate"] == GRAVE and x["face_up"]) !=
+               list(enumerate(s.card(u) for u in grave))):
+        return {}
+    # The local selector asks once per member before moving any.
+    prior = []
+    for point in reversed(s.stack):
+        if point.cursor != at or point.waiting != ("RunList",p,6,0,p):
+            break
+        if point.next != s.next or not point.offer or not 1 <= point.n <= len(point.ways):
+            return {}
+        calls = point.ways[point.n-1]
+        if not calls or len(calls) != 2 or calls[1][0] != "DuelListSetIndex":
+            return {}
+        row = calls[1][1]
+        if not 0 <= row < len(point.offer) or calls[0] != ("DuelListSetCardExData",row,1):
+            return {}
+        prior.append(point.offer[row])
+    if (not prior or len(prior)>len(group) or prior[::-1] != group[:len(prior)]
+            or not set(group) <= set(point_offer := s.stack[-len(prior)].offer)):
+        return {}
+    candidates = [(i,u) for i,u in enumerate(hand)
+                  if u in point_offer and s.first(s.card(u)) not in names]
+    if len(candidates) != 1:
+        return {}
+    i,u = candidates[0]
+    if u&1 != p or s.e("DuelGetCardFace",p,HAND,i)&255 or s.e("DuelGetHandCardOpen",p,i)&255:
+        return {}
+    return {u:TRAP} if concealed_alternative(s,u,board,end) else {}
+
+
+def concealed_alternative(s, u, board, end):
+    """A currently concealed monster and a hand card can still have
+    exchanged places at a shared hand shuffle. Check both histories."""
+    p,book = s.him,s.book
+    x = s.way(u)
+    linked = {x["uid"] for x in s.public.chain}
+    linked.update(t["uid"] for x in s.public.chain for t in x["targets"])
+
+    def fixed(uid):
+        return (uid in s.held or uid in s.shown or uid in linked or (s.cursor,uid) in s.excluded
+                or not s.card(uid) or s.real(uid) != s.card(uid))
+
+    if not x or s.owner(x) != u or fixed(u):
+        return False
+    for z in range(7):
+        v = s.uid(p,z,0)
+        if (not v or v&1 != p or s.e("DuelGetCardFace",p,z,0)&255 or fixed(v)
+                or board["counts"][p][z] != 1
+                or [(c["index"],c["card_id"],c["face_up"]) for c in board["cards"]
+                    if (c["player"],c["locate"]) == (p,z)] != [(0,0,False)]):
+            continue
+        y = s.way(v)
+        m = s.mixed(x,y)
+        if m is None or not y or s.owner(y) != v or book.shuffles[m][0] >= s.cursor:
+            continue
+        row = book.shuffles[m][0]
+        if s.want[row] != ["HandShuffle",p,0,0,0]:
+            continue
+        a,b = book.ways[x],book.ways[y]
+        left,right = book.cut(x,m),book.cut(y,m)
+        if (book.kind[b[right]] not in ("m","m1","m2") or any(book.name[t] for t in a[left:]+b[right:])
+                or not book.sound(a) or not book.sound(b)
+                or not book.sound(a[:left]+b[right:]) or not book.sound(b[:right]+a[left:])):
+            continue
+        moves = [(n,r) for n,r in enumerate(s.want[row+1:s.cursor],row+1)
+                 if s.uids[n] in (u,v) and r[0] in ("CardMove","CardSwap","CardHappen","CardLockon","CardFlipTurn")]
+        if len(moves) != 1:
+            continue
+        n,move = moves[0]
+        if (s.uids[n] == v and book.about[n] == b[right] and move[:2] == ["CardMove",5<<16]
+                and place(move[2])[:2] == (p,HAND) and not move[2]>>14
+                and move[3:] == [p|z<<1|2<<14,0]
+                and s.same_monster(s.want[n+1:end],(p,z))
+                and all(s.suits(s.card(candidate),book.kind[b[right]]) for candidate in (u,v))):
+            return True
+    return False
+
+
 def constraints(s):
     """Return local witness classes only for the current public event."""
     if s.next >= len(s.asked):
@@ -2277,6 +2414,8 @@ def constraints(s):
             return classes
 
     if s.public.resolving:
+        if s.want[at][:2] == ["CardMove",3<<16] and (role := unresolved_hand_candidate(s,at,end)):
+            return role
         # The hand mask and the following deck list apply the same
         # predicate, on opposite sides of the hand selection.
         if (s.want[at][:4] == ["CardLockon",p,DECK,2] and getattr(s,"waiting",None)
