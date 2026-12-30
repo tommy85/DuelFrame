@@ -2226,6 +2226,10 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         public = self.public
         self.force.wild.value = 0
         if (not public.resolving and self.next < len(self.asked)
+              and eligibility.tribute_on_flip(self,at,self.asked[self.next]["end"])):
+            self.force.unknown = frozenset(eligibility.unobserved_monsters(self))
+            self.force.wild.value = bool(self.force.unknown)
+        elif (not public.resolving and self.next < len(self.asked)
               and (eligibility.paid_grave(self, at, self.asked[self.next]["end"])
                    or eligibility.field_response(self,at,paid=True))):
             self.force.unknown = frozenset(eligibility.available(self,DECK,MONSTER))

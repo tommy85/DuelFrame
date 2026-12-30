@@ -46,6 +46,94 @@ class FieldResponse(unittest.TestCase):
         s.waiting = ("RunDialog",4,1,3,1)
         return s
 
+    def tribute(self):
+        s = self.prepare()
+        self.chain[:] = [dict(self.chain[1],number=1)]
+        s.public.chain,s.public.equips = [],{}
+        s.want[0] = ["PhaseChange",0,2,0,0]
+        s.want[3:] = [["CardMove",264<<16,49157,16481,91],["ChainSet",257,9,1,90]]
+        s.uids = [0,0,3,0,0]
+        s.asked[0]["end"] = len(s.want)
+        self.board["lp"] = [8000,8000]
+        self.board["counts"][1][16] = 2
+        self.board["cards"].extend(dict(player=1,locate=16,index=i,face_up=True,card_id=mid)
+                                   for i,mid in enumerate((92,91)))
+        s.uid = lambda *slot:{(1,9,0):3,(1,2,0):5,(1,16,0):7}.get(slot,0)
+        s.card = {3:90,5:91,7:92}.get
+        s.pile = lambda p,z:[s.uid(p,z,0)]
+        s.e = Mock(side_effect=lambda fn,*args:{"DuelGetCardFace":int(s.cursor>=3 or args==(1,2,0)),
+                 "DuelGetCardNum":1,"DuelGetTurnNum":2,"DuelGetCurrentPhase":2,"DuelWhichTurnNow":0,
+                 "DuelGetLP":8000}[fn])
+        return s
+
+    def test_tribute_on_initial_activation_proves_the_private_test_up_to_payment(self):
+        s = self.tribute()
+        self.assertTrue(checks.tribute_on_flip(s,1,5))
+        s.cursor = 2
+        self.assertTrue(checks.tribute_on_flip(s,2,5))
+        s.cursor = 3
+        self.assertFalse(checks.tribute_on_flip(s,3,5))
+        s.public.activating = dict(uid=3,player=1,zone=9,card=90,effect=0)
+        self.assertTrue(checks.tribute_on_flip(s,3,5))
+        self.assertFalse(checks.tribute_on_flip(s,4,5))
+        s.uids[2] = 5
+        self.assertFalse(checks.tribute_on_flip(s,3,5))
+
+    def test_tribute_on_flip_requires_the_announcement_and_exact_cost_instance(self):
+        s = self.tribute()
+        for i in range(1,5):
+            for j in range(1,5):
+                s.want[i][j] ^= 1
+                self.assertFalse(checks.tribute_on_flip(s,1,5),(i,j))
+                s.want[i][j] ^= 1
+        for key,bad in (("number",2),("now",[1,10,0]),("targets",[[0,3,0]]),("effect",1)):
+            with patch.dict(self.chain[0],{key:bad}):
+                self.assertFalse(checks.tribute_on_flip(s,1,5))
+        with patch.dict(s.public.equips,{7:5}):
+            self.assertFalse(checks.tribute_on_flip(s,1,5))
+        with patch.dict(self.board["cards"][-1],{"index":0}):
+            self.assertFalse(checks.tribute_on_flip(s,1,5))
+        with patch.dict(self.board["cards"][-1],{"card_id":92}):
+            self.assertFalse(checks.tribute_on_flip(s,1,5))
+        with patch.dict(self.board["cards"][1],{"face_up":False}):
+            self.assertFalse(checks.tribute_on_flip(s,1,5))
+        self.board["counts"][1][2] = 1
+        self.assertFalse(checks.tribute_on_flip(s,1,5))
+        self.board["counts"][1][2] = 0
+        self.assertTrue(checks.tribute_on_flip(s,1,5))
+        s.asked[0]["end"] = 4
+        self.assertFalse(checks.tribute_on_flip(s,1,5))
+
+    def test_flip_payment_respects_both_players_and_the_reported_subphase(self):
+        s = self.tribute()
+        for life in ([8000,7400],[7400,8000]):
+            with patch.dict(self.board,lp=life):
+                self.assertFalse(checks.tribute_on_flip(s,1,5))
+        s.battle_steps = {2:(3,1)}
+        self.assertFalse(checks.tribute_on_flip(s,1,5))
+        self.board["phase"] = 3
+        engine = s.e.side_effect
+        s.e.side_effect = lambda fn,*args:3 if fn=="DuelGetCurrentPhase" else engine(fn,*args)
+        for other in ((2,0),(3,2),(3,1)):
+            with patch.object(checks.d,"battle_step",return_value=other):
+                self.assertEqual(checks.tribute_on_flip(s,1,5),other==(3,1))
+        s.battle_steps.clear()
+        self.assertFalse(checks.tribute_on_flip(s,1,5))
+
+    def test_only_unobserved_monsters_are_available_for_a_confirmed_tribute(self):
+        s = self.tribute()
+        s.force = SimpleNamespace(wild=SimpleNamespace(value=0),unknown=None)
+        s.seat = SimpleNamespace(visible={11:object()},stays={13:object()})
+        s.way = lambda u: 1 if u==15 else 0
+        with patch.object(checks,"available",return_value=[9,10,11,13,15]):
+            s.eligibility_at(1,near=True)
+            self.assertEqual(s.force.unknown,{9})
+            self.assertTrue(s.force.wild.value)
+            s.seat.visible[9] = object()
+            s.eligibility_at(1,near=True)
+            self.assertFalse(s.force.unknown)
+            self.assertFalse(s.force.wild.value)
+
     def test_paid_response_has_one_activation_and_one_confirmation(self):
         s = self.prepare()
         self.assertEqual(checks.field_response(s,1,paid=True),3)

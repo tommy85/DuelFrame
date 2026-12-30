@@ -585,6 +585,19 @@ def visible_object(s,board,slot,uid,*,exposed=True):
     return mid if s.card(uid) == mid else 0
 
 
+def activation_window(s, board, at, *, debit=0):
+    """Compare the timing and both LP totals at a public response."""
+    timing = s.battle_steps.get(at)
+    if board["phase"] == 3:
+        if timing is None or timing != d.battle_step(s.e):
+            return False
+    elif timing is not None:
+        return False
+    lp = [s.e("DuelGetLP",side) for side in (0,1)]
+    lp[s.him] += debit
+    return lp[s.him] >= 0 and board["lp"] == lp
+
+
 def field_response(s, at, *, paid):
     """An opponent responds immediately to our last link, either
     with an exposed monster or by paying LP as a trap is flipped.
@@ -638,16 +651,7 @@ def field_response(s, at, *, paid):
             or board["phase"] != s.e("DuelGetCurrentPhase") or board["turn_player"] != s.e("DuelWhichTurnNow")
             or not visible_source(s,board,(p,z,0),uid,mid,exposed=not paid or at == start+2)):
         return 0
-    timing = s.battle_steps.get(start+int(paid))
-    if board["phase"] == 3:
-        if timing is None or timing != d.battle_step(s.e):
-            return 0
-    elif timing is not None:
-        return 0
-    lp = [s.e("DuelGetLP",side) for side in (0,1)]
-    if paid:
-        lp[p] += fee[2]
-    if lp[p] < 0 or board["lp"] != lp:
+    if not activation_window(s,board,start+int(paid),debit=fee[2] if paid else 0):
         return 0
     lower = facts.get("chain",())
     if len(lower) != number or lower[-1] != dict(player=p,zone=z,number=number,card=mid,
@@ -670,6 +674,57 @@ def first_source(s, player, zone, card):
     uid = s.uid(player, zone, 0)
     announced = s.public.activating
     return bool(uid and s.card(uid) == card and (not announced or announced.get("uid") == uid))
+
+
+def tribute_on_flip(s, at, end):
+    """A trap's initial activation has no numbered effect yet. A
+    publicly paid Tribute and its matching first link prove the hidden
+    deck check passed, including when our response will negate it."""
+    start = end-4
+    if (not 0 <= start <= at <= start+2 or end > len(s.want) or s.next >= len(s.asked)
+            or s.next and s.asked[s.next-1]["end"] > start
+            or s.public.resolving or s.public.chain or getattr(s.public,"locked",None) != []):
+        return False
+    q = s.asked[s.next]
+    if q["end"] != end or not q.get("said") or q.get("ask") != ["RunDialog",4,1,3]:
+        return False
+    p = s.him
+    flip,act,move,link = s.want[start:end]
+    _,z,_ = place(flip[1])
+    _,source,_ = place(move[2])
+    mid,paid = flip[4],move[4]
+    if (not 7 <= z <= 11 or not 0 <= source < 7 or CARD_TYPES.get(mid) != 4
+            or flip != ["CardFlipTurn",p | z<<1 | 1<<14,1,0,mid]
+            or act != ["CardHappen",flip[1],mid,0,mid]
+            or move[:2] != ["CardMove",1<<24 | 8<<16] or not paid
+            or place(move[2]) != (p,source,0) or move[2]>>14 not in (1,3)
+            or link != ["ChainSet",p*257,z,1,mid]):
+        return False
+    packet = q["said"][0]
+    frame,facts = packet["frame"],packet["facts"]
+    board = frame["board"]
+    uid,payer = s.uid(p,z,0),s.uid(p,source,0)
+    active = dict(uid=uid,player=p,zone=z,card=mid,effect=0)
+    if (not uid or not payer or uid == payer or uid&1 != p or payer&1 != p
+            or at == start and s.e("DuelGetCardFace",p,z,0)&255
+            or at == start+2 and (s.uids[at-1] != uid or not s.e("DuelGetCardFace",p,z,0)&255)
+            or s.public.activating != (active if at==start+2 else None)
+            or s.e("DuelGetCardNum",p,source) != 1 or not s.e("DuelGetCardFace",p,source,0)&255
+            or s.card(payer) != paid or payer in s.public.equips.values()
+            or (frame["window"],frame["subtype"]) != ("RunDialog",4) or facts["ask"] != q["ask"]
+            or board["my_player"] != s.me or board["turn"] != s.e("DuelGetTurnNum")
+            or board["phase"] != s.e("DuelGetCurrentPhase") or board["turn_player"] != s.e("DuelWhichTurnNow")
+            or facts.get("locked") != [] or facts.get("activating") is not None or facts.get("resolving") is not None
+            or facts.get("chain") != [dict(number=1,player=p,zone=z,card=mid,effect=0,state=0,targets=[],now=[p,z,0])]
+            or not facts.get("happened") or facts["happened"][-1] !=
+               dict(player=p,zone=z,turn=board["turn"],card=mid,effect=0)
+            or not visible_source(s,board,(p,z,0),uid,mid,exposed=False)
+            or not activation_window(s,board,start+1)
+            or board["counts"][p][source] or any((c["player"],c["locate"]) == (p,source) for c in board["cards"])):
+        return False
+    grave = s.pile(p,GRAVE)
+    return (move[3] == p | GRAVE<<1 | len(grave)<<6 | 1<<14
+            and piles.visible_order(s,packet,p,GRAVE,[*grave,payer],payments={payer:start+2}))
 
 
 def paid_flip(s, at, end):
