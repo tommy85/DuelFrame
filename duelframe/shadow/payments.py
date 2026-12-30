@@ -871,11 +871,8 @@ def material_origins(s, start, end, zone):
     return ((p,zone,0) not in field and not any(equips.get(stamp) in moved for _,stamp in field.values()))
 
 
-def xyz_material(s, packet, at, stop):
-    """A monster paid for earlier is now one of a new Xyz monster's
-    materials. Prove the ordered stack and its subsequent detachments
-    up to the next observed board. resolved_grave checks each arrival.
-    """
+def xyz_group(s, packet, at, stop):
+    """Identify a complete public stack and the matching successful summon."""
     p = s.him
     _,_,_,address,_ = s.want[at]
     player,z,index = place(address)
@@ -929,6 +926,17 @@ def xyz_material(s, packet, at, stop):
             or summon != ["RunSpSummon",addr,0,0,host] or success != ["CutinSuccess",p,0,0x805,host]):
         return False
 
+    return start,end,z,host,materials
+
+
+def xyz_material(s, packet, at, stop):
+    """Check the stack's subsequent detachments up to the next
+    observed board. resolved_grave checks each arrival."""
+    group = xyz_group(s,packet,at,stop)
+    if not group:
+        return False
+    _,end,z,host,materials = group
+    p = s.him
     gone = False
     under = [x.get("under") for x in packet["facts"].get("field",()) if x["at"] == [p,z]]
     for n in range(end+3,stop):

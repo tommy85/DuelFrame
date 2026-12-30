@@ -4,12 +4,13 @@ One seat can receive no prompt for many links. The surviving monster's
 level or stats can identify an earlier choice. Do not substitute another
 printing, use another seat, or search unrelated intervening decisions.
 """
-from . import engine as d, targets
+from . import engine as d, payments, targets
+from .base import HAND, XYZ_RANKS
 from .ledger import place
 from .piles import resolving_link
 
 
-def receipt(s):
+def receipt(s,*,support=False):
     p,at = s.him,s.cursor
     if (not getattr(s,"asked",None) or s.next>=len(s.asked)
             or not s.public.resolving or s.public.activating or s.public.locked
@@ -27,7 +28,8 @@ def receipt(s):
     link = s.public.chain[n-1]
     if (type(base) is not int or not 0<=base<=at or facts.get("log")!=s.want[base:end]
             or facts.get("ask")!=q["ask"] or board.get("my_player")!=s.me
-            or not 0<=z<7 or not (uid:=link.get("uid")) or s.uid(p,z,0)!=uid
+            or not (7<=z<HAND if support else 0<=z<7)
+            or not (uid:=link.get("uid")) or s.uid(p,z,0)!=uid
             or s.card(uid)!=mid or not s.e("DuelGetCardFace",p,z,0)&255):
         return None
     rows = s.want[at:end]
@@ -133,6 +135,11 @@ def level_transfer(s,offered,*,delayed=False):
             if card.get("rank") or type(value) is not int:
                 return False
             known.add(value)
+    return common_level(s,link,prior,known)
+
+
+def common_level(s,link,prior,known):
+    """Both monsters must reach the indicated level in one resolution."""
     if len(known)!=1 or len(set(prior.values()))!=2 or not known.issubset(prior.values()):
         return False
     result, = known
@@ -160,3 +167,63 @@ def increase(s,uid):
     if type(a) is not int or type(b) is not int or a<=old[2] or b<=old[3]:
         return False
     return verified(s,link,[("DuelDlgSetResult",1)],[(slot,uid,mid,{2:a,3:b})])
+
+
+def material_rank(s,slot,mid,rows):
+    """Only a direct material departure during this continuous stay
+    can suggest a Rank. Ignore a card paid for a different summon."""
+    p = s.him
+    q = s.asked[s.next]
+    for k,row in enumerate(rows[1:],1):
+        if row[0] in ("TurnChange","PhaseChange"):
+            return None
+        if s.same_monster([row],slot[:2]):
+            continue
+        if row[0]!="CardMove" or place(row[2])!=slot or row[4]!=mid or row[2]>>14 not in (1,3):
+            return False
+        owner,z,depth = place(row[3])
+        if owner!=p or z>=7 or not depth or row[1]:
+            return None
+        group = payments.xyz_group(s,q["said"][0],s.cursor+k,q["end"])
+        if not group:
+            return False
+        start,_,_,host,materials = group
+        if len(materials)<2 or any(start>s.cursor+i and (
+                r[0]=="CardHappen" and place(r[1])==slot or
+                r[0]=="CardLockon" and r[1]==p and r[2]==slot[1] or
+                q.get("level_changes",{}).get(s.cursor+i,())[:2]==slot[:2])
+                for i,r in enumerate(rows[1:k],1)):
+            return None
+        return XYZ_RANKS[host]
+    return None
+
+
+def paired_selection(s,offered):
+    """A support card has targeted two monsters of different levels.
+    Prefer the level compatible with a later public Xyz group. Alternative
+    summoning procedures exist, so this is never a hard constraint."""
+    if (len(offered)!=2 or s.public.said!=dict(text=392,mix=[])
+            or not (info:=receipt(s,support=True))):
+        return False
+    link,_,rows = info
+    if (s.waiting!=("WaitInput",9,link["card"],0,s.him) or s.e.waiting!=s.waiting
+            or len(link.get("targets",()))!=2):
+        return False
+    prior,ranks,ids = {},set(),{link["uid"]}
+    for slot in offered:
+        p,z,i = slot
+        if (p!=s.him or not 0<=z<7 or i or offered[slot]!=slot
+                or not (uid:=s.uid(*slot)) or uid in ids or not s.e("DuelGetCardFace",*slot)&255
+                or dict(slot=slot,uid=uid) not in link["targets"] or not (mid:=s.card(uid))):
+            return False
+        ids.add(uid)
+        basic = s.e.basic(*slot)
+        if basic[10] or not 0<basic[9]<=255:
+            return False
+        prior[slot] = basic[9]
+        rank = material_rank(s,slot,mid,rows)
+        if rank is False:
+            return False
+        if rank:
+            ranks.add(rank)
+    return common_level(s,link,prior,ranks)

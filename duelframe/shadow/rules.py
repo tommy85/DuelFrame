@@ -5032,6 +5032,9 @@ class Rules:
                 if transfer := observed_values.level_transfer(self,there,delayed=True):
                     self.stats["level selection checked against visible values"] += 1
                     return observed_values.ordered(self,transfer,[do(*slot,12) for slot in there.values()])
+                if transfer := observed_values.paired_selection(self,there):
+                    self.stats["level order from subsequent public materials"] += 1
+                    return observed_values.ordered(self,transfer,[do(*slot,12) for slot in there.values()])
             if a == 9 and not taken and (target := self.newly_negated(rows)) in there:
                 return [do(*there[target], 12)]
             if (a == 9 and not taken and rows and rows[0][0] == "CardMove"

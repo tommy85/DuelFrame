@@ -50,7 +50,8 @@ class Resolution(unittest.TestCase):
             self.table[self.actor][2:4] = [1800,1500]
         else:
             self.table[tuple(calls[0][1:4])][9] = self.applied
-        seen.extend([("CardUpdate",0,0,0),*self.extra,("ChainEnd",257,2,5<<16 | 1)])
+        seen.extend([("CardUpdate",0,0,0),*self.extra,
+                     ("ChainEnd",257,self.link["zone"],self.link["uid"]<<16 | 1)])
 
     def setUp(self):
         a = patch.object(values.d,"aside",return_value=nullcontext())
@@ -167,3 +168,50 @@ class Resolution(unittest.TestCase):
                     ["ChainRun",257,2,1,90],["ChainStep",257,2,0,90],["ChainEnd",257,2,1,90])
         self.assertFalse(values.increase(s,5))
         self.assertFalse(self.chosen)
+
+    def pair(self):
+        s = self.scene()
+        s.public.equips = {}
+        self.ids[1,9,0] = 9
+        s.card = {5:90,7:91,9:92}.get
+        s.waiting = s.e.waiting = ("WaitInput",9,92,0,1)
+        self.link.update(zone=9,uid=9,card=92)
+        self.link["targets"].append(dict(slot=self.actor,uid=5))
+        s.want[0] = ["ChainStep",257,9,0,92]
+        s.want[1] = ["ChainEnd",257,9,1,92]
+        self.append(["CardMove",0,16389,16449,90],["CardMove",0,16391,16513,91],
+                    ["CardMove",3<<16,29,16385,93],["RunSpSummon",16385,0,0,93],
+                    ["CutinSuccess",1,0,0x805,93])
+        return s
+
+    def test_two_targets_can_use_the_later_material_group_for_order_only(self):
+        with patch.dict(values.XYZ_RANKS,{93:4}),patch.dict(values.payments.CARD_TYPES,{90:1,91:1}):
+            s = self.pair()
+            choices = [[("DuelComDoCommand",1,z,0,12)] for z in (2,3)]
+            preferred = values.paired_selection(s,self.offered)
+            self.assertEqual(preferred,choices[1])
+            self.assertEqual(values.ordered(s,preferred,choices),choices[::-1])
+            self.assertEqual(self.chosen,[preferred])
+
+    def test_incomplete_replaced_or_unrelated_materials_give_no_rank(self):
+        with patch.dict(values.XYZ_RANKS,{93:4}),patch.dict(values.payments.CARD_TYPES,{90:1,91:1}):
+            for index,field in ((2,2),(3,3),(4,1),(4,3),(5,4),(6,3)):
+                s = self.pair()
+                s.want[index][field] ^= 1
+                self.assertFalse(values.paired_selection(s,self.offered))
+                self.assertFalse(self.chosen)
+            s = self.pair()
+            self.link["targets"][1]["uid"] = 23
+            self.assertFalse(values.paired_selection(s,self.offered))
+            s = self.pair()
+            s.want.insert(2,["CardMove",0,16389,16417,90])
+            s.want.insert(3,["CardMove",3<<16,27,16389,90])
+            self.append()
+            self.assertIsNone(values.material_rank(s,self.actor,90,s.want[1:]))
+            # The second, continuous material still provides its own
+            # evidence. Replacing it too removes both witnesses.
+            s.want.insert(4,["CardMove",0,16391,16481,91])
+            s.want.insert(5,["CardMove",3<<16,27,16391,91])
+            self.append()
+            self.assertFalse(values.paired_selection(s,self.offered))
+            self.assertFalse(self.chosen)
