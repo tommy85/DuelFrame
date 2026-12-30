@@ -1,9 +1,10 @@
 """Public counter deltas, including several counters on the same source."""
+from collections import Counter
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from duelframe.shadow import eligibility
+from duelframe.shadow import eligibility, payments
 from duelframe.shadow.base import DECK, MONSTER
 from duelframe.shadow.shadow import Shadow
 
@@ -44,6 +45,132 @@ class CounterQuantity(unittest.TestCase):
             self.assertEqual(eligibility.constraints(self.s),{11:97})
             self.s.public.shown[DECK][1][11] = 0
             self.assertEqual(eligibility.constraints(self.s),{})
+
+    def delayed(self):
+        s = self.s
+        s.public.locked = []
+        s.e.waiting = s.waiting
+        s.uids = [7]+[0]*6
+        s.want.extend([["ChainRun",257,10,1,95],["ChainStep",257,10,0,95],["ChainEnd",257,10,1,95],
+                       ["PhaseChange",1,5,0,0],["TurnChange",0,0,0,0],["PhaseChange",0,0,0,0]])
+        ask = ["WaitInput",1,0,-1]
+        self.facts.update(log_at=0,log=s.want,chain=[],ask=ask)
+        s.asked[0].update(end=len(s.want),ask=ask)
+        return s
+
+    def test_separate_removals_use_only_the_next_debit(self):
+        s = self.delayed()
+        self.assertEqual(payments.active_counters(s),6)
+        slot = (1,4,0)
+        s.waiting = s.e.waiting = ("WaitInput",9,95,-1,1)
+        s.public.said = dict(text=1,mix=[[1,284],[8,6]])
+        for i in range(6):
+            s.cursor = i+1
+            s.e.side_effect = lambda op,*args:9-i if op=="DuelGetThisCardCounter" else 1
+            self.assertEqual(payments.active_counters(s,{slot:slot}),slot)
+            self.assertIsNone(payments.active_counters(s,{}))
+            self.assertIsNone(payments.active_counters(s,{slot:(1,3,0)}))
+        s.public.said["mix"][1][1] = 1
+        self.assertIsNone(payments.active_counters(s,{slot:slot}))
+
+    def test_numbers_and_repeated_targets_are_final_engine_commands(self):
+        s = self.delayed()
+        s.say,s.room,s.stats,s.stack = None,True,Counter(),[]
+        s.whose = lambda n:0
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",6)]])
+        s.waiting = s.e.waiting = ("WaitInput",9,95,-1,1)
+        s.public.said = dict(text=1,mix=[[1,284],[8,6]])
+        s.e.slots.return_value = [(1,4,0),(1,10,0)]
+        s.e.side_effect = lambda op,*args: {"DuelGetThisCardCounter":9,"DuelComGetCommandMask":1<<12}.get(op,1)
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",1,4,0,12)]])
+
+    def test_multiple_holders_and_subsequent_additions_or_exits(self):
+        s = self.delayed()
+        s.want[1][1] = 769
+        s.uid = lambda p,z,i:{10:7,4:9,3:13}.get(z)
+        s.card = {7:95,9:96,13:100}.get
+        s.e.side_effect = lambda op,*args:9 if op=="DuelGetThisCardCounter" and args[1]==4 else 1
+        s.want[11:11] = [["ManaSet",1025,2,0,0],["CardMove",0,16391,16417,100]]
+        s.asked[0]["end"] = len(s.want)
+        self.payer["counters"] = {"0":6}
+        self.assertEqual(payments.active_counters(s),6)
+        s.want[12][4] = 97
+        self.assertIsNone(payments.active_counters(s))
+        s.want[12][4] = 100
+        s.want[11][2] = 1
+        self.assertIsNone(payments.active_counters(s))
+
+    def test_face_up_position_change_keeps_the_counter_holder(self):
+        s = self.delayed()
+        s.want.insert(11,["CardFlipTurn",49161,0,2,96])
+        s.asked[0]["end"] = len(s.want)
+        self.assertEqual(payments.active_counters(s),6)
+        s.want[11][1] = 32777
+        self.assertIsNone(payments.active_counters(s))
+        s.want[11][1] = 49161
+        s.want[11][4] = 97
+        self.assertIsNone(payments.active_counters(s))
+
+    def test_finished_holder_still_needs_an_exact_balance(self):
+        s = self.delayed()
+        s.cursor = 2
+        s.want[1][1] = 2561
+        s.waiting = s.e.waiting = ("WaitInput",9,95,-1,1)
+        s.public.said = dict(text=1,mix=[[1,284],[8,6]])
+        s.e.basic.side_effect = lambda p,z,i:[95 if z==10 else 96]
+        s.e.side_effect = lambda op,*args: (4 if args[1]==10 else 8) if op=="DuelGetThisCardCounter" else 1
+        old = dict(at=[1,10],current_id=95,counters={"0":4})
+        self.facts["field"].append(old)
+        slot = (1,4,0)
+        self.assertEqual(payments.active_counters(s,{slot:slot}),slot)
+        old["counters"]["0"] = 3
+        self.assertIsNone(payments.active_counters(s,{slot:slot}))
+
+    def test_inconsistent_source_or_intervening_prompt_is_rejected(self):
+        s = self.delayed()
+        source = s.asked[0]["said"][0]["frame"]["board"]["cards"][1]
+        source["card_id"] = 96
+        self.assertIsNone(payments.active_counters(s))
+        source["card_id"] = 95
+        s.asked.insert(0,dict(end=1))
+        s.next = 1
+        self.assertIsNone(payments.active_counters(s))
+
+    def test_only_an_actual_field_exit_can_end_the_balance_check(self):
+        s = self.delayed()
+        s.want.insert(11,["CardMove",1<<16,16393,16393,96])
+        s.asked[0]["end"] = len(s.want)
+        self.payer["counters"] = {"0":4}
+        self.assertIsNone(payments.active_counters(s))
+        s.want[11][3] = 16391
+        self.assertIsNone(payments.active_counters(s))
+        s.want[11][3] = 16417
+        self.assertIsNone(payments.active_counters(s))
+        self.counts[1][4] = 0
+        self.assertIsNone(payments.active_counters(s))
+        s.asked[0]["said"][0]["frame"]["board"]["cards"].pop(0)
+        self.assertIsNone(payments.active_counters(s))
+        self.facts["field"].clear()
+        self.assertEqual(payments.active_counters(s),6)
+        s.want.insert(12,["CardMove",3<<16,16417,16393,96])
+        s.asked[0]["end"] += 1
+        self.assertIsNone(payments.active_counters(s))
+
+    def test_delayed_numeric_payment_requires_the_exact_resolution(self):
+        s = self.delayed()
+        self.facts["resolving"] = None
+        for obj,key,value in ((s.want[1],2,1),(s.want[6],3,65538),(s.want[7],3,2),
+                              (s.want[8],1,1),(s.want[9],1,1),(self.facts,"resolving",1),
+                              (s.want[8],4,99),(s.want[10],3,2),(self.facts,"log_at",1),
+                              (s.asked[0],"end",7),(self.facts,"log",s.want[:-1]),(s.uids,0,9),
+                              (self.payer,"counters",{"0":4}),(self.payer,"current_id",99),
+                              (self.card,"face_up",False),(self.card,"card_id",93)):
+            with self.subTest(key=key,value=value):
+                old,obj[key] = obj[key],value
+                self.assertIsNone(payments.active_counters(s))
+                obj[key] = old
+        s.waiting = s.e.waiting = ("RunDialog",13,317,0x511013e,1)
+        self.assertIsNone(payments.active_counters(s))
 
     def test_permission_and_level_use_the_printed_class_for_all_artworks(self):
         from duelframe.shadow.base import counter_classes

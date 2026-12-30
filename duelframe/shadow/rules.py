@@ -5081,6 +5081,9 @@ class Rules:
                     zone = next((s for s in there if s[:2] == place(rows[0][3])[:2]), None)  # a card that is not named
                 return [do(*there[zone], 12)] if zone else [do(*s, 12) for s in there.values()]
             taken = self.picked("%s %d %d" % (view, a, b))
+            if a==9 and rows and rows[0][0]=="ManaSet" and (slot:=payments.active_counters(self,there)):
+                self.stats["counter donor from the next public debit"] += 1
+                return [do(*slot,12)]
             if a == 8 and rows and rows[0][0] in ("ManaSet", "BattleRun") and (cost := self.counter_payment(there, taken)):
                 self.stats["counter target from public removals"] += 1
                 return [do(*cost, 12)]
@@ -5563,6 +5566,9 @@ class Rules:
                     return [say(paid)] if paid else []
                 if amount := self.counter_quantity():
                     self.stats["number bound by removed counters"] += 1
+                    return [say(amount)]
+                if b==317 and rows and rows[0][0]=="ManaSet" and (amount:=payments.active_counters(self)):
+                    self.stats["number bound by delayed counter payment"] += 1
                     return [say(amount)]
                 if b == 753 and payments.hand_exit_prompt(self):
                     amount = payments.banished_hand(self)

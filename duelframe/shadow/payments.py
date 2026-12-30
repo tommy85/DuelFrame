@@ -1,9 +1,132 @@
-"""Bind a whole public group paid for a summon between two exposed piles."""
+"""Follow payments from public moves and changes in counter balances."""
 from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, GRAVE, HAND, OUT, PRINTED, RITUAL_MONSTERS, XYZ_RANKS
 from .eligibility import later_links, visible_source
-from .engine import NOWHERE
+from .engine import COUNTERS, NOWHERE
 from .ledger import place
 from .piles import current, promoted_transfers, resolving_link, revival_evidence
+
+
+def counter_balance(s, packet, rows, zone, kind, units):
+    """Require every remaining unit to exist on the same exposed
+    holder. If it leaves before the snapshot, stop at its public exit."""
+    p = s.him
+    slot = (p,zone,0)
+    uid = s.uid(*slot)
+    if not uid or not s.e("DuelGetCardFace",*slot)&255:
+        return False
+    remaining = s.e("DuelGetThisCardCounter",p,zone,kind)-units
+    if remaining<0:
+        return False
+    board = packet["frame"]["board"]
+    for i,(view,a,b,c,mid) in enumerate(rows):
+        if view=="ManaSet" and a==p|zone<<8 and c&65535==kind:
+            remaining += b
+            if remaining<0:
+                return False
+        elif view=="CardFlipTurn" and place(a)==slot:
+            # A public switch between attack and defense keeps the
+            # counters. A face-down card no longer proves a balance.
+            if a>>14 not in (1,3) or not mid or mid!=s.card(uid):
+                return False
+        elif view=="CardMove" and place(b)==slot:
+            return (b>>14 in (1,3) and mid==s.card(uid) and bool(mid)
+                    and place(c)[1] in (HAND,EXTRA,DECK,GRAVE,OUT)
+                    and s.same_monster(rows[i+1:],slot[:2])
+                    and board["counts"][p][zone]==0
+                    and not any((v["player"],v["locate"])==slot[:2] for v in board["cards"])
+                    and not any(v.get("at")==[p,zone] for v in packet["facts"].get("field",[])))
+        elif not s.same_monster([(view,a,b,c,mid)],slot[:2]):
+            return False
+    if not visible_source(s,board,slot,uid,s.card(uid)):
+        return False
+    fields = [x for x in packet["facts"].get("field",[]) if x.get("at")==[p,zone]]
+    if len(fields)!=1 or fields[0].get("current_id")!=s.e.basic(*slot)[0]:
+        return False
+    counters = fields[0].get("counters")
+    if not isinstance(counters,dict) or kind in counters and str(kind) in counters:
+        return False
+    final = counters.get(str(kind),counters.get(kind,0))
+    return type(final) is int and final==remaining
+
+
+def active_counters(s, offered=None):
+    """An activation can finish long before the next prompt. Match
+    every public debit through ChainSet, keeping the client's precise
+    order when the engine confirms each removal separately."""
+    p,at = s.him,s.cursor
+    if (not at or s.e.waiting!=s.waiting or s.next>=len(s.asked) or s.public.resolving or s.public.chain
+            or s.public.locked or not s.public.activating):
+        return None
+    q = s.asked[s.next]
+    end = q["end"]
+    if not q.get("said") or not at<end<=len(s.want) or s.want[at][0]!="ManaSet":
+        return None
+    packet = q["said"][0]
+    f = packet["facts"]
+    base = f.get("log_at")
+    if (type(base) is not int or not 0<=base<at or f.get("log")!=s.want[base:end]
+            or not f.get("ask") or f["ask"]!=q.get("ask") or packet["frame"]["board"].get("my_player")!=s.me):
+        return None
+    start,stop = at,at
+    while start>base and s.want[start-1][0]=="ManaSet":
+        start -= 1
+    while stop<end and s.want[stop][0]=="ManaSet":
+        stop += 1
+    if start<=base or stop>=end or s.next and s.asked[s.next-1]["end"]>start-1:
+        return None
+    active = s.public.activating
+    z,mid,uid,effect = (active.get(k) for k in ("zone","card","uid","effect"))
+    if (active.get("player")!=p or type(z) is not int or not 0<=z<HAND or not uid or not mid or not effect
+            or s.want[start-1]!=["CardHappen",p|z<<1|1<<14,mid,effect<<16,mid]
+            or s.uids[start-1]!=uid or s.uid(p,z,0)!=uid or s.card(uid)!=mid
+            or not s.e("DuelGetCardFace",p,z,0)&255
+            or s.want[stop]!=["ChainSet",257*p,z,1,mid]
+            or f.get("resolving") is not None or not isinstance(f.get("chain"),list)
+            or any(r[1] not in (0,257) for r in s.want[stop:end] if r[0] in
+                   ("ChainSet","ChainRun","ChainStep","ChainEnd"))
+            or not later_links(s.want[stop:end],f["chain"])):
+        return None
+    amount = stop-start
+    tail = s.want[stop+1:end]
+    if not tail:
+        if f["chain"]!=[dict(player=p,zone=z,card=mid,effect=effect,number=1,
+                             now=[p,z,0],state=0,targets=[])]:
+            return None
+    elif ["ChainEnd",257*p,z,1,mid] not in tail:
+        return None
+    if (s.same_monster(tail,(p,z))
+            and not visible_source(s,packet["frame"]["board"],(p,z,0),uid,mid)):
+        return None
+    if offered is None:
+        # The immediate snapshot path checks the final balances itself.
+        if (start!=at or stop+1==end or s.waiting[:3]!=("RunDialog",13,317)
+                or s.waiting[-1]!=p or s.waiting[3]&65535!=318):
+            return None
+        spec = s.waiting[3]
+        low,step,high = spec>>16&15,spec>>20&15 or 1,spec>>24&255
+        if not low<=amount<=high or (amount-low)%step:
+            return None
+    elif (s.waiting!=("WaitInput",9,mid,-1,p)
+          or s.public.said!=dict(text=1,mix=[[1,284],[8,amount]])):
+        return None
+    code = s.want[at][3]
+    kind = code&65535
+    if code>>16!=1 or kind>=COUNTERS:
+        return None
+    owed = {}
+    for i in range(start,stop):
+        _,slot,delta,c,card = s.want[i]
+        zone = slot>>8
+        if slot&255!=p or not 0<=zone<HAND or delta!=-1 or c!=code or card:
+            return None
+        owed[zone] = owed.get(zone,0)+int(i>=at)
+    for zone,units in owed.items():
+        if not counter_balance(s,packet,tail,zone,kind,units):
+            return None
+    if offered is None:
+        return amount
+    target = p,s.want[at][1]>>8,0
+    return target if offered.get(target)==target else None
 
 
 def hand_summon(s):
