@@ -396,15 +396,13 @@ def source_amount(s, count):
     return count
 
 
-def resolved_grave(s, packet, stop, actor, deck, grave):
+def resolved_grave(s, packet, stop, deck, grave):
     """Check the inventory after a link already resolved between prompts.
 
     An arrival serial stays with the same public copy. A grave departure
     can be promoted to the end before it leaves, so its index alone is
     insufficient. Compare the complete surviving order and any name tags.
     """
-    if not s.same_monster(s.want[s.cursor:stop],actor[:2]):
-        return False
     p,history = s.him,s.arrivals
     entries = [s.seat.stays.get(u) for u in grave]
     if any(not e or e[1:] != (p,GRAVE,s.card(u)) for u,e in zip(grave,entries)):
@@ -461,10 +459,45 @@ def resolved_grave(s, packet, stop, actor, deck, grave):
                for i,(serial,mid) in enumerate(pile.items()))
 
 
+def field_history(s, packet, start, stop, spot, mid):
+    """Match a face-up monster to the next public board, including a
+    later departure. A new occupant never proves the old one's identity.
+    The calling payment also checks the entire grave sequence.
+    """
+    p,z,_ = spot
+    current,departed = mid,False
+    for n in range(start,stop):
+        event,_,old,new,name = row = s.want[n]
+        if event != "CardMove":
+            if not s.same_monster([row],spot[:2]):
+                return False
+            continue
+        if place(old) == spot:
+            if (not current or name != current or not old>>14 & 1
+                    or place(new)[:2] != (p,GRAVE) or new>>14 != 1):
+                return False
+            current,departed = None,True
+        if place(new) == spot:
+            if (current or not name or new>>14 not in (1,3) or place(old)[:2] not in ((p,DECK),(p,EXTRA),(p,GRAVE))
+                    or row[1] != 3<<16 or n+2 >= stop or s.want[n+1] != ["RunSpSummon",new,0,0,name]
+                    or s.want[n+2][:3] != ["CutinSuccess",p,0] or s.want[n+2][4] != name
+                    or s.want[n+2][3] not in (4,0x4004)):
+                return False
+            current = name
+    board = packet["frame"]["board"]
+    cards = [c for c in board["cards"] if (c["player"],c["locate"]) == (p,z)]
+    if current is None:
+        return not cards and board["counts"][p][z] == 0
+    if not departed and start == s.cursor and board["counts"][p][z] != s.e("DuelGetCardNum",p,z):
+        return False
+    return (len(cards) == 1 and cards[0]["index"] == 0 and cards[0]["face_up"] is True
+            and cards[0]["card_id"] == current and board["counts"][p][z] == 1 + cards[0].get("overlay",0))
+
+
 def completed_equipment(s, packet, stop, z, mid):
     """The next seat question can be after the entire activation.
     Bound its cost by the first shuffle and matching single link, then
-    check that the paid amount is the Level actually summoned."""
+    require an observed negation or the matching Level actually summoned."""
     p,at = s.him,s.cursor
     if z >= 7 or packet["facts"].get("chain") != []:
         return None
@@ -473,8 +506,13 @@ def completed_equipment(s, packet, stop, z, mid):
         end += 1
     count = end-at
     link = [257*p,z,1,mid]
-    if (not 0 < count < 16 or end+9 > stop or s.want[end:end+4] != [
-            ["DeckShuffle",p,0,0,0],["ChainSet",*link],["ChainRun",*link],["ChainStep",257*p,z,0,mid]]):
+    if (not 0 < count < 16 or end+5 > stop or s.want[end:end+3] != [
+            ["DeckShuffle",p,0,0,0],["ChainSet",*link],["ChainRun",*link]]
+            or not field_history(s,packet,at,stop,(p,z,0),mid)):
+        return None
+    if s.want[end+3:end+5] == [["CardDisable",0,0,1,mid],["ChainEnd",*link]]:
+        return end
+    if end+9 > stop or s.want[end+3] != ["ChainStep",257*p,z,0,mid]:
         return None
     move,summon,success,shuffle,close = s.want[end+4:end+9]
     dst,monster = move[3:]
@@ -487,15 +525,7 @@ def completed_equipment(s, packet, stop, z, mid):
             or success[:3] != ["CutinSuccess",p,0] or success[3] not in (4,0x4004) or success[4] != monster
             or shuffle != ["DeckShuffle",p,0,0,0] or close != ["ChainEnd",*link]):
         return None
-    # A replacement with the same print in the same slot does not
-    # certify that the summoned instance is still the one we see.
-    spot = place(dst)
-    board = packet["frame"]["board"]
-    cards = [c for c in board["cards"] if (c["player"],c["locate"]) == spot[:2]]
-    if (len(cards) != 1 or cards[0]["index"] or not cards[0]["face_up"] or cards[0]["card_id"] != monster
-            or board["counts"][p][spot[1]] != 1 + cards[0].get("overlay",0)):
-        return None
-    return end if s.same_monster(s.want[end+9:stop],spot[:2]) else None
+    return end if field_history(s,packet,end+9,stop,place(dst),monster) else None
 
 
 def amount(s):
@@ -531,10 +561,10 @@ def amount(s):
                 and name and entries[0]["card_id"] == name
                 and board["counts"][p][zone] == s.e("DuelGetCardNum",p,zone)
                 == 1 + (entries[0].get("overlay",0) if zone < 7 else 0))
-    if board["my_player"] != 1-p or not visible(z,mid):
-        return None
     equip = s.waiting[2] == 330
     resolved = s.want[stop-1] != ["ChainSet",p*257,z,1,mid]
+    if board["my_player"] != 1-p or not resolved and not visible(z,mid):
+        return None
     if resolved:
         if not equip or not (end := completed_equipment(s,packet,stop,z,mid)):
             return None
@@ -567,7 +597,7 @@ def amount(s):
             or len(set(origin+pile)) != len(origin)+len(pile)):
         return None
     if resolved:
-        if not resolved_grave(s,packet,stop,(p,z,0),origin,pile):
+        if not resolved_grave(s,packet,stop,origin,pile):
             return None
     else:
         received = [x for x in board["cards"] if x["player"]==p and x["locate"]==dest

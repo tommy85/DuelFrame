@@ -156,6 +156,72 @@ class Numeric(unittest.TestCase):
         self.assertTrue(pending.observed_payment(s,[("DuelDlgSetResult",2)]))
         self.assertEqual(pending.word(s.e.work,pending.COST_MASK),4)
 
+    def test_negation_before_the_next_prompt_does_not_refund_a_public_cost(self):
+        s = self.prepare()
+        s.want.extend([["ChainRun",0,3,1,100],["CardDisable",0,0,1,100],["ChainEnd",0,3,1,100]])
+        s.asked[0]["end"] = len(s.want)
+        s.asked[0]["said"][0]["facts"]["chain"] = []
+        s.seat.stays = {18:(1,0,GRAVE,104)}
+        s.arrivals = SimpleNamespace(entered={1:1,2:2,3:3},movement={1:1,2:2,3:3},by_row={},raised={})
+        self.board["cards"].append(dict(player=0,locate=GRAVE,index=0,face_up=True,card_id=104))
+        self.assertEqual(pending.equipment_count(s),2)
+        for n,i in ((5,4),(6,3),(6,4),(7,2),(7,4)):
+            s.want[n][i] ^= 1
+            self.assertIsNone(pending.equipment_count(s))
+            s.want[n][i] ^= 1
+        self.board["counts"][0][DECK] += 1
+        self.assertIsNone(pending.equipment_count(s))
+
+    def test_later_departure_binds_the_summoned_card_even_when_its_slot_is_reused(self):
+        s = self.resolved()
+        n = len(s.want)
+        s.want.append(["CardMove",1<<24,slot(4),slot(GRAVE,2),103])
+        s.arrivals.entered[4] = n+1
+        s.arrivals.movement[4] = 4
+        s.asked[0]["end"] = len(s.want)
+        # The original snapshot still has this monster on the field.
+        self.assertIsNone(pending.equipment_count(s))
+        self.board["cards"][-1].update(locate=GRAVE,index=2)
+        counts = self.board["counts"][0]
+        counts[4],counts[GRAVE] = 0,3
+        self.assertEqual(pending.equipment_count(s),2)
+        s.want.extend([["CardMove",3<<16,slot(GRAVE,2),slot(4),104],
+                       ["RunSpSummon",slot(4),0,0,104],["CutinSuccess",0,0,4,104]])
+        s.asked[0]["end"] = len(s.want)
+        self.board["cards"].append(dict(player=0,locate=4,index=0,face_up=True,card_id=104))
+        counts[4],counts[GRAVE] = 1,2
+        del self.board["cards"][1]
+        self.board["cards"][1]["index"] = 0
+        self.board["cards"][2]["index"] = 1
+        self.assertIsNone(pending.equipment_count(s))
+        s.arrivals.by_row[n+1] = (1,0,GRAVE,104)
+        self.assertEqual(pending.equipment_count(s),2)
+        for i,j in ((n,4),(n,2),(n+1,4),(n+1,3),(n+2,1),(n+3,3),(n+3,4)):
+            s.want[i][j] ^= 1
+            self.assertIsNone(pending.equipment_count(s),(i,j))
+            s.want[i][j] ^= 1
+        s.arrivals.by_row[n+1] = (2,0,GRAVE,104)
+        self.assertIsNone(pending.equipment_count(s))
+
+    def test_stationary_source_keeps_its_actual_occupancy(self):
+        s = self.resolved()
+        self.board["cards"][0]["overlay"] = 1
+        self.board["counts"][0][3] = 2
+        self.assertIsNone(pending.equipment_count(s))
+
+    def test_a_later_departure_of_the_source_needs_its_exact_grave_entry(self):
+        s = self.resolved()
+        s.want.append(["CardMove",0,slot(3),slot(GRAVE,2),100])
+        s.asked[0]["end"] = len(s.want)
+        self.board["cards"][0].update(locate=GRAVE,index=2)
+        counts = self.board["counts"][0]
+        counts[3],counts[GRAVE] = 0,3
+        self.assertIsNone(pending.equipment_count(s))
+        s.arrivals.entered[4] = len(s.want)
+        self.assertEqual(pending.equipment_count(s),2)
+        self.board["cards"][0]["card_id"] = 103
+        self.assertIsNone(pending.equipment_count(s))
+
     def test_complete_link_is_required_when_the_response_window_was_skipped(self):
         s = self.resolved()
         for i,j in ((1,3),(3,1),(4,2),(5,4),(6,3),(7,1),(8,1),(9,4),(10,1),(11,4),(16,4)):
