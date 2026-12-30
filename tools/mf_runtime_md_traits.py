@@ -76,13 +76,15 @@ def detach_costs(script, code, effects):
         return [costs["0"], costs["1"]]
 
 
-OPTION_ENDINGS = {"不处理效果": 452, "结束": 452, "什么都不做": 452, "选两方适用": 418}
+OPTION_ENDINGS = {"不处理效果": 452, "结束": 452, "什么都不做": 452, "选两方适用": 418, "选择2方": 418}
 
 
 def indexed_options(compact, strings, code):
-    """Earlier scripts build the list and a parallel index table by
-    hand. Only accept an uninterrupted group of numbered branches
-    followed by one unconditional stop and a single direct selector."""
+    """Only accept a direct selection over parallel text and index rows.
+
+    A stop must be unconditional. A combined action needs the two
+    individual actions, possibly with one additional eligibility test.
+    """
     marker = "localoff=1localops={}localopval={}"
     call = "localop=Duel.SelectOption(tp,table.unpack(ops))"
     if compact.count(marker) != 1 or compact.count(call) != 1:
@@ -97,11 +99,19 @@ def indexed_options(compact, strings, code):
         return None
     branches = "".join(f"ifb{i}then{m[0]}end" for i, m in enumerate(entries[:-1], 1))
     lines = [int(m[2]) for m in entries]
-    if (body != branches + entries[-1][0] or lines != list(range(lines[0], lines[0]+len(lines)))
-            or any(i >= len(strings) or not strings[i] for i in lines)
-            or OPTION_ENDINGS.get(strings[lines[-1]]) != 452):
+    if (lines != list(range(lines[0], lines[0]+len(lines)))
+            or any(i >= len(strings) or not strings[i] for i in lines)):
         return None
-    return lines
+    label = OPTION_ENDINGS.get(strings[lines[-1]])
+    if label == 452 and body == branches + entries[-1][0]:
+        return lines
+    if label == 418 and len(lines) == 3:
+        guard = (r"ifb1andb2(?:andDuel\.IsExistingMatchingCard\("
+                 r"[\w.]+,tp,[\w+]+,[\w+]+,\d+,nil\))?then")
+        if re.fullmatch(re.escape(branches) + guard + re.escape(entries[-1][0])
+                        + r"end(?:ifoff==1thenreturnend)?", body):
+            return lines
+    return None
 
 
 def optional_lines(compact, strings, code=None):
