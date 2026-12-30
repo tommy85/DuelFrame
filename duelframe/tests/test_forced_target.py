@@ -76,8 +76,67 @@ class SingleTarget(unittest.TestCase):
             self.action["candidate_slot"] = [1,17,bad]
             self.assertFalse(one_target(self.data,self.facts))
 
+    def field(self, p=0):
+        self.scene(p)
+        self.facts.update(ask=["WaitInput",9,59,0],said=dict(text=101,mix=[]),
+                          activating=dict(player=p,zone=16,now=[p,16,0],card=18801,effect=12))
+        self.card.update(player=1-p,locate=3,face_up=True,card_id=14801)
+        self.data.update(prompt="WaitInput",subtype=9,selection=None,
+                         actions=[dict(api="target",args=[1-p,3,0,12],card_id=14801,text_id=0)])
+        self.data["cards"].append(dict(player=p,locate=16,index=0,face_up=True,card_id=18801))
+        counts = [[0]*18 for _ in range(2)]
+        counts[1-p][3] = counts[p][16] = 1
+        self.data["counts"] = counts
+
+    def test_first_visible_field_target_of_an_activation(self):
+        for p in (0,1):
+            self.field(p)
+            self.assertTrue(one_target(self.data,self.facts))
+            self.facts.update(ask=["WaitInput",9,18801,0],said=None)
+            self.assertTrue(one_target(self.data,self.facts))
+            for issue in ("occupied","hidden","moved","again","different source","unknown source",
+                          "extra row","pass","wrong command","wrong target","cancelable","locked",
+                          "resolving","wrong effect","another hint","deck","slot","missing",
+                          "own deck","other zone"):
+                with self.subTest(p=p,issue=issue):
+                    self.field(p)
+                    fs, data = self.facts, self.data
+                    row = data["actions"][0]
+                    if issue == "occupied": data["cards"].append(self.card.copy())
+                    if issue == "hidden": self.card["face_up"] = False
+                    if issue == "moved": fs["activating"]["now"][2] = 1
+                    if issue == "again": data["goes_on"] = True
+                    if issue == "different source": fs["activating"]["card"] += 1
+                    if issue == "unknown source": fs["activating"].pop("now")
+                    if issue == "extra row": data["actions"].append(row.copy())
+                    if issue == "pass": row["api"] = "pass"
+                    if issue == "wrong command": row["args"][3] = 3
+                    if issue == "wrong target": row["card_id"] += 1
+                    if issue == "cancelable": fs["ask"][3] = -1
+                    if issue == "locked": fs["locked"] = [[p,3,0]]
+                    if issue == "resolving": fs["resolving"] = 1
+                    if issue == "wrong effect": fs["ask"][2] = 42
+                    if issue == "another hint": fs["said"]["text"] = 58
+                    if issue == "deck": row["args"][1] = 15
+                    if issue == "slot": row["args"][2] = 1
+                    if issue == "missing": data["counts"][1-p][3] = 0
+                    if issue == "own deck": row["own_deck_candidate"] = True
+                    if issue == "other zone": row["origin"] = 16
+                    self.assertFalse(one_target(data,fs))
+
+    def test_equipment_target_matches_native_hint_and_select_card(self):
+        self.field()
+        self.card["player"] = self.data["actions"][0]["args"][0] = 0
+        self.data["counts"][1][3],self.data["counts"][0][3] = 0,1
+        self.check_row((0,3,0),22091647,"target",(0,3,0,12),(0,wire.MZONE,3,1),
+                       ["02030006020000","0f00000101017f17510100040301"],518)
+
     def test_seat_writes_one_target_and_returns_its_original_row(self):
         self.scene()
+        self.check_row((1,17,0),0,"list",(0,),(1,wire.REMOVED,0,wire.CLOSED),
+                       ["0f0000010101000000000120000a"])
+
+    def check_row(self, slot, code, api, args, at, expected, purpose=0):
         self.facts["field"] = []
         seat = Seat.__new__(Seat)
         seat.given, seat.asked, seat.main, seat.facts = None, None, [], self.facts
@@ -85,19 +144,21 @@ class SingleTarget(unittest.TestCase):
         seat.said = dict(seq=12)
         menu = np.zeros((1,6),dtype=np.uint8)
         menu[0,0] = MESSAGES.index(15)
-        semantic = [(15,0,0,None,(1,17,0),"list",(0,))]
+        semantic = [(15,0,code,None,slot,api,args)]
         now = Read(self.data, None, menu, None, semantic, [], [0])
         reader = SimpleNamespace(read=Mock(return_value=now), raw={}, answered=Mock(return_value=False))
         frame = dict(menu_aux=[[]], msg=15, context=[0]*8, aux=[0]*400)
+        if purpose:
+            frame["context"][2:5] = [1,purpose >> 8,purpose & 255]
         convert = SimpleNamespace(frame=Mock(return_value=frame), done=[], going=False, summon=False,
                                   limit=False, attachments=Mock(return_value=()), answered=Mock())
         seat.open = SimpleNamespace(reader=reader,convert=convert,rows=0,places={},plan=())
         seat.teller = SimpleNamespace(me=0, player=lambda x:x, hear=Mock(return_value=[]), told=0,
                                       board=dict(turn_player=1), cards=SimpleNamespace(art={},stats={}),
-                                      slots={(1,17,0):(1,wire.REMOVED,0,wire.CLOSED)})
+                                      slots={slot:at})
         seat.cards = seat.teller.cards
         self.assertIsInstance(seat.ask(),Question)
-        self.assertEqual(seat.news(), [bytes.fromhex("0f0000010101000000000120000a")])
+        self.assertEqual(seat.news(), list(map(bytes.fromhex,expected)))
         self.assertEqual(seat.answer(bytes([1,0])),0)
         self.assertEqual(seat.given,(12,0))
         self.assertEqual(seat.news(),[])

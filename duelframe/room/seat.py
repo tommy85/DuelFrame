@@ -16,14 +16,15 @@ from typing import NamedTuple
 
 from ..layout import MESSAGES
 from ..md import seat as md
-from ..md.request import LIST
-from ..md.view import BANISHED, DECK, GRAVE
+from ..md.request import LIST, words
+from ..md.view import BANISHED, DECK, GRAVE, HAND, PURPOSE
 from . import covered, wire
 from .ask import Question, follow, typed_group
 from .tell import Teller
 
 WON = {"Win": 0, "Lose": 1, "Draw": 2}
 REASONS = {1: 1, 2: 2, 3: 3, 4: 0}  # LP, no deck, time-out, surrender
+EQUIP_SELECTOR, HINTMSG_EQUIP = 59, 518  # WaitInput 9 selector and native selection purpose
 
 
 def disclosure_grave(data,p):
@@ -140,6 +141,41 @@ def mandatory_disclosure(question):
         return [grave[i] for i in sorted(grave,reverse=True)]+deck
 
 
+def field_target(data, facts, actor, row):
+    """A single face-up target during activation, before any picks.
+
+    The command names the source, or uses the generic equip selector
+    with an explicit equip hint. A vacant place is never a card.
+    """
+    ask = facts["ask"]
+    source, now = actor.get("card"), actor.get("now")
+    if (data.get("subtype") != 9 or data.get("selection") is not None
+            or not isinstance(ask,list) or len(ask) != 4 or ask[:2] != ["WaitInput",9]
+            or any(type(x) is not int for x in ask[1:]) or ask[3] != 0
+            or type(source) is not int or source <= 0
+            or not isinstance(now,(tuple,list)) or len(now) != 3 or any(type(x) is not int for x in now)
+            or now[0] != data["me"] or not 0 <= now[1] <= BANISHED or now[2] < 0
+            or ask[2] != source and not (ask[2] == EQUIP_SELECTOR
+                                         and PURPOSE.get(words(facts.get("said"))) == HINTMSG_EQUIP)
+            or row.get("api") != "target" or row.get("text_id") != 0 or row.get("own_deck_candidate")
+            or row.get("candidate_slot") is not None or row.get("candidate_pile") is not None):
+        return False
+    args = row.get("args")
+    if not isinstance(args,(list,tuple)) or len(args) != 4 or any(type(x) is not int for x in args):
+        return False
+    p,z,i,cmd = args
+    if (p not in (0,1) or not 0 <= z < HAND or i != 0 or cmd != 12 or row.get("origin",z) != z
+            or type(row.get("card_id")) is not int or row["card_id"] <= 0):
+        return False
+    for slot, mid in ((now,source), (args[:3],row["card_id"])):
+        count = data["counts"][slot[0]][slot[1]]
+        occupants = [c for c in data["cards"] if (c["player"],c["locate"],c["index"]) == tuple(slot)]
+        if (type(count) is not int or not slot[2] < count or len(occupants) != 1
+                or occupants[0]["card_id"] != mid or occupants[0]["face_up"] is not True):
+            return False
+    return True
+
+
 def one_target(data, facts):
     """A required single target is still a native SELECT_CARD.
 
@@ -150,13 +186,17 @@ def one_target(data, facts):
     me = data.get("me")
     actor = facts.get("activating")
     if (type(me) is not int or me not in (0,1) or not actor or actor.get("player") != me
-            or facts.get("resolving") or facts.get("locked")
-            or facts.get("ask") != ["RunList", me, LIST, 0] or data.get("prompt") != "RunList"
-            or data.get("subtype") != LIST or "joined" in data or data.get("goes_on")
-            or data.get("selection") != dict(count=1, min=1, max=1, multi=False, picked=[])
+            or facts.get("resolving") or facts.get("locked") or not facts.get("ask")
+            or "joined" in data or data.get("goes_on")
             or len(data["actions"]) != 1):
         return False
     row = data["actions"][0]
+    if data.get("prompt") == "WaitInput":
+        return field_target(data, facts, actor, row)
+    if (facts.get("ask") != ["RunList", me, LIST, 0] or data.get("prompt") != "RunList"
+            or data.get("subtype") != LIST
+            or data.get("selection") != dict(count=1, min=1, max=1, multi=False, picked=[])):
+        return False
     slot = row.get("candidate_slot")
     if (row.get("api") != "list" or row.get("args") != [0] or row.get("text_id")
             or row.get("own_deck_candidate") or not isinstance(slot, (list,tuple)) or len(slot) != 3
