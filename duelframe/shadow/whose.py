@@ -3,7 +3,7 @@
 import collections
 import itertools
 
-from .base import DECK, EXTRA, EXTRA_MONSTERS, FILLER, FILLERS, GRAVE, HAND, OUT, Drawn, Lost, Off
+from .base import CARD_TYPES, DECK, EXTRA, EXTRA_MONSTERS, FILLER, FILLERS, GRAVE, HAND, MONSTER, OUT, SLOTS, Drawn, Lost, Off
 from .ledger import place
 from .piles import current
 
@@ -478,6 +478,135 @@ class Whose:
             if view == "CardMove":
                 piles[p, z].remove(uid)
 
+    def ordered_top(self, q, items):
+        """An ordered view of the other deck identifies each shown
+        position. A known card outside the display must retain its name.
+        The ordering the player will choose is not evidence here."""
+        from .eligibility import available
+        from .piles import resolving_link
+        p = self.him
+        if (self.waiting[:2] != ("RunList",self.me) or not 7 <= self.waiting[2] < 39
+                or (q.get("facts",{}).get("said") or {}).get("text") != 245):
+            return None
+        frame,facts = q["frame"],q["facts"]
+        rows,n = frame["choices"],len(items)
+        if (not items or not any(x[2]==DECK for x in items)
+                or all(x[2]==DECK and x[1] and x[1]&1==self.me for x in items)):
+            return None
+        if (frame.get("window")!="RunList" or frame.get("subtype")!=self.waiting[2]
+                or any(len(x)!=6 or x[2]!=DECK or type(x[1]) is not int or x[1]<=0 or x[1]&1!=p
+                       or type(x[4]) is not int or x[4]&0x803F!=0x8004 for x in items)):
+            return False
+        board = frame["board"]
+        link = resolving_link(self.public,self.me)
+        offer = self.e.list()
+        resolving = [x for x in facts.get("chain",()) if x.get("state")==1]
+        if (not link or facts.get("resolving")!=link[2] or self.cursor<2 or not self.stack
+                or len(resolving)!=1 or any(resolving[0].get(k)!=self.public.chain[link[2]-1].get(k)
+                                           for k in ("player","zone","card","effect","number"))
+                or (offer["multi"],offer["min"],offer["max"]) != (1,n,n)
+                or self.want[self.cursor-2:self.cursor] !=
+                   [["ChainRun",*link],["ChainStep",link[0],link[1],0,link[3]]]
+                or not self.uids[self.cursor-2] or self.public.chain[link[2]-1]["uid"]!=self.uids[self.cursor-2]
+                or self.public.said!=facts["said"] or self.public.shown[DECK][p]
+                or self.waiting!=("RunList",self.me,n+6,0,self.me) or facts["ask"]!=list(self.waiting[:4])
+                or board.get("my_player")!=self.me or len(rows)!=n
+                or frame.get("selection")!=dict(min=n,max=n,count=n,multi=True,picked=[])
+                or any(r.get("api")!="pick" or r.get("args")!=[i] or r.get("own_deck_candidate") is not False
+                       or type(r.get("card_id")) is not int or r["card_id"] not in CARD_TYPES
+                       or r["card_id"] in EXTRA_MONSTERS
+                       or any(r.get(k) is not None for k in ("candidate_slot","candidate_pile","origin"))
+                       for i,r in enumerate(rows))):
+            return False
+        deck = self.pile(p,DECK)
+        point = self.stack[-1]
+        if (not point.ways or not 0 <= point.cursor <= self.cursor-2
+                or board["counts"][p][DECK]!=len(deck) or not all(deck) or len(set(deck))!=len(deck)
+                or len(deck)!=self.e("DuelGetCardNum",p,DECK) or any(u&1!=p for u in deck)
+                or [x[1] for x in items]!=deck[:n] or any(x[0]!=self.card(x[1]) for x in items)):
+            return False
+        # No position known since the last shuffle may be overwritten.
+        # Cards subsequently placed on the bottom keep their positions.
+        bottom = 0
+        for at in range(self.cursor-1,-1,-1):
+            view,a,b,c,_ = self.want[at]
+            if view=="DeckShuffle" and a==p:
+                break
+            if view=="CardLockon" and (a&1,b&255)==(p,DECK):
+                return False
+            if view=="CardMove" and (p,DECK) in (place(b)[:2],place(c)[:2]):
+                if (not a & 1<<26 or place(c)[:2]!=(p,DECK) or place(b)[:2]==(p,DECK)
+                        or at>=point.cursor):
+                    return False
+                bottom += 1
+                uid = self.uids[at]
+                if (bottom>len(deck) or not uid or uid!=deck[-bottom]
+                        or self.want[at][4] and self.want[at][4]!=self.card(uid)):
+                    return False
+        else:
+            return False
+        if (at>=point.cursor or n+bottom>len(deck)
+                or any(r["end"]>at and r["end"]<self.cursor and r["ask"][0]=="RunList"
+                       and (r["said"][0]["facts"].get("said") or {}).get("text")==245 for r in self.asked)):
+            return False
+        # Reapply the last answer with just this prefix ordered. Require
+        # a matching saved deck so no intervening movement is reversed.
+        start = SLOTS[DECK][p]
+        low = point.low
+        if any(not any(low[k:k+2]) or low[k+3]*2+(low[k+2]&1)!=u
+               for i,u in enumerate(deck) for k in (start+4*i,)):
+            return False
+        names = [r["card_id"] for r in rows]
+        # The two sources of earlier disclosures can be populated at
+        # different times. One must never silently overwrite the other.
+        proven = set()
+        for u in deck:
+            evidence = {mid for mid in (self.real(u),self.shown.get(u)) if mid}
+            if evidence:
+                if evidence != {self.card(u)}:
+                    return False
+                proven.add(u)
+        if [x[0] for x in items]==names:
+            return None
+        pool = deck[:len(deck)-bottom]
+        free = set(available(self,DECK,MONSTER))-proven
+        movable = {u for u in pool if u not in self.held and self.stay.get(u,-1)<self.cursor
+                   and (self.cursor,u) not in self.excluded}
+        fixed = movable & proven
+        if not set(deck[:n]) <= fixed|free:
+            return False
+        # Reserve existing matches first, then use unbound slots for
+        # missing names. Commit only after the whole group is feasible.
+        plan = [None]*n
+        used = set()
+        for i,mid in enumerate(names):
+            if self.card(deck[i])==mid and deck[i] not in free:
+                plan[i]=deck[i]
+                used.add(deck[i])
+        for i,mid in enumerate(names):
+            if plan[i] is not None:
+                continue
+            matches = [u for u in pool if u in fixed and u not in used and self.card(u)==mid]
+            if len(matches)>1:
+                return False
+            if matches:
+                plan[i] = matches[0]
+                used.add(matches[0])
+        spare = iter(u for u in pool if u in free and u not in used)
+        plan = [u or next(spare,None) for u in plan]
+        if not all(plan):
+            return False
+        for i,u in enumerate(plan):
+            j = deck.index(u)
+            if i!=j:
+                self.exchange(p,DECK,i,j,point)
+                deck[i],deck[j] = deck[j],deck[i]
+            if u in free:
+                self.name(u,names[i])
+            self.shown[u] = names[i]
+        self.stats["opposing deck prefix bound by ordered display"] += 1
+        return True
+
     def listed(self, q, tried):
         """The names of his cards that a list shows me: whether one was not known so."""
         if self.waiting[0] != "RunList":
@@ -487,6 +616,10 @@ class Whose:
         key = "shown", q["seq"], tuple((x[0], x[1]) for x in items)
         if tried[key]:
             return False
+        if (ordered := self.ordered_top(q,items)) is not None:
+            if ordered:
+                tried[key] += 1
+            return ordered
         full_extra = (len(items) == self.e("DuelGetCardNum", self.him, EXTRA) == sum(left.values())
                       and all(x[2] == EXTRA and x[1] > 0 and x[1] & 1 == self.him for x in items))
         for card, uid, *_ in items:

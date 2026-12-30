@@ -1,0 +1,107 @@
+"""An actual order prompt discloses a deck prefix, not a complete hidden deck."""
+from collections import Counter
+from types import SimpleNamespace
+import struct
+import unittest
+from unittest.mock import Mock, patch
+
+from duelframe.shadow import base, whose
+from duelframe.shadow.shadow import Shadow
+
+
+class OrderedView(unittest.TestCase):
+    def setUp(self):
+        s = self.s = Shadow.__new__(Shadow)
+        s.me,s.him,s.cursor = 1,0,5
+        s.asked,s.held,s.stay,s.excluded,s.shown,s.stats = [],set(),{},{},{},Counter()
+        s.want = [["DeckShuffle",0,0,0,0],["CardMove",1<<26,16416,30,98],
+                  ["ChainSet",257,4,1,77],["ChainRun",257,4,1,77],["ChainStep",257,4,0,77]]
+        s.uids = [0,12,7,7,0]
+        s.waiting = ("RunList",1,9,0,1)
+        self.point = SimpleNamespace(cursor=3,ways=[[]],low=bytearray(base.LOW))
+        s.stack = [self.point]
+        s.e = Mock(return_value=5)
+        s.e.list.return_value = dict(multi=1,min=3,max=3)
+        link = dict(number=1,player=1,zone=4,card=77,effect=11,state=1)
+        s.public = SimpleNamespace(said=dict(text=245,mix=[]),resolving=1,chain=[dict(link,uid=7)],
+                                   shown={base.DECK:({}, {})})
+        self.deck = [2,4,6,8,12]
+        self.names = {2:base.MONSTER,4:99,6:base.MONSTER,8:base.MONSTER,12:98}
+        s.pile = lambda p,z:self.deck[:]
+        s.card,s.name = self.names.__getitem__,self.names.__setitem__
+        s.real = {4:99,12:98}.get
+        s.way,s.loose = lambda u:0,lambda u:self.names[u]==base.MONSTER and u not in s.shown
+        self.start = base.SLOTS[base.DECK][0]
+        for i,u in enumerate(self.deck):
+            struct.pack_into("<HBB",self.point.low,self.start+4*i,self.names[u],0,u>>1)
+        def exchange(p,z,i,j,point):
+            self.assertIs(self.point,point)
+            self.deck[i],self.deck[j] = self.deck[j],self.deck[i]
+            a,b = self.start+4*i,self.start+4*j
+            point.low[a:a+4],point.low[b:b+4] = point.low[b:b+4],point.low[a:a+4]
+        s.exchange = exchange
+        self.items = [[self.names[u],u,base.DECK,0,0x8804,0] for u in self.deck[:3]]
+        s.items = lambda:self.items
+        counts = [[0]*18 for _ in range(2)]
+        counts[0][base.DECK] = 5
+        self.rows = [dict(api="pick",args=[i],own_deck_candidate=False,card_id=mid)
+                     for i,mid in enumerate([91,92,91])]
+        self.q = dict(seq=9,facts=dict(ask=list(s.waiting[:4]),chain=[link],resolving=1,said=s.public.said),
+                      frame=dict(window="RunList",subtype=9,board=dict(my_player=1,counts=counts),choices=self.rows,
+                                 selection=dict(count=3,min=3,max=3,multi=True,picked=[])))
+        table = patch.dict(whose.CARD_TYPES,{91:1,92:1,98:1,99:1})
+        table.start()
+        self.addCleanup(table.stop)
+
+    def test_bound_copy_can_move_but_cannot_change_identity(self):
+        self.assertTrue(self.s.ordered_top(self.q,self.items))
+        self.assertEqual(self.deck,[2,6,8,4,12])
+        self.assertEqual([self.names[u] for u in self.deck],[91,92,91,99,98])
+        self.assertEqual(self.s.shown,{2:91,6:92,8:91})
+        self.assertEqual([self.point.low[self.start+4*i+3]*2 for i in range(5)],self.deck)
+
+    def test_inconsistent_list_or_bottom_history_cannot_fall_back_to_naming(self):
+        before = self.names.copy()
+        for obj,k,v in ((self.items[0],1,0),(self.items[1],2,base.HAND),(self.items[0],4,4),
+                        (self.items[0],0,101),(self.q["frame"],"subtype",7),(self.q["frame"],"window","WaitInput"),
+                        (self.rows[1],"card_id",next(iter(whose.EXTRA_MONSTERS))),
+                        (self.s.uids,1,8),(self.s.want[1],4,99)):
+            with self.subTest(key=k,value=v):
+                old = obj[k]
+                obj[k] = v
+                self.assertFalse(self.s.listed(self.q,Counter()))
+                obj[k] = old
+                self.assertEqual(self.names,before)
+                self.assertFalse(self.s.shown)
+                self.assertEqual(self.deck,[2,4,6,8,12])
+
+    def test_conflicting_previous_disclosures_never_rename_an_instance(self):
+        self.s.shown[4] = 91
+        for names in ([99,92,91],[91,99,92],[x[0] for x in self.items]):
+            for row,name in zip(self.rows,names):
+                row["card_id"] = name
+            self.assertFalse(self.s.listed(self.q,Counter()))
+            self.assertEqual(self.s.shown,{4:91})
+            self.assertEqual(self.names[4],99)
+            self.assertEqual(self.deck,[2,4,6,8,12])
+
+    def test_whole_group_planned_before_any_binding(self):
+        frame = self.q["frame"]
+        before = self.names.copy()
+        for obj,change in ((self.rows[0],dict(own_deck_candidate=True)),(self.rows[2],dict(args=[1])),
+                           (frame["selection"],dict(picked=[0])),(self.q["facts"],dict(resolving=2)),
+                           (self.s.e.list.return_value,dict(min=1)),(self.q["facts"]["chain"][0],dict(state=2)),
+                           (self.names,{8:100}),(self.s.public.shown[base.DECK][0],{2:0})):
+            with patch.dict(obj,change):
+                self.assertFalse(self.s.ordered_top(self.q,self.items))
+            self.assertEqual(self.deck,[2,4,6,8,12])
+            self.assertEqual(self.names,before)
+        self.s.held.add(4)
+        self.assertFalse(self.s.ordered_top(self.q,self.items))
+        self.s.held.clear()
+        self.s.want[1][1] = 0
+        self.assertFalse(self.s.ordered_top(self.q,self.items))
+        self.s.want[1][1] = 1<<26
+        self.point.low[self.start+3] = 19
+        self.assertFalse(self.s.ordered_top(self.q,self.items))
+        self.assertFalse(self.s.shown)
