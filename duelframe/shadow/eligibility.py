@@ -676,14 +676,55 @@ def first_source(s, player, zone, card):
     return bool(uid and s.card(uid) == card and (not announced or announced.get("uid") == uid))
 
 
+def lower_field_links(s, start, board, links, trigger, payer):
+    """Reconcile earlier live links, their public field locations and
+    their original target handles. A target can be the trap just flipped.
+    No prior target may have already changed slots or left the field."""
+    live = s.public.chain
+    if len(links) != len(live):
+        return False
+    if not live:
+        return True
+    previous = live[-1]
+    if (not start or previous["player"] != s.me or s.uids[start-1] != previous.get("uid")
+            or s.want[start-1] != ["ChainSet",s.me*257,previous["zone"],len(live),previous["card"]]):
+        return False
+    # The complete adjacent group is authoritative. A tail of the
+    # announced locks could omit the very card being responded to.
+    locked = previous["targets"]
+    before = start-2-len(locked)
+    if (before >= 0 and s.want[before][0] == "CardLockon" and s.want[before][3] == 0
+            or len({target["uid"] for target in locked}) != len(locked)
+            or len({tuple(target["slot"]) for target in locked}) != len(locked)):
+        return False
+    for distance,target in enumerate(reversed(locked),2):
+        side,zone,index = target["slot"]
+        if (distance > start or s.uids[start-distance] != target["uid"]
+                or s.want[start-distance] != ["CardLockon",side,zone | index<<8,0,0]):
+            return False
+    for i,(local,shown) in enumerate(zip(live,links),1):
+        side,z,uid = local["player"],local["zone"],local["uid"]
+        origin = [side,z,0]
+        if (i != local["number"] or local["state"] or uid in (trigger,payer) or not 0 <= z < HAND
+                or shown.get("now") != origin or not visible_source(s,board,origin,uid,local["card"])
+                or any(shown.get(k) != local[k] for k in ("number","player","zone","card","effect","state"))
+                or not isinstance(shown.get("targets"),list) or len(local["targets"]) != len(shown["targets"])):
+            return False
+        for locked,slot in zip(local["targets"],shown["targets"]):
+            if (list(locked["slot"]) != slot or not 0 <= slot[1] < HAND or locked["uid"] == payer
+                    or not visible_object(s,board,slot,locked["uid"],exposed=locked["uid"]!=trigger)):
+                return False
+    return True
+
+
 def tribute_on_flip(s, at, end):
     """A trap's initial activation has no numbered effect yet. A
-    publicly paid Tribute and its matching first link prove the hidden
+    publicly paid Tribute and its matching link prove the hidden
     deck check passed, including when our response will negate it."""
     start = end-4
     if (not 0 <= start <= at <= start+2 or end > len(s.want) or s.next >= len(s.asked)
             or s.next and s.asked[s.next-1]["end"] > start
-            or s.public.resolving or s.public.chain or getattr(s.public,"locked",None) != []):
+            or s.public.resolving or getattr(s.public,"locked",None) != []):
         return False
     q = s.asked[s.next]
     if q["end"] != end or not q.get("said") or q.get("ask") != ["RunDialog",4,1,3]:
@@ -693,12 +734,13 @@ def tribute_on_flip(s, at, end):
     _,z,_ = place(flip[1])
     _,source,_ = place(move[2])
     mid,paid = flip[4],move[4]
+    number = len(s.public.chain)+1
     if (not 7 <= z <= 11 or not 0 <= source < 7 or CARD_TYPES.get(mid) != 4
             or flip != ["CardFlipTurn",p | z<<1 | 1<<14,1,0,mid]
             or act != ["CardHappen",flip[1],mid,0,mid]
             or move[:2] != ["CardMove",1<<24 | 8<<16] or not paid
             or place(move[2]) != (p,source,0) or move[2]>>14 not in (1,3)
-            or link != ["ChainSet",p*257,z,1,mid]):
+            or link != ["ChainSet",p*257,z,number,mid]):
         return False
     packet = q["said"][0]
     frame,facts = packet["frame"],packet["facts"]
@@ -715,7 +757,9 @@ def tribute_on_flip(s, at, end):
             or board["my_player"] != s.me or board["turn"] != s.e("DuelGetTurnNum")
             or board["phase"] != s.e("DuelGetCurrentPhase") or board["turn_player"] != s.e("DuelWhichTurnNow")
             or facts.get("locked") != [] or facts.get("activating") is not None or facts.get("resolving") is not None
-            or facts.get("chain") != [dict(number=1,player=p,zone=z,card=mid,effect=0,state=0,targets=[],now=[p,z,0])]
+            or not facts.get("chain") or facts["chain"][-1] !=
+               dict(number=number,player=p,zone=z,card=mid,effect=0,state=0,targets=[],now=[p,z,0])
+            or not lower_field_links(s,start,board,facts["chain"][:-1],uid,payer)
             or not facts.get("happened") or facts["happened"][-1] !=
                dict(player=p,zone=z,turn=board["turn"],card=mid,effect=0)
             or not visible_source(s,board,(p,z,0),uid,mid,exposed=False)

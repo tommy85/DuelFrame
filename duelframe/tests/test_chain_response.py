@@ -134,6 +134,74 @@ class FieldResponse(unittest.TestCase):
             self.assertFalse(s.force.unknown)
             self.assertFalse(s.force.wild.value)
 
+    def response_tribute(self, zone):
+        s = self.tribute()
+        target = (1,zone,0)
+        s.public.chain = [dict(player=0,zone=7,uid=2,number=1,card=89,effect=11,state=0,
+                               targets=[dict(slot=target,uid=3 if zone==9 else 9)])]
+        self.chain[0]["number"] = 2
+        self.chain.insert(0, dict(player=0,zone=7,number=1,card=89,effect=11,state=0,
+                                  now=[0,7,0],targets=[list(target)]))
+        self.facts["happened"].insert(0,dict(turn=2,player=0,zone=7,card=89,effect=11))
+        s.want[:1] = [["CardLockon",1,zone,0,0],["ChainSet",0,7,1,89]]
+        s.want[-1][3] = 2
+        s.uids[:1] = [3 if zone==9 else 9,2]
+        s.cursor = 2
+        s.asked[0]["end"] = len(s.want)
+        s.uid = lambda *slot:{(0,7,0):2,(1,9,0):3,(1,2,0):5,(1,16,0):7,(1,3,0):9}.get(slot,0)
+        s.card = {2:89,3:90,5:91,7:92,9:93}.get
+        self.board["cards"].append(dict(player=1,locate=3,index=0,face_up=True,card_id=93))
+        self.board["counts"][1][3] = 1
+        get = s.e.side_effect
+        s.e.side_effect = lambda op,*args:int(args!=(1,9,0) or s.cursor>=4) if op=="DuelGetCardFace" else get(op,*args)
+        return s
+
+    def test_an_existing_link_can_target_the_flipped_card_or_another_field_card(self):
+        for zone in (9,3):
+            s = self.response_tribute(zone)
+            self.assertTrue(checks.tribute_on_flip(s,2,6))
+            s.cursor = 3
+            self.assertTrue(checks.tribute_on_flip(s,3,6))
+            s.cursor = 4
+            s.public.activating = dict(player=1,zone=9,card=90,effect=0,uid=3)
+            self.assertTrue(checks.tribute_on_flip(s,4,6))
+
+    def test_each_target_and_source_keeps_its_handle_through_the_response(self):
+        for zone in (9,3):
+            s = self.response_tribute(zone)
+            for i in (0,1):
+                s.uids[i] += 2
+                self.assertFalse(checks.tribute_on_flip(s,2,6))
+                s.uids[i] -= 2
+            for row,k in ((0,1),(0,2),(0,3),(1,2),(1,3),(1,4),(5,3)):
+                s.want[row][k] ^= 1
+                self.assertFalse(checks.tribute_on_flip(s,2,6))
+                s.want[row][k] ^= 1
+            for key,bad in (("state",1),("card",91),("effect",0),("now",[0,8,0]),
+                            ("number",2),("targets",[[1,2,0]]),("targets",[])):
+                with patch.dict(self.chain[0],{key:bad}):
+                    self.assertFalse(checks.tribute_on_flip(s,2,6))
+            with patch.dict(s.public.chain[0]["targets"][0],uid=5):
+                self.assertFalse(checks.tribute_on_flip(s,2,6))
+            self.assertTrue(checks.tribute_on_flip(s,2,6))
+
+    def test_missing_or_repeated_targets_cannot_hide_a_lock_before_the_link(self):
+        s = self.response_tribute(9)
+        with patch.dict(s.public.chain[0],targets=[]),patch.dict(self.chain[0],targets=[]):
+            self.assertFalse(checks.tribute_on_flip(s,2,6))
+        s.want.insert(0,["CardLockon",1,3,0,0])
+        s.uids.insert(0,9)
+        s.cursor,s.asked[0]["end"] = 3,7
+        self.assertFalse(checks.tribute_on_flip(s,3,7))
+        s.public.chain[0]["targets"].insert(0,dict(slot=(1,3,0),uid=9))
+        self.chain[0]["targets"].insert(0,[1,3,0])
+        self.assertTrue(checks.tribute_on_flip(s,3,7))
+        s.want[0] = s.want[1]
+        s.uids[0] = s.uids[1]
+        for link in (s.public.chain[0],self.chain[0]):
+            link["targets"][0] = link["targets"][1]
+        self.assertFalse(checks.tribute_on_flip(s,3,7))
+
     def test_paid_response_has_one_activation_and_one_confirmation(self):
         s = self.prepare()
         self.assertEqual(checks.field_response(s,1,paid=True),3)
