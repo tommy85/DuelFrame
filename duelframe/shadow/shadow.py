@@ -1693,6 +1693,51 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             self.name(uid, effect[4])
             self.stats["public effect identified the draw"] += 1
 
+    def unreported_draw_order(self, saved, event):
+        """After the opposite player's normal draw the private engine
+        may shuffle though the observed hand did not. Preserve the old
+        local handles and the new draw. Do not look up a single name."""
+        start,before = saved
+        p,i = self.him,self.cursor
+        if (event!=("HandShuffle",p,0,0) or i!=start+1 or i<3
+                or self.next>=len(self.asked) or self.due is not None
+                or self.public.chain or self.public.activating or self.public.resolving):
+            return False
+        question = self.asked[self.next]
+        dest = p | HAND<<1 | len(before)<<6
+        if (question["end"]!=i or question["ask"]!=["RunDialog",4,1,1] or not question.get("said")
+                or self.next and self.asked[self.next-1]["end"]>i-3
+                or self.public.placed!=dest
+                or self.want[i-3:i]!=[["TurnChange",p,0,0,0],["PhaseChange",p,0,0,0],
+                                      ["CardMove",9<<16,p|DECK<<1,dest,0]]):
+            return False
+        packet = question["said"][0]
+        facts,frame = packet["facts"],packet["frame"]
+        board = frame["board"]
+        if (facts.get("ask")!=question["ask"] or facts.get("hand")!=[] or facts.get("chain")!=[]
+                or facts.get("locked")!=[] or facts.get("activating") is not None or facts.get("resolving") is not None
+                or (frame.get("window"),frame.get("subtype"))!=("RunDialog",4)
+                or (board["my_player"],board["turn_player"],board["phase"])!=(self.me,p,0)
+                or board["turn"]!=self.e("DuelGetTurnNum") or self.e("DuelGetCurrentPhase")!=0
+                or self.e("DuelWhichTurnNow")!=p or board["counts"][p][HAND]!=len(before)+1
+                or board["counts"][p][DECK]!=self.e("DuelGetCardNum",p,DECK)
+                or any((x["player"],x["locate"])==(p,HAND) for x in board["cards"])):
+            return False
+        wanted = (*before,self.uids[start])
+        actual = self.pile(p,HAND)
+        if (not all(wanted) or len(set(wanted))!=len(wanted) or sorted(wanted)!=sorted(actual)
+                or any(u&1!=p for u in wanted)
+                or any(self.e("DuelGetHandCardOpen",p,j)&255 or self.e("DuelGetCardFace",p,HAND,j)&255
+                       for j in range(len(actual)))):
+            return False
+        for j,u in enumerate(wanted):
+            if actual[j]!=u:
+                k = actual.index(u)
+                self.exchange(p,HAND,j,k)
+                actual[j],actual[k] = actual[k],actual[j]
+        self.stats["normal draw kept unshuffled hand"] += 1
+        return True
+
     def drawn_hand(self, callback, asked):
         """The draw can be followed by a visible shuffle absent from
         the local engine. Reconcile it only at the observed question
@@ -1703,19 +1748,45 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 or asked[0] not in ("RunDialog", "WaitInput") or self.public.chain):
             return
         question = self.asked[self.next]
-        p = self.want[i-1][3] & 1
+        closing = self.want[i-1][0] == "ChainEnd"
+        if closing and i<4:
+            return
+        draw = i-1-int(closing)
+        p = self.want[draw][3] & 1
         if (i + 1 != question["end"] or tuple(question["ask"]) != asked[:4]
                 or self.want[i] != ["HandShuffle", p, 0, 0, 0]):
             return
-        view, reason, src, dest, card = self.want[i-1]
-        if (view != "CardMove" or reason != 9 << 16 or self.public.placed != dest
+        view, reason, src, dest, card = self.want[draw]
+        if (view != "CardMove" or reason != 9 << 16 or not closing and self.public.placed != dest
                 or place(src)[:2] != (p, DECK) or place(dest)[:2] != (p, HAND)):
             return
-        board = question["said"][0]["frame"]["board"]
-        if (board["my_player"] != self.me or board["turn_player"] != p or board["phase"] != 0
-                or self.e("DuelWhichTurnNow") != p or self.e("DuelGetCurrentPhase") != 0
+        packet = question["said"][0]
+        board = packet["frame"]["board"]
+        if (board["my_player"] != self.me or board["turn_player"] != p or not closing and board["phase"] != 0
+                or self.e("DuelWhichTurnNow") != p or self.e("DuelGetCurrentPhase") != board["phase"]
                 or self.e("DuelGetTurnNum") != board["turn"]):
             return
+        if closing:
+            # An effect draw may defer the shuffle to the end of
+            # resolution. Match the link and the drawn object first.
+            _,owner,z,n,mid = self.want[i-1]
+            f = packet["facts"]
+            if p!=self.me or self.next and self.asked[self.next-1]["end"]>draw-2:
+                return
+            handles = self.pile(p,HAND)
+            if (n!=1 or owner!=257*p or not mid or not self.uids[i-1]
+                    or not handles or not all(handles) or len(set(handles))!=len(handles)
+                    or self.uids[i-1] in handles or handles[-1]!=self.uids[draw] or self.card(self.uids[i-1])!=mid
+                    or any(self.uid(p,HAND,j)!=u for j,u in enumerate(handles))
+                    or self.uids[draw-2]!=self.uids[i-1] or self.public.placed is not None
+                    or self.want[draw-2:draw]!=[["ChainRun",owner,z,n,mid],["ChainStep",owner,z,0,mid]]
+                    or src!=p | DECK<<1 or dest>>14 or f.get("ask")!=question["ask"]
+                    or (packet["frame"].get("window"),packet["frame"].get("subtype"))!=asked[:2]
+                    or f.get("chain")!=[] or f.get("locked")!=[] or f.get("activating") is not None
+                    or f.get("resolving") is not None or self.uid(*place(dest))!=self.uids[draw]
+                    or not self.uids[draw] or self.card(self.uids[draw])!=card
+                    or self.e("DuelGetCardNum",p,DECK)!=board["counts"][p][DECK]):
+                return
         count = board["counts"][p][HAND]
         if self.e("DuelGetCardNum", p, HAND) != count or place(dest)[2] + 1 != count:
             return
@@ -1724,6 +1795,10 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             seen = sorted((x["index"], x["card_id"]) for x in board["cards"] if (x["player"], x["locate"]) == (p, HAND))
             if (not all(hand) or card not in hand or [j for j, _ in seen] != list(range(count))
                     or sorted(hand) != sorted(c for _, c in seen)):
+                return
+            if closing and (any(x["face_up"] is not False for x in board["cards"]
+                                if (x["player"],x["locate"]) == (p,HAND))
+                            or any(self.e("DuelGetHandCardOpen",p,j)&255 for j in range(count))):
                 return
         elif card or question["said"][0]["facts"]["hand"]:
             return
@@ -1807,6 +1882,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             if self.cursor not in self.pushed and e("DuelComGetCommandMask", p, z, i) >> 3 & 1:
                 able = self.uid(p, z, i - (z in d.PILES))
         ended_externally = False
+        prior_draw = None
         payment_at,comparison = self.cursor,{}
         if calls is None:
             # Our SDK may have picked a zone before a position or one
@@ -1844,6 +1920,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             if (self.waiting and self.waiting[:2] == ("WaitInput", 1) and self.waiting[-1] == self.him
                     and calls == [("DuelComDoCommand", self.him, DECK, 0, 13)]):
                 self.disclose_draw()
+                prior_draw = self.cursor,tuple(self.pile(self.him,HAND))
             # The simulator marks the chosen hand slot open between
             # two private checks. Bind its anonymous class before that
             # transition, then discard it before the first disclosure.
@@ -1950,6 +2027,10 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                     binary = view == "RunCoin" and a >> 6 & 63 == 1 and c in (0, 1)
                     self.rolls.append((self.cursor, 2 if binary else None, c))
                 who = a if view == "RunList" else speaker if view == "RunDialog" else commander
+                if view == "HandShuffle" and prior_draw is not None:
+                    saved,prior_draw = prior_draw,None
+                    if self.unreported_draw_order(saved,(view,a,b,c)):
+                        continue
                 if view == "ChainEnd":
                     self.public_decline(a, b, c)
                 if view == "RunDialog" and (a,b,who) == (2,590,0):
