@@ -1510,6 +1510,28 @@ class Teller:
             self.say(wire.CONFIRM_CARDS,"3B"+"I3B"*len(deck),self.player(self.me),0,len(deck),*body)
         self.skip = k+n
 
+    def raised_grave(self, p, visible):
+        """A move to the last slot preserves both the preceding prefix
+        and the following suffix. Only a unique alignment identifies a
+        physical copy, even when several copies have the same name.
+        """
+        pile = self.field.pile(p,GRAVE)
+        order = self.observed_order(p,GRAVE)
+        n = len(visible)
+        if (len(order) != n or len(pile) != n or set(order) != set(pile)
+                or len({x.arrival for x in order}) != n
+                or any(not x.position & OPEN or not x.code or x.arrival<=0 for x in order)):
+            return
+        def matches(obj, i):
+            mid,arrival = visible[i]
+            return obj.code == self.code(mid) and (not arrival or obj.arrival == arrival)
+        lo = next((i+1 for i in range(n-2,-1,-1) if not matches(order[i+1],i)),0)
+        hi = next((i for i in range(n-1) if not matches(order[i],i)),n-1)
+        eligible = [i for i in range(lo,hi+1) if matches(order[i],n-1)]
+        if len(eligible) == 1:
+            i, = eligible
+            self.field.promoted[self.player(p),wire.GRAVE] = [*order[:i],*order[i+1:],order[i]]
+
     def CardLockon(self, k, a, b, c, card):
         """c: 0 a card that is aimed at, or chosen by an effect, 2 one both players are shown."""
         display = getattr(self.rows[k],"blind_display",None)
@@ -1521,6 +1543,11 @@ class Teller:
         rows = self.run(k, lambda row: row[3] == c and (c != 2 or row[1] == a)
                         and getattr(row,"blind_display",None) == display
                         and getattr(row,"selected_display",None) == selected)
+        if c == 1 and not selected and not display:
+            for item in rows:
+                order = getattr(item,"grave_order",())
+                if order and item == ["CardLockon",item[1],GRAVE | (len(order)-1)<<8,1,0]:
+                    self.raised_grave(item[1],order)
         if (c != 2 or b & 255 != DECK or selected or display
                 or self.top_menu is not None and self.top_menu.owner != a):
             self.top_menu = self.top_choice = None

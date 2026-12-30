@@ -205,6 +205,7 @@ class PublicMove(list):
     blind_display = None
     selected_display = None
     highlighted_arrival = 0
+    grave_order = ()
     grave_display = False
     display_at = None
 
@@ -212,6 +213,63 @@ class PublicMove(list):
         super().__init__(row)
         if isinstance(row, PublicMove):
             vars(self).update(vars(row))
+
+
+def grave_highlights(rows, facts, counts):
+    """Keep the public order at a lone unnamed highlight across deferred
+    prompts. A later append can be removed from that observation, but
+    an intervening departure or a second promotion would be ambiguous.
+    """
+    from ..shadow.ledger import place
+    names = facts.get("pile_names")
+    if not names:
+        return
+    positions = {}
+    for k,(event,p,z,kind,mid) in enumerate(rows):
+        if (event == "CardLockon" and kind == 1 and not mid and p in (0,1) and z & 255 == GRAVE
+                and not getattr(rows[k],"highlighted_arrival",0)):
+            positions.setdefault(p,[]).append(k)
+    for p,marks in positions.items():
+        if len(marks) != 1:
+            continue
+        k, = marks
+        n = (rows[k][2]>>8)+1
+        if not 1 < n <= counts[p]:
+            continue
+        pile, numbered = {}, set()
+        for item in names:
+            if (not isinstance(item,(tuple,list)) or len(item) not in (5,6)
+                    or any(type(x) is not int for x in item)):
+                return
+            if len(item)==6:
+                if item[5] <= 0 or item[5] in numbered or item[3] == item[4]:
+                    return
+                numbered.add(item[5])
+            if tuple(item[:2]) != (p,GRAVE):
+                continue
+            i,mid = item[2:4]
+            if not 0<=i<counts[p] or i in pile or mid <= 0:
+                return
+            pile[i] = mid,item[5] if len(item)==6 else 0
+        if len(pile) != counts[p]:
+            continue
+        size = n
+        for move in rows[k+1:]:
+            event,addr,old,new,mid = move
+            if event == "CardMove":
+                if place(old)[:2] == (p,GRAVE):
+                    break
+                if place(new)[:2] == (p,GRAVE):
+                    if (size >= counts[p] or new>>14 != 1 or place(new)[2] != size or pile[size][0] != mid
+                            or pile[size][1] and pile[size][1] != getattr(move,"arrival",0)):
+                        break
+                    size += 1
+            elif (event == "CardLockon" and (addr & 1,old & 255)==(p,GRAVE)
+                  or event in ("CardHappen","CardFlipTurn") and place(addr)[:2]==(p,GRAVE)):
+                break
+        else:
+            if size == counts[p]:
+                yield k,tuple(pile[i] for i in range(n))
 
 
 class Standing(md.Standing):
@@ -309,6 +367,10 @@ class Standing(md.Standing):
                         else:
                             row.prior_card, row.entry = concealed[at], move
                         rows[at-start] = row
+                for k,order in grave_highlights(rows[first-start:],facts,history.grave_size):
+                    row = PublicMove(rows[first-start+k])
+                    row.grave_order = order
+                    rows[first-start+k] = row
                 facts = dict(facts, log=rows)
         result = super().hear(facts)
         if history is not None:
