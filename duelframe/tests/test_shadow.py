@@ -740,9 +740,17 @@ class Parts(unittest.TestCase):
         s.want[-1][3] = 1
         s.e = lambda name: 3
         self.assertEqual(s.first_link_source(1), 0)
-        s.e = dict(DuelWhichTurnNow=1, DuelGetCurrentPhase=2).__getitem__
+        for phase in (2,4):
+            s.e = dict(DuelWhichTurnNow=1, DuelGetCurrentPhase=phase).__getitem__
+            self.assertEqual(s.first_link_source(1),0)
+            s.e = dict(DuelWhichTurnNow=0, DuelGetCurrentPhase=phase).__getitem__
+            self.assertEqual(s.first_link_source(1),7)
+        s.e = dict(DuelWhichTurnNow=1, DuelGetCurrentPhase=1).__getitem__
+        self.assertEqual(s.first_link_source(1),7)
         s.want.append(["ChainRun", 257, 2, 1, 55])
         s.asked[0]["end"] = 5
+        self.assertEqual(s.first_link_source(1),0)
+        s.e = dict(DuelWhichTurnNow=1, DuelGetCurrentPhase=2).__getitem__
         self.assertEqual(s.first_link_source(1), 0)
 
     def test_a_revealed_activation_uses_the_announced_source_until_the_link_is_set(self):
@@ -2116,6 +2124,36 @@ import duelframe.shadow
         self.assertEqual(s.paid_trigger_source(4), 0)
         s.want[2][0] = "PhaseChange"
         self.assertIsNone(s.summoned_trigger(1))
+
+    def test_paid_summon_trigger_keeps_its_uid_after_the_last_link_has_closed(self):
+        s = Shadow.__new__(Shadow)
+        s.me,s.him,s.next = 0,1,0
+        s.public = SimpleNamespace(resolving=None,chain=[])
+        s.e = dict(DuelWhichTurnNow=1,DuelGetCurrentPhase=2).__getitem__
+        s.uid = lambda *at:7 if at==(1,2,0) else 0
+        s.card = lambda uid:55
+        s.want = [
+            ["RunSpSummon",49157,0,0,55],["CutinSuccess",1,0,4,55],
+            ["DeckShuffle",1,0,0,0],["ChainEnd",257,9,1,66],
+            ["CardHappen",16389,55,12<<16,55],["CardMove",1<<24,27,16417,33],
+            ["ChainSet",257,2,1,55]]
+        s.uids = [7,7,0,11,0,0,0]
+        s.asked = [dict(end=len(s.want))]
+        self.assertEqual(s.first_link_source(3),0)
+        self.assertEqual(s.first_link_source(4),7)
+        for index,key in ((0,1),(0,4),(1,1),(1,4),(4,1),(5,2),(6,2),(6,3)):
+            s.want[index][key] ^= 1
+            self.assertEqual(s.first_link_source(4),0,(index,key))
+            s.want[index][key] ^= 1
+        s.uids[0] = 9
+        self.assertEqual(s.first_link_source(4),0)
+        s.uids[0] = 7
+        s.public.resolving = 1
+        self.assertEqual(s.first_link_source(4),0)
+        s.public.resolving = None
+        s.asked = [dict(end=1),dict(end=len(s.want))]
+        s.next = 1
+        self.assertEqual(s.first_link_source(4),0)
 
     def test_public_maintenance_is_a_phase_item_of_the_same_source(self):
         s = Shadow.__new__(Shadow)

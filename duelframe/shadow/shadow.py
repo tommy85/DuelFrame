@@ -1776,6 +1776,28 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         uid = self.uid(*slot)
         return uid if uid and self.card(uid) == row[4] else 0
 
+    def paid_after_resolution(self, mark, pos):
+        """Only after the previous link has closed can its successful
+        summon and a recorded hand cost establish an immediate trigger.
+        The same name on a different object is insufficient.
+        """
+        if self.public.resolving or self.public.chain:
+            return 0
+        cut = mark-1
+        while cut > 0 and self.want[cut][0] in ("DeckShuffle","HandShuffle"):
+            cut -= 1
+        if cut < 1 or self.want[cut][0] != "CutinSuccess" or self.summoned_trigger(cut) != pos:
+            return 0
+        summon = self.want[cut-1]
+        event = self.want[pos]
+        if (summon[0] not in ("RunSummon","RunSpSummon") or summon[4] != event[4]
+                or not summon[1]>>14&1 or place(summon[1]) != place(event[1])
+                or self.next and self.asked[self.next-1]["end"] > cut-1
+                or not self.visible_activation(pos,1,same_zone=True)):
+            return 0
+        uid = self.paid_trigger_source(pos)
+        return uid if uid and self.uids[cut-1:cut+1] == [uid,uid] else 0
+
     def first_link_source(self, at):
         """A completed chain can enable a new trigger before the next
         prompt is built. The public first link identifies its face-up
@@ -1799,13 +1821,19 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             return 0
         row = self.want[pos]
         slot = place(row[1])
-        if slot[1] >= 7 or slot[2] or not row[1] >> 14 & 1 or self.e("DuelGetCurrentPhase") == 3:
+        phase = self.e("DuelGetCurrentPhase")
+        if slot[1] >= 7 or slot[2] or not row[1] >> 14 & 1 or phase == 3:
             return 0  # Battle Phase requires its own exact substep.
         if (not summoned and self.e("DuelWhichTurnNow") == self.him
-                and any(self.want[i][0] == "ChainRun" for i in range(pos + 1, end))):
-            # The turn player may have reached the next free command
-            # between chains. With no prompt until resolution, nothing
-            # establishes that this was an immediate response.
+                and (phase in (2,4) or any(self.want[i][0] == "ChainRun" for i in range(pos + 1, end)))):
+            # In a Main Phase this can be the next free command even
+            # when we get a response window for it. Giving the source
+            # permission while the previous link closes also enables
+            # its unrelated continuous effects. Let the engine open the
+            # command or trigger window first.
+            if (phase in (2,4) and at > mark and mark > 1
+                    and not any(self.want[i][0] == "ChainRun" for i in range(pos+1,end))):
+                return self.paid_after_resolution(mark,pos)
             return 0
         if summoned:
             cost = self.want[pos + 1]
