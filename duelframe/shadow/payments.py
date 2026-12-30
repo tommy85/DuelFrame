@@ -700,6 +700,102 @@ def hand_origin(s, packet, at, stop, *, revealed=0):
             and hand_capacity(supply,claims))
 
 
+def vacant(s,side,zone,before):
+    occupied = bool(s.uid(side,zone,0))
+    for event in s.want[s.cursor:before]:
+        if event[0] == "CardMove":
+            if place(event[2]) == (side,zone,0):
+                if not occupied:
+                    return False
+                occupied = False
+            if place(event[3]) == (side,zone,0):
+                if occupied:
+                    return False
+                occupied = True
+        elif event[0] == "CardSwap" and (side,zone) in (place(event[2])[:2],place(event[3])[:2]):
+            return False
+    return not occupied
+
+
+def trap_link(s,packet,at,stop,*,returning=False):
+    """A public trap can change zones under its own effect. Follow the
+    actual activation and movement; the printed type does not change."""
+    p = s.him
+    if at < s.cursor+4 or at >= stop:
+        return False
+    view,flags,old,new,mid = s.want[at]
+    _,src,_ = place(old)
+    _,dst,_ = place(new)
+    spell,monster = (dst,src) if returning else (src,dst)
+    link = [p*257,src,1,mid]
+    if (view != "CardMove" or flags != (13 if returning else 3)<<16
+            or not 7 <= spell <= 11 or not 0 <= monster < 5
+            or place(old) != (p,src,0) or place(new) != (p,dst,0)
+            or old>>14 not in (1,3) or new>>14 not in (1,3)
+            or PRINTED.get(mid,(0,))[0]&0x20004 != 0x20004
+            or s.want[at-3:at] != [["ChainSet",*link],["ChainRun",*link],["ChainStep",p*257,src,0,mid]]
+            or not vacant(s,p,dst,at)):
+        return False
+    action = at-4
+    cost = s.want[action]
+    if cost[0] == "CardMove":
+        if (action <= s.cursor or cost[1] != (1<<24 | 10<<16) or cost[2]>>14 not in (0,1)
+                or place(cost[2])[:2] != (p,HAND)
+                or place(cost[3])[:2] != (p,GRAVE) or cost[3]>>14 != 1 or not cost[4]
+                or not hand_origin(s,packet,action,stop)):
+            return False
+        action -= 1
+    announced = s.want[action]
+    if (announced[:3] != ["CardHappen",p | src<<1 | 1<<14,mid] or announced[4] != mid
+            or not 0 < announced[3]>>16 < 65536 or announced[3]&65535):
+        return False
+    close = next((i for i in range(at+1,stop) if s.want[i][0] == "ChainEnd"),None)
+    if (close is None or s.want[close] != ["ChainEnd",*link]
+            or not later_links(s.want[at-3:close+1],())):
+        return False
+    if returning:
+        return new>>14 == 1
+    if old>>14 != 1 or at+2 >= close or s.want[at+1:at+3] != [
+            ["RunSpSummon",new,0,0,mid],["CutinSuccess",p,0,5,mid]]:
+        return False
+    for i in range(action-1,s.cursor-1,-1):
+        row = s.want[i]
+        if not s.same_monster([row],(p,src)):
+            return (row == ["CardMove",13<<16,p | DECK<<1,old,mid] and vacant(s,p,src,i))
+    uid = s.uid(p,src,0)
+    return bool(uid and s.e("DuelGetCardFace",p,src,0)&255 and s.card(uid) == mid)
+
+
+def trap_move(s,packet,at,stop,*,returning=False):
+    """Check the same monster stay and the vacated Spell & Trap Zone.
+    A second departure from an empty slot cannot describe this copy."""
+    p,board = s.him,packet["frame"]["board"]
+    start = at
+    if returning:
+        old = place(s.want[at][2])[:2]
+        start = next((i for i in range(at-1,s.cursor-1,-1)
+                      if not s.same_monster([s.want[i]],old)),None)
+    if start is None or not trap_link(s,packet,start,stop):
+        return False
+    _,_,spell,monster,name = s.want[start]
+    src,zone = place(spell)[:2],place(monster)[:2]
+    occupants = [c for c in board["cards"] if (c["player"],c["locate"]) == src]
+    count = board["counts"][p][src[1]]
+    entered = next((i for i in range(start+1,stop)
+                    if not s.same_monster([s.want[i]],src)),None)
+    if entered is None:
+        return not returning and not count and not occupants
+    # A return needs its own activation. Both addresses must refer to
+    # the original card, with no intervening change on either side.
+    return ((not returning or entered == at)
+            and s.want[entered][2:] == [monster,spell,name]
+            and s.same_monster(s.want[start+1:entered],zone)
+            and trap_link(s,packet,entered,stop,returning=True)
+            and s.same_monster(s.want[entered+1:stop],src)
+            and count == len(occupants) == 1 and occupants[0]["face_up"] is True
+            and occupants[0]["card_id"] == name and occupants[0]["index"] == 0)
+
+
 def material_origins(s, start, end, zone):
     """Only track the slots in this stack. The stamp identifies a
     continuous stay, even if a monster is replaced by another copy."""
@@ -794,7 +890,7 @@ def xyz_material(s, packet, at, stop):
         if side != p or i or old >> 14 not in (1,3):
             return False
         if (not flags and zone < 7 and place(new)[:2] == (p,z) and place(new)[2]
-                and new >> 14 == 1 and CARD_TYPES.get(name) == 1):
+                and new >> 14 == 1 and CARD_TYPES.get(name) in (1,4)):
             return True
         # An equip falls off its monster between two material moves.
         if (flags == 6 << 16 and 7 <= zone < 12 and place(new)[:2] == (p,GRAVE)
@@ -814,6 +910,13 @@ def xyz_material(s, packet, at, stop):
         if member:
             if place(old) in sources or place(new)[2] != len(materials)+1:
                 return False
+            if CARD_TYPES.get(name) == 4:
+                slot = place(old)[:2]
+                origin = next((i for i in range(start-1,s.cursor-1,-1)
+                               if not s.same_monster([s.want[i]],slot)),None)
+                if (origin is None or s.want[origin][3:] != [old,name]
+                        or not trap_move(s,packet,origin,stop)):
+                    return False
             sources.add(place(old))
             materials.append(name)
         end += 1
@@ -918,6 +1021,7 @@ def field_history(s, packet, start, stop, spot, mid):
             if (not current or name != current or not old>>14 & 1
                     or not (place(new)[:2] == (p,GRAVE) and new>>14 == 1
                             or place(new)[:2] == (p,OUT) and new>>14 == 1 and resolved_banishments(s,packet,stop)
+                            or 7 <= place(new)[1] <= 11 and trap_move(s,packet,n,stop,returning=True)
                             or xyz_material(s,packet,n,stop))):
                 return False
             current,departed = None,True
@@ -953,6 +1057,8 @@ def field_history(s, packet, start, stop, spot, mid):
                 flags = (0x84,0x4005)
                 if old>>14 == 1 and revealed_hand_link(s,start,n,stop):
                     flags += (4,)
+            elif 7 <= source[1] <= 11 and trap_move(s,packet,n,stop):
+                flags = (5,)
             else:
                 return False
             if (current or not name or new>>14 not in (1,3)
@@ -1016,22 +1122,6 @@ def later_field_link(s,packet,closed,stop,z,mid):
     if not observed_phases(s,middle,board) or not later_links(middle,()):
         return False
 
-    def vacant(side,zone,before):
-        occupied = bool(s.uid(side,zone,0))
-        for event in s.want[s.cursor:before]:
-            if event[0] == "CardMove":
-                if place(event[2]) == (side,zone,0):
-                    if not occupied:
-                        return False
-                    occupied = False
-                if place(event[3]) == (side,zone,0):
-                    if occupied:
-                        return False
-                    occupied = True
-            elif event[0] == "CardSwap" and (side,zone) in (place(event[2])[:2],place(event[3])[:2]):
-                return False
-        return not occupied
-
     def visible(side,zone):
         cells = [c for c in board["cards"] if (c["player"],c["locate"]) == (side,zone)]
         if (len(cells) != 1 or cells[0]["index"] or cells[0]["face_up"] is not True
@@ -1051,7 +1141,7 @@ def later_field_link(s,packet,closed,stop,z,mid):
                     and s.want[i-2][:2] == ["CardMove",5<<16]
                     and place(s.want[i-2][2])[:2] == (side,HAND) and not s.want[i-2][2]>>14
                     and s.want[i-2][3:] == [side | zone<<1,0] and side == p
-                    and vacant(side,zone,i-2) and hand_origin(s,packet,i-2,stop,revealed=name)
+                    and vacant(s,side,zone,i-2) and hand_origin(s,packet,i-2,stop,revealed=name)
                     and i+6 <= stop-3 and s.want[i+1:i+6] == [
                         ["CardHappen",address,name,0,name],["ChainSet",257*side,zone,1,name],
                         ["ChainRun",257*side,zone,1,name],["ChainStep",257*side,zone,0,name],

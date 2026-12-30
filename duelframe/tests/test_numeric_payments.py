@@ -637,6 +637,82 @@ class Numeric(unittest.TestCase):
         s.arrivals.by_row[n+5] = (8,0,OUT,103)
         self.assertIsNone(pending.equipment_count(s))
 
+    def trap(self):
+        s = self.prepare()
+        payments.PRINTED[200] = (0x20004,)
+        s.public.equips = {}
+        self.zones[HAND] = [24]
+        s.e.side_effect = lambda op,*args:int(op!="DuelGetHandCardOpen")
+        s.want = [["CardMove",13<<16,30,slot(9),200],
+                  ["CardHappen",slot(9),200,12<<16,200],
+                  ["CardMove",266<<16,26,slot(GRAVE),111],
+                  ["ChainSet",0,9,1,200],["ChainRun",0,9,1,200],["ChainStep",0,9,0,200],
+                  ["CardMove",3<<16,slot(9),slot(4),200],["RunSpSummon",slot(4),0,0,200],
+                  ["CutinSuccess",0,0,5,200],["ChainEnd",0,9,1,200]]
+        s.cursor = 0
+        self.board["counts"][0][4] = 1
+        self.board["cards"].append(dict(player=0,locate=4,index=0,face_up=True,card_id=200,overlay=0))
+        return s,s.asked[0]["said"][0]
+
+    def test_trap_becomes_a_monster_only_after_its_own_public_chain(self):
+        s,pkt = self.trap()
+        def valid():
+            return payments.trap_move(s,pkt,6,len(s.want))
+        self.assertTrue(valid())
+        for i,j in ((0,3),(0,4),(1,1),(1,3),(2,2),(2,3),(3,3),(4,4),
+                    (5,1),(6,1),(6,2),(6,3),(7,1),(8,3),(9,4)):
+            s.want[i][j] ^= 1
+            self.assertFalse(valid(),(i,j))
+            s.want[i][j] ^= 1
+        with patch.dict(self.zones,{9:[31]}):
+            self.assertFalse(valid())
+        for event in (["CardMove",0,slot(9),slot(GRAVE,1),200],
+                      ["CardMove",13<<16,slot(4),slot(9),200]):
+            s.want.append(event)
+            self.assertFalse(valid())
+            s.want.pop()
+        for j,bad in ((1,1<<24|3<<16),(2,2<<14|26),(2,3<<14|26)):
+            original = s.want[2][j]
+            s.want[2][j] = bad
+            self.assertFalse(valid())
+            s.want[2][j] = original
+        self.board["counts"][0][9] = 1
+        self.assertFalse(valid())
+        self.board["counts"][0][9] = 0
+        with patch.dict(payments.PRINTED,{200:(4,)}):
+            self.assertFalse(valid())
+
+    def test_trap_returns_to_a_vacant_spell_zone_with_a_new_effect(self):
+        s,pkt = self.trap()
+        s.want.extend([["CardHappen",slot(4),200,1<<16,200],["ChainSet",0,4,1,200],
+                       ["ChainRun",0,4,1,200],["ChainStep",0,4,0,200],
+                       ["CardMove",13<<16,slot(4),slot(9),200],["ChainEnd",0,4,1,200]])
+        self.board["counts"][0][4],self.board["counts"][0][9] = 0,1
+        self.board["cards"][-1].update(locate=9)
+        def valid():
+            return payments.field_history(s,pkt,0,len(s.want),(0,4,0),None)
+        self.assertTrue(valid())
+        for i,j in ((0,4),(6,3),(10,1),(11,1),(12,3),(14,1),(15,4)):
+            s.want[i][j] ^= 1
+            self.assertFalse(valid(),(i,j))
+            s.want[i][j] ^= 1
+        self.board["cards"][-1]["card_id"] += 1
+        self.assertFalse(valid())
+
+    @patch.dict(payments.XYZ_RANKS,{222:4})
+    @patch.dict(payments.CARD_TYPES,{200:4})
+    def test_a_printed_trap_requires_a_proven_monster_stay_to_become_material(self):
+        s,pkt = self.trap()
+        s.want.extend([["CardMove",0,slot(4),slot(4,1),200],
+                       ["CardMove",3<<16,28,slot(4),222],["RunSpSummon",slot(4),0,0,222],
+                       ["CutinSuccess",0,0,0x805,222]])
+        self.board["cards"][-1].update(card_id=222,overlay=1)
+        self.board["counts"][0][4] = 2
+        pkt["facts"]["field"] = [dict(at=[0,4],under=[200])]
+        self.assertTrue(payments.xyz_material(s,pkt,10,len(s.want)))
+        s.want[8][3] = 4
+        self.assertFalse(payments.xyz_material(s,pkt,10,len(s.want)))
+
     def test_stationary_source_keeps_its_actual_occupancy(self):
         s = self.resolved()
         self.board["cards"][0]["overlay"] = 1
