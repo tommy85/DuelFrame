@@ -422,11 +422,64 @@ def grave_lock(s,n,before,after):
     return picked
 
 
+def grave_trigger(s,at,prior,packet,chain):
+    """A trigger already on top can register before the list reopens.
+    It cannot move another visit, pay a cost or select a target here."""
+    row,close = s.want[at:at+2]
+    p = s.me
+    slot = place(row[1])
+    mid,effect = row[4],row[3]>>16
+    pile = s.pile(p,GRAVE)
+    if (not mid or not effect or row[1]>>14!=1 or slot!=(p,GRAVE,len(pile)-1)
+            or row!=["CardHappen",row[1],mid,effect<<16,mid]
+            or close!=["ChainSet",257*p,GRAVE,len(chain)+1,mid]
+            or not (uid:=current(s,at)) or not pile or uid!=pile[-1] or s.card(uid)!=mid
+            or s.uid(*slot)!=uid or s.arrivals.by_row[at][1:]!=(p,GRAVE,mid)
+            or not all(visible_order(s,v,p,GRAVE,pile) for v in (prior,packet))
+            or not any(x.get("api")=="list" and x.get("card_id")==mid and x.get("candidate_slot")==list(slot)
+                       and x.get("text_id")==((effect-1)<<16|mid) for x in prior["frame"]["choices"])):
+        return None
+    f,r = packet["facts"],packet["frame"]
+    link = dict(player=p,zone=GRAVE,card=mid,effect=effect,state=0,number=len(chain)+1,now=list(slot),targets=[])
+    if (f.get("log_at")!=at or f.get("log")!=[row,close] or f.get("ask")!=["RunList",p,39,0]
+            or f.get("chain")!=[*chain,link] or f.get("pile_refs")!=[[at,s.arrivals.by_row[at][0]]]
+            or f.get("resolving") is not None or f.get("locked")!=[] or f.get("activating") is not None
+            or f.get("said")!=dict(text=403,mix=[]) or r.get("window")!="RunList" or r.get("subtype")!=39
+            or r["board"].get("my_player")!=p or not any(x.get("api")=="pass" for x in r["choices"])):
+        return None
+    return link
+
+
+def disabled_response(s,before,after,prior,end):
+    """There may be no response prompt. A disabled last link already
+    ended and the seat is choosing where to place the preceding target."""
+    f,frame = after["facts"],after["frame"]
+    chain = f["chain"]
+    n = len(chain)
+    if n!=prior+2 or f.get("resolving")!=n-1 or not s.return_zones(frame,f["ask"]):
+        return False
+    lower,top = chain[-2:]
+    p,z,mid = top["player"],top["zone"],top["card"]
+    if (p!=s.him or not 0<=z<7 or lower["player"]!=s.me or not 0<=lower["zone"]<7
+            or [x.get("negated") for x in f.get("field",[]) if x.get("at")==[p,z]]!=[True]):
+        return False
+    zones = {r["args"][1] for r in frame["choices"]}
+    for view in (*before,after):
+        board = view["frame"]["board"]
+        if (any(board["counts"][s.me][i] for i in zones)
+                or any(x["player"]==s.me and x["locate"] in zones for x in board["cards"])):
+            return False
+    return s.want[end-5:end]==[
+        ["ChainRun",257*p,z,n,mid],["CardDisable",0,0,n,mid],["ChainEnd",257*p,z,n,mid],
+        ["ChainRun",257*s.me,lower["zone"],n-1,lower["card"]],
+        ["ChainStep",257*s.me,lower["zone"],0,lower["card"]]]
+
+
 def pending_sources(s):
     """Replaying a simultaneous trigger group may start at our optional
     list. Its opponent links become evidence only once this same seat
     has actually received their declarations and the open chain.
-    Never use the chosen row or proceed into resolution.
+    Never use the chosen row or infer a declaration from its result.
     """
     at,p = s.cursor,s.him
     if (not getattr(s,"pushed",None) or not at or s.next+1>=len(s.asked) or at>=len(s.want)
@@ -450,10 +503,20 @@ def pending_sources(s):
         return ()
     choices = frame["choices"]
     before = [packet]
-    start = at
     j = s.next+1
-    # Our target prompt can split the declaration of our own first
-    # link. Any other seat question ends the group.
+    previous = []
+    while s.asked[j].get("ask")==current_question["ask"]:
+        step = s.asked[j]
+        if (j+1>=len(s.asked) or at+2>len(s.want) or step["end"]!=at+2 or not step.get("said")
+                or not (old:=grave_trigger(s,at,before[-1],step["said"][0],previous))):
+            return ()
+        previous.append(old)
+        before.append(step["said"][0])
+        choices = before[-1]["frame"]["choices"]
+        at,j = at+2,j+1
+    first = len(previous)+1
+    start = at
+    # A target prompt can split the declaration of our own link.
     target = s.asked[j]
     listed = target.get("ask")==["RunList",s.me,6,0]
     if listed or target.get("ask",[])[:2]==["WaitInput",9]:
@@ -462,7 +525,7 @@ def pending_sources(s):
         part = target["said"][0]
         f = part["facts"]
         if (f.get("log_at")!=at or f.get("log")!=s.want[at:at+1]
-                or f.get("ask")!=target["ask"] or f.get("chain")!=[]
+                or f.get("ask")!=target["ask"] or f.get("chain")!=previous
                 or f.get("resolving") is not None or f.get("locked")!=[]
                 or (part["frame"].get("window"),part["frame"].get("subtype"))!=
                    (("RunList",6) if listed else ("WaitInput",9))
@@ -472,15 +535,21 @@ def pending_sources(s):
         start,j = at+1,j+1
     q = s.asked[j]
     end = q["end"]
-    if (not at<end<=len(s.want) or not q.get("said") or q.get("ask")!=["RunDialog",4,1,3]):
+    placing = listed and q.get("ask",[])[:2]==["WaitInput",7]
+    if (not at<end<=len(s.want) or not q.get("said") or previous and not placing
+            or not placing and q.get("ask")!=["RunDialog",4,1,3]):
         return ()
     after = q["said"][0]
     log,board = after["facts"],after["frame"]["board"]
     if (log.get("log_at")!=start or log.get("log")!=s.want[start:end] or log.get("ask")!=q["ask"]
-            or board.get("my_player")!=s.me or after["frame"].get("window")!="RunDialog"
-            or after["frame"].get("subtype")!=4 or log.get("resolving") is not None
+            or board.get("my_player")!=s.me or after["frame"].get("window")!=q["ask"][0]
+            or after["frame"].get("subtype")!=q["ask"][1] or not placing and log.get("resolving") is not None
             or log.get("activating") is not None or log.get("locked")!=[] or not log.get("chain")):
         return ()
+    if placing:
+        if end-start<5 or not disabled_response(s,before,after,len(previous),end):
+            return ()
+        end -= 5
     for key in ("turn","turn_player","phase"):
         if key not in board or any(board[key]!=prior["frame"]["board"].get(key) for prior in before):
             return ()
@@ -490,7 +559,7 @@ def pending_sources(s):
         return ()
     n,allow,refs,seen = at,[],[],set()
     paid = False
-    for number,link in enumerate(log["chain"],1):
+    for number,link in enumerate(log["chain"][first-1:],first):
         if n+2>end:
             return ()
         announce = s.want[n]
@@ -498,7 +567,7 @@ def pending_sources(s):
         mid,effect = announce[4],announce[3]>>16
         if (not mid or not effect or announce[1]>>14!=1
                 or announce!=["CardHappen",announce[1],mid,effect<<16,mid]
-                or owner==s.me and number!=1 or z not in (*range(HAND),GRAVE)):
+                or owner==s.me and number!=first or z not in (*range(HAND),GRAVE)):
             return ()
         payment = None
         if owner==s.me and z==GRAVE:
@@ -538,7 +607,7 @@ def pending_sources(s):
                 if (not listed and target["ask"]!=["WaitInput",9,mid,0]
                         or f.get("activating")!=dict(player=owner,zone=z,card=mid,effect=effect,now=list(slot))):
                     return ()
-        elif start!=at and number==1:
+        elif start!=at and number==first:
             return ()
         if (uid in seen or s.card(uid)!=mid or not open_copy(board,payment or slot,mid)
                 or any(not open_copy(prev["frame"]["board"],prior_slot,mid)
@@ -557,6 +626,14 @@ def pending_sources(s):
             picked = grave_lock(s,n,before,after)
             if not picked:
                 return ()
+            if placing and log.get("placing")!=dict(card=picked.name,at=list(picked.published),seen=True):
+                return ()
+            for old,record in zip(previous,log["chain"]):
+                pos = old["now"].copy()
+                if pos[2]>picked.slot[2]:
+                    pos[2]-=1
+                if record!=dict(old,now=pos):
+                    return ()
             locks.append(list(picked.published))
             refs.append([n,s.arrivals.by_row[n][0]])
             n+=1
@@ -582,8 +659,9 @@ def pending_sources(s):
                 return ()
             paid = True
             n+=1
+        state = number-first+1 if placing else 0
         if (n>=end or s.want[n]!=["ChainSet",257*owner,z,number,mid]
-                or link!=dict(player=owner,zone=z,number=number,card=mid,effect=effect,state=0,
+                or link!=dict(player=owner,zone=z,number=number,card=mid,effect=effect,state=state,
                               now=list(payment or slot),targets=locks)):
             return ()
         n+=1

@@ -179,7 +179,7 @@ class PendingSources(unittest.TestCase):
             b["counts"][0][17] = 1
             b["cards"].append(dict(player=0,locate=17,index=0,card_id=banished,face_up=True))
 
-    def test_my_numbered_grave_target_precedes_their_paid_trigger(self):
+    def grave_selection(self):
         s = self.group(target=True)
         self.grave(s,[94,95,94],[95,94,94])
         t = s.asked[1]
@@ -195,6 +195,12 @@ class PendingSources(unittest.TestCase):
         s.arrivals.by_row[2] = s.seat.stays[6]
         s.arrivals.entered[13] = 6
         s.arrivals.movement[13] = 9
+        return s
+
+    def test_my_numbered_grave_target_precedes_their_paid_trigger(self):
+        s = self.grave_selection()
+        f = s.asked[1]["said"][0]
+        options = f["frame"]["choices"]
         self.assertEqual(targets.pending_sources(s),(7,))
         for obj,key,val in ((options[0],"candidate_slot",[0,16,2]),(f["frame"]["selection"],"max",2),
                             (self.facts,"pile_refs",[[2,12]]),(s.arrivals.by_row,2,s.seat.stays[10]),
@@ -204,6 +210,75 @@ class PendingSources(unittest.TestCase):
         s.arrivals.by_row[2] = s.seat.stays[10]
         self.facts["pile_refs"] = [[2,12]]
         self.assertFalse(targets.pending_sources(s))  # the other copy would leave the pile unchanged
+
+    def disabled(self,earlier):
+        s = self.grave_selection()
+        engine = s.e.side_effect
+        s.e.side_effect = lambda op,p,z,*a:0 if op=="DuelGetCardNum" and (p,z)==(0,1) else engine(op,p,z,*a)
+        n = 2+int(earlier)
+        if earlier:
+            first = deepcopy(s.asked[0])
+            first["said"][0]["frame"]["choices"].insert(1,dict(api="list",args=[1],card_id=94,
+                text_id=10<<16|94,candidate_slot=[0,16,2]))
+            source = dict(player=0,zone=16,number=1,card=94,effect=11,state=0,now=[0,16,2],targets=[])
+            s.want[1:1] = [["CardHappen",16544,94,11<<16,94],["ChainSet",0,16,1,94]]
+            s.asked[0]["said"][0]["facts"].update(log_at=1,log=s.want[1:3],chain=[source],pile_refs=[[1,12]])
+            s.asked[0]["end"] = 3
+            s.asked[1]["end"] = 4
+            s.asked[1]["said"][0]["facts"].update(log_at=3,chain=[source])
+            s.asked.insert(0,first)
+            s.want[5][3] += 1
+            s.want[8][3] += 1
+            s.pushed = {6}
+            s.arrivals.by_row = {1:s.seat.stays[10],4:s.seat.stays[6]}
+            s.arrivals.entered[13] = 8
+            for link in self.facts["chain"]:
+                link["number"] += 1
+            self.facts["chain"].insert(0,dict(source,now=[0,16,1]))
+            self.facts["happened"].insert(0,dict(turn=1,player=0,zone=16,card=94,effect=11))
+            self.facts.update(pile_refs=[[4,10]],log_at=4)
+        s.want.extend([["ChainRun",257,2,n,91],["CardDisable",0,0,n,91],["ChainEnd",257,2,n,91],
+                       ["ChainRun",0,4,n-1,90],["ChainStep",0,4,0,90]])
+        self.facts["chain"][-2]["state"] = 1
+        self.facts["chain"][-1]["state"] = 2
+        ask = ["WaitInput",7,21,-1]
+        self.facts.update(ask=ask,log=s.want[self.facts["log_at"]:],resolving=n-1,
+            field=[dict(at=[1,2],negated=True)],placing=dict(card=94,at=[0,16,2],seen=True))
+        self.end.update(window="WaitInput",subtype=7,choices=[dict(api="target",args=[0,1,0,12])])
+        s.asked[-1].update(end=len(s.want),ask=ask)
+        return s
+
+    def test_negated_response_can_end_without_a_separate_response_dialog(self):
+        for earlier in (False,True):
+            s = self.disabled(earlier)
+            self.assertEqual(targets.pending_sources(s),(7,))
+            for obj,key,val in ((self.facts,"resolving",0),(self.facts["placing"],"at",[0,16,0]),
+                                (self.facts["field"][0],"negated",False),(self.facts["chain"][-1],"state",0),
+                                (self.end["choices"][0],"args",[0,4,0,12])):
+                with patch.dict(obj,{key:val}):
+                    self.assertFalse(targets.pending_sources(s))
+            for step in s.want[-5:]:
+                step[4] ^= 1
+                self.assertFalse(targets.pending_sources(s))
+                step[4] ^= 1
+            with patch.dict(self.end,choices=self.end["choices"]*2):
+                self.assertFalse(targets.pending_sources(s))
+            for invalid in (0,-1,65536):
+                self.facts["ask"][2] = invalid
+                self.assertFalse(targets.pending_sources(s))
+            self.facts["ask"][2] = 21
+            prior = s.asked[0]["said"][0]["frame"]["board"]
+            prior["counts"][0][1] = 1
+            self.assertFalse(targets.pending_sources(s))
+            prior["counts"][0][1] = 0
+            engine = s.e.side_effect
+            with patch.object(s.e,"side_effect",lambda op,p,z,*a:1 if (p,z)==(0,1) else engine(op,p,z,*a)):
+                self.assertFalse(targets.pending_sources(s))
+        for obj,key,val in ((self.facts["chain"][0],"now",[0,16,2]),
+                            (s.asked[1]["said"][0]["facts"],"pile_refs",[[1,10]]),
+                            (s.arrivals.by_row,1,s.seat.stays[6])):
+            with patch.dict(obj,{key:val}):
+                self.assertFalse(targets.pending_sources(s))
 
     def self_banish(self):
         s = self.group()
