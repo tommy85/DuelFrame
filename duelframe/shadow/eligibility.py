@@ -13,7 +13,7 @@ from .base import (
     COUNTER_SAMPLE, COUNTER_TYPES,
     CARD_TYPES, DECK, DISTINCT_MONSTER, EXTRA, FUSION_LEVELS, GRAVE, HAND, LARGE, LOW, MONSTER,
     EXTRA_MONSTERS, FUSION_GROUPS, OUT, PRINTED, SERIES, SYNCHROS, TRAP, TUNERS,
-    MONSTER_TRAITS, NORMAL_TRAITS, REFERENCED_FUSIONS, REFERENCED_MONSTERS, XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS,
+    MONSTER_TRAITS, NORMAL_TRAITS, REFERENCED_FUSIONS, REFERENCED_MONSTERS, XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS, Lost,
 )
 from .ledger import place
 
@@ -129,6 +129,113 @@ def comparison_payment(s, calls=None):
     if (name := comparison_class(MONSTER_TRAITS[one])) and name != MONSTER:
         return {uid:name}
     return {}
+
+
+def hidden_hand_summon(s):
+    """A private hand choice can be followed immediately by a public
+    face-down summon. Only the source index and destination are known.
+    The preceding hand shuffle disconnects earlier indices.
+    """
+    p,at = s.him,s.cursor
+    if (not 5 <= at < len(s.want) or s.want[at-1] != ["HandShuffle",p,0,0,0]
+            or s.next >= len(s.asked) or s.waiting != s.e.waiting
+            or s.waiting[:2] != ("WaitInput",8) or s.waiting[3:] != (0,p)
+            or s.public.locked or s.public.activating):
+        return None
+    q = s.asked[s.next]
+    if (not at+4 <= q["end"] <= len(s.want) or not q.get("said")
+            or s.next and s.asked[s.next-1]["end"] > at-5):
+        return None
+    f = q["said"][0]["facts"]
+    base = f.get("log_at")
+    mid = s.waiting[2]
+    link = [257*p,HAND,1,mid]
+    if (not mid or len(s.public.chain)!=1 or piles.resolving_link(s.public,p) != link
+            or s.public.chain[0].get("targets") != []
+            or type(base) is not int or not 0 <= base <= at-5 or f.get("log") != s.want[base:q["end"]]):
+        return None
+    action,start,run,step = s.want[at-5:at-1]
+    source = s.public.chain[0].get("uid")
+    effect = s.public.chain[0].get("effect")
+    if (not source or not effect or s.uids[at-5:at-2] != [source]*3 or s.card(source)!=mid
+            or action != ["CardHappen",action[1],mid,effect<<16,mid]
+            or place(action[1])[:2] != (p,HAND) or action[1]>>14 != 1
+            or start != ["ChainSet",*link] or run != ["ChainRun",*link]
+            or step != ["ChainStep",257*p,HAND,0,mid]):
+        return None
+    move,summon,success,close = s.want[at:at+4]
+    old,new = move[2:4]
+    owner,zone,i = place(old)
+    if (move != ["CardMove",3<<16,old,new,0] or old>>14 or (owner,zone) != (p,HAND)
+            or i >= s.e("DuelGetCardNum",p,HAND) or place(action[1])[2] >= s.e("DuelGetCardNum",p,HAND)
+            or new>>14 != 2 or place(new)[0]!=p or place(new)[1]>=5 or place(new)[2]
+            or s.uid(*place(new)) or summon != ["RunSpSummon",new,0,0,0]
+            or success != ["CutinSuccess",p,0,0x84,0] or close != ["ChainEnd",*link]):
+        return None
+    hand = s.pile(p,HAND)
+    if (len(hand)!=s.e("DuelGetCardNum",p,HAND) or source not in hand or not all(hand)
+            or len(set(hand))!=len(hand) or any(u&1!=p for u in hand)
+            or any(s.uid(p,HAND,k) != u for k,u in enumerate(hand))):
+        raise Lost("inconsistent hand at the recorded face-down summon")
+    return i
+
+
+def align_hidden_hand_summon(s):
+    """Reserve the observed exit before saving the generated menu.
+    If the current occupant is ineligible, only a unique uncommitted
+    tail of this shuffle may take its place. Never rename a card.
+    """
+    i = hidden_hand_summon(s)
+    if i is None:
+        return False
+    p,b,at = s.him,s.book,s.cursor
+    hand = s.pile(p,HAND)
+    if s.e("DuelComGetCommandMask",p,HAND,i)&d.TARGET:
+        return False
+    t = b.about[at]
+    m = b.mixed[t] if t else None
+    if m is None:
+        return False
+    row,stays = b.shuffles[m]
+    source = s.public.chain[0]["uid"]
+    if (row != at-1 or len(stays)!=len(hand) or stays[i] != t or b.kind[t]!="n"
+            or b.name[t] or hand[i] == source or (at,hand[i]) in s.excluded
+            or hand[i] in s.held or s.stay.get(hand[i],-1)>=at
+            or hand[i] in s.seat.visible or hand[i] in s.seat.stays
+            or [s.owner(b.of[v]) for v in stays] != hand
+            or any(s.e("DuelGetHandCardOpen",p,i)&255 or s.e("DuelGetCardFace",p,HAND,i)&255 for i in range(len(hand)))):
+        return False
+    options = []
+    for j,u in enumerate(hand):
+        w = b.of[stays[j]]
+        if (j == i or u == source or not s.loose(u) or (at,u) in s.excluded
+                or u in s.seat.stays or u in s.seat.visible
+                or not s.e("DuelComGetCommandMask",p,HAND,j)&d.TARGET):
+            continue
+        rest = b.ways[w][b.cut(w,m):]
+        if not any(b.name[x] or b.kind[x] or b.never.get(x) for x in rest):
+            options.append(j)
+    if len(options)!=1:
+        return False
+    j, = options
+    expected = hand.copy()
+    expected[i],expected[j] = expected[j],expected[i]
+    stats = s.stats.copy()
+    committed = False
+    try:
+        s.exchange(p,HAND,i,j)
+        if (s.pile(p,HAND) != expected or s.uid(p,HAND,i) != expected[i]
+                or not s.e("DuelComGetCommandMask",p,HAND,i)&d.TARGET
+                or s.e.waiting != s.waiting or not s.hand_swap(m,stays,hand,i,j)):
+            return False
+        committed = True
+    finally:
+        if not committed:
+            s.exchange(p,HAND,i,j)
+            s.stats.clear()
+            s.stats.update(stats)
+    s.stats["hand exit bound by the shuffled summon"] += 1
+    return True
 
 
 def shuffled_comparison(s):

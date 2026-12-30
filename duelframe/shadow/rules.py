@@ -4614,6 +4614,10 @@ class Rules:
             if not self.cursor <= end <= len(self.want):
                 return []
             rows = rows[:end-self.cursor]
+        if view=="WaitInput" and a==8 and not c and (i := eligibility.hidden_hand_summon(self)) is not None:
+            if (him,HAND,i) not in e.slots() or not e("DuelComGetCommandMask",him,HAND,i)&d.TARGET:
+                return []
+            return [do(him,HAND,i,12)]
         about = [self.whose(n) for n in range(self.cursor, self.cursor + len(rows))]
         if view == "WaitInput" and a == 8 and rows and rows[0][0] == "CardLockon" and rows[0][3] == 0:
             # Choosing a pile, then one item within it, then opening the

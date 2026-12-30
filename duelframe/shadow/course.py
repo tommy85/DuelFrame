@@ -655,6 +655,7 @@ class Course:
                     self.bind_hand_selection()
                 if view == "WaitInput" and a == 8 and not c:
                     eligibility.shuffled_comparison(self)
+                    eligibility.align_hidden_hand_summon(self)
                 p = self.keep("%s %d %d" % (view, a, b))
                 level = self.lacks(tried)
                 if level is not None:
