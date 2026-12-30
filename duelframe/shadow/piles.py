@@ -201,6 +201,54 @@ def current(shadow, n):
         return possible[0]
 
 
+def revival_members(s, cards, rows):
+    """One multi-pick can produce a move, a summon and a success
+    notification per member. Resolve all public arrivals against the
+    original pile and replay each removal in the shrinking pile. None
+    indicates an unrelated or unnumbered group. An empty result rejects
+    a contradiction so a same-name heuristic cannot override a receipt."""
+    history = getattr(s,"arrivals",None)
+    if (not history or not 0 <= s.next < len(s.asked) or len(rows) < 7 or len(rows)%3 != 1
+            or s.cursor+len(rows) > s.asked[s.next]["end"]
+            or rows != s.want[s.cursor:s.cursor+len(rows)]):
+        return None
+    p,z,_ = place(rows[0][2])
+    link = resolving_link(s.public,p)
+    if (p != s.him or z not in (GRAVE,OUT) or not link or rows[-1] != ["ChainEnd",*link]
+            or s.cursor < 2 or s.want[s.cursor-2:s.cursor] != [
+                ["ChainRun",*link],["ChainStep",257*p,link[1],0,link[3]]]):
+        return None
+    if not any(s.cursor+i in history.by_row for i in range(0,len(rows)-1,3)):
+        return None
+    pile = s.pile(p,z)
+    if len(pile) != s.e("DuelGetCardNum",p,z) or not all(pile) or len(set(pile)) != len(pile):
+        return []
+    remaining, picked, zones = list(pile), [], set()
+    for n in range(0,len(rows)-1,3):
+        move,summon,success = rows[n:n+3]
+        _,_,src,dst,name = move
+        spot = place(dst)
+        i = place(src)[2]
+        if (not name or move[:2] != ["CardMove",3<<16] or place(src)[:2] != (p,z)
+                or src>>14 != 1 or i >= len(remaining) or spot[0] != p or spot[1] >= 5
+                or spot[2] or spot in zones or dst>>14 not in (1,3)
+                or s.e("DuelGetCardNum",*spot[:2]) or s.uid(*spot)
+                or summon != ["RunSpSummon",dst,0,0,name]
+                or success[:3] != ["CutinSuccess",p,0] or success[3] not in (4,0x84,0x4004) or success[4] != name
+                or not (u := current(s,s.cursor+n)) or u & 1 != p or u not in remaining
+                or history.by_row[s.cursor+n][1:] != (p,z,name)
+                or remaining[i] != u or s.uid(p,z,pile.index(u)) != u):
+            return []
+        choices = [k for k,(mid,uid,zone) in enumerate(cards) if uid == u and zone == z
+                   and mid and s.first(mid) == s.first(name)]
+        if len(choices) != 1 or sum(x[1] == u for x in cards) != 1:
+            return []
+        picked.append(choices[0])
+        zones.add(spot)
+        remaining.pop(i)
+    return picked
+
+
 def moving_instances(shadow):
     """Resolve the current batch of departures before interpreting menu slots.
 

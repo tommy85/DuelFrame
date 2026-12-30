@@ -3850,6 +3850,10 @@ class Rules:
             n += 3
         if n >= len(rows) or rows[n][0] != "ChainEnd" or not max(2, low) <= n // 3 <= high:
             return None
+        if (confirmed := piles.revival_members(self,cards,rows[:n+1])) is not None:
+            if confirmed:
+                self.stats["revivals bound to individual public departures"] += 1
+            return confirmed
         members = self.chosen(cards, rows[:n], about, through=True)
         pile = set(self.pile(*source))
         if (len(members) == n // 3 and all(cards[i][0] == move[4] and cards[i][1] in pile
@@ -5530,8 +5534,8 @@ class Rules:
             return [d.submit(e, view, b, dict(api="list", args=[member]))]
         if b == 39 and not multi and (final := self.final_material(cards, taken, rows, about)) is not None:
             return [d.submit(e, view, b, dict(api="list", args=[final]))]
-        if multi and not taken and (targets := self.revived_group(cards, rows, about, low, high)):
-            return [d.submit(e, view, b, dict(api="multi", args=targets))]
+        if multi and not taken and (targets := self.revived_group(cards, rows, about, low, high)) is not None:
+            return [d.submit(e, view, b, dict(api="multi", args=targets))] if targets else []
         if multi and rows and rows[0][0] == "CardLockon" and rows[0][3] in (1, 2):
             # The hand reveals are followed immediately by their moves.
             # Field targets move only after all selections have been made.
