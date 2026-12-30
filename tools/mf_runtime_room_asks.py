@@ -7,6 +7,7 @@ the strings its script asks with, in the order it comes to them: [the string as 
 resolves, 0 for the others, the effect's own string or -1]. "words" has which of Master Duel's texts the strings are asked in, for cards
 that ask with several. "counters" has YGOPro's number of the counters a card has a place for, and of those it puts on others, 0 for none.
 "solving" holds an unambiguous SelectEffectYesNo about the handler itself during EVENT_CHAIN_SOLVING.
+"binary" links an operation's only SelectYesNo to the script's activation and question descriptions.
 """
 
 from __future__ import annotations
@@ -54,6 +55,58 @@ def asks(code, script):
     seen = {text for text, *_ in out}
     out += [[text, 0, -1] for name in known for text in go(name) if text not in seen]
     return [x for k, x in enumerate(out) if x not in out[:k]]
+
+
+def binary(code, script, found):
+    """One literal, owner-directed question in a named operation.
+
+    Exclude menu scripts and effects sharing a description. A general
+    'stop' line in the client can also be part of a real SelectOption.
+    """
+    clean = re.sub(r"--[^\n]*", "", script)
+    if (len(found) != 1 or "--[" in script or re.search(r"""["']|\[=*\[|\b(?:SelectOption|SelectEffect\w*)\b""",clean)
+            or len(re.findall(r"\bSelectYesNo\b",clean)) != 1):
+        return None
+    preamble = re.match(r"\s*local s,id(?:,o)?=GetID\(\)\s*\n(?=function s\.initial_effect\(c\))",clean)
+    if not preamble:
+        return None
+    body = clean[preamble.end():]
+    # Only ordinary top-level definitions on the original script table.
+    # No shadowing or reassignment of the question's player and source.
+    names = re.findall(r"^function s\.(\w+)\([^()\n]*\)[ \t]*\r?$",body,re.M)
+    if (len(names) != len(re.findall(r"\bfunction\b",body)) or len(set(names)) != len(names)
+            or re.search(r"\b(?:local|for)\s+[^=\n]*\b(?:tp|s|id|Duel|aux)\b",body)
+            or re.search(r"\b(?:tp|id|s|Duel|aux)(?:\.\w+)?\s*(?:,\s*\w+\s*)*=(?!=)",body)):
+        return None
+    description,when,index = found[0]
+    if (when != 2 or not 0 <= index < 16 or description >> 4 != code
+            or description == code*16+index):
+        return None
+    made = [e for e in effects(clean) if e["string"] == index and ACTIVATABLE.search(e["Type"])]
+    if len(made) != 1:
+        return None
+    match = re.fullmatch(r"s\.(\w+)",made[0]["Operation"])
+    if not match:
+        return None
+    op = match[1]
+    known = functions(clean)
+    initial = known.get("initial_effect","")
+    setters = re.findall(rf"^\s*(\w+):SetOperation\(s\.{op}\)\s*$",initial,re.M)
+    if (len(setters) != 1 or re.search(r"\b(?:if|for|while|repeat|return|function)\b",initial)
+            or re.search(r"\blocal\s+[^=\n]*\bc\b|\bc\s*(?:,\s*\w+\s*)*=(?!=)",initial)):
+        return None
+    variable, = setters
+    uses = [line.strip() for line in initial.splitlines() if re.search(rf"\b{variable}\b",line)]
+    if (len(uses) < 5 or uses[0] != f"local {variable}=Effect.CreateEffect(c)"
+            or uses[-1] != f"c:RegisterEffect({variable})"
+            or f"{variable}:SetDescription(aux.Stringid(id,{index}))" not in uses
+            or any(not re.fullmatch(rf"{variable}:Set\w+\(.*\)",line) for line in uses[1:-1])
+            or any(sum(x.startswith(f"{variable}:Set{field}(") for x in uses) != 1
+                   for field in ("Operation","Type","Description"))
+            or not re.search(rf"^function s\.{op}\(e,tp,eg,ep,ev,re,r,rp\)[ \t]*\r?$",body,re.M)):
+        return None
+    if re.search(rf"(?<![\w.:])Duel\.SelectYesNo\(tp,aux\.Stringid\(id,{description & 15}\)\)",known.get(op,"")):
+        return [index,description]
 
 
 def solving(code, script):
@@ -131,6 +184,7 @@ def main():
     with sqlite3.connect(f"file:{a.project / 'cards.cdb'}?mode=ro&immutable=1", uri=True) as db:
         named = {c: words for c, *words in db.execute("select id, " + ", ".join(f"str{k}" for k in range(1, 17)) + " from texts order by id")}
     table, words, counters, resolution, scripts = {}, {}, {}, {}, hashlib.sha256()
+    binary_prompts = {}
     for path in sorted((a.project / "script").glob("c*.lua")):
         text = path.read_bytes()
         scripts.update(path.name.encode() + hashlib.sha256(text).digest())
@@ -143,14 +197,17 @@ def main():
             resolution[int(code)] = question
         if code.isdigit() and (found := asks(int(code), text)):
             table[int(code)] = found
+            if proof := binary(int(code),text,found):
+                binary_prompts[int(code)] = proof
             several = {text for text, *_ in found}
             for text in several if len(several) > 1 else ():
                 said = named.get(text >> 4, [""] * 16)[text & 15] if text >> 4 else ""
                 if fits := sorted(n for sign, numbers in SAID.items() if re.search(sign, said) for n in numbers):
                     words[text] = fits
     source = dict(cards=hashlib.sha256((a.project / "cards.cdb").read_bytes()).hexdigest(), scripts=scripts.hexdigest())
-    lines = [",\n".join(f'  "{k}": {json.dumps(v)}' for k, v in sorted(rows.items())) for rows in (table, words, counters, resolution)]
-    a.out.write_text('{"schema": "mirrorforce.room.asks/3",\n "source": %s,\n "asks": {\n%s\n },\n "words": {\n%s\n },\n "counters": {\n%s\n },\n "solving": {\n%s\n }}\n'
+    lines = [",\n".join(f'  "{k}": {json.dumps(v)}' for k, v in sorted(rows.items()))
+             for rows in (table, words, counters, resolution, binary_prompts)]
+    a.out.write_text('{"schema": "mirrorforce.room.asks/4",\n "source": %s,\n "asks": {\n%s\n },\n "words": {\n%s\n },\n "counters": {\n%s\n },\n "solving": {\n%s\n },\n "binary": {\n%s\n }}\n'
                      % (json.dumps(source), *lines), "utf8")
     print(len(table), "cards that ask,", sum(len({x[0] for x in v}) > 1 for v in table.values()), "with several strings,", len(words), "of them with words")
 

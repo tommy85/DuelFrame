@@ -473,9 +473,50 @@ class Question:
         before.append(text)
         return text
 
+    def binary_description(self, texts):
+        """A single named operation and the client's stop button can
+        represent SelectYesNo. Only the script's own question text can
+        justify replacing an option menu and reversing its answer."""
+        if (len(texts) != 2 or not texts[0] or texts[1] or len(self.actions) != 2
+                or self.facts.get("ask") != ["RunDialog",6,1,0] or self.facts.get("activating")
+                or self.now.data["prompt"] != "RunDialog" or self.now.data["subtype"] != 6):
+            return None
+        yes,no = self.actions
+        mid = yes.get("text_id",0)
+        code = yes.get("option_code")
+        link = self.facts.get("resolving")
+        if (not code or yes["api"] != "dialog" or yes.get("md_effect") != 0 or yes["args"] != [0]
+                or no["api"] != "dialog" or no.get("option_code") or no["text_id"] != 452
+                or len(no["args"]) != 1 or no["args"][0] <= 0
+                or self.tell.cards.md.get(mid) != code or type(link) is not int or not link
+                or self.tell.resolving != link or self.tell.applied_link != link
+                or link in self.tell.disabled or link in self.tell.negated
+                or self.facts.get("asking") != dict(text=1,mix=[[1,209],[5,mid]],card=0,at=None,effect=0)):
+            return None
+        active = [x for x in self.facts["chain"] if x.get("state") == 1 or x["number"] == link]
+        proof = scripts().get("binary",{}).get(str(code))
+        if len(active) != 1 or not proof:
+            return None
+        source, = active
+        index,description = proof
+        effect = source.get("effect")
+        if (source["state"] != 1 or source["number"] != link or source["player"] != self.tell.me
+                or source["card"] != mid or self.tell.running_link != (self.tell.me,source["zone"],code)
+                or type(effect) is not int or effect < NUMBERED
+                or self.tell.chain_cards.get(link) != (*self.tell.running_link,effect)
+                or self.convert.effects.get(str(code),{}).get(str(effect)) != index
+                or self.convert.whose(source) != code or texts[0] != code*16+index
+                or self.tell.text(self.convert.told_text(source)) != texts[0]
+                or description >> 4 != code or scripts()["asks"].get(str(code)) != [[description,2,index]]):
+            return None
+        return description
+
     def option(self):
         texts = [self.text(int(x[3]) << 8 | int(x[4]), int(x[5])) if x[6] & 4 else SYSTEM[x[2] - FIRST] if x[6] & 2 and x[2] >= FIRST else 0
                  for x in self.aux]
+        if description := self.binary_description(texts):
+            self.say(wire.SELECT_YESNO,wire.pack("<BI",self.me,description))
+            return lambda r: (1-among(2,r), ())
         self.say(wire.SELECT_OPTION, wire.pack(f"<2B{len(texts)}I", self.me, len(texts), *texts))
         return lambda r: (among(len(texts), r), ())
 
