@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from duelframe.shadow import payments,pending
-from duelframe.shadow.base import GRAVE,DECK,OUT,Lost
+from duelframe.shadow.base import GRAVE,DECK,HAND,OUT,Lost
 from duelframe.shadow.shadow import Shadow
 
 
@@ -155,6 +155,106 @@ class Numeric(unittest.TestCase):
         self.assertEqual(s.ways(),[[("DuelDlgSetResult",2)]])
         self.assertTrue(pending.observed_payment(s,[("DuelDlgSetResult",2)]))
         self.assertEqual(pending.word(s.e.work,pending.COST_MASK),4)
+
+    def test_next_prompt_inside_the_paid_cards_new_link_uses_the_original_grave_entry(self):
+        s = self.resolved()
+        packet = s.asked[0]["said"][0]
+        s.want = s.want[:14]
+        s.asked[0]["end"] = len(s.want)
+        link = dict(number=1,state=0,card=101,effect=11,player=0,zone=GRAVE,now=[0,GRAVE,2],targets=[])
+        packet["facts"]["chain"] = [link]
+        self.board["counts"][0][GRAVE] = 3
+        self.board["cards"].append(dict(player=0,locate=GRAVE,index=2,card_id=101,face_up=True))
+        self.assertEqual(pending.equipment_count(s),2)
+        with patch.dict(packet["facts"],{"chain":[]}):
+            self.assertIsNone(pending.equipment_count(s))
+            s.want[-1][3] = 2
+            self.assertIsNone(pending.equipment_count(s))
+            s.want[-1][3] = 1
+        for name,bad in (("number",2),("state",1),("targets",[[0,GRAVE,2]]),("player",1),
+                         ("card",102),("zone",3),("effect",12),("now",[0,GRAVE,1])):
+            with self.subTest(name=name),patch.dict(link,{name:bad}):
+                self.assertIsNone(pending.equipment_count(s))
+        with patch.dict(s.arrivals.by_row,{12:(1,0,GRAVE,101)}):
+            self.assertIsNone(pending.equipment_count(s))
+        with patch.dict(s.arrivals.by_row,{12:(3,0,GRAVE,101)}):
+            self.assertIsNone(pending.equipment_count(s))
+        s.want[12][1] -= 1<<6
+        self.assertIsNone(pending.equipment_count(s))
+
+    def test_hand_summon_reuses_a_material_slot_only_with_the_exact_public_counts(self):
+        for flag in (0x84,0x4005):
+            s = self.resolved()
+            packet = s.asked[0]["said"][0]
+            n = len(s.want)
+            s.e.side_effect = lambda op,*args:int(op!="DuelGetHandCardOpen")
+            self.zones[HAND] = [20]
+            # The revealed equipment joins an earlier anonymous card.
+            s.want[16][3] = slot(HAND,1,False)
+            self.board["counts"][0][HAND] = 1
+            payments.PRINTED[105] = (33,1,1,3)
+            s.want.extend([["CardMove",0,slot(4),slot(GRAVE,2),103],
+                           ["CardMove",3<<16,slot(HAND,up=False),slot(4),105],
+                           ["RunSpSummon",slot(4),0,0,105],["CutinSuccess",0,0,flag,105]])
+            s.arrivals.entered[4] = n+1
+            s.asked[0]["end"] = len(s.want)
+            self.board["counts"][0][GRAVE] = 3
+            self.board["cards"][-1].update(locate=GRAVE,index=2)
+            self.board["cards"].append(dict(player=0,locate=4,index=0,card_id=105,face_up=True))
+            self.assertEqual(pending.equipment_count(s),2)
+            for i,j,value in ((1,2,slot(HAND,1,False)),(1,2,slot(HAND,up=False)|1),(1,3,slot(3)),
+                              (2,4,104),(3,3,0x805),(3,4,104)):
+                old,s.want[n+i][j] = s.want[n+i][j],value
+                self.assertIsNone(pending.equipment_count(s),(i,j))
+                s.want[n+i][j] = old
+            self.board["counts"][0][HAND] = 2
+            self.assertIsNone(pending.equipment_count(s))
+
+    def test_a_hand_can_only_summon_a_card_still_present_after_its_public_changes(self):
+        s = self.prepare()
+        s.e.side_effect = lambda *args:0
+        packet = s.asked[0]["said"][0]
+        s.cursor = 0
+        add = ["CardMove",0,slot(GRAVE),slot(HAND,up=False),101]
+        shuffle = ["HandShuffle",0,0,0,0]
+        leave = ["CardMove",3<<16,slot(HAND,up=False),slot(4),105]
+        for middle in ([],[shuffle]):
+            s.want = [add,*middle,leave]
+            self.assertFalse(payments.hand_origin(s,packet,len(s.want)-1,len(s.want)))
+            s.want[0] = [*add[:4],105]
+            self.assertTrue(payments.hand_origin(s,packet,len(s.want)-1,len(s.want)))
+        self.board["counts"][0][HAND] = 1
+        s.want = [add,["CardMove",0,slot(GRAVE),slot(HAND,1,False),105],shuffle,leave]
+        self.assertTrue(payments.hand_origin(s,packet,3,4))
+        s.want[1][-1] = 106
+        self.assertFalse(payments.hand_origin(s,packet,3,4))
+        s.want[1][-1] = 0
+        self.assertTrue(payments.hand_origin(s,packet,3,4))
+        s.want.insert(3,["CardLockon",0,HAND,2,101])
+        self.assertFalse(payments.hand_origin(s,packet,4,5))
+
+    def test_an_unknown_exit_cannot_spend_a_card_added_afterwards(self):
+        s = self.prepare()
+        s.e.side_effect = lambda *args:0
+        packet = s.asked[0]["said"][0]
+        s.cursor = 0
+        self.board["counts"][0][HAND] = 1
+        add = lambda name,i:["CardMove",0,slot(GRAVE),slot(HAND,i,False),name]
+        shuffle = ["HandShuffle",0,0,0,0]
+        s.want = [add(101,0),add(105,1),shuffle,["CardMove",0,slot(HAND,up=False),slot(3,up=False),0],
+                  add(106,1),shuffle,["CardLockon",0,HAND|1<<8,2,101],
+                  ["CardMove",3<<16,slot(HAND,up=False),slot(4),105]]
+        self.assertFalse(payments.hand_origin(s,packet,7,8))
+        s.want[7][4] = 106
+        self.assertTrue(payments.hand_origin(s,packet,7,8))
+        s.want[7][4] = 105
+        s.want[4][4] = 101
+        self.assertTrue(payments.hand_origin(s,packet,7,8))
+
+    def test_hand_capacity_keeps_multiple_copies_separate(self):
+        self.assertTrue(payments.hand_capacity([101,101,102],[(0,2),(101,3),(102,3)]))
+        self.assertFalse(payments.hand_capacity([101,101,102],[(0,2),(101,3),(101,3)]))
+        self.assertTrue(payments.hand_capacity([101,0,102],[(0,2),(104,3),(102,3)]))
 
     def test_negation_before_the_next_prompt_does_not_refund_a_public_cost(self):
         s = self.prepare()

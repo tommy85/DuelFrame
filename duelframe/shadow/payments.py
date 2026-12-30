@@ -467,6 +467,88 @@ def resolved_grave(s, packet, stop, deck, grave):
                for i,(serial,mid) in enumerate(pile.items()))
 
 
+def hand_capacity(supply, claims):
+    """One earlier card per public observation or anonymous exit.
+
+    Each claim records how many cards had already entered the shuffled
+    group. An augmenting path can change which earlier card covers an
+    anonymous exit, but cannot spend a card from a later shuffle. No
+    assignment is retained as a statement about the actual hidden hand.
+    """
+    assigned = {}
+    for demand in range(len(claims)):
+        todo,prior = [demand],{demand:None}
+        for i in todo:
+            name,limit = claims[i]
+            for k in range(limit):
+                if name and supply[k] and name != supply[k]:
+                    continue
+                if k not in assigned:
+                    assigned[k] = i
+                    while prior[i] is not None:
+                        i,k = prior[i]
+                        assigned[k] = i
+                    break
+                child = assigned[k]
+                if child not in prior:
+                    prior[child] = i,k
+                    todo.append(child)
+            else:
+                continue
+            break
+        else:
+            return False
+    return True
+
+
+def hand_origin(s, packet, at, stop):
+    """Replay the public hand positions, retaining every disclosed name.
+    A shuffle removes position information but cannot create a new name.
+    Track the remaining possibilities as counts, without choosing a hidden
+    position for any earlier card.
+    """
+    p = s.him
+    hand = s.pile(p,HAND)
+    if len(hand) != s.e("DuelGetCardNum",p,HAND) or not all(hand) or len(set(hand)) != len(hand):
+        return False
+    slots = [s.card(u) if s.e("DuelGetHandCardOpen",p,i)&255 else 0 for i,u in enumerate(hand)]
+    supply,claims = [],[]
+
+    def disclose(index,name):
+        if not 0 <= index < len(slots):
+            return False
+        previous = slots[index]
+        if previous is None:
+            claims.append((name,len(supply)))
+        elif previous and name and previous != name:
+            return False
+        slots[index] = name
+        return True
+
+    for n in range(s.cursor,stop):
+        event,side,src,dst,name = s.want[n]
+        if event == "HandShuffle" and side == p:
+            supply.extend(mid for mid in slots if mid is not None)
+            slots = [None]*len(slots)
+        if event == "CardLockon" and side == p and src&255 == HAND and dst == 2:
+            if not name or not disclose(src>>8,name):
+                return False
+        if event != "CardMove":
+            continue
+        old,new = place(src),place(dst)
+        if old[:2] == (p,HAND):
+            if not disclose(old[2],name):
+                return False
+            slots.pop(old[2])
+        if new[:2] == (p,HAND):
+            if new[2] != len(slots):
+                return False
+            slots.append(name)
+    return (place(s.want[at][2])[:2] == (p,HAND)
+            and len(slots) == packet["frame"]["board"]["counts"][p][HAND]
+            and hand_capacity(supply,claims))
+
+
 def field_history(s, packet, start, stop, spot, mid):
     """Match a face-up monster to the next public board, including a
     later departure. A new occupant never proves the old one's identity.
@@ -498,7 +580,12 @@ def field_history(s, packet, start, stop, spot, mid):
                     return False
                 flags = (4,0x4004)
             elif source == (p,GRAVE):
-                flags = (4,0x4004)
+                flags = (4,0x84,0x4004)
+            elif source == (p,HAND):
+                if (old>>14 not in (0,1) or name in EXTRA_MONSTERS or PRINTED.get(name,(0,))[0]&0x4001 != 1
+                        or not hand_origin(s,packet,n,stop)):
+                    return False
+                flags = (0x84,0x4005)
             else:
                 return False
             if (current or not name or new>>14 not in (1,3)
@@ -517,12 +604,34 @@ def field_history(s, packet, start, stop, spot, mid):
             and cards[0]["card_id"] == current and board["counts"][p][z] == 1 + cards[0].get("overlay",0))
 
 
+def later_grave_link(s,packet,end,stop):
+    """One of the payments can start a new chain before we have priority.
+    Its public grave arrival identifies which copy started the new link.
+    """
+    p = s.him
+    if stop != end+11:
+        return False
+    action,row = s.want[stop-2:stop]
+    ref = s.arrivals.by_row.get(stop-2)
+    if not ref or ref[1:3] != (p,GRAVE) or not ref[3]:
+        return False
+    entry,_,_,name = ref
+    paid = s.arrivals.entered.get(entry,0)-1
+    if (not s.cursor <= paid < end or s.want[paid][4] != name
+            or row != ["ChainSet",257*p,GRAVE,1,name] or not (link := s.arrival_link(packet,row))
+            or not link.get("effect") or link.get("targets") != []):
+        return False
+    index = packet["frame"]["board"]["counts"][p][GRAVE]-1
+    return (index >= 0 and action == ["CardHappen",p | GRAVE<<1 | index<<6 | 1<<14,name,link["effect"]<<16,name]
+            and link.get("now") == [p,GRAVE,index])
+
+
 def completed_equipment(s, packet, stop, z, mid):
     """The next seat question can be after the entire activation.
     Bound its cost by the first shuffle and matching single link, then
     require an observed negation or the matching Level actually summoned."""
     p,at = s.him,s.cursor
-    if z >= 7 or packet["facts"].get("chain") != []:
+    if z >= 7:
         return None
     end = at
     while end < stop and s.want[end][:2] == ["CardMove",1<<24]:
@@ -534,8 +643,10 @@ def completed_equipment(s, packet, stop, z, mid):
             or not field_history(s,packet,at,stop,(p,z,0),mid)):
         return None
     if s.want[end+3:end+5] == [["CardDisable",0,0,1,mid],["ChainEnd",*link]]:
-        return end
-    if end+9 > stop or s.want[end+3] != ["ChainStep",257*p,z,0,mid]:
+        return end if packet["facts"].get("chain") == [] and s.want[stop-1][0] != "ChainSet" else None
+    if (end+9 > stop or s.want[end+3] != ["ChainStep",257*p,z,0,mid]
+            or (packet["facts"].get("chain") != [] or s.want[stop-1][0] == "ChainSet")
+            and not later_grave_link(s,packet,end,stop)):
         return None
     move,summon,success,shuffle,close = s.want[end+4:end+9]
     dst,monster = move[3:]
