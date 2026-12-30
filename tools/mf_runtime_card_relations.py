@@ -14,21 +14,40 @@ import re
 import sqlite3
 
 
-def references(script):
-    """Read explicit names registered for the printed card. Ignore
-    comments, computed names, quoted text and conditional calls."""
+def initial_declarations(script):
+    """Read the unconditional prefix of the initial card declaration."""
     cleaned = re.sub(r'''--\[(=*)\[.*?\]\1\]|--[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\[(=*)\[.*?\]\2\]''',
                      " ", script, flags=re.S)
     definition = re.search(r"(?m)^\s*function\s+\w+\.initial_effect\(c\)\s*$", cleaned)
     if not definition:
-        return ()
-    found = set()
+        return
     for line in cleaned[definition.end():].splitlines():
         if re.search(r"\b(if|do|function|repeat|end|return)\b", line):
             break
+        yield line
+
+
+def references(script):
+    """Read literal names registered for the printed card."""
+    found = set()
+    for line in initial_declarations(script):
         listed = re.fullmatch(r"\s*aux\.AddCodeList\(\s*c\s*,\s*([0-9]+(?:\s*,\s*[0-9]+)*)\s*\)\s*;?\s*", line)
         if listed:
             found.update(int(code) for code in listed[1].split(","))
+    return sorted(found)
+
+
+def counter_permits(script):
+    """The types of counters this printing permits, without script execution."""
+    found = set()
+    for line in initial_declarations(script):
+        if re.search(r"\bc\b\s*(?:,\s*\w+\s*)*=(?!=)",line):
+            break
+        permit = re.fullmatch(
+            r"\s*c:EnableCounterPermit\(\s*(0[xX][\da-fA-F]+|[1-9]\d*)\s*"
+            r"(?:,\s*LOCATION_[A-Z]+(?:\s*[+|]\s*LOCATION_[A-Z]+)*\s*)?\)\s*;?\s*",line)
+        if permit and 0 < (kind := int(permit[1],0)) <= 0xffff:
+            found.add(kind)
     return sorted(found)
 
 
@@ -40,15 +59,19 @@ def generate(project, data, source):
     with sqlite3.connect(db.resolve().as_uri() + "?mode=ro&immutable=1", uri=True) as con:
         sets = {code: sorted({v for i in range(0, 64, 16) if (v := flags >> i & 0xffff)})
                 for code, flags in con.execute("SELECT id,setcode FROM datas WHERE setcode <> 0") if code in known}
-    scripts, names = sha256(), {}
+    scripts, names, permits = sha256(), {}, {}
     for path in sorted((project / "script").glob("c*.lua")):
         raw = path.read_bytes()
         scripts.update(path.name.encode() + sha256(raw).digest())
         if path.stem[1:].isdecimal() and (code := int(path.stem[1:])) in known:
-            names[code] = [x for x in references(raw.decode("utf-8", "replace")) if x in known]
+            script = raw.decode("utf-8", "replace")
+            names[code] = [x for x in references(script) if x in known]
+            if "EnableCounterPermit" in script:
+                permits[code] = counter_permits(script)
     if scripts.hexdigest() != source["scripts"]:
         raise ValueError("different script catalogue")
     return dict(data, series=[[code,*v] for code,v in sorted(sets.items()) if v],
+                counter_permits=[[code,*v] for code,v in sorted(permits.items()) if v],
                 references=[[code,*v] for code,v in sorted(names.items()) if v], relation_source=scripts.hexdigest())
 
 
@@ -73,7 +96,8 @@ def illustrations(data, path):
 
 
 def render(data):
-    keys = {"cards", "artworks", "md", "materials", "material_names", "placements", "series", "references", "md_artworks"}
+    keys = {"cards", "artworks", "md", "materials", "material_names", "placements", "series", "references", "md_artworks",
+            "counter_permits"}
     def field(k,v):
         if k not in keys:
             return json.dumps(v)

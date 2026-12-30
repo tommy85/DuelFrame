@@ -71,7 +71,7 @@ def check_md_sections(cards, deck):
 
 class Cards:
     def __init__(self, cards, artworks=(), md=(), materials=(), material_names=(), placements=(), series=(), references=(),
-                 md_artworks=()):
+                 md_artworks=(), counter_permits=()):
         """cards: in the order of their numbers, each one's passcode, type, attribute, race, level, attack and defense, as
         YGOPro's database has them; artworks: the passcodes of other artworks, each with that of its card; md: Master Duel's
         numbers of the cards, each with the passcode."""
@@ -88,6 +88,7 @@ class Cards:
         self.placements = tuple(map(tuple, placements))
         self.series = {code: frozenset(sets) for code, *sets in series}
         self.references = {code: frozenset(names) for code, *names in references}
+        self.counter_permits = {code: frozenset(kinds) for code, *kinds in counter_permits}
         self.stats.update((code, self.stats[card]) for code, card in self.art.items() if code not in self.stats)
 
     @classmethod
@@ -95,7 +96,7 @@ class Cards:
         data = json.loads(Path(path).read_text())
         return cls(data["cards"], data["artworks"], data["md"], data.get("materials", ()),
                    data.get("material_names", ()), data.get("placements", ()), data.get("series", ()), data.get("references", ()),
-                   data.get("md_artworks", ()))
+                   data.get("md_artworks", ()), data.get("counter_permits", ()))
 
     def idx(self, code):
         """The number of the card with this passcode, 0 for one that is not in the table."""

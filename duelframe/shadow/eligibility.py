@@ -10,6 +10,7 @@ from functools import lru_cache
 from ..cards import RACES
 from . import engine as d, piles
 from .base import (
+    COUNTER_SAMPLE, COUNTER_TYPES,
     CARD_TYPES, DECK, DISTINCT_MONSTER, EXTRA, FUSION_LEVELS, GRAVE, HAND, LARGE, LOW, MONSTER,
     EXTRA_MONSTERS, FUSION_GROUPS, OUT, PRINTED, SERIES, SYNCHROS, TRAP, TUNERS,
     MONSTER_TRAITS, NORMAL_TRAITS, REFERENCED_FUSIONS, REFERENCED_MONSTERS, XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS,
@@ -2432,6 +2433,19 @@ def constraints(s):
         # search result. An exposed counter holder supplies the public
         # series and race for a transient class at this activation.
         zones = {s.want[n][1] >> 8 for n in range(at, end-1)}
+        kinds = [COUNTER_TYPES.get(s.card(s.uid(p,z,0)),frozenset()) for z in zones]
+        common = set.intersection(*(set(v) for v in kinds)) if kinds else set()
+        if len(common) == 1:
+            # A spell or several different holders can pay the cost.
+            # Match their printed permission, not their race or series.
+            counter, = common
+            if not (sample := COUNTER_SAMPLE.get((counter,amount))):
+                return {}
+            if any(counter in COUNTER_TYPES.get(card,()) and MONSTER_TRAITS.get(card,(0,0,0))[2] == amount
+                   for card in map(s.card,s.pile(p,DECK))):
+                return {}
+            slots = anonymous(DECK,MONSTER)
+            return {slots[0]:sample} if slots else {}
         if len(zones) == 1 and (slots := anonymous(DECK, MONSTER)):
             payer = s.card(s.uid(p, next(iter(zones)), 0))
             groups = SERIES.get(payer)

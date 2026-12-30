@@ -45,6 +45,59 @@ class CounterQuantity(unittest.TestCase):
             self.s.public.shown[DECK][1][11] = 0
             self.assertEqual(eligibility.constraints(self.s),{})
 
+    def test_permission_and_level_use_the_printed_class_for_all_artworks(self):
+        from duelframe.shadow.base import counter_classes
+        cards = SimpleNamespace(md={42:101,43:102,41:201},art={201:101},
+                                counter_permits={101:{17},102:{17}})
+        allowed, choices = counter_classes(cards,{41:(3,2,4),42:(3,2,4)})
+        self.assertEqual(choices,{(17,4):42})
+        self.assertEqual(allowed,{41:{17},42:{17},43:{17}})
+
+    def test_multiple_holders_do_not_imply_a_common_race_or_series(self):
+        s = self.s
+        s.want[1][1] = 2561
+        self.facts["field"].append(dict(at=[1,10],current_id=95,counters={}))
+        s.e.side_effect = lambda op,p,z,*a: ({4:8,10:1}[z] if op=="DuelGetThisCardCounter" else 1)
+        s.e.basic.side_effect = lambda p,z,i:[{4:96,10:95}[z]]
+        with patch.dict(eligibility.COUNTER_TYPES,{95:{42},96:{42}},clear=True), \
+             patch.dict(eligibility.COUNTER_SAMPLE,{(42,6):193},clear=True):
+            self.assertEqual(eligibility.constraints(s),{11:193})
+            with patch.dict(eligibility.COUNTER_TYPES,{96:{43}}):
+                self.assertEqual(eligibility.constraints(s),{})
+            with patch.dict(eligibility.COUNTER_TYPES,{95:{42,43},96:{42,43}}):
+                self.assertEqual(eligibility.constraints(s),{})
+            self.payer["counters"]["0"] += 1
+            self.assertEqual(eligibility.constraints(s),{})
+            self.payer["counters"]["0"] -= 1
+            s.public.shown[DECK][1][11] = 0
+            self.assertEqual(eligibility.constraints(s),{})
+
+    def test_a_single_spell_can_pay_the_whole_amount(self):
+        s = self.s
+        for event in s.want[1:7]:
+            event[1] = 2561
+        self.payer.update(at=[1,10],current_id=95)
+        s.e.basic.return_value = [95]
+        with patch.dict(eligibility.COUNTER_TYPES,{95:{12}},clear=True), \
+             patch.dict(eligibility.COUNTER_SAMPLE,{(12,6):171},clear=True):
+            self.assertEqual(eligibility.constraints(s),{11:171})
+            with patch.dict(eligibility.COUNTER_SAMPLE,{(12,5):171},clear=True):
+                self.assertEqual(eligibility.constraints(s),{})
+
+    def test_printed_permissions_ignore_computed_or_conditional_declarations(self):
+        from tools.mf_runtime_card_relations import counter_permits
+        def read(body):
+            return counter_permits("function s.initial_effect(c)\n"+body+"\nend")
+        self.assertEqual(read("c:EnableCounterPermit(0x34,LOCATION_PZONE+LOCATION_MZONE)"),[52])
+        self.assertEqual(read("c:EnableCounterPermit(52)\nc:EnableCounterPermit(0x35)"),[52,53])
+        for body in ("c:EnableCounterPermit(2+1)", "c:EnableCounterPermit(kind)",
+                     "c:EnableCounterPermit(0)", "c:EnableCounterPermit(65536)",
+                     "--c:EnableCounterPermit(4)", "if b then\n c:EnableCounterPermit(4)\nend",
+                     "c = other\nc:EnableCounterPermit(4)", "p,c=other,thing\nc:EnableCounterPermit(4)",
+                     "local message=[=[\nc:EnableCounterPermit(4)\n]=]",
+                     'local message="c:EnableCounterPermit(4)"'):
+            self.assertEqual(read(body),[],body)
+
     def test_unaffiliated_holder_only_admits_normal_class_of_matching_race(self):
         printing = {96:(33,1,2,4),97:(33,1,2,6),98:(17,1,2,6),99:(17,1,4,6)}
         with patch.dict(eligibility.SERIES,{},clear=True), \

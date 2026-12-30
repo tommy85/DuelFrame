@@ -100,6 +100,23 @@ MONSTER_TRAITS = {mid:comparison_traits(_catalogue.stats[_catalogue.art.get(code
                   if mid in PRINTED and PRINTED[mid][0] & 1 and mid not in EXTRA_MONSTERS}
 NORMAL_TRAITS = {mid:traits for mid,traits in sorted(MONSTER_TRAITS.items())
                  if PRINTED[mid][0] == 0x11 and _catalogue.md[mid] not in _catalogue.art}
+
+
+def counter_classes(cards, monsters):
+    """Match artworks to one printed permission. Use a stable witness
+    for each counter and Level, independently of any player's deck."""
+    allowed, samples = {}, {}
+    for mid,code in sorted(cards.md.items()):
+        base = cards.art.get(code,code)
+        if base in cards.counter_permits:
+            allowed[mid] = cards.counter_permits[base]
+            if mid in monsters and code == base:
+                for kind in allowed[mid]:
+                    samples.setdefault((kind,monsters[mid][2]),mid)
+    return allowed, samples
+
+
+COUNTER_TYPES, COUNTER_SAMPLE = counter_classes(_catalogue, MONSTER_TRAITS)
 FUSION_GROUPS = {}
 for _mid, (_kind, _attribute, _race, _level) in sorted(PRINTED.items()):
     if _kind & 0x41 == 0x41 and _catalogue.md[_mid] not in _catalogue.art:
