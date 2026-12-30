@@ -2839,10 +2839,14 @@ class Rules:
     def variable_detach(self, items, low, high):
         """A variable Xyz cost ends before the first target, or the link
         itself. The high bound is not the number of cards actually used."""
+        return self.detach_cost(items,low,high,self.public.said)
+
+    def detach_cost(self, items, low, high, hint):
+        """Use the current hint, or the observed hint before the menu opens."""
         active, p = self.public.activating, self.him
         if (not active or active["player"] != p or not 0 <= active["zone"] < 7
                 or not active["effect"] or self.public.resolving or self.public.locked
-                or self.public.said != dict(text=386,mix=[]) or not self.cursor
+                or hint != dict(text=386,mix=[]) or not self.cursor
                 or self.next and self.asked[self.next-1]["end"] >= self.cursor
                 or self.next >= len(self.asked) or not 1 <= low < high <= len(items)):
             return None

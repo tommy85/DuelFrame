@@ -1706,6 +1706,73 @@ def align_shown_cost(s, word):
     return True
 
 
+def detached_search(s, at, end):
+    """A hidden search can narrow the simulator's detach menu.
+
+    Require the complete material payment and a unique printed subseries
+    with enough different Main Deck names. Only free placeholders may
+    supply the missing options while evaluating this one eligibility test.
+    """
+    if (not at or at+3 > end or s.want[at][:2] != ["CardMove",1<<24]
+            or s.want[at+1][:2] != ["CardMove",1<<24] or s.want[at-1][0] != "CardHappen"
+            or not (active := s.public.activating) or s.public.chain or s.public.locked or s.public.resolving):
+        return {}
+    p = s.him
+    z,uid,mid = (active[k] for k in ("zone","uid","card"))
+    count = end-1-at
+    if (not 0 <= z < 7 or mid not in XYZ_RANKS or active["player"] != p
+            or at > len(s.uids) or s.uids[at-1] != uid or uid & 1 != p
+            or s.want[end-1] != ["ChainSet",p*257,z,1,mid] or not s.asked[s.next].get("said")):
+        return {}
+    packet = s.asked[s.next]["said"][0]
+    facts,board = packet["facts"],packet["frame"]["board"]
+    link = s.arrival_link(packet,s.want[end-1])
+    host = s.pile(p,z)
+    if (not link or link.get("targets") != [] or link.get("now") != [p,z,0] or link.get("effect") != active["effect"]
+            or len(host) <= count or host[0] != uid or len(set(host)) != len(host)
+            or board["counts"][p][z] != len(host)-count or board["counts"][p][DECK] != s.e("DuelGetCardNum",p,DECK)
+            or any(not s.e("DuelGetCardFace",p,z,k) & 255 for k in range(len(host)))):
+        return {}
+    items = [[s.card(u),u,z] for u in host[1:]]
+    picked = s.detach_cost(items,1,len(items),facts.get("said"))
+    if (not picked or len(picked) != count or any(not name for name,_,_ in items)
+            or any(r[2]>>14 != 1 or place(r[3])[:2] != (p,GRAVE) for r in s.want[at:end-1])):
+        return {}
+    left = [c for i,(c,_,_) in enumerate(items) if i not in picked]
+    rows = [x for x in board["cards"] if (x["player"],x["locate"]) == (p,z)]
+    if (len(rows) != 1 or rows[0]["index"] or not rows[0]["face_up"] or rows[0]["card_id"] != mid
+            or rows[0].get("overlay") != len(left)
+            or [x.get("under") or [] for x in facts.get("field",()) if x.get("at")==[p,z]] != [left]):
+        return {}
+    paid = [items[i][1] for i in picked]
+    if not piles.visible_order(s,packet,p,GRAVE,s.pile(p,GRAVE)+paid,
+                               payments={u:at+i for i,u in enumerate(paid)}):
+        return {}
+    parents = {g for g in SERIES.get(mid,()) if 0 < g < 4096}
+    if not parents:
+        return {}
+    groups = {}
+    for card,tags in SERIES.items():
+        if card not in PRINTED or card in EXTRA_MONSTERS or PRINTED[card][0] & 0x4000:
+            continue
+        for tag in tags:
+            if tag >= 4096 and tag & 4095 in parents:
+                groups.setdefault(tag,set()).add(s.first(card))
+    eligible = [v for v in groups.values() if len(v)>=count]
+    if len(eligible) != 1:
+        return {}
+    options = eligible[0]
+    deck = s.pile(p,DECK)
+    present = options.intersection(s.first(s.card(u)) for u in deck)
+    needed = count-len(present)
+    slots = available(s,DECK,MONSTER)
+    if not 0 < needed <= len(slots):
+        return {}
+    changes = dict(zip(slots[:needed],sorted(options-present)))
+    after = options.intersection(changes[u] if u in changes else s.first(s.card(u)) for u in deck)
+    return changes if len(after) >= count else {}
+
+
 def tribute_level(s, at, end):
     """A field monster Tributes itself and another face-up monster.
     Preserve the current Level sum only if each visible payer's current
@@ -2465,6 +2532,8 @@ def constraints(s):
     if branches := grave_branches(s,at,end):
         return branches
     if s.want[at][0] in ("CardHappen","CardLockon") and (roles := destroyed_target(s,at,end)):
+        return roles
+    if roles := detached_search(s,at,end):
         return roles
     if tribute := tribute_level(s,at,end):
         sample = next((m for m,values in NORMAL_TRAITS.items() if values[1:3] == tribute),None)
