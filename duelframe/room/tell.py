@@ -8,6 +8,7 @@ the cards at YGOPro's places (field.py) and under their passcodes. What Master D
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass
 from itertools import takewhile
 
 from ..cards import EXTRA_MONSTER_TYPES, declarations
@@ -42,6 +43,17 @@ DISABLED, PROPER = 1, 8  # a card's status: negated; summoned by its own rules
 RULE = 5  # the edition of the rules (Master Rule 2020)
 
 
+@dataclass(frozen=True)
+class HandPayment:
+    owner: int
+    link: int
+    source: tuple
+    deck_card: int
+    move: list
+    shown: Card
+    following: int
+
+
 class Teller:
     def __init__(self, cards, deck=()):
         """deck: the passcodes of the seat's extra deck, in the order of its deck file."""
@@ -73,6 +85,7 @@ class Teller:
         self.top_menu = self.top_choice = self.repeated_top = None
         self.top_closed = False
         self.pending_shuffle = None
+        self.shown_hand = self.shown_selection = None
 
     def code(self, card):
         """A card's passcode by Master Duel's number, that of the card itself where it is one with another artwork."""
@@ -111,12 +124,19 @@ class Teller:
         if self.field is None:
             self.begin()
         self.skip = 0
+        emitted = None
         for k, (view, a, b, c, card) in enumerate(self.rows):
-            if k < self.skip:
+            if k < self.skip or k == emitted:
                 continue
             self.skip = k + 1
             if view not in ("Idle","CardLockon"):
+                self.shown_hand = None
                 self.top_menu = self.top_choice = None
+            if view == "DeckShuffle" and self.selection_shuffles(k,a):
+                # Both invalidations are already public, contiguous with
+                # the end of this link and in the same seat interval.
+                emitted = k + 2
+                self.HandShuffle(emitted,a,0,0,0)
             if self.closing and view != "HandShuffle" and not (view == "CardMove" and a >> 16 == RESOLVED):
                 self.close()
             if tell := getattr(self, view, None):
@@ -539,6 +559,12 @@ class Teller:
     def CardMove(self, k, a, b, c, card, *, top=None):
         if self.empty_relocation(k, a, b, c, card):
             return
+        proof = self.shown_selection
+        if proof and proof.move is self.rows[k]:
+            if (top or self.resolving != proof.link or self.running_link != proof.source
+                    or proof.shown not in self.field.pile(proof.owner,HAND)):
+                raise ValueError("the confirmed hand payment is no longer present")
+            top = proof.shown
         attaching_confirmed = self.move_card(k, a, b, c, card, top=top)
         if not attaching_confirmed:
             self.extra_group = self.extra_choice = None
@@ -968,6 +994,7 @@ class Teller:
         self.say(wire.CHAINED, "B", c)
 
     def ChainRun(self, k, a, b, c, card):
+        self.shown_hand = self.shown_selection = None
         self.extra_group = self.extra_choice = None
         self.extra_placing = None
         self.extra_display = None
@@ -1019,6 +1046,7 @@ class Teller:
         self.over = c
 
     def ChainEnd(self, k, a, b, c, card):
+        self.shown_hand = self.shown_selection = None
         self.extra_group = self.extra_choice = None
         self.extra_placing = None
         self.extra_display = None
@@ -1657,17 +1685,79 @@ class Teller:
             if raised := self.highlight_order(order,visible):
                 self.field.promoted[self.player(p),wire.GRAVE] = raised
 
+    def selected_after_hand(self, k, owner, hand):
+        """An open hand card is followed by a deck selection and
+        the face-down banishment of that very hand slot. The two
+        confirmations have different audiences and are not a group.
+        """
+        if (not hand or owner not in (0,1) or k+1 >= len(self.rows)
+                or not self.resolving or self.applied_link != self.resolving
+                or not self.running_link or self.running_link[0] != owner
+                or self.resolving in self.negated or self.resolving in self.disabled):
+            return False
+        shown,paid = self.rows[k:k+2]
+        index = hand[2] >> 8
+        return (hand == ["CardLockon",owner,HAND | index<<8,2,hand[4]]
+                and 0 <= index < len(self.field.pile(owner,HAND)) and self.code(hand[4])
+                and shown[:4] == ["CardLockon",owner,DECK,2] and self.code(shown[4])
+                and not getattr(shown,"selected_display",None) and not getattr(shown,"blind_display",None)
+                and len(self.field.pile(owner,DECK)) >= 2
+                and paid == ["CardMove",0,owner | HAND<<1 | index<<6 | 1<<14,
+                             owner | BANISHED<<1 | len(self.field.pile(owner,BANISHED))<<6,
+                             hand[4] if owner == self.me else 0])
+
+    def selection_shuffles(self,k,p):
+        """YGOPro shuffles hand, then deck, then marks this link solved.
+        Do not move a shuffle over a choice or an intervening action."""
+        proof,self.shown_selection = self.shown_selection,None
+        if (not proof or k < 3 or k+2 >= len(self.rows) or not self.running_link
+                or (proof.owner,proof.link,proof.source) != (p,self.resolving,self.running_link)
+                or self.applied_link != self.resolving or self.resolving in self.disabled | self.negated):
+            return False
+        # The owner can be asked which card to add between the two
+        # moves. Only a synthetic Idle at the interval boundary is inert.
+        start = self.told-len(self.rows)
+        if proof.following != start+k-3 and (proof.following != start or any(
+                row[0] != "Idle" for row in self.rows[:k-3])):
+            return False
+        add,shown,remove,shuffle,close,hand = self.rows[k-3:k+3]
+        index = len(self.field.pile(p,HAND))-1
+        return (index >= 0 and add == ["CardMove",ADDED<<16,p | DECK<<1,
+                    p | HAND<<1 | index<<6,shown[4] if p == self.me else 0]
+                and shown == ["CardLockon",p,HAND | index<<8,2,shown[4]] and self.code(shown[4])
+                and remove == ["CardMove",0,p | DECK<<1,proof.move[3]+64,proof.deck_card if p == self.me else 0]
+                and shuffle == ["DeckShuffle",p,0,0,0] and hand == ["HandShuffle",p,0,0,0]
+                and close == ["ChainEnd",257*p,self.running_link[1],self.resolving,close[4]]
+                and self.code(close[4]) == self.running_link[2])
+
     def CardLockon(self, k, a, b, c, card):
         """c: 0 a card that is aimed at, or chosen by an effect, 2 one both players are shown."""
         display = getattr(self.rows[k],"blind_display",None)
         selected = getattr(self.rows[k],"selected_display",None)
+        prior,self.shown_hand = self.shown_hand,None
         self.extra_group = self.extra_choice = None
         if selected and getattr(self.rows[k],"grave_display",False):
             self.top_menu = self.top_choice = None
             return self.confirm_grave_group(selected,k)
-        rows = self.run(k, lambda row: row[3] == c and (c != 2 or row[1] == a)
-                        and getattr(row,"blind_display",None) == display
-                        and getattr(row,"selected_display",None) == selected)
+        if not display and not selected and c == 2 and self.selected_after_hand(k+1,a,self.rows[k]):
+            rows = [self.rows[k]]
+            self.skip = k+1
+        else:
+            rows = self.run(k, lambda row: row[3] == c and (c != 2 or row[1] == a)
+                            and getattr(row,"blind_display",None) == display
+                            and getattr(row,"selected_display",None) == selected)
+        if c == 2 and len(rows) == 1 and prior and self.selected_after_hand(k,a,prior[0]):
+            self.top_menu = self.top_choice = None
+            hand,obj = prior
+            if (obj.code != self.code(hand[4]) or obj not in self.field.pile(a,HAND)
+                    or self.hand_order.get(a,{}).get(hand[2]>>8) is not obj):
+                raise ValueError("the shown hand instance changed before the payment")
+            self.shown_selection = HandPayment(a,self.resolving,self.running_link,card,self.rows[k+1],obj,
+                                               self.told-len(self.rows)+k+2)
+            if a != self.me:
+                # The selected card's reveal ordinal cannot mark a real deck position.
+                self.say(wire.CONFIRM_CARDS,"3BI3B",self.player(self.me),0,1,self.code(card),self.player(a),wire.DECK,0)
+            return
         if c == 1 and not selected and not display:
             for item in rows:
                 order = getattr(item,"grave_order",())
@@ -1715,7 +1805,16 @@ class Teller:
         cards, promoted = [], {}
         for n, (_, p, slot, _, mid) in enumerate(rows):
             p, z, code = p & 1, slot & 255, self.code(mid)
-            if n in bound:
+            if (c == 2 and z == HAND and code and len(rows) == 1 and self.resolving
+                    and self.applied_link == self.resolving and self.running_link and self.running_link[0] == p):
+                pile,index = self.field.pile(p,HAND),slot >> 8
+                places = self.hand_places(p,[code if i == index else 0 for i in range(len(pile))])
+                if places is None or not 0 <= index < len(places):
+                    raise ValueError("conflicting single hand confirmation")
+                obj = pile[places[index]]
+                self.hand_order.setdefault(p,{})[index] = obj
+                self.shown_hand = rows[0],obj
+            elif n in bound:
                 obj = bound[n]
             elif c == 0 and (stamp := getattr(rows[n], "extra_entry", 0)):
                 obj = self.extra_copy(p,z,slot >> 8,code,stamp)
