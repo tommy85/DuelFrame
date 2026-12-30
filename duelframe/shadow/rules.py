@@ -5627,7 +5627,7 @@ class Rules:
             return [d.submit(e,view,b,dict(api="list",args=fixed))]
         if (multi and not taken and low == high == len(cards)
                 and rows and rows[0][0] == "ChainEnd" and all(x[2]==DECK for x in cards)
-                and (order := self.repeated_display_order(xs)) is not None):
+                and (order := self.repeated_display_order(xs) or self.disclosed_order(xs)) is not None):
             self.stats["order bound to repeated public display"] += 1
             return [d.submit(e,view,b,dict(api="multi",args=order))]
         if (b == 39 and not multi and not taken and low == high == 1

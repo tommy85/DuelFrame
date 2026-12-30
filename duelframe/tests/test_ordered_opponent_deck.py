@@ -271,6 +271,103 @@ class OrderedView(unittest.TestCase):
         self.assertEqual(self.deck[0],4)
         self.assertEqual([self.names[u] for u in self.deck[:3]],[99,92,91])
 
+    def display(self):
+        s = self.s
+        s.waiting = s.e.waiting = ("RunList",0,10,0,0)
+        s.public.chain = [dict(number=1,player=0,zone=3,card=82,effect=12,state=1,uid=22)]
+        s.public.resolving = 1
+        self.names[2] = self.names[6] = 90
+        shown = [["CardLockon",0,15|i<<8,2,self.names[u]] for i,u in enumerate(self.deck[:4])]
+        self.display_rows = shown
+        s.want = [["ChainRun",0,3,1,82],["ChainStep",0,3,0,82],*shown,["RunDialog",0,4,438,0],
+                  ["ChainEnd",0,3,1,82],["CardHappen",16386,83,11<<16,83],["ChainSet",0,1,1,83],
+                  ["ChainRun",0,1,1,83],["ChainStep",0,1,0,83],shown[2][:],shown[0][:],
+                  ["RunDialog",0,4,439,0],["ChainEnd",0,1,1,83],
+                  ["CardHappen",16388,84,11<<16,84],["ChainSet",0,2,1,84],
+                  ["ChainRun",0,2,1,84],["ChainStep",0,2,0,84],shown[3][:],shown[1][:],
+                  ["RunDialog",0,4,439,0],["ChainEnd",0,2,1,84]]
+        s.uids = [22,0,2,4,6,8,0]
+        s.cursor,s.next = 7,0
+        s.public.shown[base.DECK][0].update({u:i for i,u in enumerate(self.deck[:4])})
+        ask = ["WaitInput",1,0,-1]
+        self.f = dict(ask=ask,log_at=0,log=s.want)
+        packet = dict(frame=dict(board=dict(my_player=1)),facts=self.f)
+        s.asked = [dict(ask=ask,said=[packet],end=len(s.want))]
+        return [[self.names[u],u,15,0,0x804,0] for u in self.deck[:4]]
+
+    def test_subsequent_reveals_after_moving_a_prefix_to_bottom_use_ordinals(self):
+        cards = self.display()
+        s = self.s
+        self.assertEqual(s.disclosed_order(cards),[2,0,3,1])
+        self.assertEqual(s.disclosed_order(cards[::-1]),[1,3,0,2])
+        for i,bad in ((14,["CardMove",11<<16,30,26,0]),(15,["ChainEnd",0,1,1,999]),
+                      (17,["ChainSet",0,2,1,999])):
+            old,s.want[i] = s.want[i],bad
+            self.assertIsNone(s.disclosed_order(cards))
+            s.want[i] = old
+        s.asked[0]["end"] = 16
+        self.f["log"] = s.want[:16]
+        self.assertEqual(s.disclosed_order(cards),[2,0,1,3])
+        s.asked[0]["end"] = 7
+        self.f["log"] = s.want[:7]
+        self.assertIsNone(s.disclosed_order(cards))
+
+    def test_a_shuffle_or_movement_ends_the_previous_display(self):
+        cards = self.display()
+        s = self.s
+        for event in (["DeckShuffle",0,0,0,0],["CardMove",0,30,26,0],
+                      ["CardMove",0,26,30,0],["TurnChange",1,0,0,0]):
+            s.want[8] = event
+            self.assertIsNone(s.disclosed_order(cards))
+        s.want[8] = ["CardHappen",16386,83,11<<16,83]
+        s.want[12] = s.want[13].copy()
+        self.assertIsNone(s.disclosed_order(cards))
+        s.want[12] = self.display_rows[2][:]
+        s.want[12][4] = 93
+        self.assertIsNone(s.disclosed_order(cards))
+        s.want[12][4] = 90
+        s.want[6][3] = 439
+        self.assertIsNone(s.disclosed_order(cards))
+
+    def test_complete_excavation_can_fix_only_the_redisplayed_prefix(self):
+        cards = self.display()
+        s = self.s
+        s.want[14:] = [["CardMove",3<<16,30,49160,90],["RunSpSummon",49160,0,0,90],
+                       ["CutinSuccess",0,0,132,90],["CardMove",0,30,34,0],["ChainEnd",0,1,1,83]]
+        s.asked[0]["end"] = len(s.want)
+        self.assertEqual(s.disclosed_order(cards),[2,0,1,3])
+        for n,k in ((14,4),(15,1),(16,3),(17,4),(17,3),(18,4)):
+            s.want[n][k] ^= 1
+            self.assertIsNone(s.disclosed_order(cards))
+            s.want[n][k] ^= 1
+        s.want.insert(14,self.display_rows[1][:])
+        s.want.insert(19,["CardMove",0,30,98,0])
+        s.asked[0]["end"] = len(s.want)
+        self.assertEqual(s.disclosed_order(cards),[2,0,1,3])
+        s.want[19][3] = 34
+        self.assertIsNone(s.disclosed_order(cards))
+
+    def test_our_pending_top_order_precedes_the_next_public_reveal(self):
+        s = self.s
+        self.q["frame"]["board"]["counts"][1][base.DECK] = 5
+        for row in self.rows:
+            row["own_deck_candidate"] = True
+        s.next = 1
+        s.asked = [dict(end=5,ask=self.q["facts"]["ask"],said=[self.q])]
+        s.want.append(["CardLockon",1,15,2,99])
+        s.e.waiting = s.waiting
+        s.book = None
+        swaps = []
+        s.exchange = lambda p,z,i,j,pt:swaps.append((i,j))
+        for kind in (9,10,11):
+            s.e.waiting = s.waiting = ("RunList",1,kind,0,1)
+            self.q["frame"]["subtype"] = self.q["facts"]["ask"][2] = kind
+            s.rig(1)
+            self.assertEqual(swaps,[])
+        s.e.waiting = s.waiting = None
+        s.rig(1)
+        self.assertEqual(swaps,[(0,1)])
+
     def test_two_successive_public_displays_bind_the_order_including_duplicate_printings(self):
         s = self.s
         s.waiting = ("RunList",0,9,0,0)

@@ -622,12 +622,143 @@ class Whose:
             order.append(menu[u])
         return order
 
+    def displayed_prefix(self,begin,end,p):
+        """Certify one new display, its chain and the entire disposition
+        of that group before using any ordinal. A search is not a sort."""
+        if begin<4:
+            return None
+        action,opened,run,step = self.want[begin-4:begin]
+        key = run[1:]
+        if (run[0]!="ChainRun" or run[1]!=257*p or run[3]!=1 or not run[4]
+                or opened!=["ChainSet",*key] or step!=["ChainStep",run[1],run[2],0,run[4]]
+                or action[0]!="CardHappen" or place(action[1])[:2]!=(p,run[2])
+                or action[4]!=run[4] or not action[3]>>16):
+            return None
+        group = []
+        i = begin
+        while i<end and self.want[i][0]=="CardLockon":
+            row = self.want[i]
+            if row[1]!=p or row[2]&255!=DECK or row[3]!=2 or not row[4]:
+                return None
+            group.append(row)
+            i += 1
+        if (i>=end or not group or len({r[2] for r in group})!=len(group)):
+            return None
+        closing = ["ChainEnd",*key]
+        if self.want[i] in (["RunDialog",p,4,DECK_TOP,0],["RunDialog",p,4,DECK_BOTTOM,0]):
+            if i+1<end and self.want[i+1]==closing:
+                return group,i+2,self.want[i][3]==DECK_BOTTOM
+            return None
+        # A complete excavation can instead summon members and banish
+        # the remainder face down. Those backs reveal only their count.
+        remaining = collections.Counter(r[4] for r in group)
+        destinations = set()
+        while i+2<end and self.want[i][:3]==["CardMove",3<<16,p | DECK<<1]:
+            move,summon,success = self.want[i:i+3]
+            dst,mid = move[3:]
+            who,z,index = place(dst)
+            if (who!=p or z>=7 or index or dst>>14 not in (1,3) or z in destinations
+                    or not remaining[mid] or summon!=["RunSpSummon",dst,0,0,mid]
+                    or success!=["CutinSuccess",p,0,132,mid]):
+                return None
+            destinations.add(z)
+            remaining[mid]-=1
+            i+=3
+        unseen = sum(remaining.values())
+        if not destinations or not unseen or i+unseen>=end:
+            return None
+        first = place(self.want[i][3])[2]
+        for offset in range(unseen):
+            row = self.want[i]
+            if (row[:3]!=["CardMove",0,p | DECK<<1] or place(row[3])!=(p,OUT,first+offset)
+                    or row[3]>>14 or row[4]):
+                return None
+            i+=1
+        if i+2<end and self.want[i][0]=="LifeDamage":
+            hit = self.want[i]
+            if (hit[1]!=p or hit[2]>=0 or hit[3:]!=[769,0]
+                    or self.want[i+1]!=["LifeDamage",p,hit[2],768,0]):
+                return None
+            i+=2
+        if self.want[i]==closing:
+            return group,i+1,False
+
+    def disclosed_order(self,items):
+        """One uninterrupted deck can be displayed again by a later
+        link. Bind only the prefix revealed again by the same ordinals.
+        Keep the unknown suffix in its original relative order."""
+        from .piles import resolving_link
+        p,at,n = self.him,self.cursor,len(items)
+        if (self.waiting!=self.e.waiting or self.waiting!=("RunList",p,n+COUNTED_LIST_BASE,0,p)
+                or not order_size(self.waiting[2],n) or n<2 or self.next>=len(self.asked)
+                or not order_menu(self.waiting[2],self.public.said)
+                or not (link:=resolving_link(self.public,p)) or link[2]!=1):
+            return None
+        q = self.asked[self.next]
+        end = q["end"]
+        if not q.get("said") or not n+2<=at<end<=len(self.want) or self.want[at]!=["ChainEnd",*link]:
+            return None
+        packet = q["said"][0]
+        facts = packet["facts"]
+        base = facts.get("log_at")
+        direction = self.want[at-1]==["RunDialog",p,4,DECK_TOP,0]
+        start = at-n-int(direction)-2
+        if (type(base) is not int or not 0<=base<=start or facts.get("log")!=self.want[base:end]
+                or facts.get("ask")!=q["ask"] or packet["frame"]["board"].get("my_player")!=self.me
+                or self.next and self.asked[self.next-1]["end"]>start
+                or self.want[start:start+2]!=[["ChainRun",*link],["ChainStep",link[0],link[1],0,link[3]]]
+                or not self.uids[start] or self.uids[start]!=self.public.chain[0].get("uid")):
+            return None
+        shown = self.public.shown[DECK][p]
+        group = self.uids[start+2:start+n+2]
+        if (not all(group) or len(set(group))!=n or self.pile(p,DECK)[:n]!=group
+                or set(group)!=set(shown) or set(shown.values())!=set(range(n))
+                or any(len(x)!=6 or x[2]!=DECK or type(x[1]) is not int or x[1]<=0 or x[1]&1!=p
+                       or type(x[4]) is not int or x[4]&0x803f!=4 for x in items)):
+            return None
+        menu = {x[1]:i for i,x in enumerate(items)}
+        if len(menu)!=n or set(menu)!=set(group):
+            return None
+        by_number = {}
+        for j,u in enumerate(group,start+2):
+            number = shown[u]
+            if (self.want[j]!=["CardLockon",p,DECK | number<<8,2,self.card(u)]
+                    or not matches_listing(self.card(u),items[menu[u]][0])):
+                return None
+            by_number[number] = u
+        ordered = []
+        i = at+1
+        while i<end:
+            event,a,b,c,mid = self.want[i]
+            if (event in ("TurnChange","DuelEnd") or event=="DeckShuffle" and a&1==p
+                    or event=="CardMove" and (p,DECK) in (place(b)[:2],place(c)[:2])):
+                break
+            if event!="CardLockon" or (a&1,b&255)!=(p,DECK):
+                i += 1
+                continue
+            reveal = self.displayed_prefix(i,end,p)
+            if not reveal:
+                return None
+            group_rows,i,below = reveal
+            for row in group_rows:
+                number = row[2]>>8
+                u = by_number.pop(number,None)
+                if u is None or row[4]!=self.card(u):
+                    return None
+                ordered.append(u)
+                if len(ordered)==n:
+                    break
+            if len(ordered)==n or not below:
+                break
+        if ordered:
+            return [menu[u] for u in ordered+[u for u in group if u not in ordered]]
+
     def ordered_own_deck(self, request):
         """An earlier sort of our own main deck cannot invalidate the
         other deck's order. Use only its first, still-unanswered menu."""
         return self.ordered_deck(request,self.me)
 
-    def ordered_deck(self,request,owner):
+    def ordered_deck(self,request,owner,*,remainder=False):
         """Recognize an observed ordering boundary without reading any
         answer. Assignment of actual slots requires the live menu too."""
         if (not request.get("said") or request.get("ask",[])[:2]!=["RunList",self.me]
@@ -637,8 +768,9 @@ class Whose:
         facts,frame = packet["facts"],packet["frame"]
         choices = frame.get("choices") or ()
         n = len(choices)
-        kind = n + COUNTED_LIST_BASE
-        return bool(request["ask"] == ["RunList",self.me,kind,0] and order_size(kind,n)
+        kind = frame.get("subtype")
+        return bool(request["ask"] == ["RunList",self.me,kind,0]
+                    and order_size(kind,n,remainder=remainder and owner==self.me)
                     and facts.get("ask") == request["ask"] and facts.get("said") == dict(text=ORDER,mix=[])
                     and frame.get("window") == "RunList" and frame.get("subtype") == kind
                     and frame.get("board",{}).get("my_player") == self.me and n <= frame["board"]["counts"][owner][DECK]

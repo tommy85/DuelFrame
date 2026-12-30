@@ -1226,6 +1226,12 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         # does not carry the order that the player will choose.
         top = {}
         if p == self.me:
+            # While our own sort is waiting to be submitted, the next
+            # reveal already describes the deck *after* that sort.
+            if (self.next and getattr(self,"waiting",None) and self.waiting[:2]==("RunList",self.me)
+                    and self.e.waiting==self.waiting and (pending:=self.asked[self.next-1])["end"]==self.cursor
+                    and pending["ask"]==list(self.waiting[:4]) and self.ordered_deck(pending,p,remainder=True)):
+                return
             for request in self.asked[self.next:]:
                 if request["ask"][0] != "RunList":
                     continue
