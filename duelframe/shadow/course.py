@@ -863,6 +863,22 @@ class Course:
         self.stack.append(point)
         return 1
 
+    def activation_link(self, index, end):
+        """Recognise a public activation, possibly moving its source as cost."""
+        row = self.want[index]
+        if row[0] != "CardHappen" or not row[4]:
+            return None
+        p,z,_ = origin = place(row[1])
+        at = index+1
+        if at < end and self.want[at][0]=="CardMove":
+            cost = self.want[at]
+            if place(cost[2])!=origin or cost[4]!=row[4]:
+                return None
+            at += 1
+        if at < end and self.want[at]==["ChainSet",257*p,z,len(self.public.chain)+1,row[4]]:
+            return p
+        return None
+
     def solo_dialog(self, asked, real):
         """A Solo UI can consume a confirmation before it publishes a
         stable menu. A recorded prompt always takes precedence. Only
@@ -882,21 +898,36 @@ class Course:
                 or facts.get("ask")!=target or not start<=at
                 or facts.get("log_at")!=start or facts.get("log")!=self.want[start:end]):
             return None
+        if (a,b)==(2,1) and start<at and c & 0xffff and self.uids[at-1]==(c & 0xffff):
+            shown = self.want[at-1]
+            if (shown[0]=="CardLockon" and shown[1]==self.me and shown[2]&255==HAND
+                    and shown[3]==2 and shown[4]):
+                return 1
         if a==2 and start<at<end:
             # The activation has already entered the chain on the live seat.
-            prev,nxt = self.want[at-1],self.want[at]
-            if (prev[0]=="CardHappen" and prev[4] and nxt[0]=="ChainSet"
-                    and self.uids[at-1] and self.uids[at-1]==(c & 0xffff)
-                    and place(prev[1])[:2]==(self.me,nxt[2]) and nxt[1]==257*self.me
-                    and nxt[4]==prev[4] and nxt[3]==len(self.public.chain)+1):
+            owner = self.activation_link(at-1,end)
+            if ((owner==self.me or owner==1-self.me and b==1 and c>>16==owner)
+                    and self.uids[at-1] and self.uids[at-1]==(c & 0xffff)):
                 return 1
         if (a,b)!=(4,1):
             return None
         if at<end and c==0:
             kind,p,phase,arg,card = self.want[at]
+            if kind=="CardHappen" and self.activation_link(at,end)==1-self.me:
+                return 0
             if (p in (0,1) and arg==card==0 and
                     (kind=="PhaseChange" and phase in range(6) or kind=="TurnChange" and phase==0)):
                 return 0
+            if kind=="ChainRun" and self.public.chain:
+                top = self.public.chain[-1]
+                if (not top["state"] and top["number"]==len(self.public.chain)
+                        and (p,phase,arg,card)==(257*top["player"],top["zone"],top["number"],top["card"])):
+                    return 0
+        if (at==end and c==0 and target[0]=="WaitInput" and target[1] in (2,3)
+                and (frame.get("window"), frame.get("subtype"))==tuple(target[:2])
+                and not self.public.chain
+                and any(r.get("api") in ("command","phase") for r in frame.get("choices",()))):
+            return 0
         if at==end and c in (1,2,3) and target[:2]==["WaitInput",5]:
             # Yes opens the list. It does not pick an effect. reply() must
             # still reproduce the full list, including the option to pass.

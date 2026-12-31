@@ -132,6 +132,9 @@ internal sealed partial class Told
         // (EffectTaskRunList.RunList sends the index) and asks nobody. The seat is told that a choice of the
         // effect's was made, so that the hints of the effect's later choices are counted from the right one.
         if (view == "RunList" && b == AutoSelect && asked != null) log.Add(new object[] { view, a, b, 0, 0 });
+#if DUELFRAME_DESKTOP
+        ObserveHandDisplay(view, a, b, c);
+#endif
 #if !DUELFRAME_DESKTOP
         if (log.Count > MaxLog)
         {
@@ -375,6 +378,7 @@ internal sealed partial class Told
 #if DUELFRAME_DESKTOP
         ReadPendingCoin();
         ReadPendingField(visible);
+        ReadPendingHand(visible);
 #endif
         this.visible = visible;
         this.under = under;

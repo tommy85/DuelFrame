@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using MelonLoader;
 using MirrorForce.MD;
 
-[assembly: MelonInfo(typeof(DesktopPlugin), "DuelFrame Desktop", "1.2.0", "DuelFrame")]
+[assembly: MelonInfo(typeof(DesktopPlugin), "DuelFrame Desktop", "1.2.1", "DuelFrame")]
 [assembly: MelonGame("Konami Digital Entertainment Co., Ltd.", "masterduel")]
 
 namespace MirrorForce.MD;

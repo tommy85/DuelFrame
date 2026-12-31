@@ -22,6 +22,37 @@ internal sealed partial class Told
     long staySerial;
     internal (long at, int entry)? Departure { get; private set; }
 
+    // The display callback can precede the board's visible face by one
+    // render. Match it inside this game process before publishing a row.
+    (long end, int uid, long callback)? pendingHand;
+    long handCallback;
+
+    void ObserveHandDisplay(string view, int a, int b, int c)
+    {
+        handCallback++;
+        if (view == "HandOpen")
+            pendingHand = a == Me && b == 3 && c > 0 && told.Count == 0
+                ? (logAt + log.Count, c, handCallback) : null;
+        else if (view is "RunList" or "RunDialog" or "WaitInput" or "HandShuffle"
+                 || pendingHand is { } pending && pending.end != logAt + log.Count)
+            pendingHand = null;
+    }
+
+    void ReadPendingHand(Dictionary<int, Game.Card> now)
+    {
+        if (pendingHand is not { } pending || pending.end != logAt + log.Count
+            || !now.TryGetValue(pending.uid, out var card) || card.player != Me
+            || card.locate != Hand || !card.face_up || card.card_id <= 0
+            || card.index is < 0 or > 254) return;
+        pendingHand = null;
+        // A rendered snapshot is not a callback. The lock and its notice
+        // deduplicate only when both immediately follow the original open.
+        var shown = (Me, Hand, card.index, pending.uid, card.card_id);
+        if (handCallback == pending.callback) singleHand = shown;
+        if (handCallback == pending.callback + 1 && showing == (Me, Hand, card.index)) handNotice = shown;
+        log.Add(new object[] { "CardLockon", Me, card.index << 8 | Hand, 2, card.card_id });
+    }
+
     static bool PublicPile(int zone, int up) =>
         zone == Grave || (zone is Banished or Extra && up != 0);
 

@@ -79,6 +79,44 @@ class SoloConfirmations(unittest.TestCase):
         self.frame["choices"].pop(0)
         self.assertIsNone(self.answer(4, 1, 1))
 
+    def test_live_chain_only_proves_an_empty_window_before_its_own_resolution(self):
+        self.s.public.chain = [dict(player=1, zone=8, number=1, card=38, state=0)]
+        self.s.want[:] = [["ChainRun", 257, 8, 1, 38]]
+        self.real["end"] = 1
+        self.assertEqual(self.answer(4, 1, 0), 0)
+        self.assertIsNone(self.answer(4, 1, 1))
+        self.s.want[0][-1] = 12
+        self.assertIsNone(self.answer(4, 1, 0))
+
+    def test_other_seat_activated_and_moved_the_same_source_as_cost(self):
+        self.s.want[:] = [["CardHappen", 91, 48, 0, 48], ["CardMove", 0, 91, 16417, 48],
+                          ["ChainSet", 257, 13, 1, 48]]
+        self.real["end"], self.s.uids = 3, [47, 0, 0]
+        self.assertEqual(self.answer(4, 1, 0), 0)
+        self.s.cursor = 1
+        self.assertEqual(self.answer(2, 1, 65536+47), 1)
+        self.assertIsNone(self.answer(2, 1, 47))
+        self.s.want[1][2] += 64
+        self.assertIsNone(self.answer(2, 1, 65536+47))
+        self.s.cursor = 0
+        self.assertIsNone(self.answer(4, 1, 0))
+
+    def test_open_hand_confirmation_needs_matching_instance_and_slot(self):
+        self.s.cursor = self.real["end"] = 1
+        self.s.uids = [19]
+        self.s.want[:] = [["CardLockon", 0, 13, 2, 47]]
+        self.assertEqual(self.answer(2, 1, 19), 1)
+        self.assertIsNone(self.answer(2, 1, 18))
+        self.s.want[0][2] = 16
+        self.assertIsNone(self.answer(2, 1, 19))
+
+    def test_main_menu_after_an_empty_window_is_still_a_real_question(self):
+        self.ask[1] = self.facts["ask"][1] = self.frame["subtype"] = 2
+        self.assertEqual(self.answer(4, 1, 0), 0)
+        self.assertIsNone(self.answer(4, 1, 2))
+        self.s.public.chain = [dict(state=0)]
+        self.assertIsNone(self.answer(4, 1, 0))
+
     def test_never_skip_an_actual_prompt_or_inconsistent_facts(self):
         self.real["said"][0]["facts"]["ask"][1] = 2
         self.assertIsNone(self.answer(4, 1, 1))

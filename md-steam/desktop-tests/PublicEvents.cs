@@ -76,6 +76,54 @@ internal static class PublicEvents
         Traced.Calls.Clear();
     }
 
+    static void HandDisplayAtSnapshot()
+    {
+        var game = new Game(typeof(Traced));
+        foreach (int p in new[] { 0, 1 })
+        {
+            var t = new Told(game, p);
+            Set(1, "DuelGetCardNum", p, 13);
+            Set(0, "DuelGetHandCardOpen", p, 0);
+            var current = new Game.Card(p, 13, 0, true, 71);
+            t.Event("HandOpen", p, 3, 102, null);
+            t.Seen(new() { [104] = current }, new());
+            t.Seen(new() { [102] = current with { face_up = false } }, new());
+            t.Seen(new() { [102] = current with { player = 1-p } }, new());
+            Require(Tail(t).GetProperty("log").GetArrayLength() == 0);
+            t.Seen(new() { [102] = current }, new());
+            t.Seen(new() { [102] = current }, new());
+            Require(Tail(t).GetProperty("log").GetRawText() == $"[[\"CardLockon\",{p},13,2,71]]");
+            t.Event("HandOpen", p, 3, 104, null);
+            t.Event("HandOpen", p, 0, 0, null);
+            t.Seen(new() { [104] = current }, new());
+            Require(Tail(t).GetProperty("log").GetArrayLength() == 1);
+            Set(102, "DuelGetCardUniqueID", p, 13, 0);
+            Set(71, "DuelGetCardIDByUniqueID2", 102);
+            var late = new Told(game, p);
+            late.Event("HandOpen", p, 3, 102, null);
+            late.Event("CardLockon", p, 13, 2, null);
+            late.Seen(new() { [102] = current }, new());
+            late.Event("RunDialog", 2, 590, p << 16 | 102, null);
+            Require(Tail(late).GetProperty("log").GetArrayLength() == 1);
+            var spaced = new Told(game, p);
+            spaced.Event("HandOpen", p, 3, 102, null);
+            spaced.Event("CardUpdate", 0, 0, 0, null);
+            spaced.Seen(new() { [102] = current }, new());
+            spaced.Event("CardLockon", p, 13, 2, null);
+            spaced.Event("RunDialog", 2, 590, p << 16 | 102, null);
+            Require(Tail(spaced).GetProperty("log").GetArrayLength() == 2);
+            Set(1, "DuelGetHandCardOpen", p, 0);
+            Set(1, "DuelGetCardFace", p, 13, 0);
+            Set(102, "DuelGetCardUniqueID", p, 13, 0);
+            Set(71, "DuelGetCardIDByUniqueID2", 102);
+            t.Event("HandOpen", p, 3, 102, null);
+            t.Seen(new() { [102] = current }, new());
+            Require(Tail(t).GetProperty("log").GetArrayLength() == 2);
+            Require(Traced.Missed.Count == 0);
+            Traced.Calls.Clear();
+        }
+    }
+
     static void Piles()
     {
         var t = new Told(new Game(typeof(Traced)), 1);
@@ -637,6 +685,7 @@ internal static class PublicEvents
         Traced.Calls.Clear();
         ExternalDeclarations();
         SingleHandDisplay();
+        HandDisplayAtSnapshot();
         Piles();
         GravePromotion();
         Receipt();
