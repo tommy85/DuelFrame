@@ -15,7 +15,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("DuelFrame")]
 [assembly: System.Reflection.AssemblyProduct("DuelFrame")]
 [assembly: System.Reflection.AssemblyDescription("Master Duel · Private rooms and authorized ranked tests")]
-[assembly: System.Reflection.AssemblyVersion("1.9.17.0")]
+[assembly: System.Reflection.AssemblyVersion("1.9.18.0")]
 
 namespace DuelFrame
 {

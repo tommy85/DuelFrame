@@ -15,9 +15,11 @@ namespace DuelFrame
         void Explain(Control control, string text)
         {
             control.AccessibleDescription = text;
-            outputTips.SetToolTip(control, text);
-            // During a duel the option is disabled. Its own panel still receives hover.
-            outputTips.SetToolTip(control.Parent, text);
+            if (control == roomKey)
+            {
+                outputTips.SetToolTip(control, text);
+                outputTips.SetToolTip(control.Parent, text);
+            }
         }
 
         void OutputHelp()
@@ -38,6 +40,7 @@ namespace DuelFrame
 
         void ShowPage(int n)
         {
+            DismissOutputHint();
             pageIndex = n;
             title.Text = nav[n].Text;
             for (int i = 0; i < pages.Count; i++)
@@ -88,6 +91,7 @@ namespace DuelFrame
             simulate.Text = "仿真输出";
             simulate.ForeColor = Ink;
             simulate.Checked = prefs.SimulateOutput;
+            InstallOutputHint(p);
             Place(p, authorized, 354, 238, 366, 29);
             authorized.Text = "我已取得 Konami 对本次排位测试的授权";
             authorized.ForeColor = Color.FromArgb(153, 65, 14);

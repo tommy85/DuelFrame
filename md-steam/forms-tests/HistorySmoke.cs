@@ -101,6 +101,48 @@ internal static class HistorySmoke
         Check(values[0].Text == "40.0%", "Return to live deck");
     }
 
+    static void CheckHint(Control target, string language, string folder)
+    {
+        var panel = Field<Label>("outputHint");
+        var timer = Field<System.Windows.Forms.Timer>("hintDelay");
+        var tips = Field<ToolTip>("outputTips");
+        Check(tips.GetToolTip(target).Length == 0 && tips.GetToolTip(target.Parent).Length == 0,
+              "Competing native tooltip");
+        Point inside = target.PointToScreen(new Point(3, 3));
+        Point outside = target.PointToScreen(new Point(-2, -2));
+        foreach (bool enabled in new[] { true, false })
+        {
+            target.Enabled = enabled;
+            Call("QueueOutputHint", target);
+            Check(timer.Enabled && !panel.Visible, "No hover delay");
+            Call("LeaveOutputHint", target, inside);
+            Call("ShowOutputHint", inside);
+            Check(panel.Visible && panel.Text == target.AccessibleDescription && !timer.Enabled,
+                  "Output explanation lost or timer still armed");
+            Check(!panel.Bounds.IntersectsWith(target.Parent.Bounds), "Hint covers its source");
+            Size bounds = panel.ClientSize - panel.Padding.Size;
+            var size = TextRenderer.MeasureText(panel.Text, panel.Font, new Size(bounds.Width, Int32.MaxValue),
+                                                 TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            Check(size.Height <= bounds.Height && size.Width <= bounds.Width, "Clipped output hint");
+            Call("QueueOutputHint", target);
+            Call("LeaveOutputHint", target, inside);
+            Check(panel.Visible && !timer.Enabled, "Moving within a control restarted its hint");
+            Call("LeaveOutputHint", target, outside);
+            Check(!panel.Visible && !timer.Enabled, "Hint persisted outside its control");
+        }
+        target.Enabled = true;
+        Call("QueueOutputHint", target);
+        Call("ShowOutputHint", outside);
+        Check(!panel.Visible && !timer.Enabled, "Stale hover after leaving");
+        Call("QueueOutputHint", target);
+        Call("ShowOutputHint", inside);
+        if (target == Field<CheckBox>("simulate")) Capture(folder, language + "-output-hint", 0);
+        Call("ShowPage", 1);
+        Check(Field<Control>("hintTarget") == null && !timer.Enabled, "Stale hint across pages");
+        Call("ShowPage", 0);
+        Check(!panel.Visible, "Reopened page showed a stale hint");
+    }
+
     static void CheckRoomKey(string profile)
     {
         var url = Field<TextBox>("server");
@@ -159,22 +201,27 @@ internal static class HistorySmoke
             foreach (string lang in new[] {"zh","en"})
             {
                 Field<ComboBox>("language").SelectedIndex = lang == "en" ? 1 : 0;
-                var tips = Field<ToolTip>("outputTips");
+                Call("ShowPage", 0);
                 var controls = new List<Control>(Field<Button[]>("output"));
                 controls.Add(Field<CheckBox>("simulate"));
                 controls.Add(Field<TextBox>("roomKey"));
                 foreach (var c in controls)
                 {
-                    string help = tips.GetToolTip(c);
-                    Check(help.Length >= 20 && help == tips.GetToolTip(c.Parent)
-                        && help == c.AccessibleDescription && (!prior.ContainsKey(c) || prior[c] != help),
+                    string help = c.AccessibleDescription;
+                    Check(help.Length >= 20 && (!prior.ContainsKey(c) || prior[c] != help),
                         "Missing output help or stale language");
                     prior[c] = help;
+                    if (c == Field<TextBox>("roomKey"))
+                    {
+                        var tips = Field<ToolTip>("outputTips");
+                        Check(help == tips.GetToolTip(c) && help == tips.GetToolTip(c.Parent), "Missing key help");
+                    }
+                    else CheckHint(c,lang,args[1]);
                 }
                 Show(lang,args[1]);
                 Capture(args[1],lang + "-settings",3);
             }
-            Console.WriteLine("Room, history picker, current win rates and bilingual tooltips passed.");
+            Console.WriteLine("Room, history picker, current win rates and bilingual hover hints passed.");
         }
         finally
         {
