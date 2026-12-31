@@ -29,7 +29,7 @@ class Card:
     pile_name: int = 0  # name in that pile only
     back: int = 0  # one-based entrance row while banished face-down
     extra_stay: int = 0  # one-based entrance row while in the face-up Extra Deck
-    enabled_at: int = 0  # relative activation order of a witnessed hand or face-up field entry
+    enabled_at: int = 0  # public registration order of the initial Extra Deck, hand or field
 
 
 def spot(zone):

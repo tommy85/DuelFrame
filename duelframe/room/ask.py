@@ -356,13 +356,13 @@ class Question:
 
     # The questions -----------------------------------------------------------------------------------------------------
     def idle_effects(self):
-        """YGOPro orders handlers by effect registration, then by description.
+        return self.by_registration(self.commands(ACTIVATE))
 
-        A hand entry and a move onto the face-up field enable the card's
-        effects. Use that order only for a completely identified menu. A
-        material, copied handler or shuffled hand can lack this evidence.
+    def by_registration(self, effects, *, summon=False):
+        """Match chain_operation_sort and the sorted field-effect set
+        used for special summons. Require identified handlers throughout.
+        The original row and any following actions move as a unit.
         """
-        effects = self.commands(ACTIVATE)
         t = self.tell
         if len(effects) < 2 or t.conversion_version < 2:
             return effects
@@ -376,11 +376,11 @@ class Question:
             if not at or at[0] != self.me:
                 return effects
             p, zone, i, position = at
-            if zone == wire.HAND and 0 <= i < len(t.field.piles[p, zone]):
+            if (zone == wire.HAND or summon and zone == wire.EXTRA and position == 8) and 0 <= i < len(t.field.piles[p, zone]):
                 card = t.field.piles[p, zone][i]
                 if any(x.code == card.code and not x.enabled_at for x in t.field.piles[p, zone]):
                     return effects  # an indistinguishable copy has no reliable order
-            elif zone in (wire.MZONE, wire.SZONE) and position & wire.OPEN:
+            elif not summon and zone in (wire.MZONE, wire.SZONE) and position & wire.OPEN:
                 card = t.field.zones.get((p, zone, i))
             else:
                 return effects
@@ -393,6 +393,8 @@ class Question:
 
     def idle(self):
         lists, effects, phases = [self.commands(op) for op in IDLE], self.idle_effects(), self.phases()
+        special = IDLE.index(SPECIAL)
+        lists[special] = self.by_registration(lists[special], summon=True)
         self.say(wire.SELECT_IDLECMD, bytes([self.me]) + b"".join(map(self.listed, lists)) + self.listed(effects, "I", lambda k, text: (text,))
                  + bytes([BATTLE in phases, END in phases, 0]))
         return lambda r: self.command(r, [*lists, effects], {6: phases.get(BATTLE), 7: phases.get(END)})

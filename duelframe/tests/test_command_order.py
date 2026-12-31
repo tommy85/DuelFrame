@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from duelframe import Cards, catalog
 from duelframe.md.view import ACTIVATE
+from duelframe.md.request import SPECIAL
 from duelframe.room import record, wire
 from duelframe.room.ask import Question, Step
 from duelframe.room.field import Card, Field
@@ -125,6 +126,56 @@ class CommandOrder(unittest.TestCase):
         t.MonstShuffle(0,1,1<<12|1<<8,0,0)
         self.assertFalse(field.enabled_at)
         self.assertFalse(t.field.on(1,8).enabled_at)
+
+    def extra_summons(self,late=False):
+        extra=[581014,1688285,3594985,3743515,7511613]
+        t=Teller(self.cards,extra)
+        t.me,t.out,t.facts=1,[],dict(resolving=None)
+        t.rows=[] if late else [["DuelStart",0,0,0,0]]
+        t.board=dict(counts=[[0]*18 for _ in range(2)],lp=[8000,8000],turn=0,turn_player=1,
+                     cards=[dict(player=1,locate=14,index=i,card_id=mid)
+                            for i,mid in enumerate((20577,9822,18313,21187,19504))])
+        t.board["counts"][1][14]=5
+        t.begin()
+        t.slots={}
+        t.lie(1,14,[7511613,581014,1688285,3743515,3594985],down=set(range(5)))
+        t.slots[1,13,0]=t.field.put(Card(35844557),1,13,wire.CLOSED)
+        q=Question.__new__(Question)
+        q.tell,q.me,q.ops,q.messages=t,0,[SPECIAL]*6,[]
+        q.now=Obj(semantic=[(11,SPECIAL,35844557,(1,13,0))]+
+                            [(11,SPECIAL,c,(1,14,i)) for i,c in enumerate(
+                                (7511613,581014,1688285,3743515,3594985))])
+        q.phases=lambda: {3:6}
+        return q
+
+    def test_initial_extra_summons_precede_the_later_hand_procedure(self):
+        q = self.extra_summons()
+        answer = q.idle()
+        packet, = q.messages
+        self.assertEqual(packet[:4],bytes([11,0,0,6]))
+        self.assertEqual([struct.unpack_from("<I3B",packet,4+7*i) for i in range(6)],
+                         [(7511613,0,64,0),(3743515,0,64,1),(3594985,0,64,2),
+                          (1688285,0,64,3),(581014,0,64,4),(35844557,0,2,0)])
+        for i,expected in enumerate((1,4,5,3,2,0)):
+            self.assertEqual(answer(struct.pack("<I",1 | i<<16)),(expected,()))
+
+    def test_unverified_extra_origin_never_changes_the_command_index(self):
+        for reason in ("late","shuffled","revealed","unidentified","unverified occupant","old"):
+            q = self.extra_summons(late=reason=="late")
+            t = q.tell
+            if reason=="shuffled":
+                t.shuffle_extra(1)
+            if reason=="revealed":
+                t.lie(1,14,[7511613,581014,1688285,3743515,3594985],down={1,2,3,4})
+                self.assertFalse(t.field.pile(1,14)[0].enabled_at)
+            if reason=="unidentified":
+                t.slots.pop((1,14,1))
+            if reason=="unverified occupant":
+                t.field.pile(1,14)[-1].code = 0
+            if reason=="old":
+                t.conversion_version=1
+            with self.subTest(reason=reason):
+                self.assertEqual(q.idle()(struct.pack("<I",1)),(0,()))
 
     def test_record_version_cannot_change_inside_a_duel(self):
         with tempfile.TemporaryDirectory() as root:

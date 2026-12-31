@@ -252,9 +252,10 @@ class Teller:
         pile = self.field.pile(owner, EXTRA_DECK)
         if not pile:
             return
-        if owner != self.me:
-            for card in pile:
-                if not card.position & OPEN:
+        for card in pile:
+            if not card.position & OPEN:
+                card.enabled_at = 0
+                if owner != self.me:
                     card.code = 0
         codes = [x.code if owner == self.me else 0 for x in pile]
         self.say(wire.SHUFFLE_EXTRA, f"2B{len(codes)}I", self.player(owner), len(codes), *codes)
@@ -298,9 +299,16 @@ class Teller:
             self.field.pile(p, DECK).extend(Card(position=8) for _ in range(counts[p][DECK]))
             own = [self.code(x["card_id"]) for x in board["cards"] if (x["player"], x["locate"]) == (p, EXTRA_DECK)] if p == self.me else []
             own += [self.code(card) for view, _, b, _, card in self.rows if view == "CardMove" and place(b)[:2] == (p, EXTRA_DECK) and p == self.me]
-            codes = (self.deck[::-1] if p == self.me and len(own) == counts[p][EXTRA_DECK]
-                     and sorted(self.deck) == sorted(own) else (own + [0] * counts[p][EXTRA_DECK])[:counts[p][EXTRA_DECK]])
-            self.field.pile(p, EXTRA_DECK).extend(Card(code, 8) for code in codes)
+            known = p == self.me and len(own) == counts[p][EXTRA_DECK] and sorted(self.deck) == sorted(own)
+            codes = self.deck[::-1] if known else (own + [0] * counts[p][EXTRA_DECK])[:counts[p][EXTRA_DECK]]
+            pile = self.field.pile(p, EXTRA_DECK)
+            for code in codes:
+                obj = Card(code, 8)
+                if known and not late:
+                    # The native host registers the submitted Extra Deck in
+                    # reverse file order, before either player draws a hand.
+                    self.field.enable(obj)
+                pile.append(obj)
         order = (first, 1 - first)
         self.say(wire.START, "2B2i4H", int(self.me != first), RULE, *(self.lp[p] for p in order), *(counts[p][z] for p in order for z in (DECK, EXTRA_DECK)))
         self.zone(self.me, EXTRA_DECK)
@@ -2118,6 +2126,7 @@ class Teller:
         if places is None:
             if zone == HAND:
                 self.hand_order.pop(p,None)
+            if zone in (HAND, EXTRA_DECK):
                 for x in pile:
                     x.enabled_at = 0
             self.amended.append(f"player {p}, zone {zone}: the cards are {codes}, not {[x.code for x in pile]}")
@@ -2136,7 +2145,11 @@ class Teller:
         turned = False
         for i, (code, k) in enumerate(zip(codes, places)):
             x = pile[k]
-            if zone == HAND and (not code or code != x.code):
+            if zone in (HAND, EXTRA_DECK) and (not code or code != x.code):
+                x.enabled_at = 0
+            if zone == EXTRA_DECK and (i in down) == bool(x.position & OPEN):
+                # A name-only match cannot prove that this is still an original
+                # face-down Extra Deck card after a change in the face-up tail.
                 x.enabled_at = 0
             x.code = code or x.code
             if zone == BANISHED and x.position != (lies := self.lies(zone, i not in down, 0, code)):  # two of one name, one of them face-down
