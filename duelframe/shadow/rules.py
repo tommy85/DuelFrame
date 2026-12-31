@@ -5186,6 +5186,12 @@ class Rules:
                 return [do(*there[header], 12)]
             if a == 8 and (slot := self.tribute_member(rows, left, taken) or self.ritual_member(rows, left, b)):
                 return [do(*there[slot], 12)]
+            if (a==8 and rows and rows[0][:2]==["CardMove",0] and place(rows[0][2])[1]<7
+                    and place(rows[0][3])[1]==GRAVE
+                    and (self.public.said or {}).get("text")==92
+                    and (command:=payments.fusion_exits(self,there,taken))):
+                self.stats["fusion selection verified by public exits"] += 1
+                return [command]
             if a == 8 and (group := self.materials(rows, there, taken, ends)):
                 return group
             if (a == 8 and not taken and rows and rows[0][0] == "CardMove"

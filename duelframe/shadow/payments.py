@@ -512,6 +512,124 @@ def fusion_receipts(s, products, taken):
     return True
 
 
+def fusion_exits(s, offered, taken):
+    """Resolve field and hand materials from a whole public transfer.
+    A hand address is compacted after each departure. Recover the
+    original menu addresses and verify one ordered sequence in isolation."""
+    p,at,e = s.him,s.cursor,s.e
+    if (s.next>=len(s.asked) or s.public.said!=dict(text=92,mix=[])
+            or s.public.activating or s.public.locked or not (link:=resolving_link(s.public,p))
+            or s.waiting!=e.waiting or s.waiting[:3]!=("WaitInput",8,link[3]) or s.waiting[4]!=p):
+        return None
+    q = s.asked[s.next]
+    end = q["end"]
+    if not q.get("said") or not 0<=at<end<=len(s.want) or s.next and s.asked[s.next-1]["end"]>at:
+        return None
+    packet = q["said"][0]
+    facts = packet["facts"]
+    base = facts.get("log_at")
+    if (type(base) is not int or not 0<=base<=at or facts.get("log")!=s.want[base:end]
+            or not q.get("ask") or facts.get("ask")!=q["ask"] or packet["frame"]["board"].get("my_player")!=s.me):
+        return None
+    actor = s.public.chain[link[2]-1].get("uid")
+    step = next((i for i in range(at-1,base-1,-1) if s.want[i][0] in
+                 ("ChainRun","ChainStep","ChainSet","ChainEnd","PhaseChange","TurnChange")),base)
+    if (not actor or s.card(actor)!=link[3] or step<=base or s.uids[step-1]!=actor
+            or s.want[step-1:step+1]!=[["ChainRun",*link],["ChainStep",link[0],link[1],0,link[3]]]):
+        return None
+    hand = s.pile(p,HAND)
+    if len(hand)!=len(set(hand)) or not all(hand) or len(hand)!=e("DuelGetCardNum",p,HAND):
+        return None
+    left = list(range(len(hand)))
+    grave = e("DuelGetCardNum",p,GRAVE)
+    moves,slots,members = [],[],set()
+    k = at
+    while k<end and s.want[k][:2]==["CardMove",0]:
+        _,_,src,dst,mid = s.want[k]
+        player,z,i = place(src)
+        if (not mid or player!=p or grave+len(moves)>=255
+                or dst!=p|GRAVE<<1|(grave+len(moves))<<6|1<<14):
+            return None
+        if z==HAND:
+            if src>>14 or i>=len(left):
+                return None
+            i = left.pop(i)
+            if s.uid(p,z,i)!=hand[i]:
+                return None
+        elif z>=7 or i or src>>14 not in (1,3) or not e("DuelGetCardFace",p,z,0)&255:
+            return None
+        slot = p,z,i
+        uid = s.uid(*slot)
+        if not uid or uid in members or s.whose(k)!=uid or s.card(uid)!=mid:
+            return None
+        members.add(uid)
+        moves.append(("CardMove",uid,src,dst))
+        slots.append(slot)
+        k += 1
+    count = len(moves)
+    if (not 0<len(hand)-len(left)<count or k+4>end or len(taken)>count
+            or slots[:len(taken)]!=list(reversed(taken))):
+        return None
+    move,summon,success,close = s.want[k:k+4]
+    cell,mid = move[3:]
+    if (move[:3]!=["CardMove",3<<16,p|EXTRA<<1] or PRINTED.get(mid,(0,))[0]&0x41!=0x41
+            or place(cell)[0]!=p or place(cell)[1]>=7 or place(cell)[2] or cell>>14 not in (1,3)
+            or summon!=["RunSpSummon",cell,0,0,mid] or success!=["CutinSuccess",p,0,0x805,mid]
+            or close!=["ChainEnd",*link]):
+        return None
+    destination = place(cell)
+    if (destination not in slots and e("DuelGetCardNum",p,destination[1])
+            or destination[1]>=5 and e("DuelGetCardNum",1-p,11-destination[1])):
+        return None
+    # The selected product must be a real entry of this pre-payment
+    # Extra Deck. A namesake still in the list cannot stand for it.
+    if len(s.stack)<=len(taken):
+        return None
+    for slot,prior in zip(taken,reversed(s.stack)):
+        if (prior.cursor!=at or prior.next!=s.next or prior.waiting[:3]!=s.waiting[:3]
+                or prior.waiting[-1]!=p or not 1<=prior.n<=len(prior.ways)
+                or prior.ways[prior.n-1]!=[("DuelComDoCommand",*slot,12)]
+                or not prior.applied or tuple(prior.ways[prior.n-1]) not in prior.applied):
+            return None
+    point = s.stack[-len(taken)-1]
+    if ((point.cursor,point.next,point.waiting)!=(at,s.next,("RunList",p,6,0,p))
+            or not 1<=point.n<=len(point.ways) or not point.applied):
+        return None
+    calls = point.ways[point.n-1]
+    if not calls or len(calls[-1])!=2 or tuple(calls) not in point.applied:
+        return None
+    index = calls[-1][1]
+    extra = s.pile(p,EXTRA)
+    if (type(index) is not int or not 0<=index<len(point.offer)
+            or calls!=[("DuelListSetCardExData",index,1),("DuelListSetIndex",index)]
+            or not (product:=point.offer[index]) or product in members or product&1!=p
+            or point.offer.count(product)!=1 or extra.count(product)!=1 or s.card(product)!=mid
+            or len(extra)!=e("DuelGetCardNum",p,EXTRA) or set(extra).intersection(hand)
+            or not all(extra) or len(set(extra))!=len(extra)
+            or e("DuelGetCardFace",p,EXTRA,extra.index(product))&255):
+        return None
+    pending = slots[len(taken):]
+    if pending and offered.get(pending[0])!=pending[0]:
+        return None
+    with d.aside(e):
+        for j,slot in enumerate(pending,len(taken)):
+            if not e("DuelComGetCommandMask",*slot)&d.TARGET:
+                return None
+            seen = []
+            ask = d.after(e,[("DuelComDoCommand",*slot,12)],seen)
+            if (not ask or ask[:3]!=s.waiting[:3] or e.waiting!=(*ask,p)
+                    or [v for v in seen if v[0]!="CardUpdate"]!=[("MaterialSet",p,slot[1],j<<16|moves[j][1]),ask]):
+                return None
+        if e.waiting[3]<=0 or not e.waiting[3]&5:
+            return None
+        seen = []
+        d.after(e,[("DuelComCancelCommand2",1)],seen,stop_at="RunFusion")
+        public = [r for r in seen if r[0] in d.LOGGED or r[0] in ("RunFusion","CardDisable","ChainStep","LifeReset")]
+        if public!=[*moves,("RunFusion",p,product,count)]:
+            return None
+    return [("DuelComDoCommand",*pending[0],12)] if pending else [("DuelComCancelCommand2",1)]
+
+
 def mixed_fusion(s, cards, taken):
     """A field monster vacates the Fusion Monster's zone, followed
     by a series of graveyard materials. Each material is banished in
