@@ -863,6 +863,48 @@ class Course:
         self.stack.append(point)
         return 1
 
+    def solo_dialog(self, asked, real):
+        """A Solo UI can consume a confirmation before it publishes a
+        stable menu. A recorded prompt always takes precedence. Only
+        progress already visible on this seat may authorize the reply."""
+        if (self.room or asked[0]!="RunDialog" or asked[-1]!=self.me or not real.get("said")
+                or not 0 <= self.cursor <= real["end"] <= len(self.want)):
+            return None
+        view,a,b,c,_ = asked
+        at,end = self.cursor,real["end"]
+        target = real["ask"]
+        if at==end and list(target[:2])==[view,a]:
+            return None
+        packet = real["said"][0]
+        frame, facts = packet.get("frame",{}), packet.get("facts",{})
+        start = self.asked[self.next-1]["end"] if self.next else 0
+        if (frame.get("board",{}).get("my_player")!=self.me
+                or facts.get("ask")!=target or not start<=at
+                or facts.get("log_at")!=start or facts.get("log")!=self.want[start:end]):
+            return None
+        if a==2 and start<at<end:
+            # The activation has already entered the chain on the live seat.
+            prev,nxt = self.want[at-1],self.want[at]
+            if (prev[0]=="CardHappen" and prev[4] and nxt[0]=="ChainSet"
+                    and self.uids[at-1] and self.uids[at-1]==(c & 0xffff)
+                    and place(prev[1])[:2]==(self.me,nxt[2]) and nxt[1]==257*self.me
+                    and nxt[4]==prev[4] and nxt[3]==len(self.public.chain)+1):
+                return 1
+        if (a,b)!=(4,1):
+            return None
+        if at<end and c==0:
+            kind,p,phase,arg,card = self.want[at]
+            if (p in (0,1) and arg==card==0 and
+                    (kind=="PhaseChange" and phase in range(6) or kind=="TurnChange" and phase==0)):
+                return 0
+        if at==end and c in (1,2,3) and target[:2]==["WaitInput",5]:
+            # Yes opens the list. It does not pick an effect. reply() must
+            # still reproduce the full list, including the option to pass.
+            if ((frame.get("window"),frame.get("subtype"))==("WaitInput",5)
+                    and any(r.get("api")=="command" for r in frame["choices"])):
+                return 1
+        return None
+
     def reply(self, asked, goal):
         """The engine asks me. 1: it is a question of the real duel, and answered as there; 2: it is the last one, numbered goal; 3: what I am shown
         is not what the real duel showed me there; 0: it is another question."""
@@ -882,6 +924,10 @@ class Course:
         now, real = early or self.seat.prompt, self.asked[self.next]
         ask = real["ask"]
         sure, self.sure = self.sure, False
+        if not self.room and not sure and (confirmation := self.solo_dialog(asked,real)) is not None:
+            p = self.keep("confirmed")
+            p.ways = [[("DuelDlgSetResult",confirmation)]]
+            return self.automatic(p)
         if self.room and view == "RunDialog" and a in (2, 5) and (tuple(ask[:2]) != (view, a) or self.cursor != real["end"]):
             p = self.keep("confirmed")
             p.ways = [[("DuelDlgSetResult", 1)]]
