@@ -11,7 +11,7 @@ import threading
 import time
 
 from ..cards import Cards
-from . import SDK_CLIENTS
+from . import SDK_CLIENTS, access
 
 
 def from_game(url, agent, parallel, cache):
@@ -73,10 +73,12 @@ def participant(url, agent, decks, parallel):
 def main():
     p = argparse.ArgumentParser(prog="duelframe.room", description="Duels of Master Duel for a program written for the agent ladder.")
     p.add_argument("--cards", help="a cards.cdb for the players; not needed where the SDK has played on the ladder before")
-    p.add_argument("--port", type=int, help="lobby and Master Duel requests (default 19441)")
+    p.add_argument("--port", type=int, help="Master Duel requests (default 19441)")
+    p.add_argument("--key-file", type=Path, help="private Room key file, alternatively DUELFRAME_ROOM_KEY")
+    p.add_argument("--sdk-port", type=int, default=0, help="local SDK worker port (chosen automatically for keyed servers)")
     p.add_argument("--offline-tables", action="store_true", help="use the last verified local MD tables")
     p.add_argument("--room-port", type=int, default=0, help="of the rooms; any free one without it")
-    p.add_argument("--listen", default="127.0.0.1", help="the address; one that others reach lets them play your duels")
+    p.add_argument("--listen", default="127.0.0.1", help="game listener. Non-loopback addresses require a private key")
     p.add_argument("--agent", help="also run this ladder SDK agent module or Python file")
     p.add_argument("--deck", type=Path, action="append", help="register an own YDK for --agent, repeatable")
     p.add_argument("--fixed-decks", action="store_true", help="accept only decks registered by the SDK")
@@ -86,6 +88,10 @@ def main():
     p.add_argument("--no-record", action="store_true", help="put no duels on file")
     p.add_argument("--most", type=int, default=50, help="how many duels are kept on file, the newest; 0 for all")
     a = p.parse_args()
+    try:
+        key = access.resolve(a.listen, access.read_key(a.key_file))
+    except access.AccessError as exc:
+        p.error(str(exc))
     if a.most < 0:
         p.error("--most is a number of files, or 0")
     if a.deck and not a.agent or a.agent and not a.cards:
@@ -112,7 +118,7 @@ def main():
 
     return serve(Cards.load(), a.cards, a.listen, PORT if a.port is None else a.port, a.room_port, first if a.go_on else None,
                  lambda text: print(time.strftime("%H:%M:%S"), text, flush=True), None if a.no_record else a.record,
-                 a.most, run if a.agent else None, game_decks=not a.fixed_decks)
+                 a.most, run if a.agent else None, game_decks=not a.fixed_decks, key=key, sdk_port=a.sdk_port)
 
 
 if __name__ == "__main__":

@@ -50,7 +50,8 @@ def to_local_path(win_path: str) -> str:
 
 
 def _popen_kwargs() -> Dict[str, Any]:
-    kwargs: Dict[str, Any] = {}
+    from ..room.access import child_environment
+    kwargs: Dict[str, Any] = {"env": child_environment()}
     if IS_WINDOWS:
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     return kwargs

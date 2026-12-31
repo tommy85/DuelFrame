@@ -103,6 +103,8 @@ def failure_code(error):
     text = str(error)
     if type(error).__name__ == "CatalogError":
         return "tables"
+    if type(error).__name__ == "AccessError":
+        return "access"
     if type(error).__name__ == "DeckUnavailable":
         return "deck"
     if type(error).__name__ == "EditorChanged":

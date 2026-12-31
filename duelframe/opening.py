@@ -12,7 +12,6 @@ import gzip
 import hashlib
 from http.client import HTTPConnection
 import json
-import os
 from pathlib import Path
 import random
 import shutil
@@ -24,6 +23,7 @@ from urllib.parse import urlsplit
 
 from .cards import Cards, check_md_sections
 from .live.session import load_recipe
+from .room import access
 from . import regression
 
 SCHEMA = "duelframe.private-opening/1"
@@ -216,7 +216,7 @@ def participant(url, path, agent, log, database):
                "--ladder", "md", "--agent", str(agent.resolve()), "--name", "opening",
                "--version", "1", "--key-file", str(marker), "--parallel", "1", "--deck", str(deck)]
         with subprocess.Popen(cmd, cwd=work, stdout=stream, stderr=subprocess.STDOUT,
-                              env=dict(os.environ, LADDER_CACHE=tmp, PYTHONDONTWRITEBYTECODE="1")) as child:
+                              env=access.child_environment(LADDER_CACHE=tmp, PYTHONDONTWRITEBYTECODE="1")) as child:
             try:
                 port = urlsplit(url).port
                 until = time.monotonic() + 120
@@ -225,7 +225,7 @@ def participant(url, path, agent, log, database):
                         raise RuntimeError(f"local SDK seat did not register, see {log}")
                     conn = HTTPConnection("127.0.0.1", port, timeout=10)
                     try:
-                        conn.request("GET", "/v1/ready")
+                        conn.request("GET", "/v1/ready", headers=access.headers(access.DEFAULT_KEY))
                         if json.loads(conn.getresponse().read()).get("ready"):
                             break
                     finally:
@@ -261,7 +261,7 @@ def run(args):
             str(seed), str(seed + regression.CHOICE_OFFSET), str(spec["first"]), win(game),
             ",".join(map(str, ports)) if ports else "-", "room", win(folder / "server" / "deal.json")]
         with (out / "engine.log").open("xb") as log:
-            child = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT)
+            child = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, env=access.child_environment())
         if child.returncode:
             raise RuntimeError(f"offline duel failed, see {out / 'engine.log'}")
 

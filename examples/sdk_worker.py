@@ -6,6 +6,7 @@ its own model once and gets the actual deck from each match assignment.
 from __future__ import annotations
 
 import argparse
+import os
 import signal
 from pathlib import Path
 import tempfile
@@ -20,7 +21,7 @@ from ladder_sdk.lobby import Lobby
 
 
 def check_room(lobby):
-    info = lobby.call("/v1/ready", timeout=8)
+    info = lobby.call("/api/ready", timeout=8)
     if (info.get("service") != "duelframe.room" or info.get("sdk") != "1.9"
             or ladder_sdk.__version__ not in ("1.9", "1.9.1")):
         raise ValueError("Expected a private DuelFrame room and a compatible Agent Ladder SDK")
@@ -28,10 +29,12 @@ def check_room(lobby):
 
 
 def serve(url, path, cache, parallel):
+    # This process only joins the local SDK lobby. Never expose a game key to the agent.
+    os.environ.pop("DUELFRAME_ROOM_KEY", None)
     endpoint = urlsplit(url)
-    if (endpoint.scheme not in ("http", "https") or not endpoint.hostname or endpoint.path not in ("", "/")
+    if (endpoint.scheme != "http" or endpoint.hostname not in ("127.0.0.1", "localhost") or endpoint.path not in ("", "/")
             or endpoint.username is not None or endpoint.password is not None or endpoint.query or endpoint.fragment):
-        raise ValueError("Pass the room URL without a path or credentials")
+        raise ValueError("Use the local SDK lobby URL printed by duelframe.room")
     if type(parallel) is not int or parallel < 1:
         raise ValueError("Expected a positive seat count")
     lobby = Lobby(url)

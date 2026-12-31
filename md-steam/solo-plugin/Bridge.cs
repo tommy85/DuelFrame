@@ -112,8 +112,9 @@ internal sealed class Bridge
     static async Task<Reply?> Post(Request request)
     {
         using var body = new StringContent(JsonSerializer.Serialize(request), System.Text.Encoding.UTF8, "application/json");
-        using var result = await Http.PostAsync("http://127.0.0.1:19441/v1/frame", body)
-            .ConfigureAwait(false);
+        using var message = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:19441/v1/frame") { Content = body };
+        message.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "duelframe-local");
+        using var result = await Http.SendAsync(message).ConfigureAwait(false);
         result.EnsureSuccessStatusCode();
         return await result.Content.ReadFromJsonAsync<Reply>().ConfigureAwait(false);
     }

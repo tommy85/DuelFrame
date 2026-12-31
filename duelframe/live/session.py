@@ -15,6 +15,7 @@ import time
 from urllib.parse import urlsplit
 
 from ..cards import Cards
+from ..room import access
 from ..shadow import AHEAD, engine
 from ..shadow.client import OutOfSync, Process
 from ..ydk import turn_of
@@ -382,7 +383,7 @@ class Follower:
 class Service:
     """Ask the local room server for one row. Never substitute a different legal action."""
 
-    def __init__(self, url, timeout=90, deck=None):
+    def __init__(self, url, timeout=90, deck=None, *, key=None):
         parsed = urlsplit(url)
         if (
             parsed.scheme not in ("http", "https")
@@ -395,6 +396,7 @@ class Service:
         ):
             raise ValueError("expected the URL of the room server")
         self.address = parsed
+        self._key = access.client_key(parsed, key)
         self.timeout = timeout
         self.deck_key = Cards.load().md_key(deck) if deck else None
         self.own_deck = None
@@ -408,7 +410,8 @@ class Service:
         )
         try:
             from .. import catalog
-            headers = {"Content-Type": "application/json", "X-DuelFrame-Tables": catalog.current().id}
+            headers = {"Content-Type": "application/json", "X-DuelFrame-Tables": catalog.current().id,
+                       **access.headers(self._key)}
             if path == "/v1/frame" and body["armed"]:
                 headers["X-DuelFrame-Activity"] = "1"
             trace = path == "/v1/frame" and self.steps is not None
@@ -416,6 +419,8 @@ class Service:
                 headers["X-DuelFrame-Trace"] = "1"
             link.request("POST", path, json.dumps(body, allow_nan=False, separators=(",", ":")), headers)
             response = link.getresponse()
+            if response.status in (401, 403):
+                raise access.AccessError("Room key rejected")
             limit = 4 * 1024 * 1024 if trace else 65536
             payload = response.read(limit + 1)
             if response.status == 409:
@@ -430,7 +435,9 @@ class Service:
         """Offer this duel's unordered local list, with no account metadata."""
         from .diagnose import server
 
-        info = server(url, self.deck_key, allow_game_deck=True)
+        if urlsplit(url) != self.address:
+            raise access.AccessError("Room address changed")
+        info = server(url, self.deck_key, allow_game_deck=True, key=self._key)
         if not info.get("game_decks"):
             return
         cards = Cards.load()

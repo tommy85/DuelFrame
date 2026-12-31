@@ -20,6 +20,7 @@ import threading
 import time
 
 from .packets import ANSWERS, DATA, LAST, TIME, unpack
+from ..room.access import child_environment
 
 ROOM = 10
 SOLO = 9
@@ -281,6 +282,7 @@ class Events:
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            env=child_environment(),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         self.worker.start()

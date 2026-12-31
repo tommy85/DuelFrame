@@ -23,7 +23,7 @@ import threading
 import time
 import traceback
 from collections import Counter, deque
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -31,7 +31,7 @@ from .. import catalog
 from ..cards import check_sections
 from ..md.server import LARGEST, PORT, SCHEMA
 from ..seat import Unclear
-from . import SDK_CLIENTS, SDK_VERSIONS, wire
+from . import SDK_CLIENTS, SDK_VERSIONS, access, wire
 from .ask import Question
 from .record import Record
 from .samples import model_packets, public_packets, seat_history
@@ -579,6 +579,8 @@ class Host:
 
 def rooms(host, address="127.0.0.1", port=0):
     """The server of the rooms, by YGOPro's protocol: packets of a length, a kind and what it says."""
+    if not access.loopback(address):
+        raise ValueError("SDK room sockets must be local")
 
     class Player(socketserver.StreamRequestHandler):
         disable_nagle_algorithm = True
@@ -641,8 +643,13 @@ def rooms(host, address="127.0.0.1", port=0):
     return out
 
 
-def lobby(host, address="127.0.0.1", port=PORT):
-    """The web server: Master Duel's requests, and the calls of the ladder's players."""
+def lobby(host, address="127.0.0.1", port=PORT, *, key=None, sdk_only=False, game_only=False):
+    """Serve game calls with a key. Keep SDK registration and card files local."""
+    local = access.loopback(address)
+    if sdk_only and (game_only or not local or key is not None):
+        raise ValueError("The SDK lobby must be local and separate from the Room key")
+    expected = None if sdk_only else access.resolve(address, key)
+    sdk_allowed = sdk_only or local and not game_only and expected == access.DEFAULT_KEY
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version, timeout = "HTTP/1.1", 120
@@ -663,7 +670,27 @@ def lobby(host, address="127.0.0.1", port=PORT):
         def refuse(self, code, words):
             self.reply(code, json.dumps(dict(error=dict(zh=words, en=words, ja=words))).encode())
 
+        def allowed(self):
+            game = self.path in ("/v1/ready", "/v1/deck", "/v1/frame")
+            if not game and sdk_allowed:
+                return True
+            if not sdk_only and not access.accepts(self.headers.get_all("Authorization", []), expected):
+                self.close_connection = True
+                self.reply(401, b'{"error":"Room key required"}',
+                           **{"WWW-Authenticate": 'Bearer realm="DuelFrame"', "Connection": "close"})
+                return False
+            if not game or sdk_only:
+                self.close_connection = True
+                self.refuse(404, "No such endpoint")
+                return False
+            return True
+
+        def handle_expect_100(self):
+            return self.allowed() and super().handle_expect_100()
+
         def do_POST(self):
+            if not self.allowed():
+                return
             if self.path in ("/v1/deck", "/v1/frame") and not catalog.compatible(self.headers.get("X-DuelFrame-Tables")):
                 self.close_connection = True
                 return self.refuse(409, "DuelFrame table versions differ")
@@ -678,7 +705,7 @@ def lobby(host, address="127.0.0.1", port=PORT):
                     out = host.frame(said, activity=self.headers.get("X-DuelFrame-Activity") == "1",
                                      trace=self.headers.get("X-DuelFrame-Trace") == "1")
                 else:
-                    out = host.call(self.path, said, (self.headers.get("Host") or address).rpartition(":")[0] or address,
+                    out = host.call(self.path, said, "127.0.0.1",
                                     sdk=self.headers.get("X-Ladder-SDK"), observation=self.headers.get("X-Ladder-Observation"))
             except LookupError as err:
                 return self.refuse(404, f"no such thing: {err}")
@@ -687,7 +714,9 @@ def lobby(host, address="127.0.0.1", port=PORT):
             self.reply(200, json.dumps(out).encode())
 
         def do_GET(self):
-            if self.path == "/v1/ready":
+            if not self.allowed():
+                return
+            if self.path in ("/v1/ready", "/api/ready"):
                 selected = self.headers.get("X-DuelFrame-Deck")
                 return self.reply(200, json.dumps(host.ready(selected)).encode())
             tag = self.headers.get("If-None-Match")
@@ -717,29 +746,36 @@ def first(said):
 
 
 def serve(cards, database=None, address="127.0.0.1", port=PORT, room=0, otherwise=None, log=print, folder=None, most=50, run=None,
-          game_decks=True):
-    """Both servers, until the program ends."""
+          game_decks=True, *, key=None, sdk_port=0):
+    """With a custom key, give the local SDK worker a dedicated listener."""
+    key = access.resolve(address, key)
+    separate = key != access.DEFAULT_KEY or bool(sdk_port)
     host = Host(cards, database, otherwise, log, folder, most, game_decks)
     closed = threading.Event()
     def watch():
         while not closed.wait(30):
             host.sweep()
 
-    with rooms(host, address, room) as tcp, lobby(host, address, port) as http:
+    with ExitStack() as stack:
+        tcp = stack.enter_context(rooms(host, port=room))
+        http = stack.enter_context(lobby(host, address, port, key=key, game_only=separate))
+        sdk = stack.enter_context(lobby(host, port=sdk_port, sdk_only=True)) if separate else http
         port = http.server_address[1]
-        peer = "127.0.0.1" if address in ("", "0.0.0.0") else address
-        for serve_one in (tcp.serve_forever, http.serve_forever, watch):
-            threading.Thread(target=serve_one, daemon=True).start()
-        log(f"waiting for Master Duel at http://{address}:{port}/v1/frame, and for players at http://{address}:{port}")
+        url = f"http://{sdk.server_address[0]}:{sdk.server_address[1]}"
+        servers = [tcp, http] + ([sdk] if separate else [])
+        for server in servers:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=watch, daemon=True).start()
+        log(f"waiting for Master Duel at http://{address}:{port}/v1/frame, and for players at {url}")
         try:
             if run:
-                return run(f"http://{peer}:{port}")
+                return run(url)
             while not closed.wait(1):
                 pass
         finally:
             closed.set()
-            http.shutdown()
-            tcp.shutdown()
+            for server in reversed(servers):
+                server.shutdown()
             for duel in list(host.duels.values()):
                 duel.came(duel.latest + 1)
                 duel.end(dict(events=[dict(name="Detached")], seq=duel.latest, frame={}))

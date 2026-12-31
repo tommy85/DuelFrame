@@ -13,7 +13,7 @@ from .session import Service, active_deck, load_deck, local_deck
 from .. import catalog
 from .events import ONLINE
 from .link import Link
-from ..room import SDK_VERSIONS
+from ..room import SDK_VERSIONS, access
 from ..shadow.engine import DLL_SHA256
 
 
@@ -29,12 +29,18 @@ def engine(root):
             raise FileNotFoundError(data)
 
 
-def server(url, deck_key=None, *, allow_game_deck=False):
-    address = Service(url).address
+def server(url, deck_key=None, *, allow_game_deck=False, key=None):
+    service = Service(url, key=key)
+    address = service.address
     transport = HTTPSConnection if address.scheme == "https" else HTTPConnection
     with closing(transport(address.hostname, address.port, timeout=5)) as client:
-        client.request("GET", "/v1/ready", headers={"X-DuelFrame-Deck": deck_key} if deck_key else {})
+        headers = access.headers(service._key)
+        if deck_key:
+            headers["X-DuelFrame-Deck"] = deck_key
+        client.request("GET", "/v1/ready", headers=headers)
         response = client.getresponse()
+        if response.status in (401, 403):
+            raise access.AccessError("Room key rejected")
         if response.status != 200:
             raise ValueError(f"HTTP {response.status}")
         message = json.loads(response.read(1024))
@@ -89,11 +95,13 @@ def main(argv=None):
     parser.add_argument("--selected", action="store_true", help="verify this mode's own game deck")
     parser.add_argument("--plugin-only", action="store_true")
     parser.add_argument("--server", default="http://127.0.0.1:19441")
+    parser.add_argument("--room-key-file", type=Path)
     parser.add_argument("--mode", choices=(*ONLINE, "solo"), default="room")
     parser.add_argument("--output", choices=("engine", "mouse"), default="mouse")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--stop", type=Path)
     args = parser.parse_args(argv)
+    key = access.read_key(args.room_key_file)
     failures = []
     if struct.calcsize("P") != 8 or sys.version_info < (3, 10):
         failures.append("请使用 64 位 Python 3.10 或更新版本")
@@ -114,8 +122,8 @@ def main(argv=None):
         checks.append(("game", game))
         if args.selected or args.deck:
             checks.append(("deck", selected))
-        checks.append(("service", lambda: Service(args.server, deck=deck).prepare(args.server, deck)
-                       if deck else server(args.server)))
+        checks.append(("service", lambda: Service(args.server, deck=deck, key=key).prepare(args.server, deck)
+                       if deck else server(args.server, key=key)))
         if args.mode in ONLINE or args.game:
             checks.append(("rules", lambda: engine(args.game)))
     if args.plugin_only or args.mode == "solo" or args.output == "engine":
@@ -128,7 +136,8 @@ def main(argv=None):
             test()
         except Exception as e:
             failures.append(name + "  " + str(e))
-            stage("tables" if isinstance(e,catalog.CatalogError) else name, "failed")
+            stage("tables" if isinstance(e,catalog.CatalogError) else
+                  "access" if isinstance(e, access.AccessError) else name, "failed")
         else:
             stage(name, "ok")
             print("通过  " + name)

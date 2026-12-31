@@ -18,6 +18,7 @@ from .series import Series, ranked_lobby
 from .session import Follower, Journal, Process, Remote, Service, active_deck, compare_recipe, game_deck, load_recipe, local_deck
 from .steps import Steps
 from .table import RESULTS, Table
+from ..room import access
 
 
 def say(*items):
@@ -194,6 +195,7 @@ def main(argv=None):
     parser.add_argument("--simulate-output", action="store_true",
                         help="vary response timing, idle cursor motion and card click positions")
     parser.add_argument("--server", default="http://127.0.0.1:19441")
+    parser.add_argument("--room-key-file", type=Path)
     parser.add_argument("--deck", type=Path, help="CLI fixture override, otherwise use the game's active deck")
     parser.add_argument("--turn", choices=("first", "second"), help="when we win the toss, default first")
     parser.add_argument("--game", type=Path, help="local rule engine directory for Room")
@@ -204,6 +206,7 @@ def main(argv=None):
     parser.add_argument("--stop", type=Path, help="file whose presence stops this session")
     parser.add_argument("--seconds", type=float, help="optional test duration")
     args = parser.parse_args(argv)
+    key = access.read_key(args.room_key_file)
     if args.mode == "ranked" and not args.konami_authorized:
         parser.error("排位测试须先取得 Konami 授权，并明确确认 --konami-authorized。")
     if args.mode == "solo" and args.continuous:
@@ -230,7 +233,7 @@ def main(argv=None):
             deck = active_deck(args.mode, bind_queue=lambda kind: bind_ranked(args, kind), on_name=names.append)
         else:
             deck = active_deck(args.mode, on_name=names.append)
-        service = Service(args.server, deck=deck)
+        service = Service(args.server, deck=deck, key=key)
         args.history = History(args.history_path, args.mode, service.deck_key, names[0] if names else None)
         args.history.report()
         if args.mode != "ranked":

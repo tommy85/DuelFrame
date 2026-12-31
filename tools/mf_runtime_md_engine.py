@@ -96,11 +96,13 @@ def client_pick(frame, rng):
 
 
 def service(port):
+    from duelframe.room import access
     def ask(said):
         link = HTTPConnection("127.0.0.1", port, timeout=60)
         try:
             link.request("POST", "/v1/frame", json.dumps(said, separators=(",", ":")),
-                         {"Content-Type": "application/json","X-DuelFrame-Tables":catalog.current().id})
+                         {"Content-Type": "application/json","X-DuelFrame-Tables":catalog.current().id,
+                          **access.headers(access.DEFAULT_KEY)})
             response = link.getresponse()
             reply = json.loads(response.read())
             if response.status != 200:

@@ -471,8 +471,9 @@ def command(args):
 
 def worker_environment(wine):
     from . import catalog
-    return dict(os.environ,DUELFRAME_TABLES_ID=catalog.current().id,
-                DUELFRAME_TABLES_HOME=local_path(catalog.cache_dir(),wine))
+    from .room.access import child_environment
+    return child_environment(DUELFRAME_TABLES_ID=catalog.current().id,
+                             DUELFRAME_TABLES_HOME=local_path(catalog.cache_dir(),wine))
 
 
 def pin_worker(identifier):
@@ -558,7 +559,8 @@ def run_with_agent(args, case, game):
                                 raise RuntimeError(f"SDK exited before registration, see logs/{seed}.agent.log")
                             link = HTTPConnection("127.0.0.1",port,timeout=10)
                             try:
-                                link.request("GET","/v1/ready")
+                                from .room import access
+                                link.request("GET","/v1/ready",headers=access.headers(access.DEFAULT_KEY))
                                 status = json.loads(link.getresponse().read())
                             finally:
                                 link.close()
