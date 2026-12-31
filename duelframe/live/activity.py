@@ -109,6 +109,8 @@ def failure_code(error):
         return "deck"
     if type(error).__name__ == "EditorChanged":
         return "editor"
+    if type(error).__name__ == "ConfirmationMismatch":
+        return "input"
     if "牌表与" in text or "内容不一致" in text or "a visible" in text:
         return "mismatch"
     if "开局" in text or "对局中" in text:

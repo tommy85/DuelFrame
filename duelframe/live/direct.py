@@ -13,6 +13,10 @@ from ..shadow.client import OutOfSync
 from ..shadow.engine import HAND, INS_CARD, TARGET
 
 
+class ConfirmationMismatch(OutOfSync):
+    """The local confirmation did not describe the requested output."""
+
+
 def confirmation(hand, ask, row):
     """The local, rendered question binds a binary answer across both
     adapters. None means the active dialog has not been identified yet.
@@ -20,11 +24,16 @@ def confirmation(hand, ask, row):
     """
     if ask[:3] != ("RunDialog", 3, 1) or row.get("api") != "dialog" or not row.get("card_id"):
         return {}
-    if row.get("args") not in ([0], [1]) or row.get("value") is not None or row.get("text_id") != 1:
-        raise OutOfSync("unexpected confirmation row")
+    if (row.get("args") not in ([0], [1]) or type(row["args"][0]) is not int
+            or type(row["card_id"]) is not int or row["card_id"] <= 0
+            or row.get("value") is not None or row.get("text_id") != 1):
+        raise ConfirmationMismatch("unexpected confirmation row")
     mix = hand.room.dialog(1)["mix"]
-    if [v for t,v in mix if t == INS_CARD] != [row["card_id"]]:
-        raise OutOfSync("the displayed card no longer matches the question")
+    # A confirmation can insert the same name more than once. These are
+    # text substitutions, not separate selectable card instances.
+    labels = [v for t, v in mix if t == INS_CARD]
+    if not labels or any(type(v) is not int or v != row["card_id"] for v in labels):
+        raise ConfirmationMismatch("the displayed card no longer matches the question")
     prompt = hand.prompt()
     if (not prompt or prompt.kind != "DIALOG" or prompt.dialog_type not in ("Confirm","YesNo")
             or prompt.raw_data.get("dialog_source") != "confirmDialog"

@@ -55,6 +55,24 @@ class LocalConfirmation(unittest.TestCase):
         with self.assertRaises(OutOfSync):
             confirmation(self.hand,self.ask,self.row)
 
+    def test_repeated_insertions_only_label_the_same_binary_question(self):
+        for repeats in (2, 3, 5):
+            self.hand.room.dialog.return_value["mix"] = [[1, 270]] + [[5, 71]] * repeats
+            for value in (0, 1):
+                answer = confirmation(self.hand, self.ask, dict(self.row, args=[value]))
+                self.assertEqual(answer, {"question": self.panel.raw_data["ui_msg"]})
+        self.panel.raw_data["dialog_source"] = "selectDialog"
+        self.assertIsNone(confirmation(self.hand, self.ask, self.row))
+
+    def test_missing_or_conflicting_insertions_are_input_failures(self):
+        from duelframe.live.activity import failure_code
+        for labels in ([], [71, 0], [83, 71], [71, 83, 71], [71, 71.0]):
+            self.hand.room.dialog.return_value["mix"] = [[1, 270]] + [[5, v] for v in labels]
+            with self.subTest(labels=labels), self.assertRaises(OutOfSync) as caught:
+                confirmation(self.hand, self.ask, self.row)
+            self.assertEqual(failure_code(caught.exception), "input")
+        self.hand.prompt.assert_not_called()
+
     def test_incoming_receipt_during_panel_read_prevents_duplicate_action(self):
         h = self.hand
         h.mode, h.counts, h.patience, h.simulation = ROOM, Counter(), 10, None
