@@ -14,6 +14,13 @@ python -m unittest discover -s duelframe/tests
 python -m duelframe.room --cards cards.cdb --agent examples/first_action.py --record records
 ```
 
+For an offline installation, prepare a Python 3.10+ environment with `setuptools>=61`, `wheel` and `numpy>=1.23`. Older versions of setuptools may identify both packages as `UNKNOWN 0.0.0`. Verify the [SDK checksum](https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9.1/Agent-Ladder-SDK-1.9.1.zip.sha256), place the SDK ZIP in the DuelFrame source directory and run these commands there.
+
+```sh
+python -m pip install --no-index --no-build-isolation --no-deps Agent-Ladder-SDK-1.9.1.zip
+python -m pip install --no-index --no-build-isolation --no-deps .
+```
+
 Use your own YGOPro database. The example always returns the first available action. To use your model, replace the path with its module or Python file. Keep your usual [SDK callback](https://github.com/tommy85/ygoagent-ladder/blob/sdk-v1.9.1/ladder_sdk/README.en.md), either `choose(state)` returning an index into `state.actions`, or `open_seat(info)` returning a seat with `answer(messages)` that produces YGOPro response bytes. The default local service accepts the deck selected by the Windows client. You can omit `--deck` entirely.
 
 The default endpoint is `http://127.0.0.1:19441`. Leave **Room key** blank for a default loopback service. A non-loopback listener requires a private key. Generate a random single-line token and store it outside the repository. Start Room with `--key-file /path/to/room.key` and enter the same value under **Settings → Room key**. A change of endpoint clears the key. A keyed server keeps the SDK worker and game endpoints separate. Use an encrypted tunnel or an HTTPS reverse proxy that forwards only the three game endpoints. Set a private key even for a reverse proxy that connects over loopback.
@@ -34,6 +41,8 @@ Download `DuelFrame-x64.msi` from the [latest release](https://github.com/tommy8
 2. Select your deck in the game. Set the mode, preferred turn order and output method in the app. Check the connection before enabling input. The app transmits your main and extra deck for the game, without requiring an equivalent server-side YDK.
 3. Start listening before entering the first duel. In mouse mode, keep the game in the foreground. Returning it to the foreground resumes the same session. Press F8 to stop and take over manually. Starting to listen halfway through a duel is unsupported.
 4. For a private Room, use a separate client for each seat. Engine output requires permission to use the desktop plugin and a compatible MelonLoader .NET 6 installation. A replay that contains one seat's hand and deck should be treated as private.
+
+When using Windows Remote Desktop, stay connected until both players see the result screen. Disconnecting can suspend input, even with engine output enabled, and the game may count this as a loss for inactivity.
 
 ### Manage engine output
 

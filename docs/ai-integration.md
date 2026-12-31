@@ -34,7 +34,7 @@ def choose(state):
 
 ## 先离线检查
 
-在仓库根目录激活部署使用的虚拟环境。联网时执行 `python -m pip install .`，固定版本和下载摘要见 [pyproject.toml](../pyproject.toml)。离线时，先准备好 setuptools、wheel、NumPy 和已核对摘要的 [SDK 1.9.1 发布包](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1)。确保前三项已安装到当前环境，将 ZIP 放在当前目录后执行以下命令。
+在仓库根目录激活部署使用的 Python 3.10 或更新版本的虚拟环境。联网时执行 `python -m pip install .`，固定版本和下载摘要见 [pyproject.toml](../pyproject.toml)。离线安装会使用当前环境的构建工具。先用 `python -m pip show setuptools wheel numpy` 确认已安装 `setuptools>=61`、`wheel` 和 `numpy>=1.23`。如果包名显示为 `UNKNOWN 0.0.0`，请检查当前环境的 setuptools 版本。将已核对摘要的 [SDK 1.9.1 发布包](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1)放在当前目录后执行以下命令。
 
 ```sh
 python -m pip install --no-index --no-build-isolation --no-deps Agent-Ladder-SDK-1.9.1.zip

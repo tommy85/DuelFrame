@@ -14,6 +14,8 @@ DuelFrame 把 Master Duel 中本方可见的对局转换为 YGOPro 的单席消�
 2. 打开「连接设置」，填写推理服务地址，选择自己已有的离线规则引擎目录。该目录应包含 `masterduel_Data/Plugins/x86_64/duel.dll` 和配套的 `sim/Data/CardData`。程序会检查兼容版本。详情见[配置与构建](docs/windows.md)。
 3. 游戏中选好卡组。在 App 选择模式、先后攻和输出方式，检查连接，开始监听。确认就绪后手动进入第一局。鼠标模式在游戏退到后台时暂停，回到前台时自动接续。**按 F8 停止操作与后续匹配**，本局请手动接管。
 
+使用 Windows 远程桌面时，请保持连接到对局结束。断开连接可能使游戏停止响应，即使选择引擎直出，也可能因长时间无操作判负。交接远程桌面前请等双方都看到结算页。
+
 Windows x64 安装包自带 Python 3.12、只读组件、鼠标控制和 YDK 导入。安装可以离线完成，无需另装 Python、Master Duel Extra Hand 或 MCP 服务。随程序启动的 `DuelFrame.Reader.exe` 以只读权限连接本机游戏，通过本机管道提供游戏界面与事件。客户端会在每局开始时传送本方实际主卡组和额外卡组。模型端无需手动匹配 YDK。
 
 Windows 是客户端，推理服务可以另行部署。Room 和授权排位的鼠标模式可直接使用。引擎直出需要桌面插件及 MelonLoader .NET 6。点击「引擎直出」可检查现有游戏目录。经你确认，App 才会在已授权的环境中安装或修复插件。MSI 本身不会修改游戏目录。游戏、规则数据、模型和账号由用户自行准备。导出的原始日志含本方牌表与局面，分享前请检查隐私。
@@ -29,7 +31,9 @@ python -m duelframe.room --cards cards.cdb --agent examples/first_action.py --re
 
 默认监听 `127.0.0.1:19441`。示例只返回第一个合法动作，用于检查连通性。推理服务调用 [标准 SDK](https://github.com/tommy85/ygoagent-ladder/blob/sdk-v1.9.1/ladder_sdk/README.md) 的 `choose(state)` 或 `open_seat(info).answer(messages)`。前者返回 `state.actions` 的下标，后者返回 YGOPro 的响应字节。无需第二种菜单或专用的模型接口。
 
-Agent Ladder 和 DuelFrame 共用同一份 [SDK 1.9.1 发布包](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1)。SDK 源码由 Agent Ladder 维护，DuelFrame 的推理服务直接依赖其 [Agent-Ladder-SDK-1.9.1.zip](https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9.1/Agent-Ladder-SDK-1.9.1.zip)，校验值固定在 [pyproject.toml](pyproject.toml)。如需离线安装，先在联网环境取得同一 ZIP、NumPy 和构建依赖，核对 [SDK 校验文件](https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9.1/Agent-Ladder-SDK-1.9.1.zip.sha256)。在已有 setuptools、wheel 和 NumPy 的环境中执行以下命令。
+Agent Ladder 和 DuelFrame 共用同一份 [SDK 1.9.1 发布包](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1)。SDK 源码由 Agent Ladder 维护，DuelFrame 的推理服务直接依赖其 [Agent-Ladder-SDK-1.9.1.zip](https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9.1/Agent-Ladder-SDK-1.9.1.zip)，校验值固定在 [pyproject.toml](pyproject.toml)。
+
+离线安装推理服务时，请在 Python 3.10 或更新版本的环境中预装 `setuptools>=61`、`wheel` 和 `numpy>=1.23`。旧版 setuptools 可能把两个包都识别成 `UNKNOWN 0.0.0`。核对 [SDK 校验文件](https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9.1/Agent-Ladder-SDK-1.9.1.zip.sha256)后，将 SDK ZIP 放在 DuelFrame 源码根目录，在该目录执行以下命令。
 
 ```sh
 python -m pip install --no-index --no-build-isolation --no-deps Agent-Ladder-SDK-1.9.1.zip
