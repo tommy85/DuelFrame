@@ -22,6 +22,9 @@ namespace DuelFrame
 
         void OutputHelp()
         {
+            Explain(roomKey, T(
+                "本机使用默认密钥时留空。远程填入服务端单独配置的密钥。公网请使用 HTTPS。\r\n保存时仅供当前 Windows 用户使用，修改推理服务地址会清除密钥。",
+                "Leave blank for the local default. Enter your private server key for remote use.\r\nUse HTTPS over the internet. Saved for this Windows user. Changing the URL clears the key."));
             Explain(output[0], T(
                 "在游戏窗口内移动鼠标并点击选项。切到后台会暂停，切回游戏后继续。\r\n私人房间无需插件。单人关卡需插件读取局面。按 F8 停止。",
                 "Moves the pointer and clicks game controls. Refocus the game to resume.\r\nRoom works without a plugin. Solo needs the plugin to read the duel. F8 stops input."));
@@ -264,7 +267,7 @@ namespace DuelFrame
             var fields = new[] { server, engine, logs, python };
             for (int i = 0; i < fields.Length; i++)
             {
-                int n = i, y = 18 + 53 * i;
+                int n = i, y = 10 + 44 * (i == 0 ? 0 : i + 1);
                 TextAt(p, labels[i], 23, y, 135, 37, 14, Ink, true);
                 Edit(p, fields[i], values[i], 164, y, i == 0 ? 555 : 457);
                 if (i == 3 && bundled)
@@ -275,6 +278,7 @@ namespace DuelFrame
                 }
                 else if (i > 0) Work(p, "浏览", 635, y, 84, delegate { Browse(fields[n], n == 3); }, false);
             }
+            SetupRoomKey(p);
             bool installed = File.Exists(Reader);
             TextAt(p, "本地读取", 23, 230, 135, 37, 14, Ink, true);
             TextAt(p, installed ? "内置只读组件已安装" : "未找到只读组件，请重新安装。",

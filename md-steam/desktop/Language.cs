@@ -32,6 +32,7 @@ namespace DuelFrame
               "Choose a .jsonl.gz file. The local rules engine replays only the information available to that seat." },
             { "打开录像", "Browse" }, { "开始复验", "Verify" }, { "打开目录", "Open folder" },
             { "SDK 推理服务", "SDK server" }, { "Python 解释器", "Python" }, { "规则引擎", "Rules engine" },
+            { "推理密钥", "Room key" }, { "本机默认留空", "Blank for local default" },
             { "已内置", "Built in" }, { "本地读取", "Local reader" },
             { "引擎插件", "Engine plugin" },
             { "检查卡表更新", "Update card tables" },

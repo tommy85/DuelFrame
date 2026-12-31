@@ -14,7 +14,7 @@ New-Item -ItemType Directory -Force $package | Out-Null
 $files = (Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs').FullName
 $icon = Join-Path $package 'DuelFrame.ico'
 & (Join-Path $PSScriptRoot 'icon.ps1') $icon
-& $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll "/win32icon:$icon" "/out:$package\DuelFrame.exe" $files
+& $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.Security.dll "/win32icon:$icon" "/out:$package\DuelFrame.exe" $files
 if ($LASTEXITCODE) { throw 'DuelFrame build failed' }
 $reader = Join-Path $package 'DuelFrame.Reader.exe'
 & $compiler /nologo /codepage:65001 /target:exe /platform:x64 /optimize+ /r:System.Web.Extensions.dll "/out:$reader" "$PSScriptRoot\..\desktop-reader\MemoryHost.cs"

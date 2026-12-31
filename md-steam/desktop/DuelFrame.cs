@@ -6,14 +6,16 @@ using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
+using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("DuelFrame")]
 [assembly: System.Reflection.AssemblyProduct("DuelFrame")]
 [assembly: System.Reflection.AssemblyDescription("Master Duel · Solo, private rooms and authorized ranked tests")]
-[assembly: System.Reflection.AssemblyVersion("1.9.13.0")]
+[assembly: System.Reflection.AssemblyVersion("1.9.14.0")]
 
 namespace DuelFrame
 {
@@ -22,10 +24,36 @@ namespace DuelFrame
         [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
         [STAThread] public static void Main()
         {
-            SetProcessDPIAware();
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new Studio());
+            string name;
+            using (var user = WindowsIdentity.GetCurrent())
+                name = @"Local\DuelFrame-" + user.User.Value;
+            using (var display = new EventWaitHandle(false, EventResetMode.AutoReset, name + "-show"))
+            using (var instance = new Mutex(false, name))
+            {
+                bool acquired;
+                try { acquired = instance.WaitOne(0); }
+                catch (AbandonedMutexException) { acquired = true; }
+                if (!acquired) { display.Set(); return; }
+                try
+                {
+                    SetProcessDPIAware();
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    using (var studio = new Studio())
+                    {
+                        RegisteredWaitHandle watch = null;
+                        studio.Shown += delegate {
+                            watch = ThreadPool.RegisterWaitForSingleObject(display, delegate {
+                                try { studio.BeginInvoke(new Action(studio.Reopen)); }
+                                catch (InvalidOperationException) { /* already closed */ }
+                            }, null, Timeout.Infinite, false);
+                        };
+                        try { Application.Run(studio); }
+                        finally { if (watch != null) watch.Unregister(null); }
+                    }
+                }
+                finally { instance.ReleaseMutex(); }
+            }
         }
     }
 
@@ -33,6 +61,7 @@ namespace DuelFrame
     {
         public string Deck = "";
         public string Server = "http://127.0.0.1:19441";
+        public string ProtectedRoomKey = "";
         public string Python = "python.exe";
         public string Engine = "";
         public string PluginGame = "";
@@ -84,6 +113,18 @@ namespace DuelFrame
         Panel strip, body;
         Process child;
         string running, logPath;
+
+        [DllImport("user32.dll")] static extern bool FlashWindow(IntPtr window, bool invert);
+        internal void Reopen()
+        {
+            if (IsDisposed || Disposing) return;
+            // Starting a second copy must not interrupt an in-progress game.
+            if (child != null) { FlashWindow(Handle, true); return; }
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            var target = OwnedForms.LastOrDefault(f => f.Visible) ?? this;
+            target.BringToFront();
+            target.Activate();
+        }
 
         static Font Face(float size, bool bold = false)
         {

@@ -45,7 +45,8 @@ namespace DuelFrame
         {
             Trace(error.ToString());
             string why = error.Message;
-            if (why.Contains("F8")) Write(T("请释放 F8 快捷键后再启动。", "Free the F8 shortcut before starting."));
+            if (why.Contains("Room key")) Write(T("密钥格式有误。请粘贴服务端配置的单行密钥。", "Enter the single-line key configured on the server."));
+            else if (why.Contains("F8")) Write(T("请释放 F8 快捷键后再启动。", "Free the F8 shortcut before starting."));
             else if (why.Contains("YDK")) Write(T("请选择可用的 YDK 文件。", "Choose a readable YDK file."));
             else if (why.Contains("Konami")) Write(T("请先确认已取得 Konami 授权。", "Confirm you have Konami’s permission first."));
             else Write(T("未能完成操作，请检查文件路径、连接设置和目录权限。", "Check your file paths, server settings and folder permissions."));
@@ -70,6 +71,9 @@ namespace DuelFrame
                     why = T("牌表与开局不一致。请在游戏中确认卡组后重新监听。", "Deck mismatch. Check the in-game deck before listening again."); break;
                 case "late":
                     why = T("没有完整的开局信息。请在下一局前开始监听。", "The opening was missed. Start listening before the next duel."); break;
+                case "access":
+                    why = T("请检查连接设置中的推理密钥和服务地址。公网连接需使用 HTTPS。",
+                            "Check the Room key and URL in Settings. Use HTTPS over the internet."); break;
                 case "service":
                     why = T("推理服务未就绪，请检查地址和 SDK 1.9。", "The inference server is unavailable. Check the URL and SDK 1.9."); break;
                 case "game":

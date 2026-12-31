@@ -17,6 +17,7 @@ namespace DuelFrame
             prefs.UpdateTables = autoTables.Checked;
             prefs.Deck = file.Text.Trim();
             prefs.Server = server.Text.Trim();
+            prefs.ProtectedRoomKey = EncryptRoomKey(prefs.Server, roomKey.Text);
             prefs.Python = File.Exists(EmbeddedPython) ? EmbeddedPython : python.Text.Trim();
             prefs.Engine = engine.Text.Trim();
             prefs.Logs = logs.Text.Trim();
@@ -78,7 +79,7 @@ namespace DuelFrame
                 stopKey.ForeColor = Muted;
             }
             foreach (var button in actions.Concat(room).Concat(output)) button.Enabled = !busy;
-            foreach (Control control in new Control[] { language, file, server, python, engine, logs, recipe, replace, templates, replay, authorized, continuous, simulate })
+            foreach (Control control in new Control[] { language, file, server, roomKey, python, engine, logs, recipe, replace, templates, replay, authorized, continuous, simulate })
                 control.Enabled = !busy;
             currentEditor.Enabled = !busy;
             autoTables.Enabled = !busy;
@@ -205,6 +206,7 @@ namespace DuelFrame
                 info.EnvironmentVariables["DUELFRAME_LANG"] = prefs.English ? "en" : "zh";
                 info.EnvironmentVariables["PYTHONDONTWRITEBYTECODE"] = "1";
                 info.EnvironmentVariables["DUELFRAME_SESSION"] = session;
+                ConfigureRoom(info, command == "play" || command == "check" && !probe);
                 var p = new Process { StartInfo = info, EnableRaisingEvents = true };
                 p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { ClientLine(e.Data, false); };
                 p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { ClientLine(e.Data, true); };

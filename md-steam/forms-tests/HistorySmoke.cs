@@ -108,6 +108,33 @@ internal static class HistorySmoke
         Check(values[0].Text == "40.0%", "Return to live deck");
     }
 
+    static void CheckRoomKey(string profile)
+    {
+        var url = Field<TextBox>("server");
+        var key = Field<TextBox>("roomKey");
+        string value = Guid.NewGuid().ToString("N");
+        Check(url.Text == "http://127.0.0.1:19441" && key.Text == "" && key.UseSystemPasswordChar,
+              "Expected local Room defaults and a masked key");
+        url.Text = "https://room.example.org";
+        key.Text = value;
+        Call("Save");
+        Check(!File.ReadAllText(profile).Contains(value), "Raw Room key in settings");
+        var prefs = Field<object>("prefs");
+        string saved = (string)prefs.GetType().GetField("ProtectedRoomKey").GetValue(prefs);
+        var decrypt = type.GetMethod("DecryptRoomKey", BindingFlags.NonPublic|BindingFlags.Static);
+        Check((string)decrypt.Invoke(null,new object[] { url.Text, saved }) == value, "Cannot restore key");
+        var start = new System.Diagnostics.ProcessStartInfo { UseShellExecute = false };
+        Call("ConfigureRoom", start, true);
+        Check(start.EnvironmentVariables["DUELFRAME_ROOM_KEY"] == value && !start.Arguments.Contains(value),
+              "Incorrect key transport");
+        Call("ConfigureRoom", start, false);
+        Check(start.EnvironmentVariables["DUELFRAME_ROOM_KEY"] == null, "Key in unrelated command");
+        url.Text = "http://127.0.0.1:19441";
+        Check(key.Text == "" && !key.CanUndo && (string)decrypt.Invoke(null,new object[] { url.Text, saved }) == "",
+              "Room key followed an address change");
+        Call("Save");
+    }
+
     [STAThread]
     static void Main(string[] args)
     {
@@ -126,6 +153,7 @@ internal static class HistorySmoke
             form.StartPosition = FormStartPosition.Manual;
             form.Location = new Point(-3000,0);
             form.Show();
+            CheckRoomKey(profile);
             var prior = new Dictionary<Control,string>();
             foreach (string lang in new[] {"zh","en"})
             {
@@ -133,6 +161,7 @@ internal static class HistorySmoke
                 var tips = Field<ToolTip>("outputTips");
                 var controls = new List<Control>(Field<Button[]>("output"));
                 controls.Add(Field<CheckBox>("simulate"));
+                controls.Add(Field<TextBox>("roomKey"));
                 foreach (var c in controls)
                 {
                     string help = tips.GetToolTip(c);
@@ -143,6 +172,7 @@ internal static class HistorySmoke
                 }
                 Show(lang,false,args[1]);
                 Show(lang,true,args[1]);
+                Capture(args[1],lang + "-settings",3);
             }
             Console.WriteLine("Room and Solo, history picker, current win rates and bilingual tooltips passed.");
         }
