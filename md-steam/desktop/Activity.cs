@@ -251,6 +251,8 @@ namespace DuelFrame
                     StatusLine();
                     Write(T("游戏已回到前台，正在核对当前画面。", "Game active. Checking the current prompt."));
                 }
+                else if (body == "material mouse")
+                    Write(T("当前插件不支持按位置选素材，使用前台鼠标核对并选择。", "This plugin needs a foreground click to select materials by position."));
                 else if (body.StartsWith("engine issued "))
                 {
                     string state = frameTag + T("已发出操作，等待游戏回执", "Action issued. Waiting for game receipt");

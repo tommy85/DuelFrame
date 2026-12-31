@@ -610,8 +610,7 @@ internal sealed partial class Game
             int[]? slot = card == null ? null : new[] {card.player, card.locate, card.index};
             // Only explicitly offered own-deck search items disclose new card identities.
             bool deck = card == null && (flags & 0x803f) == 4;
-            // A face-up Xyz material (e.g. a detach cost) is named by its card
-            // id alone: it is no field slot, so it has no candidate_slot.
+            // The material depth is relative to its host, not a field slot.
             int xyz = card == null && !deck ? materials.GetValueOrDefault(uid) : 0;
             // 0.1.14: the list names a card it has the number of, wherever the card lies. A card it shows by its
             // back has none, and the row tells the player and the place it is taken from instead (candidate_pile).
@@ -622,6 +621,7 @@ internal sealed partial class Game
             items.Add(new Choice(multi ? "pick" : "list", new[] { i }, id,
 #if DUELFRAME_DESKTOP
                 text_id: Number("ListGetItemMsg", i),
+                material_slot: xyz > 0 && currentOrder?.materials != null ? materialSlots.GetValueOrDefault(uid) : null,
 #endif
                 candidate_slot: slot, own_deck_candidate: deck && id > 0, candidate_pile: pile));
             material.Add(xyz > 0);
@@ -629,7 +629,11 @@ internal sealed partial class Game
         var picked = prompt.Picks;
         Copies? copies = null;
         var named = items.Where((_, k) => material[k]).Select(c => c.card_id).ToList();
-        if (named.Distinct().Count() < named.Count)
+        bool legacy = true;
+#if DUELFRAME_DESKTOP
+        legacy = currentOrder?.materials == null;
+#endif
+        if (legacy && named.Distinct().Count() < named.Count)
         {
             // The service cannot tell copies of one card apart. When every row
             // is a copy of one card, or a list taking several cards repeats

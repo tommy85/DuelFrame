@@ -16,10 +16,36 @@ internal sealed record Lease(int pid, string session, string mode, string output
 internal sealed class Exchange
 {
     internal sealed record Command(int seq, string view, int a, int b, int c, Game.Choice row,
-                                   int hand_uid = 0, string? question = null);
+                                   int hand_uid = 0, string? question = null, int[][]? materials = null);
     static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "DuelFrame", "links");
     static readonly string Control = Path.Combine(Root, Environment.ProcessId + ".json");
+    // Once a complete material menu has been sampled, a later Unity tick
+    // cannot bind that same command to different local instances.
+    internal sealed class MaterialBinding
+    {
+        int sequence;
+        Game.Prompt? prompt;
+        int[]? keys;
+        bool changed;
+
+        internal bool Same(Command command, Game.Prompt observed, Game.Sample sample)
+        {
+            if (command.seq > sequence)
+            {
+                sequence = command.seq;
+                prompt = observed;
+                keys = sample.LocalKeys.ToArray();
+                changed = false;
+            }
+            else if (command.seq != sequence || !ReferenceEquals(prompt,observed)
+                     || keys == null || !keys.SequenceEqual(sample.LocalKeys))
+                changed = true;
+            return !changed;
+        }
+    }
+
+    internal readonly MaterialBinding Materials = new();
     readonly string folder;
     internal readonly Lease Config;
     int commands;
@@ -92,6 +118,36 @@ internal sealed class Exchange
         return pending = command;
     }
 
+    // A visible material has a host and a one-based depth. A list can
+    // display the same title at several depths and in a different order.
+    static bool MaterialRows(Command command, Game.Frame frame)
+    {
+        var row = command.row;
+        if (command.view != "RunList" || command.b is < 6 or >= 138 || command.hand_uid != 0 ||
+            command.question != null || frame.selection == null || command.materials is not { Length: > 0 } marks ||
+            row.api is not ("list" or "multi") || row.api == "list" && row.args.Length != 1 ||
+            frame.selection.multi != (row.api=="multi") || row.args.Length < frame.selection.min ||
+            row.args.Length > frame.selection.max || row.args.Any(i => i < 0 || i >= frame.selection.count) ||
+            row.args.Length != row.args.Distinct().Count() || marks.Length > row.args.Length) return false;
+        var selected = new HashSet<(int,int,int)>();
+        int seen = 0;
+        foreach (int index in row.args)
+        {
+            var options = frame.choices.Where(x => x.api == (row.api == "list" ? "list" : "pick") &&
+                x.args.Length == 1 && x.args[0] == index).ToArray();
+            if (options.Length != 1) return false;
+            var option = options[0];
+            if (option.material_slot == null) continue;
+            if (seen >= marks.Length || marks[seen++] is not { Length: 5 } m ||
+                index != m[0] || m[1] is < 0 or > 1 || m[2] is < 0 or > 6 || m[3] is < 1 or > 255 ||
+                !selected.Add((m[1],m[2],m[3])) || m[4] < 1 || m[4] != option.card_id ||
+                !option.material_slot.SequenceEqual(m[1..4]) ||
+                row.api == "list" && (row.card_id != m[4] || row.material_slot == null ||
+                    !row.material_slot.SequenceEqual(option.material_slot))) return false;
+        }
+        return seen == marks.Length;
+    }
+
     // Match a row against the current Unity prompt. Only the local menu
     // supplies arguments to the engine. A different prompt cannot reuse it.
     internal static Game.Choice? Match(Command command, Game.Prompt prompt, Game.Frame frame, string? question = null)
@@ -101,6 +157,8 @@ internal sealed class Exchange
             || command.b != prompt.B || command.c != prompt.C || command.view != frame.window
             || frame.subtype != (command.view == "RunList" ? command.b : command.a))
             return null;
+        if (row.material_slot != null && (command.materials == null || row.api != "list")) return null;
+        if (command.materials != null && !MaterialRows(command, frame)) return null;
         if (command.question != null)
         {
             // A Yes/No result is 0 or 1. The card name in this text is

@@ -7,6 +7,7 @@ import time
 from .events import QUEUES
 from .focus import active, now
 from .link import Link
+from . import materials
 from .press import binary_dialog, bind_display
 from .simulation import simulation
 from ..shadow.client import OutOfSync
@@ -77,6 +78,7 @@ class Direct:
         self.hand.moved = time.monotonic()
         self.counts, self.seq = hand.counts, 0
         self.bound = False
+        self.material_slots = False
         self.draw_event = 1
         self.link = Link(hand.reader._pid, mode, "engine", folder)
 
@@ -107,6 +109,7 @@ class Direct:
             if ready is not None:
                 if ready.get("mode") != self.mode or ready.get("me") != self.room.me:
                     raise OutOfSync("the desktop plugin is attached to another seat")
+                self.material_slots = ready.get("material_slots") is True
                 self.bound = True
                 self.say("attached", self.mode, "engine")
         if self.bound:
@@ -131,6 +134,11 @@ class Direct:
         # This panel has no engine command. Use the same UID-bound
         # confirmation as mouse output and await its real receipt.
         if self.hand.pending_display is not None:
+            return self.hand.do(ask,rows,plan,want)
+        if materials.selected(plan) and not self.material_slots:
+            # Old plugins de-duplicate a material list before matching it.
+            # Only use the independently verified foreground controls.
+            self.say("material mouse")
             return self.hand.do(ask,rows,plan,want)
         self.hand.pending_dialog = binary_dialog(self.hand,ask,rows,plan,want)
         try:
@@ -199,7 +207,11 @@ class Direct:
                     self.net.pump(0.01)
                     continue
                 order = command(self.room, self.seq, ask, action)
-                if (extra or blind or self.hand.pending_dialog) and self.hand.advanced():
+                marks = materials.selected(plan)
+                if marks:
+                    materials.current(self.room,marks,ask,action["api"],action["args"])
+                    order["materials"] = marks
+                if (marks or extra or blind or self.hand.pending_dialog) and self.hand.advanced():
                     # Re-reading the visible question can overlap the
                     # receipt. Consume it before publishing any command.
                     continue

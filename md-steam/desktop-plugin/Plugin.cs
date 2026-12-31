@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using MelonLoader;
 using MirrorForce.MD;
 
-[assembly: MelonInfo(typeof(DesktopPlugin), "DuelFrame Desktop", "1.3.0", "DuelFrame")]
+[assembly: MelonInfo(typeof(DesktopPlugin), "DuelFrame Desktop", "1.3.1", "DuelFrame")]
 [assembly: MelonGame("Konami Digital Entertainment Co., Ltd.", "masterduel")]
 
 namespace MirrorForce.MD;
@@ -100,7 +100,7 @@ public sealed class DesktopPlugin : MelonMod
             add.Invoke(host, args);
             listeners.Add(args);
         }
-        link.Post("ready", new { mode = lease.mode, me });
+        link.Post("ready", new { mode = lease.mode, me, material_slots = true });
         LoggerInstance.Msg($"DuelFrame connected: {lease.mode}, {lease.output}, seat {me}");
     }
 
@@ -132,9 +132,17 @@ public sealed class DesktopPlugin : MelonMod
             lastGate = gate;
             return;
         }
+        if (command.materials != null && !link.Materials.Same(command,observed,sample))
+            throw new InvalidOperationException("Material list changed after capture");
         if (Exchange.Current() != link.Config || !game.DesktopOnline || !game.Allowed || !InForeground()) return;
         if (!ReferenceEquals(observed, prompt)) return;
         if (command.hand_uid != 0 && !game.CurrentHandOrder(command, observed)) return;
+        if (command.materials != null)
+        {
+            if (!game.CurrentMaterials(command,sample) || !ReferenceEquals(observed,prompt))
+                throw new InvalidOperationException("Material instance changed before submission");
+            if (!InForeground() || Exchange.Current()!=link.Config || !game.Allowed) return;
+        }
         if (command.question != null)
         {
             if (panel == null || game.CaptureOrder(worker, observed, command) is not { Ready:true } current ||

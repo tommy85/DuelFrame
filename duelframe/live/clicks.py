@@ -16,6 +16,7 @@ from .focus import Focus, Suspended, active, now as active_time
 from .press import (address, binary_control, binary_dialog, bind_display, compact_choices, compact_display, confirm_selection, consume_display,
                     display_source, list_buttons, list_control, pending_choices, press, press_display)
 from .simulation import Simulation, mouse_operation
+from . import materials
 
 BITS = {
     n: k
@@ -104,8 +105,11 @@ def bind_list(prompt, panel):
     order. Use the button's own identity or card status. The reader
     otherwise reconstructs its UID from a sorted list of matching names.
     """
-    if (not panel or not prompt or prompt.kind != "SELECT_LIST"
-            or prompt.list_type == "BlindSelect" or not prompt.options):
+    if not prompt or prompt.kind != "SELECT_LIST" or not prompt.options:
+        return
+    for option in prompt.options:
+        option.meta.pop("button_binding",None)
+    if not panel or prompt.list_type == "BlindSelect":
         return
     group = panel.try_get("m_GroupedDataList")
     if not group:
@@ -115,13 +119,22 @@ def bind_list(prompt, panel):
         return
     bindings = []
     for option, item in zip(prompt.options, items):
-        if not item or item.try_get("dataSource", 0) != 1:
+        if not item:
             continue
-        pos = list_place(item)
-        uid = item.try_any("uniqueid", "uniqueId", "uid", default=0)
-        option.uid = uid if isinstance(uid, int) and uid > 0 else 0
-        option.meta["field_at"] = pos
-        bindings.append((option.index, option.meta.get("ui_idx"), option.uid, pos))
+        field = item.try_get("dataSource",0)==1
+        pos = list_place(item) if field else None
+        uid = item.try_any("uniqueid","uniqueId","uid",default=0)
+        uid = uid if type(uid) is int and uid>0 else 0
+        link = item.try_get("listIndexForEngine",-1)
+        link = link if type(link) is int and link>=0 else None
+        if field:
+            option.uid = uid
+            option.meta["field_at"] = pos
+        if uid or link is not None or pos is not None:
+            # Never treat the reader's inferred UID as evidence that
+            # this particular on-screen item still represents a copy.
+            option.meta["button_binding"] = (uid,link,pos)
+            bindings.append((option.index,option.meta.get("ui_idx"),uid,link,pos))
     if bindings:
         # Re-read by the actuator just before a click. Two menus with
         # the same names but different copies must not compare equal.
@@ -140,7 +153,7 @@ def list_binding(prompt, panel, data):
         if len(ticks) != count or any(type(t) is not int for t in ticks):
             raise Suspended("incomplete selection")
     rows = tuple((o.index, o.meta.get("ui_idx"), o.meta.get("eng_idx"),
-                  o.uid, o.cid, o.meta.get("field_at")) for o in prompt.options)
+                  o.uid, o.cid, o.meta.get("field_at"), o.meta.get("button_binding")) for o in prompt.options)
     return address(panel), address(data), ticks, rows
 
 
@@ -1559,6 +1572,10 @@ class Clicks:
                 cid = row["card_id"]
                 return dict(declare_cid=artwork_names().get(cid,cid) if b in NAME_SEARCHES else cid)
             if api in ("list", "multi"):
+                marks = materials.selected(plan)
+                if marks:
+                    positions = materials.visible_indices(self.room,o,args,marks,ask,api)
+                    return None if positions is None else dict(indices=positions)
                 at = [next((x.index for x in o if x.meta.get("eng_idx") == i), None) for i in args]
                 if None in at:
                     uids = self.room.names["itemUids"]

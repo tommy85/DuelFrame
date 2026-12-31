@@ -8,7 +8,7 @@ static class Fake
 {
     public enum Command { Attack = 0, Summon = 4, SummonSp = 2, Action = 3, Decide = 12, Draw = 13, Surrender = 11, Look = 1 }
     public enum Phase { Main = 2, Battle = 3, End = 5 }
-    public struct Basic { public int Atk, Def; public short Level; public byte Rank; }
+    public struct Basic { public int Atk, Def, Type; public short Level; public byte Rank; }
     public static bool InputNow => false;
     // What Game.State reads of the engine by the client's names (0.1.26): the thread's wait and the two queues between
     // the threads; the client's own kind of queue counts itself, and may fail as it is asked.
@@ -40,6 +40,7 @@ static class Fake
     // Xyz materials under the monster in zone 0: the local player's (face-up)
     // and the opponent's (face-down, never to be read).
     public static int[] Materials = Array.Empty<int>();
+    public static bool Swapped;
     public static int OpponentMaterials;
     public static int GetCardNum(int p, int z) => z switch
     {
@@ -59,15 +60,15 @@ static class Fake
         return z == 13 ? 12950 : z == 14 ? 6000 + i : z == 16 && i > 0 ? 5000 + i : 4041;
     }
     public static int GetCardUniqueID(int p, int z, int i) =>
-        z == 13 ? Instance : z == 0 && i > 0 ? 9100 + i : z == 16 && i > 0 ? 9200 + p * 10 + i
+        z == 13 ? Instance : z == 0 && i > 0 ? 9100 + (Swapped && i is 2 or 3 ? 5-i : i) : z == 16 && i > 0 ? 9200 + p * 10 + i
         : z == 14 ? 9300 + i : p * 50 + z + 10;
     // The local graveyard: GraveCount cards, slot 0 is 4041 (uid 76), slot i > 0 is 5000 + i.
     public static int GraveCount = 1;
     // The local Extra Deck: ExtraCount face-down cards, slot i is 6000 + i (uid 9300 + i).
     public static int ExtraCount;
     public static void GetCardBasicVal(int p, int z, int i, ref Basic b)
-        => b = new Basic { Atk = 2500, Def = 2100, Level = 7, Rank = 0 };
-    public static int GetThisCardOverlayNum(int p, int z) => 0;
+        => b = new Basic { Type = 1, Atk = 2500, Def = 2100, Level = 7, Rank = 0 };
+    public static int GetThisCardOverlayNum(int p, int z) => p == 1 && z == 0 ? Materials.Length : 0;
     public static int Step;
     public static uint ComGetCommandMask(int p, int z, int i)
     {
@@ -160,6 +161,7 @@ static class Fake
         if (n != items.Count || Submitted != null) throw new Exception("invalid multi submission");
         Submitted = items;
     }
+    public static int ListGetItemMsg(int i) => 0;
     public static int ListGetItemAttribute(int i) => 8;
     public static int ListGetItemUniqueID(int i) => ListUids?[i] ?? new[] { 76, 60, Instance }[i];
     public static void ListSendIndex(int i)

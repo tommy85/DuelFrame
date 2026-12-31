@@ -10,6 +10,66 @@ internal static class DesktopTests
         checkedCount++;
     }
 
+    static void CheckMaterials(Game game)
+    {
+        Fake.Materials = new[] { 25, 26, 26 };
+        Fake.ListIds = new[] { 26, 25, 26 };
+        Fake.ListUids = new[] { 9103, 9101, 9102 };
+        Fake.Bounds = (1,1);
+        Fake.Multi = false;
+        var worker = new Worker { currentViewType="RunList", IsActive=true };
+        var prompt = new Game.Prompt("RunList",1,39);
+        var first = new[] { 0,1,0,3,26 };
+        var last = new[] { 2,1,0,2,26 };
+        var select = new Game.Choice("list",new[] {2},26,material_slot:new[] {1,0,2});
+        var command = new Exchange.Command(1,"RunList",1,39,0,select,materials:new[] {last});
+        var current = game.CaptureOrder(worker,prompt,command)!;
+        var frame = current.Frame;
+        Check(frame.choices.Count(c=>c.api=="list")==3 && frame.selection!.copies==null);
+        Check(Exchange.Match(command,prompt,frame)?.args[0]==2 && game.CurrentMaterials(command,current));
+        Check(!JsonSerializer.Serialize(frame).Contains("9103"));
+        Check(Exchange.Match(command with { materials=null },prompt,frame)==null);
+        Check(Exchange.Match(command with { materials=new[] {first} },prompt,frame)==null);
+        Check(Exchange.Match(command with { row=select with {material_slot=new[] {1,0,3}} },prompt,frame)==null);
+        var binding = new Exchange.MaterialBinding();
+        Check(binding.Same(command,prompt,current));
+        Check(binding.Same(command,prompt,current));
+        Fake.ListUids = new[] {9102,9101,9103};
+        Check(!game.CurrentMaterials(command,current));
+        Fake.Swapped=true;
+        Check(!game.CurrentMaterials(command,current)); // list and board both changed after capture
+        var refreshed=game.CaptureOrder(worker,prompt,command)!;
+        Check(game.CurrentMaterials(command,refreshed));
+        Check(!binding.Same(command,prompt,refreshed));
+        Check(!binding.Same(command,prompt,current));
+        var again=command with { seq=2 };
+        Check(binding.Same(again,prompt,current));
+        Check(!binding.Same(again,new Game.Prompt("RunList",1,39),current));
+        Fake.Swapped=false;
+        Check(Exchange.Match(command,prompt,game.CaptureOrder(worker,prompt,command)!.Frame)==null);
+        Fake.ListUids = new[] {9103,9101,9102};
+        Fake.Bounds=(2,2);
+        Fake.Multi=true;
+        var many = command with {row = new Game.Choice("multi",new[] {2,0}), materials=new[]{last,first}};
+        var packet = JsonSerializer.Deserialize<Exchange.Command>(JsonSerializer.Serialize(many))!;
+        current=game.CaptureOrder(worker,prompt,packet)!;
+        frame=current.Frame;
+        Check(game.CurrentMaterials(packet,current) && Exchange.Match(packet,prompt,frame)!.args.SequenceEqual(new[]{2,0}));
+        Check(Exchange.Match(packet with {materials=new[]{last}},prompt,frame)==null);
+        Check(Exchange.Match(packet with {materials=new[]{first,last}},prompt,frame)==null);
+        Check(Exchange.Match(packet with {materials=new[]{first,first}},prompt,frame)==null);
+        Check(!game.CurrentMaterials(packet with {materials=new[]{new[] {2,0,0,2,26}}},current));
+        Check(!game.CurrentMaterials(packet with {materials=new[]{new[] {2,1,0,4,26}}},current));
+        Check(Fake.Submitted == null);
+        game.Submit(Exchange.Match(packet,prompt,frame)!,worker,"RunList",39);
+        Check(Fake.Submitted!.SequenceEqual(new[]{2,0}));
+        Fake.Submitted=null;
+        Fake.Materials=Array.Empty<int>();
+        Fake.ListIds=Fake.ListUids=null;
+        Fake.Bounds=null;
+        Fake.Multi=false;
+    }
+
     static void Main(string[] args)
     {
         if (args.Length == 1 && args[0] == "public-events")
@@ -197,6 +257,8 @@ internal static class DesktopTests
         Check(Multi(0, 2) != null);
         Check(Multi(0, 0) == null && Multi(1) == null && Multi() == null);
         Fake.CachedGameMode = "Room";
+        game.DesktopMode = "room";
+        CheckMaterials(game);
         Fake.ListIds = Array.Empty<int>();
         Fake.Bounds = (1, 0);
         Fake.Multi = false;

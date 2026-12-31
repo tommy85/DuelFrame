@@ -171,7 +171,8 @@ internal sealed partial class Game
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? attack_targets = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? value = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? candidate_pile = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? phase_item = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? phase_item = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[]? material_slot = null);
     // copies: the local answer when a list repeats one Xyz material in a way
     // the service cannot tell apart; answered by the bridge only behind
     // UserData/MirrorForce.material-copies. Never serialized.
@@ -195,8 +196,11 @@ internal sealed partial class Game
     static int Bound(int n, int max) => n >= 0 && n <= max ? n
         : throw new InvalidDataException("invalid count " + n);
 
+    readonly Dictionary<int,int[]> materialSlots = new();
+
     Board ReadBoard(int me, List<int> keys, Dictionary<int, Card> visible, Dictionary<int, int> materials)
     {
+        materialSlots.Clear();
         var counts = new[] { new int[18], new int[18] };
         var cards = new List<Card>();
         for (int p = 0; p < 2; p++)
@@ -241,10 +245,14 @@ internal sealed partial class Game
                 }
                 for (int i = 1; z <= 6 && i < n; i++)
                 {
-                    if (!(bool)Call("GetCardFace", p, z, i)) continue;
+                    if (!cards[^1].face_up || !(bool)Call("GetCardFace", p, z, i)) continue;
                     int id = Number("GetCardID", p, z, i);
                     int uid = Number("GetCardUniqueID", p, z, i);
-                    if (uid > 0 && id > 0) materials[uid] = id;
+                    if (uid > 0 && id > 0)
+                    {
+                        materials.Add(uid,id);
+                        if (cards[^1].overlay >= i) materialSlots.Add(uid,new[] {p,z,i});
+                    }
                 }
             }
         return new Board(me, Number("GetTurnNum"), Number("WhichTurnNow"),
@@ -302,6 +310,32 @@ internal sealed partial class Game
         currentOrder = order;
         try { return Capture(worker, prompt); }
         finally { currentOrder = null; }
+    }
+
+    internal bool CurrentMaterials(Exchange.Command command, Sample sample)
+    {
+        if (command.materials == null) return true;
+        if (!Allowed || command.view != "RunList" || command.a != Seat() || command.b is < 6 or >= 138
+                || command.materials.Length is < 1 or > 256) return false;
+        int size = Number("ListGetItemMax");
+        // ListMenu appends each current list UID after the visible board
+        // keys. The captured keys never enter a message or the activity log.
+        if (size is < 1 or > 256 || sample.Frame.window != "RunList" ||
+            sample.Frame.selection?.count != size || sample.LocalKeys.Length < size) return false;
+        int start = sample.LocalKeys.Length - size;
+        foreach (var m in command.materials)
+        {
+            if (m is not { Length: 5 } || m[0] < 0 || m[0] >= size || m[1] is < 0 or > 1 ||
+                m[2] is < 0 or > 6 || m[3] is < 1 or > 255 || m[4] <= 0) return false;
+            int p=m[1], zone=m[2], depth=m[3];
+            if (!(bool)Call("GetCardFace",p,zone,0) || depth >= Number("GetCardNum",p,zone) ||
+                depth > Number("GetThisCardOverlayNum",p,zone) ||
+                !(bool)Call("GetCardFace",p,zone,depth)) return false;
+            int uid = Number("GetCardUniqueID",p,zone,depth);
+            if (uid <= 0 || sample.LocalKeys[start+m[0]] != uid || Number("ListGetItemUniqueID",m[0]) != uid ||
+                Number("GetCardID",p,zone,depth) != m[4]) return false;
+        }
+        return true;
     }
 
     internal bool CurrentHandOrder(Exchange.Command order, Prompt prompt)
