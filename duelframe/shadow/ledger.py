@@ -696,6 +696,10 @@ class Ledger:
             if view == "CardLockon":
                 if (self.highlight and self.highlight[0] == n and top == index
                         and (a, b, c, name) == (p, index << 8 | z, 1, 0)):
+                    # The last mark of a group is not an independent
+                    # single target. Its siblings may already be numbered.
+                    if n and self.rows[n-1] == self.rows[n]:
+                        return None
                     return self.highlight
                 return None
             if view == "CardHappen" and not c and not name and place(a)[:2] != (p, z):
@@ -708,6 +712,77 @@ class Ledger:
                 top -= 1
         return False
 
+    def promoted_exit(self, p, index, stay):
+        """A numbered interior exit can settle an older, unnumbered group.
+
+        Some recordings show the same top slot once per promoted card.
+        Only the assignment *within* that run is unknown. Each anonymous
+        mark made a new set of stays; a numbered or repeated mark did not.
+        Keep the ways up to the first mark and the positions after it.
+        """
+        pile = self.at[p, GRAVE]
+        slot = pile[index]
+        last = self.mixed[stay]
+        if last is None or last != self.mixed[slot]:
+            return None
+        end, members = self.shuffles[last]
+        mark = self.rows[end]
+        if (mark != ["CardLockon", p, mark[2], 1, 0] or mark[2] & 255 != GRAVE
+                or self.rows[end + 1] == mark):
+            return None
+        start = end
+        while start and self.rows[start-1] == mark:
+            start -= 1
+        first = last - (end - start)
+        if first < 0 or first == last or len(members) != end-start+1:
+            return None
+        ways = [self.of[s] for s in self.about[start:end+1]]
+        group = set(ways)
+        if 0 in group or len(group) != len(members):
+            return None
+        for n, (row, batch) in enumerate(self.shuffles[first:last+1], start):
+            if n != row or {self.of[s] for s in batch} != group:
+                return None
+        # Later payments may cover these cards, even across chains.
+        # Do not reinterpret any later grave selection or activation.
+        base = (mark[2] >> 8) + 1 - len(ways)
+        if base < 0:
+            return None
+        covers = []
+        for n in range(end+1, len(self.rows)-1):
+            view, a, b, c, _ = self.rows[n]
+            if (view == "CardLockon" and (a & 1, b & 255) == (p, GRAVE)
+                    or view == "CardHappen" and place(a)[:2] == (p, GRAVE)):
+                return None
+            if view == "CardMove" and place(b)[:2] == (p, GRAVE):
+                i = place(b)[2] - base
+                if not 0 <= i < len(ways) or ways[i] != self.of[self.about[n]]:
+                    return None
+                ways.pop(i)
+            if view == "CardMove" and place(c)[:2] == (p, GRAVE):
+                if place(c)[2] != base+len(ways)+len(covers):
+                    return None
+                covers.append(n+1)
+        if ([self.of[s] for s in pile[base:base+len(ways)]] != ways
+                or [self.entries.get(s) for s in pile[base+len(ways):]] != covers
+                or not base <= index < base+len(ways) or self.of[stay] not in ways):
+            return None
+        # Every surviving member must still lead back to its own arrival.
+        for s in pile[base:base+len(ways)]:
+            entry = self.entries.get(s)
+            if (not entry or not 0 < entry <= start or self.of[self.about[entry-1]] != self.of[s]
+                    or self.rows[entry-1][0] != "CardMove" or place(self.rows[entry-1][3])[:2] != (p, GRAVE)):
+                return None
+        x, y = self.of[stay], self.of[slot]
+        left, right = self.ways[x], self.ways[y]
+        i, j = self.cut(x, first), self.cut(y, first)
+        if not self.sound(left[:i] + right[j:]) or not self.sound(right[:j] + left[i:]):
+            return None
+        self.trade(first, x, y)
+        self.entries[stay], self.entries[slot] = self.entries[slot], self.entries[stay]
+        self.changed = start if self.changed is None else min(self.changed, start)
+        return slot
+
     def referenced(self, source, view, a, b):
         """An observed copy keeps its identity when promoted above a namesake."""
         entry, p, z = source
@@ -719,6 +794,8 @@ class Ledger:
         index = b >> 8 if view == "CardLockon" else place(b if view == "CardMove" else a)[2]
         if not 0 <= index < len(pile):
             raise ValueError("public ledger slot out of range")
+        if view == "CardMove" and z == GRAVE and pile[index] != s and index != len(pile) - 1:
+            s = self.promoted_exit(p, index, s) or s
         if pile[index] != s and index != len(pile) - 1:
             mark = (view == "CardMove" and pile.index(s) < index
                     and self.covered_target(p, z, index, entry))
@@ -801,17 +878,19 @@ class Ledger:
                 return self.about[n - 1]
             known, up = aimed.get(n, (0, None))
             s = self.take(p, z, i, card or known, False, up if z == OUT else None)
-            m = n - 1
-            while z in (GRAVE, OUT) and m >= 0 and self.rows[m][0] == view and self.rows[m][3] == c:  # several cards aimed at are several cards
-                if self.of[self.about[m]] == self.of[s]:
-                    xs = at[p, z]
-                    name = self.label(self.of[s])
-                    alike = [x for x in reversed(xs) if self.of[x] not in {self.of[y] for y in self.about[m:n]} and self.label(self.of[x]) == name]
-                    s = next((x for x in alike if up is None or self.face.get(x, up) == up), alike[0] if alike else s)
-                    xs.remove(s)
-                    xs.append(s)
-                    break
+            # Distinct highlights exclude the entire preceding selection,
+            # even when every card was displayed in the same top slot.
+            m = n
+            while z in (GRAVE, OUT) and m and self.rows[m-1][0] == view and self.rows[m-1][3] == c:
                 m -= 1
+            chosen = {self.of[x] for x in self.about[m:n]}
+            if s and self.of[s] in chosen:
+                xs = at[p, z]
+                name = self.label(self.of[s])
+                s = next((x for x in reversed(xs) if self.of[x] not in chosen and self.label(self.of[x]) == name
+                          and (up is None or self.face.get(x, up) == up)), s)
+                xs.remove(s)
+                xs.append(s)
             if z in (GRAVE, OUT) and c == 1 and not card:
                 previous = self.meant.copy()
                 seen = s in previous

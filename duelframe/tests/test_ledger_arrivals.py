@@ -89,6 +89,87 @@ class PileHistory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ledger arrival"):
             self.send([["CardHappen", slot(GRAVE, 1), 101, 0, 101]], [[2, 1]])
 
+    def covered_group(self, count, *, stamps=(), same=(), extra=(), chain_end=True, offset=0):
+        # Identical public copies are separated by another card. Each
+        # resolution highlight shows only the last slot of the pile.
+        names = [101, 202] + [101] * (count-1) + [303]
+        self.send([["CardMove", 0, slot(DECK, up=False), slot(GRAVE, i), name]
+                   for i, name in enumerate(names)])
+        start = len(names)
+        marks = [["CardLockon", 0, GRAVE | ((start-1) << 8), 1, 0] for _ in range(count)]
+        self.arrivals.read(start, marks, [], grave_marks=stamps)
+        self.book.read(marks, aimed={n: (101, 1) for n in range(start, start+count)},
+                       same=same, arrivals=self.arrivals)
+        # A different chain puts a payment above the whole group.
+        if chain_end:
+            self.send([["ChainEnd", 0, 0, 1, 404]])
+        self.send([["CardMove", 0, slot(6), slot(GRAVE, start+offset), 404], *extra])
+        return start
+
+    def test_later_public_departures_identify_the_promoted_group_in_either_order(self):
+        for order in ((1, 3), (3, 1), (1, 4, 3), (4, 1, 3), (3, 4, 1)):
+            with self.subTest(order=order):
+                self.setUp()
+                book = self.book
+                start = self.covered_group(len(order))
+                paths = [book.of[s] for s in book.about[:start]]
+                expected = [paths[entry-1] for entry in order]
+                for j, entry in enumerate(order):
+                    self.send([["CardMove", 3 << 16, slot(GRAVE, 2), slot(j), 101]],
+                              [[len(book.rows), entry]])
+                    self.assertEqual(book.of[book.about[-1]], expected[j])
+                self.assertEqual([book.of[s] for s in book.about[start:start+len(order)]], expected)
+                self.assertEqual([book.of[s] for s in book.about[:start]], paths)
+                self.assertEqual([book.entries[s] for s in book.at[0, GRAVE]], [2, start, start+len(order)+2])
+                self.assertEqual(book.changed, None if order == (3, 1) else start)
+                self.assertFalse(book.odd)
+
+    def test_anonymous_group_never_overrules_numbered_marks_or_an_intervening_use(self):
+        for issue in ("numbered", "partial", "repeated", "reused", "outside"):
+            with self.subTest(issue=issue):
+                self.setUp()
+                stamps = {"numbered": [[4, 3], [5, 1]], "partial": [[4, 3]]}.get(issue, [])
+                extra = [["CardHappen", slot(GRAVE, 4), 404, 0, 404]] if issue == "reused" else []
+                self.covered_group(2, stamps=stamps, same={5} if issue == "repeated" else (), extra=extra)
+                book = self.book
+                before = list(book.of), dict(book.entries)
+                index = 0 if issue == "outside" else 2
+                with self.assertRaisesRegex(ValueError, "ledger slot"):
+                    self.send([["CardMove", 3 << 16, slot(GRAVE, index), slot(2), 101]],
+                              [[len(book.rows), 1]])
+                self.assertEqual((book.of, book.entries), before)
+
+    def test_group_requires_all_surviving_arrivals_and_the_actual_cover_position(self):
+        for issue in ("member", "cover", "offset"):
+            with self.subTest(issue=issue):
+                self.setUp()
+                self.covered_group(3, offset=int(issue == "offset"))
+                book = self.book
+                if issue != "offset":
+                    book.entries[book.at[0, GRAVE][3 if issue == "member" else -1]] = 99
+                before = list(book.of), dict(book.entries)
+                with self.assertRaisesRegex(ValueError, "ledger slot"):
+                    self.send([["CardMove", 3 << 16, slot(GRAVE, 2), slot(2), 101]], [[len(book.rows), 1]])
+                self.assertEqual((book.of, book.entries), before)
+
+    def test_repeated_face_up_highlights_never_take_a_matching_banished_back(self):
+        self.send([["CardMove", 0, slot(DECK, up=False), slot(OUT, i, i != 0), 101] for i in range(3)])
+        book = self.book
+        back = book.about[0]
+        marks = [["CardLockon", 0, OUT | (2 << 8), 1, 0] for _ in range(3)]
+        book.read(marks, aimed={i: (101, 1) for i in range(3, 6)})
+        self.assertEqual(book.at[0, OUT][0], back)
+        self.assertNotIn(book.of[back], {book.of[s] for s in book.about[3:]})
+        self.assertTrue(all(book.face[s] for s in book.about[3:]))
+
+    def test_a_group_cannot_reuse_a_numbered_first_copy_as_a_single_target(self):
+        self.covered_group(2, stamps=[[4, 3]], chain_end=False)
+        book = self.book
+        before = list(book.about), dict(book.entries)
+        with self.assertRaisesRegex(ValueError, "ledger slot"):
+            self.send([["CardMove", 3 << 16, slot(GRAVE, 3), slot(2), 101]], [[len(book.rows), 3]])
+        self.assertEqual((book.about[:-1], book.entries), before)
+
     def test_public_and_anonymous_sources_reject_bad_indices_before_reordering(self):
         for i in (0, 3):
             for view in ("CardLockon", "CardMove", "CardHappen", "CardFlipTurn"):
