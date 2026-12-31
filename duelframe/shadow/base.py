@@ -380,7 +380,7 @@ def plain(said, room=True):
             f["selection"]["count"] = len(f["choices"])
             x["texts"] = [[0, 0]] * len(f["choices"])
     [x.pop(k, None) for k in ("log", "throws", "damage_steps", "battle_steps", "pile_refs", "back_refs", "inspections",
-                              "level_changes", "race_changes", "coin_marks", "grave_marks", *AHEAD)]
+                              "level_changes", "race_changes", "coin_marks", "grave_marks", "deck_resets", *AHEAD)]
     if f.get("selection"):
         f["selection"]["picked"] = len(f["selection"].get("picked") or ())
         x.pop("log_at", None)

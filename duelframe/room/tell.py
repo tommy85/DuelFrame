@@ -1087,6 +1087,9 @@ class Teller:
         self.over = c
 
     def ChainEnd(self, k, a, b, c, card):
+        if k < len(self.rows) and getattr(self.rows[k], "public_return", None):
+            from .deck_order import public_return
+            public_return(self, k, (a & 1, b, self.code(card)))
         self.shown_hand = self.shown_selection = None
         self.extra_group = self.extra_choice = None
         self.extra_placing = None

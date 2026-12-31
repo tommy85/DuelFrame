@@ -345,6 +345,7 @@ class Standing(md.Standing):
         self.blind_groups, self.received_groups = {}, {}
         self.selected_groups, self.confirmed_groups = {}, {}
         self.confirmed_graves = {}
+        self.returned_groups = {}
         self.disclosure = None
         self.departures, self.received_departures = {}, {}
         self.covered_pick = None
@@ -591,6 +592,10 @@ class Standing(md.Standing):
                         raise ValueError("blind display does not match the public reveal")
                     row.blind_display = marker
             self.blind_groups.clear()
+        if getattr(self, "returned_groups", None):
+            from .deck_order import annotate
+            markers, self.returned_groups = self.returned_groups, {}
+            rows = annotate(rows, first, markers)
         if self.covered_pick is not None and rows:
             pick, self.covered_pick = self.covered_pick, None
             if first == pick.at and rows[0][0] == "CardMove":
@@ -779,6 +784,14 @@ class Seat(md.Seat):
                 self.standing.displayed(event)
             elif event["name"] == "BlindDisplay":
                 self.standing.blind_display(event)
+            elif event["name"] == "PublicDeckBottom":
+                at, p, link, n, size = values = tuple(event.get(key) for key in
+                                                     ("log_at", "player", "link", "count", "size"))
+                if (any(type(x) is not int for x in values) or at < (self.standing.heard or 0)
+                        or p not in (0,1) or not 1 <= link <= 255 or not 2 <= n < size <= 255
+                        or at in self.standing.returned_groups):
+                    raise ValueError("invalid public deck return")
+                self.standing.returned_groups[at] = p, link, n, size
             elif event["name"] == "SelectedDisplay":
                 self.standing.selected_display(event)
             elif event["name"] == "CardMove" and (

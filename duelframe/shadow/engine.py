@@ -223,7 +223,7 @@ def service_frame(said):
     """Timing evidence for the follower stays in its private journal.
     Keep the source request intact for answer acknowledgement and replay."""
     facts = said.get("facts")
-    local = ("level_changes", "race_changes", "coin_marks", "grave_marks")
+    local = ("level_changes", "race_changes", "coin_marks", "grave_marks", "deck_resets")
     if facts and any(k in facts for k in local):
         return dict(said,facts={k:v for k,v in facts.items() if k not in local})
     return said
@@ -637,6 +637,7 @@ class Seat:
         self.pile_prints = {}
         self.pile_refs = []
         self.grave_marks, self.last_top = [], None
+        self.reset_run, self.deck_resets = None, []
         self.deck_group = None
         self.inspections = []
         self.field_snapshot, self.resolved_field = None, None
@@ -800,6 +801,20 @@ class Seat:
             self.throws.append([self.told + len(self.log), view, c])
         if view in LOGGED and not (view == "CardLockon" and c == 2):  # Public.tell's, with the card
             self.note(view, a, b, c)
+        if view == "DeckReset" and (a,b,c) == (1-self.me,DECK,0) and self.public.resolving:
+            key = self.told + len(self.log), a, self.public.resolving
+            run = self.reset_run
+            self.reset_run = (key, run[1]+1 if run and run[0] == key else 1)
+        elif view == "ChainEnd" and self.reset_run:
+            from ..deck_display import remainder
+            (at, owner, link), count = self.reset_run
+            self.reset_run = None
+            if at == self.told + len(self.log)-1 and (group := remainder(self.log, len(self.log)-1, owner)):
+                current, shown, moved = group
+                if link == current and count == len(shown)-len(moved):
+                    self.deck_resets.append([at,owner,link,count])
+        elif view not in ("CardUpdate","CpuThinking","WaitFrame"):
+            self.reset_run = None
         # Observe a stay only while it remains public. A lock advertises
         # the current slot, never the old position before promotion. Keep
         # the ordinal of its visible arrival, never the client object ID.
@@ -1456,7 +1471,7 @@ class Seat:
                     self.race_changes.append([at,p,z,number,mid,race,current])
 
     def terminal(self, result, finish, *, log=(), at=None, throws=(), battle_steps=(), pile_refs=(), back_refs=(), inspections=(),
-                 level_changes=(), race_changes=(), coin_marks=(), grave_marks=()):
+                 level_changes=(), race_changes=(), coin_marks=(), grave_marks=(), deck_resets=()):
         """The last public events, including those with no subsequent question.
         Result and LP are in player order, not relative to the viewing seat."""
         end = dict(board=self.board(), result=result, finish=finish,
@@ -1477,6 +1492,8 @@ class Seat:
         coin.observe(self)
         if coin_marks or self.coin_marks:
             end["coin_marks"] = [*coin_marks,*self.coin_marks]
+        if deck_resets or self.deck_resets:
+            end["deck_resets"] = [*deck_resets,*self.deck_resets]
         if grave_marks or self.grave_marks:
             end["grave_marks"] = [*grave_marks,*self.grave_marks]
         return end
@@ -1524,6 +1541,8 @@ class Seat:
                 out["facts"]["race_changes"], self.race_changes = self.race_changes, []
             if self.coin_marks:
                 out["facts"]["coin_marks"],self.coin_marks = self.coin_marks,[]
+            if self.deck_resets:
+                out["facts"]["deck_resets"], self.deck_resets = self.deck_resets, []
             if self.grave_marks:
                 out["facts"]["grave_marks"], self.grave_marks = self.grave_marks,[]
             self.coin_source = self.awaiting_coin = None

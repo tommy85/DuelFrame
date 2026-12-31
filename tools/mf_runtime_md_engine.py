@@ -173,6 +173,7 @@ class Room:
         self.race_changes = []
         self.coin_marks = []
         self.grave_marks = []
+        self.deck_resets = []
         self.sent, self.events = 0, []
         self.count = dict.fromkeys(("alone", "looks", "wrong", "unknown", "differs", "behind", "landed", "stood", "mismatch"), 0)
 
@@ -248,6 +249,9 @@ class Room:
         if self.coin_marks or "coin_marks" in facts:
             facts["coin_marks"] = self.coin_marks + facts.get("coin_marks", [])
             self.coin_marks = facts["coin_marks"] if row is not None else []
+        if self.deck_resets or "deck_resets" in facts:
+            facts["deck_resets"] = self.deck_resets + facts.get("deck_resets", [])
+            self.deck_resets = facts["deck_resets"] if row is not None else []
         if self.grave_marks or "grave_marks" in facts:
             facts["grave_marks"] = self.grave_marks + facts.get("grave_marks", [])
             self.grave_marks = facts["grave_marks"] if row is not None else []
@@ -303,7 +307,8 @@ class Room:
                                                    log=self.log, at=self.at, throws=self.throws, battle_steps=self.battle_steps,
                                                    pile_refs=self.pile_refs, back_refs=self.back_refs, inspections=self.inspections,
                                                    level_changes=self.level_changes, coin_marks=self.coin_marks,
-                                                   grave_marks=self.grave_marks, race_changes=self.race_changes)
+                                                   grave_marks=self.grave_marks, race_changes=self.race_changes,
+                                                   deck_resets=self.deck_resets)
             result["tail"] = self.follower.finish(result["terminal"])
         except Exception as err:
             result["tail_error"] = str(err)

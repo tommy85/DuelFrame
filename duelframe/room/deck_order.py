@@ -128,3 +128,50 @@ class DeckOrder(NamedTuple):
                                          player, wire.DECK, self.size-1, card.position,
                                          player, wire.DECK, 0, card.position, 0))
         pile[:] = placed[::-1] + pile[:-n]
+
+
+def annotate(rows, start, markers):
+    """Attach each public return to the end of its own visible link."""
+    from ..deck_display import remainder
+    from .seat import PublicMove
+
+    out = list(rows)
+    for at, (owner, link, n, size) in markers.items():
+        i = at - start
+        group = remainder(rows, i, owner)
+        if not group or group[0] != link or len(group[1]) - len(group[2]) != n:
+            raise ValueError("a deck return needs a complete public display")
+        _, shown, moved = group
+        if any(getattr(rows[k], "blind_display", None) or getattr(rows[k], "selected_display", None)
+               for k in shown):
+            raise ValueError("unordered display is not a deck prefix")
+        item = PublicMove(rows[i])
+        item.public_return = (owner, link, n, size,
+                              tuple(rows[k][4] for k in shown), tuple(rows[k][4] for k in moved))
+        out[i] = item
+    return out
+
+
+def public_return(t, k, actor):
+    """Only anonymous MOVE packets cross to the non-ordering seat."""
+    from collections import Counter
+    from .field import Card
+
+    owner, link, n, size, shown, moved = t.rows[k].public_return
+    pile = t.field.pile(owner, DECK)
+    prefix = pile[-n:]
+    codes = Counter(t.code(mid) for mid in shown)
+    codes.subtract(t.code(mid) for mid in moved)
+    if (owner != 1-t.me or actor != t.running_link or actor != t.chain_cards.get(link, ())[:3]
+            or link != t.applied_link or link != t.resolving or link in t.disabled | t.negated
+            or not 2 <= n < len(pile) == size or not all(t.code(mid) for mid in (*shown,*moved))
+            or Counter(x.code for x in prefix) != codes or len(set(prefix)) != n
+            or len({x.position for x in prefix}) != 1 or prefix[0].position not in (8, wire.CLOSED)):
+        raise ValueError("inconsistent public deck return")
+    player, pos = t.player(owner), prefix[0].position
+    for index in range(size-1, size-n-1, -1):
+        address = player, wire.DECK, index, pos
+        t.say(wire.MOVE, "I4B4BI", 0, *address, *address, 0)
+    for _ in range(n):
+        t.say(wire.MOVE, "I4B4BI", 0, player, wire.DECK, size-1, pos, player, wire.DECK, 0, pos, 0)
+    pile[:] = [Card(0,pos) for _ in range(n)] + pile[:-n]

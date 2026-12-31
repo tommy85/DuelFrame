@@ -120,7 +120,7 @@ class Follower:
         if s.landing:
             s.depart()
         if terminal is not None:
-            if terminal.keys() - {"damage_steps", "battle_steps", "pile_refs", "back_refs", "inspections", "level_changes", "race_changes", "coin_marks", "grave_marks"} != {"log_at", "log", "throws", "board", "result", "finish"}:
+            if terminal.keys() - {"damage_steps", "battle_steps", "pile_refs", "back_refs", "inspections", "level_changes", "race_changes", "coin_marks", "grave_marks", "deck_resets"} != {"log_at", "log", "throws", "board", "result", "finish"}:
                 raise ValueError("expected only the terminal public observation")
             visible_board(terminal["board"], s.me)
             if terminal["log_at"] != len(s.want):
@@ -153,4 +153,5 @@ class Follower:
             display.confirmed(s,groups,report)
             from . import deck_order
             deck_order.report(s, len(s.asked)-1, report)
+            deck_order.report_public(s, terminal, report)
         return report

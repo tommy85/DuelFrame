@@ -500,7 +500,8 @@ def events(result):
             or result.get("through_end") is False):
         return []
     bottom = result.get("deck_bottom")
-    extra = []
+    extra = [dict(name="PublicDeckBottom", log_at=at, player=p, link=link, count=n, size=size)
+             for at,p,link,n,size in result.get("public_bottoms", ())]
     if bottom:
         at, p, link, n, size = bottom
         extra.append(dict(name="DeckBottom", log_at=at, player=p, link=link, count=n, size=size))

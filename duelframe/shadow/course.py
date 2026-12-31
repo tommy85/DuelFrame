@@ -237,7 +237,8 @@ class Course:
         if not on:
             groups += tuple(display.mixed_candidates(self.want,q["facts"]["log_at"]))
         token = not on and self.room and token_placement.missing(q, self.me, self.e.dealt)
-        returned = not on and self.room and deck_order.just_ordered(self, len(self.asked) - 2)
+        returned = not on and self.room and (q["facts"].get("deck_resets")
+                                                 or deck_order.just_ordered(self, len(self.asked) - 2))
         if groups and q["facts"]["ask"][0] == "RunList" and q["facts"]["ask"][2] == 138:
             groups = tuple(g for g in groups if len(g)==5 or g[0]+g[3] < len(self.want))
         try:
@@ -340,6 +341,7 @@ class Course:
                 display.confirmed(self,groups,out,display.blind_markers(q))
             if "differs" not in out:
                 deck_order.report(self, len(self.asked)-2, out)
+                deck_order.report_public(self, q["facts"], out)
             if wanted:
                 out["ahead"] = self.ahead(q)
         if card:
