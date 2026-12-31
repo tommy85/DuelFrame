@@ -53,6 +53,7 @@ namespace DuelFrame
         void ApplyLanguage()
         {
             foreach (var pair in captions) pair.Key.Text = T(pair.Value, English[pair.Value]);
+            OutputHelp();
             ShowPage(pageIndex);
             ResetActiveDeck();
             ReplayNote();

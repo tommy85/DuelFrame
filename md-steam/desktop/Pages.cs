@@ -8,6 +8,31 @@ namespace DuelFrame
 {
     internal sealed partial class Studio
     {
+        readonly ToolTip outputTips = new ToolTip {
+            InitialDelay = 420, ReshowDelay = 100, AutoPopDelay = 18000, ShowAlways = true
+        };
+
+        void Explain(Control control, string text)
+        {
+            control.AccessibleDescription = text;
+            outputTips.SetToolTip(control, text);
+            // During a duel the option is disabled. Its own panel still receives hover.
+            outputTips.SetToolTip(control.Parent, text);
+        }
+
+        void OutputHelp()
+        {
+            Explain(output[0], T(
+                "在游戏窗口内移动鼠标并点击选项。切到后台会暂停，切回游戏后继续。\r\n私人房间无需插件。单人关卡需插件读取局面。按 F8 停止。",
+                "Moves the pointer and clicks game controls. Refocus the game to resume.\r\nRoom works without a plugin. Solo needs the plugin to read the duel. F8 stops input."));
+            Explain(output[1], T(
+                "由游戏插件提交决策并推进抽牌动画。房间里的空闲移动和连打仍使用鼠标。\r\n点击检查插件，确认后才会安装。仅在获得授权时使用。按 F8 停止。",
+                "The plugin submits decisions and advances draws. Room still uses the mouse\r\nfor idle movement and rematches. Click to check the plugin. Install only with\r\npermission and confirmation. F8 stops input."));
+            Explain(simulate, T(
+                "两种输出均可用。每次响应目标为 200–500 毫秒，已用时间计入其中。\r\n空闲时缓慢小幅移动鼠标。手动移动或操作中暂停，静止后恢复。\r\n鼠标点牌时在目标内微调位置。移动鼠标不会停止出牌，接管请按 F8。",
+                "Both modes target 200–500 ms per response, including elapsed time.\r\nSmall idle movements pause during input and resume when still.\r\nMouse clicks vary slightly within the card. Press F8 to take control."));
+        }
+
         void ShowPage(int n)
         {
             pageIndex = n;
@@ -43,8 +68,11 @@ namespace DuelFrame
             room[0] = ButtonAt(p, "私人房间", 24, 144, 105, delegate { SelectMode(0); });
             room[1] = ButtonAt(p, "单人关卡", 135, 144, 105, delegate { SelectMode(1); });
             room[2] = ButtonAt(p, "排位测试", 246, 144, 105, delegate { SelectMode(2); });
-            output[0] = ButtonAt(p, "鼠标点击", 388, 144, 162, delegate { SelectOutput(false); });
-            output[1] = ButtonAt(p, "引擎直出", 558, 144, 162, delegate { SelectOutput(true); });
+            var mouseArea = Place(p, new Panel(), 388, 144, 162, 37);
+            var engineArea = Place(p, new Panel(), 558, 144, 162, 37);
+            output[0] = ButtonAt(mouseArea, "鼠标点击", 0, 0, 162, delegate { SelectOutput(false); });
+            output[1] = ButtonAt(engineArea, "引擎直出", 0, 0, 162, delegate { SelectOutput(true); });
+            Disposed += delegate { outputTips.Dispose(); };
             Place(p, note, 24, 187, 696, 51);
             note.TextAlign = ContentAlignment.MiddleLeft;
             note.ForeColor = Muted;
@@ -52,7 +80,8 @@ namespace DuelFrame
             Place(p, continuous, 24, 238, 146, 29);
             continuous.Text = "自动连打";
             continuous.ForeColor = Ink;
-            Place(p, simulate, 177, 238, 172, 29);
+            var simulateArea = Place(p, new Panel(), 177, 238, 172, 29);
+            Place(simulateArea, simulate, 0, 0, 172, 29);
             simulate.Text = "仿真输出";
             simulate.ForeColor = Ink;
             simulate.Checked = prefs.SimulateOutput;

@@ -51,6 +51,9 @@ class History:
                     (duel, self.mode, self.deck, time.time_ns(), coin, result))
                 if changed.rowcount != 1:
                     raise ValueError("conflicting result for an existing duel")
+            else:
+                # Use one snapshot for totals, recent results and toss groups.
+                db.execute("BEGIN")
 
             def totals(where, *args):
                 values = db.execute("""SELECT count(*), count(coin),
@@ -61,12 +64,21 @@ class History:
                 return dict(started=started, known=known, heads=heads, tails=known-heads,
                             won=won, lost=lost, drawn=drawn, games=won+lost+drawn)
 
+            by_toss = {}
+            if self.mode != "solo":
+                by_toss = {key: dict(won=0, lost=0, drawn=0, games=0)
+                           for key in ("heads", "tails", "unknown")}
+                for coin_side, won, lost, drawn in db.execute(
+                        """SELECT coin, sum(result='Win'), sum(result='Lose'), sum(result='Draw')
+                           FROM results WHERE mode=? AND deck=? AND result IS NOT NULL GROUP BY coin""",
+                        (self.mode, self.deck)):
+                    by_toss[coin_side or "unknown"] = dict(won=won, lost=lost, drawn=drawn, games=won+lost+drawn)
             recent = [r[0] for r in db.execute(
                 """SELECT result FROM results WHERE mode=? AND deck=? AND result IS NOT NULL
                    ORDER BY started DESC, duel DESC LIMIT 10""", (self.mode, self.deck))]
             return dict(event="stats", mode=self.mode, overall=totals("mode IN ('room','ranked')"),
                         selected=totals("mode=?", self.mode), deck=totals("mode=? AND deck=?", self.mode, self.deck),
-                        recent=recent, toss=coin, result=result)
+                        by_toss=by_toss, recent=recent, toss=coin, result=result)
 
     def report(self, *args, **kwargs):
         if self.path is None:
