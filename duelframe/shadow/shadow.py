@@ -1965,6 +1965,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             if cut is None:
                 return ()
             submitted = proof[0][:cut]
+        if not submitted and (gap := piles.shuffled_material_gap(self,proof)):
+            old,new = gap[:2]
+            return tuple(new if u==old else u for u in proof[1])
         for uid, index in proof[1].items():
             if (uid in submitted or (at,uid) in self.excluded
                     or self.e("DuelGetHandCardOpen",self.him,index) & 255

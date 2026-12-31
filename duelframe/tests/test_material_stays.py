@@ -702,6 +702,90 @@ class MaterialStays(unittest.TestCase):
         s.exchange = exchange
         return s
 
+    def one_remaining_back(self):
+        s = self.whole_group()
+        book = s.book
+        hand = self.zones[HAND]
+        hand.pop()
+        self.board["counts"][0][HAND] = 1
+        history = [["CardMove",11<<16,slot(DECK,up=False),slot(HAND,3,False),111],
+                   ["CardLockon",0,HAND|3<<8,2,111],["HandShuffle",0,0,0,0],
+                   ["CardMove",2<<16,slot(HAND,3,False),slot(4),114],
+                   ["RunSummon",slot(4),0,0,114],["CutinSuccess",0,0,0,114]]
+        grave = self.zones[GRAVE]
+        arrivals = [["CardMove",0,slot(DECK,up=False),slot(GRAVE,i),s.card(u)] for i,u in enumerate(grave)]
+        s.want[:1] = arrivals+history
+        s.uids = grave+[50,50,0,56,56,56]
+        s.cursor = len(arrivals)+len(history)
+        shift = s.cursor-1
+        book.name[book.ways[2][0]] = book.name[book.ways[3][0]] = 0
+        book.shuffles[0] = len(grave)+2,self.stays
+        book.about[:1] = [0]*len(grave)+[1,1,0,self.stays[3],self.stays[3],0]
+        s.held,s.held_by_row,s.shown = {50},{len(grave):50},{}
+        s.free = lambda uid:uid in (52,54)
+        real = s.real
+        s.card = lambda uid:real(uid) or piles.MONSTER
+        s.arrivals.entered = {i:i for i in range(1,5)}
+        s.arrivals.by_row = {i+shift:v for i,v in s.arrivals.by_row.items()}
+        s.arrivals.raised = {i+shift:v for i,v in s.arrivals.raised.items()}
+        self.facts.update(log_at=0,log=s.want,pile_refs=[[i,r[0]] for i,r in s.arrivals.by_row.items()])
+        s.asked[0]["end"] = len(s.want)
+        s.e.side_effect = lambda fn,*args: (len(self.zones[args[1]]) if fn=="DuelGetCardNum"
+                                          else 2 if fn=="DuelGetCurrentPhase" else 0)
+        s.e.list.return_value["items"] = [[piles.MONSTER,54,HAND],[101,10,GRAVE],
+                                            [102,30,GRAVE],[piles.MONSTER,52,HAND]]
+        point, = s.stack
+        point.cursor,point.offer,point.came = s.cursor,[],s.uids.copy()
+        point.low = bytearray(piles.SLOTS[GRAVE][0]+16)
+        point.low[-4:] = bytes([103,0,0,20])
+        point.applied = {tuple(point.ways[0])}
+        point.mind = pickle.dumps([{},dict(stays=s.seat.stays)])
+        return s
+
+    def test_surviving_shuffled_hand_stays_bind_only_with_the_confirming_offer(self):
+        s = self.one_remaining_back()
+        hand = self.zones[HAND]
+        before = s.book.name.copy()
+        self.assertEqual(s.anonymous_materials(s.cursor),(54,52))
+        self.assertEqual(hand,[50,52,54])
+        self.assertTrue(piles.bind_shuffled_material(s))
+        self.assertEqual(hand,[54,52,50])
+        self.assertEqual(s.book.name,before)
+        self.assertEqual(s.held_by_row,{4:50})
+        self.assertEqual(s.real(hand[-1]),111)
+        self.assertEqual([s.real(u) for u in hand[:2]],[0,0])
+        self.assertEqual(piles.material_group(s),([54,10,30,52],{54:0,52:1}))
+        self.assertFalse(piles.bind_shuffled_material(s))
+        self.assertEqual((s.book.swaps,s.book.crossed),(1,[]))
+
+    def test_never_bind_a_revealed_or_ambiguous_material(self):
+        for bad in ("eligible","missing","duplicate","exit","owner","reserved","shown","known","command","history",
+                    "menu-name","removed-id","removed-name","counts","face","tail"):
+            with self.subTest(bad=bad):
+                s = self.one_remaining_back()
+                menu = s.e.list.return_value["items"]
+                if bad=="eligible": menu.append([111,50,HAND])
+                if bad=="missing": menu.pop()
+                if bad=="duplicate": menu.append(menu[0])
+                if bad=="exit": s.want[7][4] = 0
+                if bad=="owner": s.want[6][1] = 1
+                if bad=="reserved": s.held_by_row[s.cursor] = 50
+                if bad=="shown": s.shown[50] = 111
+                if bad=="known": s.book.name[self.stays[2]] = 110
+                if bad=="command": s.stack[0].applied.clear()
+                if bad=="history": s.book.about[7] = self.stays[1]
+                if bad=="menu-name": menu[0][0] = 111
+                if bad=="removed-id": s.uids[7] = 57
+                if bad=="removed-name": s.want[7][4] = 115
+                if bad=="counts": self.board["counts"][0][HAND] += 1
+                if bad=="face": self.facts["hand"] = [[0,111]]
+                if bad=="tail":
+                    s.want.append(["HandShuffle",0,0,0,0])
+                    s.asked[0]["end"] += 1
+                self.assertFalse(piles.bind_shuffled_material(s))
+                self.assertEqual(self.zones[HAND],[50,52,54])
+                self.assertEqual(s.book.swaps,0)
+
     def test_complete_payment_uses_stable_hand_order_and_no_invented_name(self):
         s = self.whole_group()
         self.assertTrue(piles.bind_shuffled_material(s))

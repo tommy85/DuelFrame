@@ -2511,6 +2511,123 @@ def complete_hand_payment(s,group,slots,offered,caller):
     return True
 
 
+def shuffled_material_gap(s,proof):
+    """If a whole payment leaves exactly one back, preserve the previously
+    revealed card until the actual material menu establishes its eligibility.
+    The other hand slots must have survived the same observed shuffle."""
+    group,slots = proof
+    p,at = s.him,s.cursor
+    if (len(slots)<2 or not getattr(s,"stack",None)
+            or s.public.activating or s.public.locked):
+        return
+    hand = s.pile(p,HAND)
+    if len(hand)!=len(slots)+1 or len(hand)!=len(set(hand)) or not set(slots)<set(hand):
+        return
+    disclosed = [u for u in slots if s.real(u)]
+    if len(disclosed)!=1:
+        return
+    old, = disclosed
+    if s.real(old)!=s.card(old):
+        return
+    new, = set(hand)-set(slots)
+    play = at+2*len(group)+1
+    if (not s.loose(new) or s.card(new)!=MONSTER
+            or not grave_summon_command(s,at,play,s.asked[s.next]["end"])):
+        return
+    q = s.asked[s.next]
+    if not concealed_hand(s,q,len(hand)-len(slots)):
+        return
+    # Do not attribute a later disclosure, draw, or different payment
+    # to this group. A turn can end without another player prompt.
+    for view,a,b,c,_ in s.want[play+3:q["end"]]:
+        if (view in ("HandShuffle","HandOpen") and a&1==p
+                or view in ("CardHappen","CardFlipTurn") and place(a)[:2]==(p,HAND)
+                or view=="CardLockon" and (a&1,b&255)==(p,HAND)
+                or view in ("CardMove","CardSwap") and (p,HAND) in (place(b)[:2],place(c)[:2])):
+            return
+    book = s.book
+    x,y = s.way(old),s.way(new)
+    if not x or not y or (m:=s.mixed(x,y)) is None:
+        return
+    shuffle,stays = book.shuffles[m]
+    if (not 0<shuffle<at or s.want[shuffle]!=["HandShuffle",p,0,0,0]
+            or not previous_hand_reveal(s,old,x,shuffle)
+            or s.stay.get(old,-1)>=at or old in s.shown
+            or len(set(stays))!=len(stays) or not all(stays)):
+        return
+    if old in s.held:
+        reservations = [i for i,u in getattr(s,"held_by_row",{}).items() if u==old]
+        if not reservations or any(not 0<=i<shuffle or s.uids[i]!=old for i in reservations):
+            return
+    # A different card can have left this hand in the meantime. Delete
+    # only a public, numbered exit at its then-current position.
+    remaining = list(stays)
+    for i in range(shuffle+1,at):
+        view,a,b,c,mid = s.want[i]
+        if (view in ("TurnChange","PhaseChange","DuelEnd")
+                or view in ("HandShuffle","HandOpen") and a&1==p
+                or view in ("CardHappen","CardFlipTurn") and place(a)[:2]==(p,HAND)
+                or view=="CardLockon" and (a&1,b&255)==(p,HAND)
+                or view=="CardSwap" and (p,HAND) in (place(b)[:2],place(c)[:2])):
+            return
+        if view=="CardMove":
+            if place(c)[:2]==(p,HAND):
+                return
+            if place(b)[:2]==(p,HAND):
+                j = place(b)[2]
+                uid = s.uids[i]
+                if (not mid or not c>>14&1 or j>=len(remaining) or not uid or uid&1!=p
+                        or uid in hand or remaining[j]!=book.about[i]
+                        or s.owner(book.of[remaining[j]])!=uid or s.card(uid)!=mid):
+                    return
+                remaining.pop(j)
+    if (len(remaining)!=len(hand) or shown_after_shuffle(s,m,set(remaining))
+            or [s.owner(book.of[t]) for t in remaining]!=hand):
+        return
+    for i,u in enumerate(hand):
+        t,w = remaining[i],s.way(u)
+        if (not w or w!=book.of[t] or s.uid(p,HAND,i)!=u or u&1!=p or (at,u) in s.excluded
+                or book.mixed[t]!=m or book.ways[w][-1]!=t or book.name[t] or book.kind[t]
+                or t in book.confirmed_names or book.never.get(t)
+                or s.e("DuelGetHandCardOpen",p,i)&255 or s.e("DuelGetCardFace",p,HAND,i)&255
+                or u!=old and (not s.loose(u) or book.must(w) or any(book.never.get(a) for a in book.ways[w]))):
+            return
+        if u in slots:
+            mark = at+group.index(u)
+            if slots[u]!=i or book.about[mark]!=t or book.about[mark+len(group)]!=t:
+                return
+    a,b = book.ways[x],book.ways[y]
+    i,j = book.cut(x,m),book.cut(y,m)
+    if book.sound(a[:i]+b[j:]) and book.sound(b[:j]+a[i:]):
+        return old,new,m,x,y
+
+
+def bind_material_gap(s,group,slots,menu):
+    """The actual list, not an assumed card type, rules out the old
+    placement. Commit the one remaining permutation of concealed slots."""
+    gap = shuffled_material_gap(s,(group,slots))
+    if not gap or menu["min"]!=1 or menu["max"]!=1 or menu["multi"]:
+        return False
+    old,new,m,x,y = gap
+    offered = {u:zone for _,u,zone,*_ in menu["items"]}
+    required = {u:HAND if u in slots else GRAVE for u in group}
+    del required[old]
+    required[new] = HAND
+    temporary = material_classes(s,s.cursor)
+    if (old in offered or len(offered)!=len(menu["items"])
+            or any(not mid or not uid or uid&1!=s.him or zone not in (HAND,GRAVE)
+                   or uid not in s.pile(s.him,zone) or mid not in (s.first(s.card(uid)),temporary.get(uid))
+                   for mid,uid,zone,*_ in menu["items"])
+            or current(s,s.cursor+2*len(group)+1) in offered
+            or any(offered.get(u)!=zone for u,zone in required.items())
+            or {u for u,z in offered.items() if z==HAND}!=set(s.pile(s.him,HAND))-{old}):
+        return False
+    s.book.trade(m,x,y)
+    s.exchange(s.him,HAND,slots[old],s.pile(s.him,HAND).index(new))
+    s.stats["sole remaining hand card fixed by material list"] += 1
+    return True
+
+
 def bind_group_hand(s,group,slots):
     """Bind one missing hand member using the whole public group.
 
@@ -2541,6 +2658,8 @@ def bind_group_hand(s,group,slots):
             or prev.ways[prev.n-1]!=[command]):
         return False
     menu = s.e.list()
+    if bind_material_gap(s,group,slots,menu):
+        return True
     offered = {u:zone for _,u,zone,*_ in menu["items"]}
     missing = [u for u in group if u not in offered]
     if (not missing or any(u not in slots for u in missing) or menu["min"]!=1 or menu["max"]!=1 or menu["multi"]
