@@ -18,7 +18,7 @@ from ..layout import MESSAGES
 from ..md import seat as md
 from ..md.request import LIST, words
 from ..md.view import BANISHED, DECK, GRAVE, HAND, PURPOSE
-from . import covered, wire
+from . import covered, wire, xyz
 from .ask import Question, follow, typed_group
 from .tell import Teller
 
@@ -637,6 +637,7 @@ class Seat(md.Seat):
         self.teller = Teller(cards, extra)
         self.extra_request = None
         self.deck_order = self.confirmed_order = None
+        self.detach_request = self.detach_confirmed = None
         self.top_request = None
         self.waiting = []  # messages for the player
         self.asked = None  # the open question
@@ -776,6 +777,7 @@ class Seat(md.Seat):
                 if len(markers) != 1:
                     raise ValueError("duplicate deck return")
                 proved.bottom(self, markers[0])
+        self.confirm_detach(answer, events, accepted)
         self.confirm_selection(answer, events, accepted)
         for event in events:
             if event["name"] == "MissedEffect":
@@ -806,6 +808,21 @@ class Seat(md.Seat):
             if pick is not None:
                 self.standing.covered_pick = pick
             self.again, self.replies = [] if self.standing is given else self.replies, []
+
+    def confirm_detach(self, answer, events, accepted):
+        """A skipped packet does not prove that the handler was accepted."""
+        pending, self.detach_request = self.detach_request, None
+        if not pending and not self.detach_confirmed:
+            return
+        controls = [e for e in events if e["name"] in (*md.TAKEN,*md.OTHER,"Gap","Stalled")]
+        if controls or pending:
+            self.detach_confirmed = None
+        if (pending and accepted and answer and answer == pending[0] and self.seq == answer[0]+1
+                and len(controls) == 1
+                and controls[0]["name"] == "Submitted" and all(type(controls[0].get(k)) is int
+                                                              for k in ("request","choice"))
+                and (controls[0]["request"],controls[0]["choice"]) == answer):
+            self.detach_confirmed = pending[1]
 
     def confirm_selection(self, answer, events, accepted):
         """Promote an intended identity only after this exact list row was submitted."""
@@ -849,7 +866,10 @@ class Seat(md.Seat):
             raise ValueError("inconsistent disclosure continuation")
         self.open.disclosure = None
         k = now.rule
-        if k is None and not (msg == wire.SELECT_CARD and not self.open.plan and one_target(now.data, self.facts)):
+        proof, self.detach_confirmed = getattr(self,"detach_confirmed",None), None
+        host = msg == wire.SELECT_CARD and not self.open.plan and xyz.choose_host(
+            proof,now,self.facts,reader,convert,self.teller)
+        if k is None and not host and not (msg == wire.SELECT_CARD and not self.open.plan and one_target(now.data, self.facts)):
             k = convert.settled(now.data, self.facts, msg)
         if continued is not None:
             index,self.open.disclosure = continued
@@ -874,7 +894,8 @@ class Seat(md.Seat):
             if step.kind != "end":
                 break
         self.open.plan = ()
-        question, before = Question(self.teller, convert, now, frame, self.facts, self.open.places), self.asked
+        question = Question(self.teller, convert, now, frame, self.facts, self.open.places, choose_host=host)
+        before = self.asked
         if msg==wire.SELECT_CARD and not self.again and (group:=mandatory_disclosure(question)):
             # Clients still confirm each pick. Only a validated prefix
             # of this exact group can continue without an SDK question.
@@ -919,6 +940,10 @@ class Seat(md.Seat):
         self.asked, (k, self.open.plan) = None, answer
         self.deck_order = getattr(question, "deck_order", None)
         result = self.take(k)
+        detach = getattr(question,"detach",None)
+        if (detach and type(result) is int and self.given == (self.said["seq"], result)
+                and question.actions[k].get("api") == "dialog" and question.actions[k].get("args") == [1]):
+            self.detach_request = self.given, detach
         top = getattr(question,"top_request",None)
         if (top and type(result) is int and k == result and self.given == (self.said["seq"], result)
                 and self.said["frame"]["choices"][result]["api"] == "list"

@@ -15,11 +15,11 @@ from collections import Counter
 from typing import NamedTuple
 
 from ..cards import declarations, previous_monster_names
-from ..md.request import CANCEL, DIRECT, DUE, HAND, LINK, POSITIONS, SCALES, SPECIAL, XYZ
+from ..md.request import CANCEL, DIRECT, DUE, HAND, LINK, POSITIONS, SPECIAL, XYZ
 from ..md.view import ACTIVATE, ATTACK, EXTRA_DECK, LIMITS, NUMBERED, PURPOSE, SPOKEN, UNUSED, words
 from ..strings import FIRST, SYSTEM
 from ..traits import GROUP_HINT, TYPED
-from . import wire
+from . import wire, xyz
 from .field import PILES, spot
 from .deck_order import DeckOrder
 from .selection import TopMenu, deck_sequences, ordered as selection_order
@@ -135,10 +135,11 @@ def typed_group(data, facts, cards):
 
 
 class Question:
-    def __init__(self, teller, converter, now, frame, facts, places):
+    def __init__(self, teller, converter, now, frame, facts, places, *, choose_host=False):
         """places: YGOPro's of the cards offered since a choice began, by Master Duel's place and the name; kept by the caller."""
         self.tell, self.convert, self.now, self.frame, self.facts, self.places = teller, converter, now, frame, facts, places
         self.me, self.actions, self.menu, self.aux = teller.player(teller.me), now.data["actions"], now.menu, frame["menu_aux"]
+        self.choose_host = choose_host
         self.ops = [row[1] for row in now.semantic]
         self.leave = next((k for k, op in enumerate(self.ops) if op == CANCEL), None)
         self.finish = next((k for k, x in enumerate(now.menu) if x[5]), None)
@@ -454,8 +455,9 @@ class Question:
         x, code = self.aux[self.ops.index(ACTIVATE)], self.convert.about
         at = (self.now.data.get("asking") or self.facts.get("asking") or {}).get("at")
         text = SYSTEM[x[2] - FIRST] if x[6] & 2 else 0 if self.facts["chain"] or self.now.data["prompt"] == "WaitInput" else TRIGGER
-        if text == 95:
-            text = self.resolving_description(code,at) or text
+        if text == 95 and (description := self.resolving_description(code,at)):
+            text = description
+            self.detach = xyz.from_effect(self,code,at)
         self.times()
         self.say(wire.SELECT_EFFECTYN, wire.pack("<BI4BI", self.me, self.base(code), *(self.lies(code) if at is None else self.at(at, code)), text))
         return self.either
@@ -487,9 +489,8 @@ class Question:
         if (len(chain) != 1 or chain[0]["number"] != link or chain[0]["state"] != 1
                 or (chain[0]["player"],chain[0]["zone"],t.code(chain[0]["card"])) != t.running_link):
             return None
-        zone,index = line
-        places = {"FZONE":(12,), "PZONE":SCALES, "MZONE":range(7), "SZONE":range(7,12)}
-        if at[1] not in places[zone] or tuple(at[:2]) == t.running_link[:2]:
+        _,index = line
+        if not xyz.registered_source(line,at,t.running_link):
             return None
         obj = t.field.on(*at[:2])
         if obj and obj.position & wire.OPEN and self.base(obj.code) == code:
@@ -640,6 +641,11 @@ class Question:
         # follow the core's card_operation_sort. Their original MD indices
         # travel with them for the response and all later picks.
         rows, cards = self.ordered(rows, cards)
+        if getattr(self,"choose_host",False):
+            if self.leave is not None or self.finish is not None or bounds or not rows:
+                raise ValueError("unexpected controls for a required Xyz host")
+            self.say(wire.SELECT_CARD, bytes([self.me, 0, 1, 1, len(rows)]) + self.shown(cards), xyz.FROM_HOST)
+            return lambda r: (rows[self.picked(r, 1, 1, len(rows))[0]], ())
         stage, hand = int(self.frame["context"][0]), self.frame["aux"][LIMITS:LIMITS + 4]
         ends = self.finish if self.finish is not None else self.leave
         low = high = 1

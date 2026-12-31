@@ -1,0 +1,117 @@
+"""Correlate a visible Xyz host choice with the effect that asked for it."""
+from __future__ import annotations
+
+from typing import NamedTuple
+
+from ..md.request import DETACHED, SCALES, XYZ
+from ..md.view import ACTIVATE, DETACH
+from . import wire
+from .scripts import scripts
+
+FROM_HOST = 532  # HINTMSG_DEATTACHFROM in the core's script constants
+
+
+def registered_source(line, at, running):
+    zone, _ = line
+    places = {"FZONE":(12,), "PZONE":SCALES, "MZONE":range(7), "SZONE":range(7,12)}
+    return at[1] in places.get(zone, ()) and tuple(at[:2]) != running[:2]
+
+
+class Detach(NamedTuple):
+    at: tuple
+    mid: int
+    link: int
+    origin: tuple
+    start: int
+
+
+def from_effect(question, code, at):
+    """Only called after resolving_description verified the public handler."""
+    t, f = question.tell, question.facts
+    if (t.conversion_version >= 2 and getattr(question.convert, "applying", {}).get(str(code)) == [FROM_HOST, DETACH]
+            and type(f.get("log_at")) is int and f["log_at"] >= 0):
+        origin = t.chain_cards[t.resolving]
+        active = [r for r in f["chain"] if r["number"] == t.resolving and r["state"] == 1]
+        if (len(active) == 1 and len(origin) == 4
+                and type(origin[3]) is int and type(active[0].get("effect")) is int
+                and active[0]["effect"] == origin[3]):
+            return Detach(tuple(at), f["asking"]["card"], t.resolving, origin, f["log_at"] + len(f["log"]))
+
+
+def choose_host(proof, now, facts, reader, convert, teller):
+    """A confirmed, resolving effect selects a host before its material.
+
+    MD uses one caption for both prompts. The previous accepted answer,
+    the source's public application and the two script hints distinguish
+    this from a single cost or the core detaching a material directly.
+    """
+    data = now.data
+    me = data.get("me")
+    if (proof is None or (data.get("prompt"), data.get("subtype")) != ("WaitInput", 8)
+            or facts.get("said") != dict(text=DETACHED, mix=[]) or facts.get("activating") or facts.get("locked")
+            or now.rule is not None or data.get("selection") or data.get("goes_on") or data.get("typed_group")
+            or me != teller.me or teller.conversion_version < 2 or not reader.yes or not convert.last):
+        return False
+    link = facts.get("resolving")
+    if (type(link) is not int or link <= 0 or link != teller.resolving or teller.applied_link is not None
+            or link != proof.link or facts.get("log_at") != proof.start
+            or teller.chain_cards.get(link) != proof.origin
+            or not teller.running_link or link in teller.disabled or link in teller.negated
+            or teller.running_link != teller.chain_cards.get(link, ())[:3]):
+        return False
+    active = [r for r in facts["chain"] if r["number"] == link or r["state"] == 1]
+    if len(active) != 1:
+        return False
+    source, = active
+    if (source["number"] != link or source["state"] != 1
+            or type(proof.origin[3]) is not int or type(source.get("effect")) is not int or source["effect"] != proof.origin[3]
+            or (source["player"], source["zone"], teller.code(source["card"])) != teller.running_link):
+        return False
+    msg, op, number, at = convert.last
+    code = convert.about
+    if (msg != wire.SELECT_EFFECTYN or op != ACTIVATE or not code or number != teller.cards.idx(code)
+            or not isinstance(at, (tuple,list)) or len(at) != 3 or any(type(x) is not int for x in at)
+            or at[0] != me or not 0 <= at[1] < 13 or at[2]
+            or tuple(at) != proof.at or convert.applying.get(str(code)) != [FROM_HOST, DETACH]):
+        return False
+    line = scripts().get("solving",{}).get(str(code))
+    if not line or not registered_source(line,at,teller.running_link):
+        return False
+    ask = facts.get("ask")
+    if (not isinstance(ask, list) or len(ask) != 4 or ask[:2] != ["WaitInput",8]
+            or type(ask[2]) is not int or ask[2] != proof.mid or teller.code(ask[2]) != code or ask[3] != -1
+            or facts.get("log") != [["CardHappen", me + 2 * at[1], ask[2], 0, ask[2]]]):
+        return False
+    current = [c for c in data["cards"] if (c["player"],c["locate"],c["index"]) == tuple(at)]
+    if len(current) != 1 or current[0]["card_id"] != ask[2] or current[0].get("face_up") is not True:
+        return False
+    actor = teller.field.on(me, at[1])
+    if not actor or actor.code != code or not actor.position & wire.OPEN:
+        return False
+    if len(now.semantic) != len(data["actions"]):
+        return False
+    seen = set()
+    for row, semantic in zip(data["actions"], now.semantic):
+        args = row.get("args")
+        if (row.get("api") != "target" or not isinstance(args, (tuple,list)) or len(args) != 4
+                or any(type(x) is not int for x in args) or args[0] != me or not 0 <= args[1] < 7
+                or args[1] in seen or tuple(args[2:]) != (0,12) or row.get("text_id") != 0):
+            return False
+        z = args[1]
+        seen.add(z)
+        host = teller.field.on(me,z)
+        if semantic != (wire.SELECT_CARD,0,teller.code(row.get("card_id",0)),None,(me,z,0),"target",tuple(args)):
+            return False
+        copies = [c for c in data["cards"] if (c["player"],c["locate"],c["index"]) == (me,z,0)]
+        if (not host or not host.under or not host.position & wire.OPEN or not teller.kind(host.code) & XYZ
+                or len(copies) != 1 or copies[0].get("face_up") is not True
+                or type(copies[0].get("overlay")) is not int or copies[0]["overlay"] != len(host.under)
+                or copies[0]["card_id"] != row.get("card_id") or teller.code(copies[0]["card_id"]) != host.code):
+            return False
+        stacks = [s.get("under") for s in facts["field"] if s.get("at") == [me,z]]
+        if (len(stacks) != 1 or not isinstance(stacks[0],list) or len(stacks[0]) != len(host.under)
+                or any(type(mid) is not int or mid < 0 or (mid and not teller.code(mid))
+                       or (mid and obj.code and teller.code(mid) != obj.code)
+                       for mid,obj in zip(stacks[0],host.under))):
+            return False
+    return bool(seen)
