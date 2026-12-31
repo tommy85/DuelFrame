@@ -58,12 +58,19 @@ def editor_choice(ui, action, *, template=False):
     """Only a single positive button on a recognizable deck dialog."""
     if not ui.connected or len(ui.dialog_stack) != 1 or ui.in_duel:
         return None
-    buttons = {wording(t) for b in ui.buttons for t in (*b.texts, b.match_label)}
+    buttons = {wording(b.match_label) for b in ui.buttons}
+    if any(wording(t) not in ("", wording(b.match_label)) for b in ui.buttons for t in b.texts):
+        return None
     headers = {"confirm", "confirmation", "确认", "確認", "提示", "notice", "お知らせ"}
     text = " ".join(wording(t) for t in ui.dialog_texts if wording(t) not in buttons | headers)
     text = " ".join(text.split()).rstrip("?!。.？！")
     if re.search(r"[\u3040-\u30ff\u3400-\u9fff]", text):
         text = text.replace(" ", "")
+    # The official Chinese editor uses 牌组. Other translations use
+    # 卡组. Only normalise the noun, never a command or its negation.
+    text = text.replace("牌组", "卡组").replace("牌組", "卡組")
+    if re.fullmatch(r"(?:重置|清空|保存|储存|儲存)卡[组組]", text):
+        return None  # The title can render before the confirmation body.
     prefix = r"(?:do you want to |would you like to |are you sure you want to )?"
     if (action == "save" and template is True
             and text == "save deck this deck cannot be used for duels because it contains cards you do not own"):
@@ -80,6 +87,8 @@ def editor_choice(ui, action, *, template=False):
                    r"|(?:是否|确定要|確定要)?(?:清空|重置)(?:当前|目前|當前)?卡[组組][吗嗎]?"
                    r"|(?:是否|确定要|確定要)?(?:清空|移除|删除|刪除)(?:当前|目前|當前)?卡[组組]中?的?(?:所有|全部)卡片?[吗嗎]?"
                    r"|(?:卡[组組]重置)?(?:将|將)?(?:清空|移除|刪除|删除)主卡[组組](?:和|与|與|及)[额額]外卡[组組]中?的?(?:所有|全部)卡片?[。,，]?(?:是否|确定|確定)(?:要)?(?:继续|繼續)[吗嗎]?"
+                   r"|重置卡组即将移除主卡组、额外卡组中的全部卡片。是否执行"
+                   r"|重置卡組即將移除主卡組、額外卡組中的全部卡片。是否執行"
                    r"|(?:この)?デッキを(?:リセット|クリア)しますか"
                    r"|(?:デッキリセット)?(?:メインデッキ(?:・|と|、)エクストラデッキ|デッキ)(?:内)?のカードを"
                    r"(?:全て|すべて)(?:外|削除)します(?:か|。よろしいですか)")
@@ -89,7 +98,7 @@ def editor_choice(ui, action, *, template=False):
         pattern = (prefix + r"save (?:this|the|your) deck|deck (?:was |has been )?saved|saved (?:this|the|your) deck"
                    r"|(?:是否|确定要|確定要|已)?(?:保存|储存|儲存)(?:当前|目前|當前)?卡[组組][吗嗎]?"
                    r"|卡[组組]已(?:保存|储存|儲存)|(?:この)?デッキを保存しま(?:すか|した)")
-        allowed = {"ok", "yes", "save", "是", "确认", "確認", "确定", "確定", "保存", "はい", "保存する"}
+        allowed = {"ok", "yes", "save", "是", "确认", "確認", "确定", "確定", "保存", "储存", "儲存", "はい", "保存する"}
     else:
         return None
     if not re.fullmatch(pattern, text):
@@ -106,7 +115,7 @@ def confirm_button(ui, action, pointer, *, template=False):
 def confirmed_notice(ui):
     """Distinguish a success receipt from the request to save."""
     return any(re.fullmatch(r"deck (?:was |has been )?saved|saved (?:your|this|the) deck|"
-                            r"卡[组組]已(?:保存|储存|儲存)|已(?:保存|储存|儲存)(?:当前|目前|當前)?卡[组組]|"
+                            r"[卡牌][组組]已(?:保存|储存|儲存)|已(?:保存|储存|儲存)(?:当前|目前|當前)?[卡牌][组組]|"
                             r"(?:この)?デッキを保存しました", wording(t).rstrip("!。."))
                for t in ui.dialog_texts)
 

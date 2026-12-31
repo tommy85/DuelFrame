@@ -14,6 +14,41 @@ def dialog(prompt, yes, cancel):
 
 
 class LocalizedDecks(unittest.TestCase):
+    def test_simplified_chinese_editor_reset_is_specific_to_the_cards_in_the_open_deck(self):
+        ui = dialog("即将移除主牌组、额外牌组中的全部卡片。\n是否执行？", "是", "取消")
+        ui.dialog_texts.insert(0, "重置牌组")
+        self.assertTrue(confirm_button(ui, "reset_deck", 1))
+        self.assertFalse(confirm_button(ui, "reset_deck", 2))
+        self.assertIsNone(editor_choice(ui, "save"))
+        for wrong in ("即将删除牌组。是否执行？", "即将分解主牌组、额外牌组中的全部卡片。是否执行？",
+                      "即将移除主牌组、额外牌组中的全部卡片。是否合成？"):
+            ui.dialog_texts[1] = wrong
+            self.assertIsNone(editor_choice(ui, "reset_deck"))
+
+    def test_neither_titles_nor_conflicting_button_texts_authorize_an_edit(self):
+        for title, action in (("重置牌组","reset_deck"), ("重置牌組","reset_deck"),
+                              ("保存牌组","save"), ("儲存牌組","save")):
+            self.assertIsNone(editor_choice(dialog(title,"是","取消"), action))
+        for operation in ("合成", "分解", "删除", "拆解", "購入"):
+            ui = dialog("是否重置当前牌组？","是","取消")
+            self.assertTrue(confirm_button(ui,"reset_deck",1))
+            ui.buttons[0].texts.append(operation)
+            self.assertIsNone(editor_choice(ui,"reset_deck"))
+
+    def test_traditional_reset_and_simplified_save_receipts(self):
+        ui = dialog("即將移除主牌組、額外牌組中的全部卡片。 是否執行？","是","取消")
+        ui.dialog_texts.insert(0, "重置牌組")
+        self.assertTrue(confirm_button(ui,"reset_deck",1))
+        manager = Mock(template=False)
+        manager._click_selection_btn.return_value = True,""
+        sent = {}
+        for message in ("是否保存当前牌组？","牌组已保存。"):
+            ui = dialog(message, "确认", "取消")
+            for _ in range(2):
+                accept_dialog(manager,1,ui,"save",sent,[])
+        self.assertEqual(manager._click_selection_btn.call_count, 2)
+        self.assertEqual(list(sent), ["save","saved"])
+
     def test_unowned_save_warning_requires_a_template_and_exact_controls(self):
         prompt = "This Deck cannot be used for Duels because it contains Cards you do not own."
         ui = dialog(prompt,"SAVE","CANCEL")
@@ -78,6 +113,7 @@ class LocalizedDecks(unittest.TestCase):
 
     def test_save_does_not_confirm_related_actions(self):
         for prompt,yes,no in (("Save this deck?", "Yes", "Cancel"), ("是否保存当前卡组？","保存","取消"),
+                              ("牌组已保存。","确认","返回"), ("是否儲存當前牌組？","儲存","取消"),
                               ("このデッキを保存しますか？","保存する","いいえ"), ("デッキを保存しました。","ＯＫ","戻る")):
             with self.subTest(prompt=prompt):
                 ui = dialog(prompt,yes,no)
