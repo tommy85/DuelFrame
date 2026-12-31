@@ -18,6 +18,7 @@ class NativeChoices(unittest.TestCase):
         q.tell = SimpleNamespace(player=lambda p: p ^ first, board=dict(turn_player=turn),
                                  cards=SimpleNamespace(art={}, stats={}), code=lambda x:x)
         q.listing = lambda rows: [cards[k] for k in rows]
+        q.actions = [dict(api="pick" if multi else "list",args=[k]) for k in range(n)]
         q.now = SimpleNamespace(data=dict(prompt="RunList", selection=dict(min=1,max=maximum,multi=multi)),
                                 pendulum=None, chosen=[], before=0,
                                 semantic=[(15,0,item[0],None,None,"pick" if multi else "list",(k,))

@@ -1340,6 +1340,8 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             # can receive two dialogs at the very same log offset.
             self.public.activating = None
             self.stats["closed activation windows"] += 1
+        if q["frame"].get("window") == "RunList":
+            self.seat.legacy_materials = not any("material_slot" in r for r in q["frame"]["choices"])
         piles, open_ = collections.defaultdict(dict), collections.defaultdict(dict)
         for c in q["frame"]["board"]["cards"]:
             if c["locate"] in (OUT, HAND, EXTRA):

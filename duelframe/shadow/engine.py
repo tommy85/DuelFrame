@@ -633,6 +633,7 @@ class Seat:
         self.throws = []
         self.battle_steps = []
         self.copies = None
+        self.material_places, self.hidden_materials = {}, set()
         self.pile_serial, self.pile_entry = 0, {}
         self.pile_prints = {}
         self.pile_refs = []
@@ -955,6 +956,7 @@ class Seat:
         e, me = self.e, self.me
         counts = [[e("DuelGetCardNum", p, z) for z in range(18)] for p in (0, 1)]
         cards, self.visible, self.under, self.face_types = [], {}, {}, {}
+        self.material_places, self.hidden_materials = {}, set()
         for p in (0, 1):
             for z, n in enumerate(counts[p]):
                 if z == DECK or (p != me and z in (HAND, EXTRA)):
@@ -984,8 +986,20 @@ class Seat:
                     cards.append(card)
                 for i in range(1, n if z <= 6 else 1):
                     uid = e("DuelGetCardUniqueID", p, z, i)
-                    if e("DuelGetCardFace", p, z, i) & 255 and e.card(uid):
-                        self.under[uid] = e.card(uid)
+                    if not uid:
+                        continue
+                    if uid in self.material_places or uid in self.hidden_materials:
+                        raise ValueError("repeated material instance")
+                    # A hidden host or material is never a source of names.
+                    if (not card["face_up"] or i > card.get("overlay",0)
+                            or not e("DuelGetCardFace", p, z, i) & 255):
+                        self.hidden_materials.add(uid)
+                        continue
+                    # Item UIDs stay local. Only the public host and its
+                    # one-based material depth can travel with a row.
+                    if mid := e.card(uid):
+                        self.under[uid] = mid
+                        self.material_places[uid] = (p,z,i)
         if self.prompt and self.prompt[0] == "WaitInput" and 1 <= self.prompt[1] <= 6:
             self.met.clear()
         self.met |= self.visible.keys() | self.under.keys()
@@ -1183,13 +1197,25 @@ class Seat:
             deck = at is None and flags & 0x803F == 4
             under = self.under.get(uid, 0) if at is None and not deck else 0
             card = at["card_id"] if at else under or max(0, card)  # the list shows a card it has the number of
+            if uid in self.hidden_materials:
+                card = 0
             slot = [at["player"], at["locate"], at["index"]] if at else None
             if card:
                 self.met.add(uid)
             pile = {} if card else dict(candidate_pile=[self.me ^ (flags >> 15 & 1), origin])  # shown by its back
+            if uid in self.hidden_materials:
+                # The host address alone is not the address of a material.
+                # In particular it must not resolve to a face-down monster.
+                pile = {"material_slot": None}
+            if under and not getattr(self,"legacy_materials",False):
+                place = self.material_places.get(uid)
+                if place is not None:
+                    pile["material_slot"] = list(place)
             rows.append(("pick" if multi else "list", i, card, text, slot, deck and card > 0, pile)), material.append(under > 0)
         named = [x[2] for x, m in zip(rows, material) if m]
-        if len(set(named)) < len(named):  # copies of one material the service cannot tell apart are answered by the plugin itself
+        if len(set(named)) < len(named) and getattr(self,"legacy_materials",False):
+            # Historical journals omitted duplicate material positions.
+            # Recreate only their old menu when checking those journals.
             if (all(material) and len(set(named)) == 1 or high > 1) and low >= 1 and not self.picks:
                 self.copies = ["multi", list(range(low))] if multi else ["list", [0]]
             if high == 1:
@@ -1206,6 +1232,10 @@ class Seat:
         return dict(min=low, max=high, count=n, multi=multi, picked=list(self.picks))
 
     # Beyond the plugin's request ---------------------------------------------------------------------------------------
+    def public_stack(self, p, z, count):
+        positions = {slot:self.under[uid] for uid,slot in self.material_places.items()}
+        return [positions.get((p,z,i),0) for i in range(1,count+1)]
+
     def facts(self, board, rows):
         e, me, public = self.e, self.me, self.public
         field, where = [], {u: [x["player"], x["locate"], x["index"]] for u, x in self.visible.items()}
@@ -1239,7 +1269,7 @@ class Seat:
                     race=v[8],
                     equip=e("DuelIsThisEquipCard", p, z) & 255,
                     lasting=e("DuelIsThisContinuousCard", p, z) & 255,
-                    under=[e.card(e("DuelGetCardUniqueID", p, z, i)) for i in range(1, x.get("overlay", 0) + 1)],
+                    under=self.public_stack(p,z,x.get("overlay",0)),
                     effects=e.ints("DuelGetThisCardEffectList", None, C.c_int, p, z, ...)[:64],
                 )
             field.append(row)

@@ -115,3 +115,79 @@ def choose_host(proof, now, facts, reader, convert, teller):
                        for mid,obj in zip(stacks[0],host.under))):
             return False
     return bool(seen)
+
+
+def material_place(teller, facts, row, code):
+    """Resolve a shown material to its host and zero-based YGOPro position."""
+    slot = row.get("material_slot")
+    if (not isinstance(slot,(tuple,list)) or len(slot)!=3 or any(type(v) is not int for v in slot)
+            or row.get("api") not in ("list","pick") or row.get("candidate_slot") is not None
+            or row.get("candidate_pile") is not None or row.get("own_deck_candidate")
+            or not code or teller.code(row.get("card_id",0)) != code):
+        raise ValueError("invalid public material row")
+    player,zone,depth = slot
+    if player not in (0,1) or not 0 <= zone < 7 or not 1 <= depth <= 255:
+        raise ValueError("invalid material position")
+    host = teller.field.on(player,zone)
+    stacks = [r["under"] for r in facts["field"] if r["at"] == [player,zone]]
+    if (not host or not host.position & wire.OPEN or len(stacks) != 1 or not isinstance(stacks[0],list)
+            or not depth <= len(stacks[0]) == len(host.under)
+            or stacks[0][depth-1] != row["card_id"]):
+        raise ValueError("material list disagrees with its host")
+    positions = [i for i,x in enumerate(host.under) if x.code == code]
+    shown = [i for i,mid in enumerate(stacks[0]) if teller.code(mid) == code]
+    if len(positions) != len(shown) or (len(shown)>1 and shown != positions):
+        raise ValueError("ambiguous material positions")
+    return teller.field.place(host.under[positions[0] if len(positions)==1 else depth-1])
+
+
+class MaterialList(NamedTuple):
+    """One SDK reply is a sequence of concrete row picks followed by one commit."""
+
+    ask: tuple
+    start_at: int
+    selection: dict
+    entries: tuple
+    picks: tuple
+    used: int
+
+    @classmethod
+    def start(cls, q, rows):
+        from copy import deepcopy
+
+        selection = q.now.data["selection"]
+        items = [(a,s) for a,s in zip(q.actions,q.now.semantic) if a["api"]=="pick"]
+        order = tuple(q.actions[i]["args"][0] for i in rows)
+        if (q.now.data["prompt"] != "RunList" or selection.get("multi") is not True or selection.get("picked") != []
+                or len(items)!=selection["count"] or not selection["min"]<=len(order)<=selection["max"]
+                or not order or len(set(order)) != len(order) or any(i not in range(len(items)) for i in order)
+                or any(a["args"]!=[i] or s[5:]!=("pick",(i,)) for i,(a,s) in enumerate(items))):
+            raise ValueError("unverified material list")
+        return cls(tuple(q.facts["ask"]), q.facts["log_at"]+len(q.facts["log"]),
+                   dict(selection),deepcopy(tuple(items)),order,1)
+
+    def advance(self, now, facts, teller):
+        prefix = list(self.picks[:self.used])
+        data = now.data
+        if (data["prompt"]!="RunList" or tuple(facts["ask"])!=self.ask
+                or data["selection"]!=dict(self.selection,picked=prefix)
+                or facts["log_at"]!=self.start_at or facts["log"] or len(data["actions"])!=len(now.semantic)):
+            raise ValueError("material selection changed")
+        for row, semantic in self.entries:
+            if "material_slot" in row:
+                material_place(teller,facts,row,semantic[2])
+        choices = [(i,row,semantic) for i,(row,semantic) in enumerate(zip(data["actions"],now.semantic))
+                   if row["api"]=="pick"]
+        expected = ([e for i,e in enumerate(self.entries) if i not in prefix]
+                    if self.used < self.selection["max"] else [])
+        if [(row,s) for _,row,s in choices]!=expected:
+            raise ValueError("material candidates changed")
+        submits = [i for i,row in enumerate(data["actions"]) if row["api"]=="multi"]
+        if (len(choices)+len(submits)!=len(now.semantic) or len(submits)!=int(self.used>=self.selection["min"])
+                or any(data["actions"][i]["args"]!=prefix or now.semantic[i][5:]!=("multi",tuple(prefix))
+                       for i in submits)):
+            raise ValueError("material commit does not match the selected rows")
+        if self.used == len(self.picks):
+            return submits[0],None
+        index, = [i for i,row,_ in choices if row["args"]==[self.picks[self.used]]]
+        return index,self._replace(used=self.used+1)

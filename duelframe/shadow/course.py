@@ -1126,6 +1126,7 @@ class Course:
             x["card_id"],
             x["text_id"],
             x.get("candidate_slot"),
+            x.get("material_slot"),
             x.get("own_deck_candidate"),
             x.get("candidate_pile"),
             None if x["api"] in ("list", "pick", "multi") else x["args"],

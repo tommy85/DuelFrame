@@ -177,13 +177,26 @@ class Question:
         """The cards of a choice: of each its code and its place."""
         out, under = [], []
         opened = self.displayed_extra(rows)
+        positioned = any("material_slot" in self.actions[k] for k in rows)
         for n, k in enumerate(rows):
             a, (_, _, code, _, dest, _, _) = self.actions[k], self.now.semantic[k]
-            if k in opened:
+            if "material_slot" in a:
+                if dest is not None or k in opened or self.now.data["prompt"] != "RunList":
+                    raise ValueError("conflicting material location")
+                at = xyz.material_place(self.tell, self.facts, a, self.base(code))
+                self.places[(a["args"][0],dest,code)] = at
+            elif k in opened:
                 at = opened[k]
             else:
+                pile = a.get("candidate_pile")
+                if (positioned and dest is None and not a.get("own_deck_candidate")
+                        and (not pile or pile[1] < 7)):
+                    raise ValueError("missing material position")
                 at = self.unplaced(a, self.base(code), n, under) if dest is None else self.at(dest, code)
-            self.places[dest, code] = at
+            if at[1] & wire.OVERLAY and any(at == row[1:] for row in out):
+                raise ValueError("repeated material position")
+            if "material_slot" not in a:
+                self.places[dest, code] = at
             out.append((self.base(code), *at))
         return out
 
@@ -219,7 +232,9 @@ class Question:
         if a.get("own_deck_candidate"):  # it does not say where in the deck
             return self.me, wire.DECK, n, 8
         player, zone = (a.get("candidate_pile") or a.get("origin") or (1 - self.tell.me, None))[:2]
-        if zone is None or zone < 7:  # a monster's material: of the one that acts first
+        if not code and zone is not None and zone < 7:
+            raise ValueError("anonymous material has no public position")
+        if code and (zone is None or zone < 7):  # a monster's material: of the one that acts first
             acts = tuple(((self.facts.get("activating") or {}).get("at") or ())[:2])
             for at in sorted(((p, z) for p in (0, 1) for z in range(7)), key=lambda at: (at != (player, zone), at != acts, at[0] != self.tell.me, at)):
                 host = field.on(*at)
@@ -733,6 +748,9 @@ class Question:
 
     def several(self, rows, ends=True):
         """The rows of the cards of one answer, in the order picked. ends: there are no more; else the player is asked, if there may be."""
+        if self.now.semantic[rows[0]][5] == "pick" and any("material_slot" in a for a in self.actions):
+            self.material_plan = xyz.MaterialList.start(self,rows)
+            return rows[0], ()
         steps = []
         for k in rows[1:]:
             _, _, code, _, dest, api, args = self.now.semantic[k]
@@ -742,8 +760,9 @@ class Question:
     def another(self, rows, cards, bounds, ends, *, size=None, purpose=None):
         """A choice that goes on, or one whose cards the summon's procedure asks for one by one in YGOPro as well."""
         now = self.now
-        before = [(slot, code) for _, slot, code in now.chosen] if now.data["prompt"] == "RunList" else [x[:0:-1] for x in self.convert.picks]
-        shown = [(self.base(code), *(self.places.get((slot, code)) or self.at(slot, code))) for slot, code in before]
+        before = now.chosen if now.data["prompt"] == "RunList" else [(None,slot,code) for _,code,slot in self.convert.picks]
+        shown = [(self.base(code), *(self.places.get((index,slot,code)) or self.places.get((slot,code))
+                                     or self.at(slot,code))) for index,slot,code in before]
         if size is not None:
             low = high = size
             addresses = {x[1:4] for x in (*cards, *shown)}

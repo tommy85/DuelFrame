@@ -347,7 +347,7 @@ class Standing(md.Standing):
         self.confirmed_graves = {}
         self.returned_groups = {}
         self.disclosure = None
-        self.xyz_group = None
+        self.xyz_group = self.material_plan = None
         self.departures, self.received_departures = {}, {}
         self.covered_pick = None
 
@@ -783,6 +783,8 @@ class Seat(md.Seat):
             controls = [e for e in events if e["name"] in (*md.TAKEN,*md.OTHER,"Gap","Stalled")]
             if answer or controls:
                 self.xyz_source = None
+                if not self.submitted(answer,accepted,controls,kind="Picked"):
+                    self.standing.material_plan = None
                 if self.submitted(answer,accepted,controls):
                     self.xyz_source = xyz_materials.summon_command(
                         self.said,answer,self.teller,self.standing.reader.last)
@@ -820,9 +822,9 @@ class Seat(md.Seat):
                 self.standing.covered_pick = pick
             self.again, self.replies = [] if self.standing is given else self.replies, []
 
-    def submitted(self, answer, accepted, controls):
+    def submitted(self, answer, accepted, controls, *, kind="Submitted"):
         return (accepted and answer and self.seq == answer[0]+1 and len(controls)==1
-                and controls[0]["name"] == "Submitted" and all(type(controls[0].get(k)) is int
+                and controls[0]["name"] == kind and all(type(controls[0].get(k)) is int
                                                               for k in ("request","choice"))
                 and (controls[0]["request"],controls[0]["choice"]) == answer)
 
@@ -871,6 +873,15 @@ class Seat(md.Seat):
         if now.rule is None and (group := typed_group(now.data, self.facts, self.cards)):
             now.data["typed_group"] = group
         msg = MESSAGES[now.menu[0, 0]]
+        material_plan = getattr(self.open,"material_plan",None)
+        if material_plan:
+            if msg != wire.SELECT_CARD or self.open.plan:
+                raise ValueError("unexpected material selection continuation")
+            index, self.open.material_plan = material_plan.advance(now,self.facts,self.teller)
+            if now.rule is not None and now.rule != index:
+                raise ValueError("conflicting material list continuation")
+            convert.frame(self.facts, **now.parts())
+            return self.take(index)
         pending = getattr(self.open,"disclosure",None)
         continued = pending.advance(now,self.facts,self.teller) if pending and msg==wire.SELECT_CARD else None
         if pending and continued is None and (now.data.get("selection") or {}).get("picked"):
@@ -967,6 +978,7 @@ class Seat(md.Seat):
         self.asked, (k, self.open.plan) = None, answer
         self.deck_order = getattr(question, "deck_order", None)
         self.open.xyz_group = getattr(question, "xyz_group", None)
+        self.open.material_plan = getattr(question, "material_plan", None)
         result = self.take(k)
         detach = getattr(question,"detach",None)
         if (detach and type(result) is int and self.given == (self.said["seq"], result)
