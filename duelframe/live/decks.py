@@ -54,6 +54,16 @@ def wording(text):
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
 
 
+# Both the warning and the exact pair of buttons are required. A
+# template never authorizes generation, dismantling or an exchange.
+TEMPLATE_SAVE = {
+    "save deck this deck cannot be used for duels because it contains cards you do not own": ("save", "cancel"),
+    "保存卡组此卡组包含未拥有的卡片,无法在决斗中使用": ("保存", "取消"),
+    "保存卡組此卡組包含未擁有的卡片,無法在決鬥中使用": ("保存", "取消"),
+    "デッキを保存しますこのデッキは未所持カードが投入されているためデュエルで使用できません": ("保存", "キャンセル"),
+}
+
+
 def editor_choice(ui, action, *, template=False):
     """Only a single positive button on a recognizable deck dialog."""
     if not ui.connected or len(ui.dialog_stack) != 1 or ui.in_duel:
@@ -72,14 +82,13 @@ def editor_choice(ui, action, *, template=False):
     if re.fullmatch(r"(?:重置|清空|保存|储存|儲存)卡[组組]", text):
         return None  # The title can render before the confirmation body.
     prefix = r"(?:do you want to |would you like to |are you sure you want to )?"
-    if (action == "save" and template is True
-            and text == "save deck this deck cannot be used for duels because it contains cards you do not own"):
-        # The only additional operation allowed for a template is Save.
-        # Never accept a generation, shop or dismantle dialog.
-        if sorted(wording(b.match_label) for b in ui.buttons) != ["cancel", "save"]:
+    if action == "save" and template is True and text in TEMPLATE_SAVE:
+        positive, negative = TEMPLATE_SAVE[text]
+        if (len(ui.buttons) != 2 or buttons != {positive, negative}
+                or not all(type(b.btn_ptr) is int and b.btn_ptr > 0 for b in ui.buttons)
+                or ui.buttons[0].btn_ptr == ui.buttons[1].btn_ptr):
             return None
-        save = next(b for b in ui.buttons if wording(b.match_label) == "save")
-        return save if save.btn_ptr else None
+        return next(b for b in ui.buttons if wording(b.match_label) == positive)
     if action == "reset_deck":
         pattern = (prefix + r"(?:(?:remove|clear|delete|reset) all (?:the )?cards (?:in|from) (?:this|the|your) deck"
                    r"|(?:clear|reset) (?:this|the|your) deck)"
@@ -90,6 +99,7 @@ def editor_choice(ui, action, *, template=False):
                    r"|重置卡组即将移除主卡组、额外卡组中的全部卡片。是否执行"
                    r"|重置卡組即將移除主卡組、額外卡組中的全部卡片。是否執行"
                    r"|(?:この)?デッキを(?:リセット|クリア)しますか"
+                   r"|デッキのリセットメインデッキ、exデッキに入っているカードを全て取り除きます。よろしいですか"
                    r"|(?:デッキリセット)?(?:メインデッキ(?:・|と|、)エクストラデッキ|デッキ)(?:内)?のカードを"
                    r"(?:全て|すべて)(?:外|削除)します(?:か|。よろしいですか)")
         allowed = {"yes", "ok", "remove all", "clear", "reset", "是", "确定", "確定", "確認", "确认",

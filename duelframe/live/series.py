@@ -124,7 +124,9 @@ def next_button(ui, mode):
 
 def opponent_chooses(ui):
     return getattr(ui, "toss", None) == "tails" or any(
-        "对手正在选择" in text or "对方正在选择" in text or "對手正在選擇" in text
+        any(phrase in text for phrase in ("对手正在选择", "对方正在选择", "對手正在選擇", "對方正在選擇",
+                                          "相手が選択中", "相手が選択してい", "相手が先攻・後攻を選択",
+                                          "相手の選択を待ってい"))
         or "opponent is choosing" in text.casefold() or "opponent is deciding" in text.casefold()
         for text in ui.dialog_texts)
 
@@ -216,6 +218,18 @@ class Series:
 
         def deliver():
             nonlocal delivering
+            if getattr(self, "mode", None) == ROOM and action in ("先攻", "后攻"):
+                # The same buttons can outlive our turn selector. Check
+                # its parent and the acting player after the pointer moves.
+                ui = self.read()
+                current = turn_button(ui, ROOM, self.second)
+                if (self.coin != "heads" or self.coin_conflict or self.chosen
+                        or getattr(self, "turn_context", None) != (ui.top_view, tuple(ui.content_stack))
+                        or current is None or not current.btn_ptr or current.btn_ptr != button.btn_ptr
+                        or (current.group, current.go_path) != (button.group, button.go_path)):
+                    raise Suspended("room turn selection changed before dispatch")
+                return press(self.driver, button.btn_ref, win.before_button, lambda: False, self.say,
+                             on_down=pressed)
             if getattr(self,"mode",None) == ROOM and action == "确认结算页面":
                 # The button may disappear or yield to a dialog on hover.
                 current = room_return_button(self.read())
@@ -246,6 +260,8 @@ class Series:
         except Suspended:
             if delivering:
                 if self.mode == ROOM:
+                    if action in ("先攻", "后攻"):
+                        raise RuntimeError("先后攻按钮已按下，未确认游戏回执，已停止自动操作。")
                     raise RuntimeError("房间结算按钮已按下，未确认返回，自动连打已停止。")
                 raise RuntimeError("排位操作已开始但未能确认回执，为避免重复操作已停止连打。")
             return False
@@ -411,7 +427,11 @@ class Series:
             if hasattr(self, "say"):
                 self.say("toss", observed)
         if button is not None:
-            self.chosen = bool(self.click(button, "后攻" if self.second else "先攻"))
+            self.turn_context = ui.top_view, tuple(ui.content_stack)
+            try:
+                self.chosen = bool(self.click(button, "后攻" if self.second else "先攻"))
+            finally:
+                self.turn_context = None
 
     def leave_result(self, result):
         if not result["shadow"].get("through_end") or result["changed"] or result["unforeseen"]:

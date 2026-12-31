@@ -1,12 +1,12 @@
 """Room controls use the game locale independently from the desktop locale."""
 from types import SimpleNamespace as Item
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from duelframe.live.direct import confirmation
 from duelframe.live.events import ROOM
 from duelframe.live.press import binary_control
-from duelframe.live.series import next_button, result_button, room_return_button, turn_button
+from duelframe.live.series import Series, next_button, result_button, room_return_button, turn_button
 from duelframe.windows.deck import DeckManager
 from duelframe.windows.reader import MasterDuelReader
 
@@ -21,6 +21,43 @@ def screen(view, *buttons):
 
 
 class RoomLanguage(unittest.TestCase):
+    @patch("duelframe.live.series.press")
+    def test_room_selector_rechecks_player_and_page_after_hover(self, press):
+        s = Series.__new__(Series)
+        s.mode, s.coin, s.coin_conflict, s.chosen, s.second = ROOM, "heads", False, False, True
+        s.pid, s.say, s.check = 12, Mock(), Mock()
+        win = Item(find_window=lambda pid:1, before_button=Mock())
+        def click(*args, **kwargs):
+            win.delivery()
+            return True, ""
+        s.driver = Item(win=win, _click_button=click)
+        first,second = button("Toss","ButtonFirst","先攻"), button("Toss","ButtonSecond","後攻")
+        first.btn_ptr, second.btn_ref = 41, object()
+        page = screen("DuelStartViewController", first, second)
+        page.content_stack = ["RoomViewController", page.top_view]
+        s.turn_context = page.top_view, tuple(page.content_stack)
+        s.read = Mock(return_value=page)
+        page.dialog_texts = ["対戦相手が先攻・後攻を選択しています"]
+        self.assertFalse(s.click(second,"后攻"))
+        page.dialog_texts = []
+        page.toss = "tails"
+        self.assertFalse(s.click(second,"后攻"))
+        page.toss = "heads"
+        page.content_stack.pop(0)
+        self.assertFalse(s.click(second,"后攻"))
+        press.assert_not_called()
+        page.content_stack.insert(0,"RoomViewController")
+        self.assertTrue(s.click(second,"后攻"))
+        press.assert_called_once()
+
+    def test_choosing_player_text_protects_against_stale_toss_buttons(self):
+        a, b = button("Toss","ButtonFirst","先攻"), button("Toss","ButtonSecond","後攻")
+        menu = screen("DuelStartViewController",a,b)
+        for message in ("对手正在选择先攻或后攻", "對方正在選擇先攻或後攻",
+                        "対戦相手が先攻・後攻を選択しています", "Opponent is choosing"):
+            menu.dialog_texts = [message]
+            self.assertIsNone(turn_button(menu, ROOM, True))
+
     # Representative localized captions. Card/UI identifiers have the same
     # meaning across languages even when the title omits the card name.
     locales = (

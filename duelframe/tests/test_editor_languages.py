@@ -14,6 +14,37 @@ def dialog(prompt, yes, cancel):
 
 
 class LocalizedDecks(unittest.TestCase):
+    def test_japanese_client_uses_the_ex_deck_caption_and_keeps_the_cancel_button(self):
+        ui = dialog("メインデッキ、EXデッキに入っているカードを全て取り除きます。\nよろしいですか？",
+                    "はい", "キャンセル")
+        ui.dialog_texts.insert(0, "デッキのリセット")
+        self.assertIs(editor_choice(ui,"reset_deck"),ui.buttons[0])
+        self.assertIsNone(editor_choice(ui,"save"))
+        ui.dialog_texts[1] = "メインデッキ、EXデッキに入っているカードを全て分解します。よろしいですか？"
+        self.assertIsNone(editor_choice(ui,"reset_deck"))
+
+    def test_localized_unowned_warning_needs_an_explicit_template_and_only_save_or_cancel(self):
+        cases = (
+            ("保存牌组","此牌组包含未拥有的卡片，无法在决斗中使用。","取消","合成"),
+            ("保存牌組","此牌組包含未擁有的卡片，無法在決鬥中使用。","取消","合成"),
+            ("デッキを保存します","このデッキは未所持カードが投入されているためデュエルで使用できません。","キャンセル","生成"),
+        )
+        for title, warning, cancel, craft in cases:
+            with self.subTest(title=title):
+                ui = dialog(warning,"保存",cancel)
+                ui.dialog_texts.insert(0,title)
+                ui.buttons.reverse()
+                self.assertIsNone(editor_choice(ui,"save"))
+                self.assertIsNone(editor_choice(ui,"reset_deck",template=True))
+                self.assertTrue(confirm_button(ui,"save",1,template=True))
+                self.assertFalse(confirm_button(ui,"save",2,template=True))
+                for pointer in (0,1):
+                    ui.buttons[0].btn_ptr = pointer
+                    self.assertIsNone(editor_choice(ui,"save",template=True))
+                ui = dialog(warning,"保存",craft)
+                ui.dialog_texts.insert(0,title)
+                self.assertIsNone(editor_choice(ui,"save",template=True))
+
     def test_simplified_chinese_editor_reset_is_specific_to_the_cards_in_the_open_deck(self):
         ui = dialog("即将移除主牌组、额外牌组中的全部卡片。\n是否执行？", "是", "取消")
         ui.dialog_texts.insert(0, "重置牌组")
