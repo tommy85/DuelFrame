@@ -136,11 +136,13 @@ def typed_group(data, facts, cards):
 
 
 class Question:
-    def __init__(self, teller, converter, now, frame, facts, places, *, choose_host=False, xyz_source=None):
+    def __init__(self, teller, converter, now, frame, facts, places, *, choose_host=False, xyz_source=None,
+                 resolution_source=None):
         """places: YGOPro's of the cards offered since a choice began, by Master Duel's place and the name; kept by the caller."""
         self.tell, self.convert, self.now, self.frame, self.facts, self.places = teller, converter, now, frame, facts, places
         self.me, self.actions, self.menu, self.aux = teller.player(teller.me), now.data["actions"], now.menu, frame["menu_aux"]
         self.choose_host, self.xyz_source = choose_host, xyz_source
+        self.resolution_source = resolution_source
         self.ops = [row[1] for row in now.semantic]
         self.leave = next((k for k, op in enumerate(self.ops) if op == CANCEL), None)
         self.finish = next((k for k, x in enumerate(now.menu) if x[5]), None)
@@ -659,6 +661,9 @@ class Question:
         # follow the core's card_operation_sort. Their original MD indices
         # travel with them for the response and all later picks.
         rows, cards = self.ordered(rows, cards)
+        if source := getattr(self,"resolution_source",None):
+            if answer := source.question(self,rows,cards):
+                return answer
         if getattr(self,"choose_host",False):
             if self.leave is not None or self.finish is not None or bounds or not rows:
                 raise ValueError("unexpected controls for a required Xyz host")

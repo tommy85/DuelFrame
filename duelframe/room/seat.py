@@ -18,7 +18,7 @@ from ..layout import MESSAGES
 from ..md import seat as md
 from ..md.request import LIST, words
 from ..md.view import BANISHED, DECK, GRAVE, HAND, PURPOSE
-from . import covered, wire, xyz, xyz_materials
+from . import covered, resolution, wire, xyz, xyz_materials
 from .ask import Question, follow, typed_group
 from .tell import Teller
 
@@ -348,6 +348,7 @@ class Standing(md.Standing):
         self.returned_groups = {}
         self.disclosure = None
         self.xyz_group = self.material_plan = None
+        self.resolution = None
         self.departures, self.received_departures = {}, {}
         self.covered_pick = None
 
@@ -757,9 +758,24 @@ class Seat(md.Seat):
         convert = deepcopy(self.open.convert)
         convert.events(self.now.board, self.facts["field"])
         tell = Teller(self.cards, self.teller.deck)
+        tell.conversion_version = self.teller.conversion_version
         messages = tell.hear(convert.done, 0, self.facts, self.open.reader.raw)
         self.unasked.clear()
         return tell, messages
+
+    def hear(self, said):
+        """Reissue an undelivered group row only for an identical prompt.
+
+        Its earlier receipts and all SDK questions already belong to the
+        same open operation. Advancing the reader again would duplicate
+        updates even if it happened to choose the same row.
+        """
+        if (self.given and getattr(self.standing,"resolution",None)
+                and resolution.repeated(self.said,said,self.given)):
+            self.said,self.seq = said,said["seq"]
+            self.given = self.seq,self.given[1]
+            return self.given[1]
+        return super().hear(said)
 
     def settle(self, events):
         answer = self.given
@@ -790,6 +806,9 @@ class Seat(md.Seat):
                         self.said,answer,self.teller,self.standing.reader.last)
                 else:
                     self.standing.xyz_group = None
+                    if getattr(self.standing,"resolution",None):
+                        self.standing.resolution = None
+                        self.replies = []
         self.confirm_detach(answer, events, accepted)
         self.confirm_selection(answer, events, accepted)
         for event in events:
@@ -873,6 +892,14 @@ class Seat(md.Seat):
         if now.rule is None and (group := typed_group(now.data, self.facts, self.cards)):
             now.data["typed_group"] = group
         msg = MESSAGES[now.menu[0, 0]]
+        operation, self.open.resolution = getattr(self.open,"resolution",None), None
+        source = operation
+        follow_pick = None
+        if (isinstance(operation,resolution.Adding) or isinstance(operation,resolution.Detaching)
+                and (operation.need_list or len(operation.depths)>1)):
+            if msg!=wire.SELECT_CARD or self.open.plan:
+                raise ValueError("unexpected operation during grouped selection")
+            follow_pick,self.open.resolution = operation.advance(now,self.facts,self.teller)
         material_plan = getattr(self.open,"material_plan",None)
         if material_plan:
             if msg != wire.SELECT_CARD or self.open.plan:
@@ -910,7 +937,12 @@ class Seat(md.Seat):
             pick, self.open.xyz_group = next_material
             if continued is not None or k is not None and k != pick:
                 raise ValueError("conflicting Xyz material selection")
+        if follow_pick is not None and (continued is not None or next_material is not None
+                                        or k is not None and k!=follow_pick):
+            raise ValueError("conflicting operation continuation")
         if k is not None:
+            if k==0 and msg==wire.SELECT_CARD and not self.open.plan and not operation:
+                self.open.resolution = resolution.Host.first(now,self.facts,self.teller)
             return self.give(k, own=False)
         frame, done = convert.frame(self.facts, **now.parts()), convert.done
         # What a client asks again while the player thinks is the same question: that the seat has seen nothing (Idle) is no event.
@@ -919,6 +951,8 @@ class Seat(md.Seat):
         self.waiting += self.teller.hear(done, self.open.rows, self.facts, reader.raw, convert.attachments(now.board, self.facts["field"]))
         self.unasked.clear()
         self.open.rows += len(done)
+        if follow_pick is not None:
+            return self.take(follow_pick)
         if next_material is not None:
             return self.take(pick)
         if continued is not None:
@@ -932,7 +966,7 @@ class Seat(md.Seat):
                 break
         self.open.plan = ()
         question = Question(self.teller, convert, now, frame, self.facts, self.open.places,
-                            choose_host=host, xyz_source=xyz_source)
+                            choose_host=host, xyz_source=xyz_source, resolution_source=source)
         before = self.asked
         if msg==wire.SELECT_CARD and not self.again and (group:=mandatory_disclosure(question)):
             # Clients still confirm each pick. Only a validated prefix
@@ -979,6 +1013,7 @@ class Seat(md.Seat):
         self.deck_order = getattr(question, "deck_order", None)
         self.open.xyz_group = getattr(question, "xyz_group", None)
         self.open.material_plan = getattr(question, "material_plan", None)
+        self.open.resolution = getattr(question, "resolution", None)
         result = self.take(k)
         detach = getattr(question,"detach",None)
         if (detach and type(result) is int and self.given == (self.said["seq"], result)
