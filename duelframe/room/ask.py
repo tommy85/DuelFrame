@@ -353,8 +353,44 @@ class Question:
         return {int(x[2]): k for k, x in enumerate(self.menu) if x[2]}
 
     # The questions -----------------------------------------------------------------------------------------------------
+    def idle_effects(self):
+        """YGOPro orders handlers by effect registration, then by description.
+
+        A hand entry and a move onto the face-up field enable the card's
+        effects. Use that order only for a completely identified menu. A
+        material, copied handler or shuffled hand can lack this evidence.
+        """
+        effects = self.commands(ACTIVATE)
+        t = self.tell
+        if len(effects) < 2 or t.conversion_version < 2:
+            return effects
+        times = []
+        for k, _, steps in effects:
+            code, slot = self.now.semantic[k][2:4]
+            if (not slot or len(slot) != 3 or slot[0] != t.me or not code
+                    or any(step.kind == "material_effect" for step in steps)):
+                return effects
+            at = t.slots.get(tuple(slot))
+            if not at or at[0] != self.me:
+                return effects
+            p, zone, i, position = at
+            if zone == wire.HAND and 0 <= i < len(t.field.piles[p, zone]):
+                card = t.field.piles[p, zone][i]
+                if any(x.code == card.code and not x.enabled_at for x in t.field.piles[p, zone]):
+                    return effects  # an indistinguishable copy has no reliable order
+            elif zone in (wire.MZONE, wire.SZONE) and position & wire.OPEN:
+                card = t.field.zones.get((p, zone, i))
+            else:
+                return effects
+            if not card or not card.enabled_at or card.code != self.base(code) or t.field.place(card) != at:
+                return effects
+            times.append(card.enabled_at)
+        # Stable sort preserves commands()'s description order and its
+        # binding of each YGOPro response to the MD action and follow-up.
+        return [row for _, row in sorted(zip(times, effects), key=lambda item: item[0])]
+
     def idle(self):
-        lists, effects, phases = [self.commands(op) for op in IDLE], self.commands(ACTIVATE), self.phases()
+        lists, effects, phases = [self.commands(op) for op in IDLE], self.idle_effects(), self.phases()
         self.say(wire.SELECT_IDLECMD, bytes([self.me]) + b"".join(map(self.listed, lists)) + self.listed(effects, "I", lambda k, text: (text,))
                  + bytes([BATTLE in phases, END in phases, 0]))
         return lambda r: self.command(r, [*lists, effects], {6: phases.get(BATTLE), 7: phases.get(END)})

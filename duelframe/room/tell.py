@@ -81,6 +81,7 @@ class Teller:
         self.extra_display = None
         self.extra_group = self.extra_choice = None
         self.extra_placing = None
+        self.conversion_version = wire.CONVERSION_VERSION
         self.hand_order = {}
         self.top_menu = self.top_choice = self.repeated_top = None
         self.top_closed = False
@@ -848,6 +849,8 @@ class Teller:
             if not active:
                 continue
             cards = [self.field.on(player, z) for z in active]
+            for x in cards:
+                x.enabled_at = 0
             places = [n for x in cards for n in self.field.place(x)]
             self.say(wire.SHUFFLE_SET_CARD, f"2B{len(places)}B{4 * len(cards)}x", location, len(cards), *places)
             if player == self.me:
@@ -870,6 +873,7 @@ class Teller:
             at += [x.code, *(self.field.take(x) or (0, 0, 0, 0))]
         for x, to in zip(cards, places[::-1]):
             self.field.put(x, *to[:2], x.position)
+            x.enabled_at = 0  # swapping places is not evidence of registration order
         self.say(wire.SWAP, "I4BI4B", *at)
 
     def CardFlipTurn(self, k, a, b, c, card):
@@ -894,7 +898,10 @@ class Teller:
             x.back = getattr(self.rows[k], "back_arrival", 0)
         if was != now:
             x.position = now
+            if at[1] < HAND and now & OPEN and not was & OPEN:
+                self.field.enable(x)
             if not now & OPEN:
+                x.enabled_at = 0
                 self.arriving.pop(x, None)
                 self.summon_source.pop(x, None)
             visible = at[1] != BANISHED or at[0] == self.me or now & OPEN
@@ -1963,8 +1970,9 @@ class Teller:
         """The seat's own cards stay in the order they have here: Master Duel does not say which one its hand takes."""
         self.hand_order.pop(a,None)
         pile = self.field.pile(a, HAND)
-        if a != self.me:
-            for x in pile:
+        for x in pile:
+            x.enabled_at = 0  # no individual registration order across a concealed shuffle
+            if a != self.me:
                 x.code = 0
         self.say(wire.SHUFFLE_HAND, f"2B{len(pile)}I", self.player(a), len(pile), *(x.code for x in pile))
 
@@ -2032,6 +2040,9 @@ class Teller:
         if not x or code and x.code not in (0, code):
             self.amended.append(f"player {p}, zone {zone}: {code}, not {x.code if x else 'an empty zone'}")
             x = self.field.zones[key] = Card(code)
+        if (not shown["face_up"] or not x.position & OPEN or not code or code != x.code
+                or bool(x.status & DISABLED) != bool(state.get("negated"))):
+            x.enabled_at = 0  # a snapshot alone cannot date a newly enabled effect
         x.code = code or x.code
         x.position = self.lies(zone, shown["face_up"], shown.get("turned"), code)
         if zone < 7:
@@ -2107,6 +2118,8 @@ class Teller:
         if places is None:
             if zone == HAND:
                 self.hand_order.pop(p,None)
+                for x in pile:
+                    x.enabled_at = 0
             self.amended.append(f"player {p}, zone {zone}: the cards are {codes}, not {[x.code for x in pile]}")
             old, pile[:] = list(pile), []
             for i, code in enumerate(codes):
@@ -2123,6 +2136,8 @@ class Teller:
         turned = False
         for i, (code, k) in enumerate(zip(codes, places)):
             x = pile[k]
+            if zone == HAND and (not code or code != x.code):
+                x.enabled_at = 0
             x.code = code or x.code
             if zone == BANISHED and x.position != (lies := self.lies(zone, i not in down, 0, code)):  # two of one name, one of them face-down
                 x.position, turned = lies, True

@@ -29,6 +29,7 @@ class Card:
     pile_name: int = 0  # name in that pile only
     back: int = 0  # one-based entrance row while banished face-down
     extra_stay: int = 0  # one-based entrance row while in the face-up Extra Deck
+    enabled_at: int = 0  # relative activation order of a witnessed hand or face-up field entry
 
 
 def spot(zone):
@@ -39,6 +40,7 @@ def spot(zone):
 class Field:
     def __init__(self, first):
         self.first = first  # Master Duel's number of the player who goes first, who is YGOPro's player 0
+        self.enable_sequence = 0
         self.zones, self.piles = {}, {(p, location): [] for p in (0, 1) for location in PILES.values()}
         self.left = {}  # the monster that left a zone last: its materials go after it, each on its own
         self.promoted = {}  # public pile order when MD has raised one of several same-print cards
@@ -115,11 +117,21 @@ class Field:
                 self.left[player ^ self.first, sequence] = card
         return at
 
+    def enable(self, card):
+        if not card.code:
+            card.enabled_at = 0
+            return
+        self.enable_sequence += 1
+        card.enabled_at = self.enable_sequence
+
     def put(self, card, player, zone, position, bottom=False):
         """Puts a card that is nowhere to a place, and returns that: on top of a deck or at its bottom, at the end of a pile, but
         before the face-up cards of an Extra Deck where it lies face-down."""
         location, sequence = spot(zone)
         player, card.position = player ^ self.first, position
+        card.enabled_at = 0
+        if location == HAND or sequence is not None and position & OPEN:
+            self.enable(card)
         if sequence is not None:
             self.zones[player, location, sequence] = card
         else:

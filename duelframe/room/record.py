@@ -67,7 +67,7 @@ class Record:
         self.lock, self.log, self.press = threading.Lock(), log, zlib.compressobj(6, zlib.DEFLATED, 31)
         snapshot = catalog.current()
         self(schema=SCHEMA, version=__version__, match=match, duel=duel, begun=time.strftime("%Y-%m-%d %H:%M:%S %z"),
-             terminal_version=int(require_closing),
+             terminal_version=int(require_closing), conversion_version=wire.CONVERSION_VERSION,
              table_id=snapshot.id, table_revision=snapshot.revision, tables=snapshot.files)
 
     def __call__(self, **line):
@@ -166,8 +166,12 @@ def checked_lines(path, broken):
         if i == 0:
             if "table_id" in row and row.get("schema")!=SCHEMA:
                 raise catalog.CatalogError("missing or invalid SDK recording schema")
+            version = row.get("conversion_version", 1)
+            if (type(version) is not int or version not in (1, wire.CONVERSION_VERSION)
+                    or "conversion_version" in row and row.get("schema") != SCHEMA):
+                raise catalog.CatalogError("invalid conversion version")
             catalog.verify_recording(row)
-        elif any(key in row for key in ("schema","table_id","tables","table_revision")):
+        elif any(key in row for key in ("schema","table_id","tables","table_revision","conversion_version")):
             raise catalog.CatalogError("unexpected SDK recording header")
         yield row
 
@@ -177,13 +181,16 @@ def check(path, cards):
     seat, notes, broken, count = None, [], [], dict(requests=0, questions=0, refused=0, failed=0, amended=0, otherwise=0, broken=0)
     head = opening = None
     strict, result_sent, outcome, wins = False, False, None, 0
+    conversion = 1
     for said, done in parts(checked_lines(path, broken)):
         if said is None:
             x = done[0]
             if "schema" in x:
                 strict = x.get("terminal_version") == 1
+                conversion = x.get("conversion_version", 1)
             elif "deck" in x:
                 seat = Seat(cards, x["deck"]["main"], x["deck"]["extra"])
+                seat.teller.conversion_version = conversion
                 opening = None
             elif "left" in x:
                 seat = None

@@ -5,6 +5,10 @@ from __future__ import annotations
 
 from struct import pack
 
+# Local recording metadata only. Older journals bind response indices to
+# their original conversion rules, never to a newly sorted command list.
+CONVERSION_VERSION = 2
+
 DECK, HAND, MZONE, SZONE, GRAVE, REMOVED, EXTRA, OVERLAY = (1 << k for k in range(8))  # where a card is
 OPEN, CLOSED = 5, 10  # how one lies that is no monster on the field: face-up, face-down; a monster: 1, 4 face-up, 8 face-down
 
