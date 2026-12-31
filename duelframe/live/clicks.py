@@ -150,6 +150,7 @@ class PendingClick:
     def __init__(self, prompt, move, tries):
         self.kind, self.signature, self.tries = prompt.kind, prompt.signature, tries
         self.panel = getattr(prompt, "raw_data", {}).get("list_binding")
+        self.confirmation = prompt.raw_data.get("confirmation") if "confirm_text" in move else None
         self.display = prompt.raw_data.get("display_source") if "display" in move else None
         self.indices = ()
         if self.panel and "indices" in move:
@@ -160,6 +161,8 @@ class PendingClick:
 
     def same(self, prompt, tries):
         if prompt.kind != self.kind:
+            return False
+        if self.confirmation is not None and self.confirmation != prompt.raw_data.get("confirmation"):
             return False
         if self.display is not None and self.display != getattr(prompt,"raw_data",{}).get("display_source"):
             return False
@@ -1071,7 +1074,7 @@ class Clicks:
     def _drive(self, ask, rows, plan, want):
         self.rows, begun, tries, odd, was = rows, active_time(self), 0, set(), None
         command_sent = False
-        declaring, submitted_list, delayed = None, False, None
+        declaring, submitted, delayed = None, False, None
         while True:
             if (got := self.answer()) is not None:
                 if not got:
@@ -1087,7 +1090,7 @@ class Clicks:
             now = active_time(self)
             if now - begun > self.patience:
                 raise TimeoutError(f"client did not accept the selected row at {ask}")
-            if submitted_list or self.delivered_zone is not None:
+            if submitted or self.delivered_zone is not None:
                 self.net.pump(0.05)
                 continue
             self.tend()
@@ -1128,7 +1131,7 @@ class Clicks:
                 if not source or declaring is not None and source != declaring:
                     raise RuntimeError("card declaration window changed")
                 declaring = source
-            if (self.simulation or getattr(self,"checking_list",False) and p.kind == "SELECT_LIST"
+            if (self.simulation or "confirm_text" in move or getattr(self,"checking_list",False) and p.kind == "SELECT_LIST"
                     and "indices" in move) and delayed is None:
                 delayed = PendingClick(p, move, tries)
                 if self.simulation and self.simulation.wait(self):
@@ -1162,7 +1165,9 @@ class Clicks:
             # confirmed list is never a second request for the same plan.
             # A native click with conflicting list state cannot certify
             # our choice. Wait for the actual receipt without reissuing it.
-            submitted_list = self.unbound_click or r.ok and (declaring is not None or "display" in move
+            # Filling in a missing text ID after a click cannot create
+            # a second decision. Only a new server request can do that.
+            submitted = self.unbound_click or r.ok and (declaring is not None or "display" in move or "confirm_text" in move
                                        or (self.simulation is not None or self.confirmed_list_click)
                                        and ask[0] == "RunList" and p.kind == "SELECT_LIST" and "indices" in move)
             self.counts["clicked" if r.ok else "click failed"] += 1
@@ -1251,21 +1256,37 @@ class Clicks:
                         and BITS.get(o.meta.get("target_cmd")) == command for o in prompt.options)):
             return uid
 
+    def bound_dialog(self, prompt, text):
+        if not self.pending_dialog or not binary_control(prompt, text):
+            return False
+        raw = prompt.raw_data
+        if raw.get("text_id") == text:
+            return True
+        # A missing data id may only be resolved while the same two
+        # alternatives are pending, addressed to this player, on this HUD.
+        box = self.room.box or {}
+        return bool(self.net.shown and box.get("player") == self.room.me
+                    and box.get("dlgType") == raw.get("dialog_type_id") == 3
+                    and prompt.act_type == 0)
+
     def binary_button(self, prompt, text, index):
         """Pin both controls to this exact question. A missing button
         cannot authorize a generic right click or another dialog."""
-        if not self.pending_dialog or not binary_control(prompt,text) or index not in (0,1):
+        if not self.bound_dialog(prompt,text) or index not in (0,1):
             raise Suspended("unbound confirmation")
-        expected = prompt.signature,prompt.summary
+        publication = prompt.raw_data.get("confirmation")
+        expected = prompt.signature,prompt.summary,publication
         def read():
             self.ours()
             current = self.prompt()
-            if (not self.pending_dialog or not binary_control(current,text)
-                    or expected != (current.signature,current.summary) or self.advanced()):
+            if (not self.bound_dialog(current,text)
+                    or expected != (current.signature,current.summary,current.raw_data.get("confirmation"))
+                    or self.advanced()):
                 raise Suspended("confirmation changed")
             worker = self.a._get_live_roots()[1]
             panel = worker and worker.try_get("confirmDialog")
-            if not address(panel) or panel.try_get("isShowing") is not True:
+            if (not address(panel) or panel.try_get("isShowing") is not True
+                    or publication and address(panel) != publication[2]):
                 raise Suspended("confirmation closed")
             left,right = self.a._find_dialog_confirm_buttons(panel)
             if (not address(left) or not address(right) or address(left)==address(right)
@@ -1436,6 +1457,7 @@ class Clicks:
         return None
 
     def told(self, p):
+        confirmation = p.raw_data.get("confirmation") if p and p.kind == "DIALOG" else None
         return p and dict(
             kind=p.kind,
             dialog=p.dialog_type,
@@ -1445,6 +1467,11 @@ class Clicks:
             max=p.max_select,
             cancelable=p.cancelable,
             summary=p.summary,
+            dialog_source=p.raw_data.get("dialog_source") if p.kind=="DIALOG" else None,
+            dialog_text=p.raw_data.get("text_id") if p.kind=="DIALOG" else None,
+            worker_text=confirmation[1] if confirmation else None,
+            dialog_view=confirmation[0] if confirmation else None,
+            rendered=[bool(v) for v in confirmation[3:]] if confirmation else None,
             options=[] if p.list_type == "BlindSelect" else [
                 dict(i=o.index, t=o.action_type, l=o.label, cid=o.cid, uid=o.uid, pos=o.pos_id, slot=o.slot_index, m=o.meta)
                 for o in p.options
@@ -1477,7 +1504,7 @@ class Clicks:
         api, args = row["api"], list(row["args"])
         if self.pending_dialog:
             if (view == "RunDialog" and a == 3 and api == "dialog" and args in ([0],[1])
-                    and row.get("text_id") == b and binary_control(p,b)):
+                    and row.get("text_id") == b and self.bound_dialog(p,b)):
                 return dict(index=1-args[0],confirm_text=b)
             return None
         if api == "blind" or view == "RunList" and b == 138:

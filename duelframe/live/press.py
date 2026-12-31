@@ -88,11 +88,31 @@ def binary_dialog(hand, ask, rows, plan, want):
 
 
 def binary_control(prompt, text):
-    """A change of panel, text or either button retires the binding."""
-    return bool(prompt and prompt.kind == "DIALOG" and prompt.dialog_type in ("Confirm","YesNo")
-                and prompt.raw_data.get("dialog_source") == "confirmDialog"
-                and prompt.raw_data.get("text_id") == text
-                and [(o.index,o.action_type) for o in prompt.options] == [(0,"dialog"),(1,"dialog")])
+    """Called only for an outstanding binary_dialog with a known response."""
+    if (not prompt or prompt.kind != "DIALOG" or prompt.dialog_type not in ("Confirm","YesNo")
+            or prompt.raw_data.get("dialog_source") != "confirmDialog"
+            or [(o.index,o.action_type) for o in prompt.options] != [(0,"dialog"),(1,"dialog")]):
+        return False
+    cached = prompt.raw_data.get("text_id")
+    if type(text) is not int or not text or type(cached) is not int or cached not in (0,text):
+        return False
+    published = prompt.raw_data.get("confirmation")
+    if not published:
+        return cached == text
+    view,worker,panel,message,left,right = published
+    if not panel or type(worker) is not int or worker not in (0,text):
+        return False
+    if cached == text:
+        return True
+    if view != 55:
+        return False
+    if worker == text:
+        return True
+    # No numeric text is available. Require an active RunDialog with
+    # both real captions and the rendered question, not default labels.
+    return (prompt.dialog_type == "YesNo"
+            and all(isinstance(x,str) and x.strip() for x in (message,left,right))
+            and message == prompt.summary and left.strip() != right.strip())
 
 
 def pending_choices(hand, ask, plan, want):

@@ -2212,6 +2212,15 @@ class MasterDuelReader:
         control = self.notice_button(w,showing_dlg_name)
         notice_identity = (control[0].a,control[1].a) if control else None
         text_id = dlg.try_get("textId", 0) if isinstance(dlg, OwnedRef) else 0
+        # currentDialogData can omit the text number of a rendered
+        # Yes/No question. Keep the worker's publication separate. Only
+        # the local actuator may use the component identity.
+        confirmation = None
+        if showing_dlg_name == "confirmDialog" and dt_name in ("Confirm", "YesNo"):
+            confirmation = (
+                w.try_get("currentViewType"), w.try_get("dlgTextId", 0),
+                showing_dlg_obj.a, ui_msg, ui_left, ui_right,
+            )
         sel_num = dlg.try_any("selNum", "selMax", default=0) if isinstance(dlg, OwnedRef) else 0
         yesno = dlg.try_get("yesno", 0) if isinstance(dlg, OwnedRef) else 0
         pos_mask_summon = dlg.try_get("posMaskSummon", 0) if isinstance(dlg, OwnedRef) else 0
@@ -2501,6 +2510,8 @@ class MasterDuelReader:
                 "ui_msg": ui_msg,
                 "dialog_kind": dialog_kind,
                 "dialog_source": showing_dlg_name,
+                "confirmation": confirmation,
+                "dialog_type_id": dt,
                 "notice_identity": notice_identity,
             },
         )

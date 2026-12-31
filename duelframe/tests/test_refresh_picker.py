@@ -248,6 +248,72 @@ class UpdatedSelection(unittest.TestCase):
             self.assertEqual(h.answer(),())
             self.assertEqual(len(h.net.items),3)
 
+    def test_active_binary_panel_with_a_missing_cache_id(self):
+        from duelframe.live.clicks import PendingClick
+        h = self.hand
+        h.room.box = dict(player=1,dlgType=3)
+        h.net.shown = True
+        ask = ("RunDialog",3,93,0)
+        rows = [dict(api="dialog",args=[v],text_id=93,card_id=0) for v in (1,0)]
+        h.pending_dialog = binary_dialog(h,ask,rows,rows[:1],(RESULT,[1]))
+        opts = [SimpleNamespace(index=i,action_type="dialog") for i in (0,1)]
+        p = SimpleNamespace(kind="DIALOG",dialog_type="YesNo",options=opts,signature="same",
+                act_type=0,summary="Select another card?",
+                raw_data=dict(dialog_source="confirmDialog",text_id=0,dialog_type_id=3))
+        for worker in (0,93):
+            original = 55,worker,810,p.summary,"NO","YES"
+            p.raw_data["confirmation"] = original
+            for answer in (0,1):
+                self.assertEqual(h.move(p,ask,[rows[answer]]),dict(index=answer,confirm_text=93))
+            marker = PendingClick(p,h.move(p,ask,rows[:1]),0)
+            for idx,value in ((0,39),(1,42),(2,0),(3,"Another question")):
+                changed = list(original)
+                changed[idx] = value
+                with patch.dict(p.raw_data, confirmation=tuple(changed)):
+                    self.assertFalse(marker.same(p,0))
+                    if idx!=3 or not worker:
+                        self.assertIsNone(h.move(p,ask,rows[:1]))
+            for source,bad in ((vars(h.net),dict(shown=False)), (h.room.box,dict(player=0)),
+                               (h.room.box,dict(dlgType=2)),(p.raw_data,dict(text_id=42)),
+                               (p.raw_data,dict(dialog_type_id=2)),(vars(p),dict(act_type=4))):
+                with patch.dict(source,bad):
+                    self.assertIsNone(h.move(p,ask,rows[:1]))
+        p.raw_data["confirmation"] = 55,0,810,p.summary,"",""
+        self.assertIsNone(h.move(p,ask,rows[:1]))
+
+    def test_confirm_once_even_if_the_client_publishes_its_text_after_press(self):
+        from collections import Counter
+        h = self.hand
+        h.room.box = dict(player=1,dlgType=3)
+        h.net.shown, h.patience, h.counts, h.say = True, 10, Counter(), Mock()
+        h.advanced, h.agree = Mock(return_value=False), Mock(return_value=False)
+        h.tend, h.ours = Mock(), Mock()
+        rows = [dict(api="dialog",args=[i],text_id=93,card_id=0) for i in (1,0)]
+        def menu(identifier,panel):
+            return SimpleNamespace(kind="DIALOG",dialog_type="YesNo",list_type="",act_type=0,
+                min_select=1,max_select=1,cancelable=True,summary="Next?",signature=str(identifier),
+                options=[SimpleNamespace(index=i,action_type="dialog",label=str(i)) for i in (0,1)],
+                raw_data=dict(dialog_type_id=3,text_id=identifier,dialog_source="confirmDialog",
+                              confirmation=(55,0,panel,"Next?","NO","YES")))
+        want = (RESULT,[1])
+        args = (("RunDialog",3,93,0),rows,rows[:1],want)
+        with patch("duelframe.live.clicks.active",return_value=True),patch("duelframe.live.clicks.active_time",return_value=0):
+            for simulated in (False,True):
+                h.simulation = Mock() if simulated else None
+                if h.simulation:
+                    h.simulation.wait.return_value = False
+                for changed in (False,True):
+                    h.answer = Mock(side_effect=[None,None,None,want])
+                    h.prompt = Mock(side_effect=[menu(0,71),menu(0 if changed else 93,72 if changed else 71)])
+                    h.execute = Mock(return_value=SimpleNamespace(ok=True,message="",steps=[],chosen_label="yes"))
+                    if changed:
+                        h.execute.side_effect = Suspended("changed during hover")
+                        with self.assertRaisesRegex(RuntimeError,"pending selection changed"):
+                            h.do(*args)
+                    else:
+                        self.assertEqual(h.do(*args),want)
+                    h.execute.assert_called_once()
+
     def test_binary_mouse_matches_the_current_question_and_checks_again_on_hover(self):
         h = self.hand
         h.pending_choices,h.pending_dialog = None,True
