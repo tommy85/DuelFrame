@@ -829,10 +829,17 @@ class Teller:
     def under(self, x, host, code=0):
         if x is host:
             raise ValueError("a material needs a distinct Xyz host")
+        # Preserve both address spaces throughout an overlay transfer.
+        # MD reports the old host as the incoming material. The core
+        # moves the old materials individually before moving their host.
+        addresses = ([*host.materials(), x, *x.materials()]
+                     if x.under and self.conversion_version>=3 else None)
         for y in list(x.under):  # what was under it goes along
             self.under(y, host)
         x.code = code or x.code
         was, now = self.field.attach(x, host)
+        if addresses is not None:
+            host.md_under = addresses
         x.extra_stay = x.back = x.arrival = x.pile_name = 0
         x.reason, x.position = UNDER, OPEN
         self.say(wire.MOVE, "I4B4BI", x.code, *(was or (now[0], 0, 0, 0)), *now, UNDER)
@@ -2062,9 +2069,19 @@ class Teller:
             if count is None and not shown["face_up"]:
                 count = max(0, self.board["counts"][p][zone] - 1)
             under = [self.code(card) for card in state.get("under", ())] or [0] * (count or 0)
-            if len(under) != len(x.under) or sorted(under) != sorted(y.code for y in x.under) and any(under):
+            if x.md_under is not None and len(under)==len(x.under):
+                # A masked title does not remove a material or reveal a
+                # new name. Keep the transferred objects in both orders.
+                materials = x.materials()
+                if any(name and item.code not in (0,name) for name,item in zip(under,materials)):
+                    raise ValueError("snapshot disagrees with transferred material")
+                for name,material in zip(under,materials):
+                    if name:
+                        material.code = name
+            elif len(under) != len(x.under) or sorted(under) != sorted(y.code for y in x.under) and any(under):
                 self.amended.append(f"player {p}, zone {zone}: the materials are {under}, not {[y.code for y in x.under]}")
                 x.under = [Card(name, OPEN, UNDER) for name in under]
+                x.md_under = None
         x.status = x.status & PROPER | DISABLED * bool(state.get("negated"))
         x.state = shown, state
         at = self.slots[p, zone, 0] = self.field.place(x)
@@ -2156,6 +2173,7 @@ class Teller:
                 x.position, turned = lies, True
             if not self.attached:
                 x.under = []
+                x.md_under = None
             self.slots[p, zone, i] = *(self.player(p), spot(zone)[0], k), x.position
         if zone == HAND:
             self.hand_order.setdefault(p,{}).update({i:pile[k] for i,k in enumerate(places) if codes[i]})

@@ -167,7 +167,7 @@ def checked_lines(path, broken):
             if "table_id" in row and row.get("schema")!=SCHEMA:
                 raise catalog.CatalogError("missing or invalid SDK recording schema")
             version = row.get("conversion_version", 1)
-            if (type(version) is not int or version not in (1, wire.CONVERSION_VERSION)
+            if (type(version) is not int or not 1<=version<=wire.CONVERSION_VERSION
                     or "conversion_version" in row and row.get("schema") != SCHEMA):
                 raise catalog.CatalogError("invalid conversion version")
             catalog.verify_recording(row)

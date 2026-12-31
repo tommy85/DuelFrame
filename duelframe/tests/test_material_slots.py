@@ -192,3 +192,87 @@ class MaterialPositions(unittest.TestCase):
         opts,_=self.menu()
         self.assertEqual([x["args"] for x in opts], [[0],[1]])
         self.assertFalse(any("material_slot" in r for r in opts))
+
+    def transfer(self, parent=112):
+        t=self.t
+        t.out=[]
+        new=t.field.on(1,6)
+        new.under.clear()
+        new.md_under=None
+        a,b=Card(113),Card(113)
+        old=Card(parent,under=[a,b])
+        t.field.put(old,1,3,1)
+        t.under(old,new)
+        self.assertEqual(new.under,[a,b,old])
+        self.assertEqual([m[0] for m in t.out],[wire.MOVE]*3)
+        return new,old,a,b
+
+    def test_a_transferred_host_and_both_its_copies_keep_their_own_addresses(self):
+        new,old,a,b=self.transfer()
+        self.assertEqual(new.materials(),[old,a,b])
+        q=self.question()
+        self.assertEqual([q.read(bytes([1,k]))[0] for k in range(3)],[2,0,1])
+        for i,card in enumerate([old,a,b],1):
+            self.assertIs(self.t.field.find(1,6,i,card.code),card)
+        self.assertEqual(self.t.field.take(b),(0,132,6,1))
+        self.assertEqual(new.under,[a,old])
+        self.assertEqual(new.materials(),[old,a])
+        self.assertIs(self.t.field.find(1,6,2,113),a)
+        self.t.field.take(old)
+        self.assertIsNone(new.md_under)
+        self.assertEqual(new.under,[a])
+
+    def test_nested_transfers_do_not_need_distinct_names(self):
+        carrier,old,a,b=self.transfer(113)
+        last=Card(112)
+        self.t.field.put(last,1,2,1)
+        self.t.under(carrier,last)
+        self.assertEqual(last.materials(),[carrier,old,a,b])
+        self.assertEqual(last.under,[a,b,old,carrier])
+        self.assertIs(self.t.field.find(1,2,4,113),b)
+        self.t.under(Card(112),last)
+        self.assertEqual([x.code for x in last.materials()],[111,113,113,113,112])
+        self.assertEqual(self.t.field.take(b),(0,132,2,1))
+        self.assertIs(self.t.field.find(1,2,3,113),a)
+
+    def test_public_depth_is_binding_even_after_a_partial_snapshot(self):
+        new,old,a,b=self.transfer()
+        self.t.slots={}
+        shown=dict(card_id=11,face_up=True,overlay=3)
+        self.facts["field"][0]["under"]=[12,13,0]
+        self.t.stands(1,6,shown,self.facts["field"][0])
+        self.assertEqual(new.under,[a,b,old])
+        self.assertEqual(new.materials(),[old,a,b])
+        row = self.menu()[0][1]
+        self.assertEqual(xyz.material_place(self.t,self.facts,row,112),(0,132,6,2))
+        for depth in (1,4):
+            with self.assertRaises(ValueError):
+                self.t.leaving(1<<14 | depth<<6 | 13,113)
+        self.assertEqual(new.materials(),[old,a,b])
+        for expected in (a,b):
+            card=self.t.leaving(1<<14 | 2<<6 | 13,113)
+            self.assertIs(card,expected)
+            self.t.field.take(card)
+        self.assertEqual(new.under,[old])
+
+    def test_a_contradictory_snapshot_does_not_partially_fill_titles(self):
+        new,old,a,b=self.transfer()
+        self.t.slots={}
+        old.code=0
+        with self.assertRaises(ValueError):
+            self.t.stands(1,6,dict(card_id=11,face_up=True,overlay=3),dict(under=[12,13,12]))
+        self.assertEqual([x.code for x in new.materials()],[0,113,113])
+
+    def test_unproved_permutation_or_contradictory_snapshot_is_rejected(self):
+        new,old,a,b=self.transfer()
+        new.md_under=[old,a,a]
+        with self.assertRaises(ValueError):
+            self.question()
+        new.md_under=[a,old,b]
+        with self.assertRaises(ValueError):
+            self.question()
+        self.t.conversion_version=2
+        new,old,a,b=self.transfer()
+        self.assertIsNone(new.md_under)
+        with self.assertRaises(ValueError):
+            self.question()

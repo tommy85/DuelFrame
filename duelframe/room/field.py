@@ -30,6 +30,15 @@ class Card:
     back: int = 0  # one-based entrance row while banished face-down
     extra_stay: int = 0  # one-based entrance row while in the face-up Extra Deck
     enabled_at: int = 0  # public registration order of the initial Extra Deck, hand or field
+    md_under: list | None = None  # same objects as under, when MD assigns different addresses
+
+    def materials(self):
+        """MD addresses the former host before its transferred materials."""
+        if self.md_under is None:
+            return self.under
+        if len(self.md_under)!=len(self.under) or set(self.md_under)!=set(self.under):
+            raise ValueError("invalid transfer of Xyz materials")
+        return self.md_under
 
 
 def spot(zone):
@@ -63,8 +72,13 @@ class Field:
             if not index:
                 return card
             hosts = [x for x in (card, self.left.get((player, zone))) if x]
-            cards = next((x.under for x in hosts if any(y.code == code for y in x.under)), hosts[0].under if hosts else [])
+            host = next((x for x in hosts if any(y.code==code for y in x.under)),hosts[0] if hosts else None)
+            cards = host.materials() if host else []
             index -= 1
+            if host and host.md_under is not None:
+                if not 0<=index<len(cards) or code and cards[index].code not in (0,code):
+                    raise ValueError("departure disagrees with transferred material")
+                return cards[index]
         else:
             cards = self.pile(player, zone)
             order = self.promoted.get((player ^ self.first, PILES[zone]))
@@ -104,6 +118,10 @@ class Field:
         if location & OVERLAY:
             host = pile[sequence] if pile is not None else self.zones[player, location & ~OVERLAY, sequence]
             del host.under[index]
+            if host.md_under is not None:
+                host.md_under.remove(card)
+                if host.md_under==host.under:
+                    host.md_under = None
         elif pile is not None:
             del pile[sequence]
             if location == EXTRA:
@@ -151,6 +169,8 @@ class Field:
         """Puts a card under a monster, and returns where it was and where it is."""
         was = self.take(card)
         host.under.append(card)
+        if host.md_under is not None:
+            host.md_under.append(card)
         return was, self.place(card)
 
     def slots(self, player, zone, codes, *, down=None):

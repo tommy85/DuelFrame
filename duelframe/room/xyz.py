@@ -112,7 +112,7 @@ def choose_host(proof, now, facts, reader, convert, teller):
         if (len(stacks) != 1 or not isinstance(stacks[0],list) or len(stacks[0]) != len(host.under)
                 or any(type(mid) is not int or mid < 0 or (mid and not teller.code(mid))
                        or (mid and obj.code and teller.code(mid) != obj.code)
-                       for mid,obj in zip(stacks[0],host.under))):
+                       for mid,obj in zip(stacks[0],host.materials()))):
             return False
     return bool(seen)
 
@@ -134,6 +134,13 @@ def material_place(teller, facts, row, code):
             or not depth <= len(stacks[0]) == len(host.under)
             or stacks[0][depth-1] != row["card_id"]):
         raise ValueError("material list disagrees with its host")
+    if host.md_under is not None:
+        # A transfer is a permutation of actual cards, even when every
+        # title is identical. Validate the visible snapshot before using it.
+        materials = host.materials()
+        if any(mid and teller.code(mid)!=card.code for mid,card in zip(stacks[0],materials)):
+            raise ValueError("material transfer disagrees with the public stack")
+        return teller.field.place(materials[depth-1])
     positions = [i for i,x in enumerate(host.under) if x.code == code]
     shown = [i for i,mid in enumerate(stacks[0]) if teller.code(mid) == code]
     if len(positions) != len(shown) or (len(shown)>1 and shown != positions):

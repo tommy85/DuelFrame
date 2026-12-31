@@ -53,6 +53,13 @@ class ChooseHost(unittest.TestCase):
         with self.assertRaises(ValueError):
             q.read(bytes([1,1]))
 
+    def test_host_is_checked_in_master_duel_addresses_after_transfer(self):
+        host=self.t.field.on(1,6)
+        host.md_under=list(reversed(host.under))
+        self.assertFalse(self.matches())
+        self.facts["field"][0]["under"].reverse()
+        self.assertTrue(self.matches())
+
     def test_requires_the_accepted_source_and_same_resolving_link(self):
         for target,field,value in (
                 (self.reader,"yes",False),(self.t,"conversion_version",1),(self.t,"disabled",{1}),

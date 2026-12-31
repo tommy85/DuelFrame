@@ -183,10 +183,12 @@ class CommandOrder(unittest.TestCase):
             saved(over=None)
             head = next(record.checked_lines(saved.path,[]))
             self.assertEqual(head["conversion_version"],wire.CONVERSION_VERSION)
-            for v in (True,0,3,"2",None):
+            for v in (True,0,-1,wire.CONVERSION_VERSION+1,"2",None):
                 with patch.object(record,"lines",return_value=iter([dict(head,conversion_version=v)])):
                     with self.assertRaises(catalog.CatalogError):
                         list(record.checked_lines(saved.path,[]))
+            with patch.object(record,"lines",return_value=iter([dict(head,conversion_version=2)])):
+                self.assertEqual(next(record.checked_lines(saved.path,[]))["conversion_version"],2)
             with patch.object(record,"lines",return_value=iter([head,{"conversion_version":1}])):
                 with self.assertRaises(catalog.CatalogError):
                     list(record.checked_lines(saved.path,[]))
