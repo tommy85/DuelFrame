@@ -120,9 +120,9 @@ public sealed class DesktopPlugin : MelonMod
 
     void Room(object worker)
     {
-        if (link!.Pending() is not { } command || command.seq <= consumed) return;
+        if (game == null || link == null || link.Pending() is not { } command || command.seq <= consumed) return;
         var observed = prompt;
-        var sample = observed == null ? null : game!.CaptureOrder(worker, observed, command);
+        var sample = observed == null ? null : game.CaptureOrder(worker, observed, command);
         var panel = command.question == null ? null : Game.ReadConfirmation(worker);
         string? question = panel?.Message;
         if (observed == null || sample == null || !sample.Ready ||
@@ -132,7 +132,7 @@ public sealed class DesktopPlugin : MelonMod
             var state = new { command.seq, prompt = prompt?.Name, kind = prompt?.A,
                 view = sample?.Frame.window, type = sample?.Frame.subtype,
                 count = sample?.Frame.choices.Count, ready = sample?.Ready ?? false,
-                disclosed = game!.HasOpenHand, sameB = prompt?.B == command.b, sameC = prompt?.C == command.c,
+                disclosed = game.HasOpenHand, sameB = prompt?.B == command.b, sameC = prompt?.C == command.c,
                 sameText = command.question == question, hasText = !string.IsNullOrWhiteSpace(question),
                 sameAction = sample?.Frame.choices.Any(x => x.api == command.row.api && x.args.SequenceEqual(command.row.args)),
                 sameLabel = sample?.Frame.choices.Any(x => x.card_id == command.row.card_id) };

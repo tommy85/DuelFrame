@@ -214,7 +214,7 @@ def game_deck(reader, actuator, mode, *, display=None, queue=None):
     return recipe
 
 
-def active_deck(mode, *, bind_queue=None):
+def active_deck(mode, *, bind_queue=None, on_name=None):
     """Take one read-only snapshot. No deck navigation or input automation."""
     from contextlib import closing
     from ..windows.reader import MasterDuelReader
@@ -222,6 +222,8 @@ def active_deck(mode, *, bind_queue=None):
 
     with closing(MasterDuelReader()) as reader:
         def display(row):
+            if on_name:
+                on_name(row["name"])
             print(json.dumps(row, ensure_ascii=False), flush=True)
 
         driver = MasterDuelActuator(reader)

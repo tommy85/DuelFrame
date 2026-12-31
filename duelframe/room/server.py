@@ -113,10 +113,10 @@ class Duel:
         self.history = self.projection = None
         if sdk == "1.9" and observation is None:
             self.projection = 2
-        elif sdk == "1.9.1" and observation == "3":
-            self.history = seat_history()
+        elif sdk == "1.9.1" and observation in ("3","4"):
+            self.history = seat_history(int(observation))
             if self.history is not None:
-                self.projection = 3
+                self.projection = int(observation)
 
     def trace(self, activity, messages, response=None):
         if self.projection is None:

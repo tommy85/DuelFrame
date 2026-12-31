@@ -1719,12 +1719,27 @@ class Teller:
             i, = eligible
             return [*order[:i],*order[i+1:],order[i]]
 
-    def raised_grave(self, p, visible):
+    def raised_grave(self, p, visible, exits=()):
         pile = self.field.pile(p,GRAVE)
         order = self.observed_order(p,GRAVE)
-        if len(order) == len(pile) and set(order) == set(pile):
-            if raised := self.highlight_order(order,visible):
-                self.field.promoted[self.player(p),wire.GRAVE] = raised
+        if len(order) != len(pile) or set(order) != set(pile):
+            return
+        remaining = order
+        if exits:
+            left = dict(exits)
+            if (len(left) != len(exits) or len({x.arrival for x in order}) != len(order)
+                    or any(x.arrival in left and (not x.position & OPEN or self.code(left[x.arrival]) != x.code)
+                           for x in order)):
+                return
+            remaining = [x for x in order if x.arrival not in left]
+            if len(remaining)+len(left) != len(order):
+                return
+        raised = self.highlight_order(remaining,visible)
+        if raised and (not exits or raised != remaining):
+            # The removed cards still exist here. Lift exactly one proved
+            # survivor and let the subsequent callbacks remove the others.
+            target = raised[-1]
+            self.field.promoted[self.player(p),wire.GRAVE] = [x for x in order if x is not target]+[target]
 
     def selected_after_hand(self, k, owner, hand):
         """An open hand card is followed by a deck selection and
@@ -1802,8 +1817,9 @@ class Teller:
         if c == 1 and not selected and not display:
             for item in rows:
                 order = getattr(item,"grave_order",())
-                if order and item == ["CardLockon",item[1],GRAVE | (len(order)-1)<<8,1,0]:
-                    self.raised_grave(item[1],order)
+                exits = getattr(item,"grave_exits",())
+                if order and item == ["CardLockon",item[1],GRAVE | (len(order)+len(exits)-1)<<8,1,0]:
+                    self.raised_grave(item[1],order,exits)
         if (c != 2 or b & 255 != DECK or selected or display
                 or self.top_menu is not None and self.top_menu.owner != a):
             self.top_menu = self.top_choice = None

@@ -1,12 +1,13 @@
 """Toss history is scoped to the active list and settled games."""
 import json
+import io
 import sqlite3
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from duelframe.live.history import History
+from duelframe.live.history import History, main, recent_decks
 
 
 class TossResults(unittest.TestCase):
@@ -36,6 +37,10 @@ class TossResults(unittest.TestCase):
             "unknown": dict(won=1, lost=0, drawn=0, games=1)})
         self.assertEqual(state["deck"]["tails"], 3)
         self.assertEqual(state["deck"]["games"], 5)
+        old = recent_decks(self.path, "room")
+        self.assertEqual(len(old["lists"]), 2)
+        self.assertEqual(old["lists"][1]["name"], "")
+        self.assertEqual(old["lists"][1]["by_toss"], state["by_toss"])
         for key in ("won", "lost", "drawn", "games"):
             self.assertEqual(sum(group[key] for group in state["by_toss"].values()), state["deck"][key])
 
@@ -55,3 +60,38 @@ class TossResults(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.history.update("a", "tails", "Win")
         self.assertEqual(self.history.update(), {**state, "toss": None, "result": None})
+
+    def test_last_twenty_distinct_lists_count_real_starts_and_keep_earlier_data(self):
+        self.assertEqual(recent_decks(self.path, "room")["lists"], [])
+        self.assertFalse(self.path.exists())
+        for i in range(23):
+            record = History(self.path, "room", str(i), "My deck " + str(i))
+            record.update(str(i), "heads", "Lose")
+        History(self.path, "solo", "22", "Other mode").update("s", result="Draw")
+        History(self.path, "room", "not-played", "Ignore").update()
+        History(self.path, "room", "3", "  New\r\nName  ").update()
+        rows = recent_decks(self.path, "room")["lists"]
+        self.assertEqual([d["deck_key"] for d in rows], list(map(str,range(22,2,-1))))
+        self.assertEqual(rows[-1]["name"], "New Name")
+        self.assertEqual(rows[0]["name"], "My deck 22")
+        self.assertEqual(recent_decks(self.path, "solo")["lists"][0]["name"], "Other mode")
+        played = History(self.path, "room", "0")
+        played.update("again", "tails", "Win")
+        played.update("again", "tails", "Win")
+        latest = recent_decks(self.path, "room")["lists"][0]
+        self.assertEqual(latest["name"], "My deck 0")
+        self.assertEqual(latest["recent"], ["Win", "Lose"])
+        self.assertEqual(latest["by_toss"]["heads"]["lost"], 1)
+        self.assertEqual(latest["by_toss"]["tails"]["won"], 1)
+        self.assertEqual(latest["deck"]["games"], 2)
+
+    def test_recent_command_is_offline_and_does_not_disclose_names_in_live_events(self):
+        record = History(self.path, "room", "deck", "対戦 Deck A")
+        with redirect_stdout(io.StringIO()) as output:
+            record.report("test", "heads", "Draw")
+        self.assertNotIn("Deck A", output.getvalue())
+        digest = self.path.read_bytes()
+        with redirect_stdout(io.StringIO()) as output:
+            main(["--recent", "--mode", "room", "--history", str(self.path)])
+        self.assertEqual(json.loads(output.getvalue())["lists"][0]["name"], "対戦 Deck A")
+        self.assertEqual(digest, self.path.read_bytes())

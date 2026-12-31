@@ -223,14 +223,15 @@ def main(argv=None):
     while not args.stop.exists():
         game += 1
         say("opening", dict(game=game, mode=args.mode, output=args.output, continuous=args.continuous))
+        names = []
         if fixed is not None:
             deck = fixed
         elif args.mode == "ranked":
-            deck = active_deck(args.mode, bind_queue=lambda kind: bind_ranked(args, kind))
+            deck = active_deck(args.mode, bind_queue=lambda kind: bind_ranked(args, kind), on_name=names.append)
         else:
-            deck = active_deck(args.mode)
+            deck = active_deck(args.mode, on_name=names.append)
         service = Service(args.server, deck=deck)
-        args.history = History(args.history_path, args.mode, service.deck_key)
+        args.history = History(args.history_path, args.mode, service.deck_key, names[0] if names else None)
         args.history.report()
         if args.mode != "ranked":
             service.prepare(args.server, deck)

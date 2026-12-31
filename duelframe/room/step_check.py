@@ -141,14 +141,15 @@ def compare(entries, requests, receipts, end, cards):
                 pending[seq] = request, row
             sdk = entry.get("sdk") or {}
             version = sdk.get("projection", 1)
-            require(type(version) is int and (version in (2,3) or "projection" not in sdk),
+            require(type(version) is int and (version in (2,3,4) or "projection" not in sdk),
                     "unsupported SDK exchange projection")
             if projection is None and any("news" in step for step in current):
                 projection = version
-                if version == 3:
-                    history = seat_history()
-                    require(history is not None, "SDK 1.9.1 history required for this trace")
-            require(not any("news" in step for step in current) or (version == 3) == (projection == 3),
+                if version in (3,4):
+                    history = seat_history(version)
+                    require(history is not None, f"SDK 1.9.1 history projection {version} required for this trace")
+            require(not any("news" in step for step in current) or version == projection
+                    or version in (1,2) and projection in (1,2),
                     "SDK exchange projection changed during game")
             expected = batches(current, original=version == 1, history=history)
             answers = sum(b["response"] is not None for b in expected)

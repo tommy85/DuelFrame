@@ -1,0 +1,156 @@
+// Build with the Windows .NET Framework x64 compiler. Run against the packaged EXE.
+// No game, listener, registry changes or live settings are needed.
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Threading;
+using System.Windows.Forms;
+using Data = System.Collections.Generic.Dictionary<string, object>;
+
+internal static class HistorySmoke
+{
+    static Form form;
+    static Type type;
+    const BindingFlags Member = BindingFlags.NonPublic | BindingFlags.Instance;
+
+    static T Field<T>(string name)
+    {
+        return (T)type.GetField(name, Member).GetValue(form);
+    }
+
+    static void Call(string name, params object[] args)
+    {
+        type.GetMethod(name, Member).Invoke(form, args);
+    }
+
+    static void Check(bool ok, string message)
+    {
+        if (!ok) throw new Exception(message);
+    }
+
+    static Data Results(int won, int lost, int draw)
+    {
+        return new Data { {"won",won}, {"lost",lost}, {"drawn",draw}, {"games",won+lost+draw} };
+    }
+
+    static Data Scores(string key, bool other)
+    {
+        var stats = other ? Results(1,0,0) : Results(2,2,1);
+        stats["heads"] = other ? 1 : 2;
+        stats["known"] = other ? 1 : 6;
+        stats["started"] = other ? 1 : 7;
+        return new Data {
+            {"deck_key",key}, {"name","My deck"}, {"last","2026-01-09"}, {"deck",stats},
+            {"by_toss", new Data {
+                {"heads",other ? Results(1,0,0) : Results(1,0,1)},
+                {"tails",other ? Results(0,0,0) : Results(1,2,0)},
+                {"unknown",Results(0,0,0)} }},
+            {"recent",other ? new[] { "Win" } : new[] { "Draw","Lose","Win" }}
+        };
+    }
+
+    static void Capture(string folder, string stem, int page)
+    {
+        var pages = Field<List<Panel>>("pages");
+        for (int i = 0; i < pages.Count; ++i) pages[i].Visible = i == page;
+        Application.DoEvents();
+        using (var image = new Bitmap(pages[page].Width, pages[page].Height))
+        {
+            pages[page].DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
+            image.Save(Path.Combine(folder, stem + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+        }
+    }
+
+    static void Show(string language, bool solo, string folder)
+    {
+        Call("SelectMode", solo ? 1 : 0);
+        var live = Scores("a0000001",false);
+        live["mode"] = solo ? "solo" : "room";
+        live["selected"] = new Data { {"won",3}, {"lost",6}, {"drawn",1}, {"games",10}, {"known",10}, {"heads",5}, {"started",11} };
+        live["overall"] = new Data { {"known",21}, {"heads",13} };
+        live["result"] = null;
+        var snapshot = new Data(live);
+        snapshot["lists"] = new[] { live, Scores("a0000002",true) };
+        type.GetField("recentScores",Member).SetValue(form,snapshot);
+        Field<Label>("activeDeck").Text = "My deck";
+        Call("ShowHistory",live);
+        var picker = Field<ComboBox>("historyDeck");
+        var values = Field<Label[]>("metricValue");
+        var details = Field<Label[]>("metricDetail");
+        var summary = Field<Label>("quickStats");
+        string original = summary.Text;
+        Check(picker.Items.Count == 2 && picker.SelectedIndex == 0, "Current list duplicated");
+        Check(values[0].Text == "40.0%" && original.Contains("40.0%"), "Deck win rate");
+        Capture(folder, language + (solo ? "-solo" : "-room"),4);
+        for (int i=3; i<6; ++i) Check(values[i].Visible == !solo, "Toss visibility");
+        if (solo)
+        {
+            Check(values[1].Text == "30.0%" && !original.Contains("\n"), "Solo results");
+        }
+        else
+        {
+            Check(values[1].Text == "33.3%" && values[3].Text == "50.0%" && values[4].Text == "33.3%"
+                && values[5].Text == "\u2014", "Toss split");
+            Check(original.Contains("50.0%") && original.Contains("33.3%") && original.Contains("\n"), "Quick split");
+            Check(details[3].Text.StartsWith("1 ") && details[3].Text.Contains("0 "), "Heads counts");
+            Check(details[4].Text.StartsWith("1 ") && details[4].Text.Contains("2 "), "Tails counts");
+            foreach (var line in original.Split('\n'))
+                Check(TextRenderer.MeasureText(line.Trim(),summary.Font).Width <= summary.Width, "Clipped quick statistics");
+            Capture(folder, language+"-summary",0);
+        }
+        picker.SelectedIndex = 1;
+        Check(values[0].Text == "100.0%" && original == summary.Text, "Historical deck changed live summary");
+        Check(Field<Label[]>("past")[1].Text == "\u00b7", "Stale recent game");
+        picker.SelectedIndex = 0;
+        Check(values[0].Text == "40.0%", "Return to live deck");
+    }
+
+    [STAThread]
+    static void Main(string[] args)
+    {
+        Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
+        Application.EnableVisualStyles();
+        type = Assembly.LoadFrom(Path.GetFullPath(args[0])).GetType("DuelFrame.Studio",true);
+        var settings = type.GetField("SettingsFile",BindingFlags.NonPublic|BindingFlags.Static);
+        var original = settings.GetValue(null);
+        string profile = Path.GetTempFileName();
+        Directory.CreateDirectory(args[1]);
+        try
+        {
+            File.WriteAllText(profile,"{}");
+            settings.SetValue(null,profile);
+            form = (Form)Activator.CreateInstance(type);
+            form.StartPosition = FormStartPosition.Manual;
+            form.Location = new Point(-3000,0);
+            form.Show();
+            var prior = new Dictionary<Control,string>();
+            foreach (string lang in new[] {"zh","en"})
+            {
+                Field<ComboBox>("language").SelectedIndex = lang == "en" ? 1 : 0;
+                var tips = Field<ToolTip>("outputTips");
+                var controls = new List<Control>(Field<Button[]>("output"));
+                controls.Add(Field<CheckBox>("simulate"));
+                foreach (var c in controls)
+                {
+                    string help = tips.GetToolTip(c);
+                    Check(help.Length >= 20 && help == tips.GetToolTip(c.Parent)
+                        && help == c.AccessibleDescription && (!prior.ContainsKey(c) || prior[c] != help),
+                        "Missing output help or stale language");
+                    prior[c] = help;
+                }
+                Show(lang,false,args[1]);
+                Show(lang,true,args[1]);
+            }
+            Console.WriteLine("Room and Solo, history picker, current win rates and bilingual tooltips passed.");
+        }
+        finally
+        {
+            if (form != null) form.Dispose();
+            settings.SetValue(null,original);
+            File.Delete(profile);
+        }
+    }
+}

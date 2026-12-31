@@ -44,6 +44,7 @@ namespace DuelFrame
                 nav[i].FlatAppearance.MouseOverBackColor = Slate;
                 pages[i].Visible = i == n;
             }
+            if (n == 4) LoadRecentDecks();
         }
 
         void PlayPage()

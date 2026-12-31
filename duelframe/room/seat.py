@@ -246,6 +246,7 @@ class PublicMove(list):
     selected_display = None
     highlighted_arrival = 0
     grave_order = ()
+    grave_exits = ()
     grave_display = False
     display_at = None
 
@@ -257,8 +258,9 @@ class PublicMove(list):
 
 def grave_highlights(rows, facts, counts):
     """Keep the public order at a lone unnamed highlight across deferred
-    prompts. A later append can be removed from that observation, but
-    an intervening departure or a second promotion would be ambiguous.
+    prompts. Later appends form a verifiable suffix. A named promotion
+    can be removed from the comparison only if that exact stay then
+    leaves, preserving the relative order of all the other survivors.
     """
     from ..shadow.ledger import place
     names = facts.get("pile_names")
@@ -274,7 +276,7 @@ def grave_highlights(rows, facts, counts):
             continue
         k, = marks
         n = (rows[k][2]>>8)+1
-        if not 1 < n <= counts[p]:
+        if n <= 1:
             continue
         pile, numbered = {}, set()
         for item in names:
@@ -294,22 +296,39 @@ def grave_highlights(rows, facts, counts):
         if len(pile) != counts[p]:
             continue
         size = n
+        appended, raised, left = [], {}, {}
         for move in rows[k+1:]:
             event,addr,old,new,mid = move
             if event == "CardMove":
                 if place(old)[:2] == (p,GRAVE):
-                    break
-                if place(new)[:2] == (p,GRAVE):
-                    if (size >= counts[p] or new>>14 != 1 or place(new)[2] != size or pile[size][0] != mid
-                            or pile[size][1] and pile[size][1] != getattr(move,"arrival",0)):
+                    entry = getattr(move,"entry",0)
+                    if (not entry or not mid or raised.get(entry) != mid
+                            or old>>14 != 1 or place(old)[2] != size-1):
                         break
+                    left[entry] = raised.pop(entry)
+                    size -= 1
+                if place(new)[:2] == (p,GRAVE):
+                    if new>>14 != 1 or place(new)[2] != size or not mid:
+                        break
+                    appended.append((mid,getattr(move,"arrival",0)))
                     size += 1
+            elif event == "CardHappen" and place(addr)[:2] == (p,GRAVE):
+                entry = getattr(move,"source_entry",0)
+                if (not entry or not mid or entry in left or entry in raised
+                        or addr>>14 != 1 or place(addr)[2] != size-1
+                        or any(serial == entry for _,serial in appended)):
+                    break
+                raised[entry] = mid
             elif (event == "CardLockon" and (addr & 1,old & 255)==(p,GRAVE)
-                  or event in ("CardHappen","CardFlipTurn") and place(addr)[:2]==(p,GRAVE)):
+                  or event in ("Begins","CardFlipTurn") and place(addr)[:2]==(p,GRAVE)):
                 break
         else:
-            if size == counts[p]:
-                yield k,tuple(pile[i] for i in range(n))
+            kept = n-len(left)
+            if (size != counts[p] or kept < 2 or raised or left.keys() & numbered
+                    or any(pile[i][0] != mid or pile[i][1] and pile[i][1] != serial
+                           for i,(mid,serial) in enumerate(appended,kept))):
+                continue
+            yield k,tuple(pile[i] for i in range(kept)),tuple(left.items())
 
 
 class Standing(md.Standing):
@@ -407,9 +426,10 @@ class Standing(md.Standing):
                         else:
                             row.prior_card, row.entry = concealed[at], move
                         rows[at-start] = row
-                for k,order in grave_highlights(rows[first-start:],facts,history.grave_size):
+                for k,order,exits in grave_highlights(rows[first-start:],facts,history.grave_size):
                     row = PublicMove(rows[first-start+k])
                     row.grave_order = order
+                    row.grave_exits = exits
                     rows[first-start+k] = row
                 facts = dict(facts, log=rows)
         result = super().hear(facts)

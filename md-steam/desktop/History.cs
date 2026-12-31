@@ -9,7 +9,7 @@ namespace DuelFrame
     internal sealed partial class Studio
     {
         readonly Label quickStats = new Label();
-        Label historyDeck, historyTitle, historySource, historyNote, historyRecent;
+        Label historyTitle, historySource, historyNote, historyRecent;
         readonly Label[] metricTitle = new Label[6], metricValue = new Label[6], metricDetail = new Label[6];
         readonly Label[] past = new Label[10];
 
@@ -17,7 +17,11 @@ namespace DuelFrame
         {
             var p = pages[4];
             historyTitle = TextAt(p, "", 24, 10, 520, 23, 13, Muted, true);
-            historyDeck = TextAt(p, "", 24, 34, 513, 34, 19, Ink, true);
+            Place(p, historyDeck, 24, 34, 517, 32);
+            historyDeck.DropDownStyle = ComboBoxStyle.DropDownList;
+            historyDeck.Font = Face(15, true);
+            historyDeck.MaxDropDownItems = 12;
+            historyDeck.SelectedIndexChanged += delegate { RenderSelection(); };
             Work(p, "刷新当前卡组", 558, 23, 162, () => Run("stats", new List<string>()), false);
             for (int i = 0; i < metricValue.Length; i++)
             {
@@ -45,16 +49,22 @@ namespace DuelFrame
 
         void ResetHistory()
         {
+            activeScores = null;
             quickStats.Text = "";
-            historyTitle.Text = HistoryMode() + T("    /    当前卡组", "    /    Selected deck");
-            historyDeck.Text = T("在游戏中选择卡组后点击刷新", "Select a deck in the game, then refresh");
-            metricTitle[0].Text = T("当前卡组胜率", "Deck win rate");
+            outputTips.SetToolTip(quickStats, "");
+            UpdateDeckList(false);
+        }
+
+        void ClearMetrics()
+        {
+            historyTitle.Text = HistoryMode() + T("    /    最近使用的卡组", "    /    Recent decks");
+            metricTitle[0].Text = T("卡组胜率", "Deck win rate");
             bool solo = Mode == "solo";
-            metricTitle[1].Text = solo ? T("单人关卡总胜率", "All Solo decks") : T("当前卡组正面率", "Heads with this deck");
-            metricTitle[2].Text = solo ? T("当前卡组已开局", "Starts with this deck") : T("本模式正面率", "Heads in this mode");
-            metricTitle[3].Text = T("当前卡组 · 正面胜率", "Deck win rate · Heads");
-            metricTitle[4].Text = T("当前卡组 · 反面胜率", "Deck win rate · Tails");
-            metricTitle[5].Text = T("当前卡组 · 硬币未确认", "Deck win rate · Unknown");
+            metricTitle[1].Text = solo ? T("单人关卡总胜率", "All Solo decks") : T("卡组正面率", "Heads with this deck");
+            metricTitle[2].Text = solo ? T("卡组已开局", "Starts with this deck") : T("本模式正面率", "Heads in this mode");
+            metricTitle[3].Text = T("硬币正面 · 胜率", "Deck win rate · Heads");
+            metricTitle[4].Text = T("硬币反面 · 胜率", "Deck win rate · Tails");
+            metricTitle[5].Text = T("硬币未确认 · 胜率", "Deck win rate · Unknown");
             for (int i = 0; i < metricValue.Length; i++)
             {
                 metricValue[i].Text = "—";
@@ -95,11 +105,33 @@ namespace DuelFrame
         void ShowHistory(Data data)
         {
             if ((string)data["mode"] != Mode) return;
-            ResetHistory();
+            bool preserveSelection = activeScores != null;
+            activeScores = data;
+            RenderMetrics(data);
+            // Only the live list may update the shortcut on the Controls page.
+            int games = Number(ObjectAt(data, "deck"), "games");
+            quickStats.Text = String.Format(T("总胜率 {0}  ·  {1} 局", "Win rate {0}  ·  {1} games"), metricValue[0].Text, games);
+            outputTips.SetToolTip(quickStats, "");
+            if (Mode != "solo")
+            {
+                quickStats.Text += Environment.NewLine + String.Format(
+                    T("正面胜率 {0}   反面胜率 {1}", "Win %   Heads {0}   Tails {1}"), metricValue[3].Text, metricValue[4].Text);
+                outputTips.SetToolTip(quickStats, metricTitle[1].Text + " " + metricValue[1].Text + Environment.NewLine
+                    + String.Format(T("开局 {0} 局", "{0} starts"), Number(ObjectAt(data, "deck"), "started")) + "    "
+                    + metricDetail[1].Text + Environment.NewLine + T("按选择权统计，详见战绩统计。", "See Duel stats for the full breakdown."));
+            }
+            if (data["result"] != null)
+                Write(HistoryMode() + "    " + metricDetail[0].Text + T("    胜率 ", "    Win rate ") + metricValue[0].Text);
+            UpdateDeckList(preserveSelection);
+            if (pageIndex == 4) LoadRecentDecks();
+        }
+
+        void RenderMetrics(Data data)
+        {
+            ClearMetrics();
             var deck = ObjectAt(data, "deck");
             var all = ObjectAt(data, "overall");
             int games = Number(deck, "games");
-            historyDeck.Text = activeDeck.Text;
             historyTitle.Text += String.Format(T("    /    已结算 {0} 局", "    /    {0} completed"), games);
             WinMetric(0, deck);
             var selected = ObjectAt(data, "selected");
@@ -123,8 +155,6 @@ namespace DuelFrame
                 historySource.Text = String.Format(T("全部线上对局    正面 {0} / {1}    {2}", "All online modes    Heads {0} / {1}    {2}"),
                     Number(all, "heads"), Number(all, "known"), Ratio(Number(all, "heads"), Number(all, "known")));
             }
-            quickStats.Text = String.Format(T("胜率 {0}  ·  {1} 局", "Win rate {0}  ·  {1} games"), metricValue[0].Text, games);
-            if (Mode != "solo") quickStats.Text += Environment.NewLine + T("卡组硬币正面 ", "Heads with deck ") + metricValue[1].Text;
             object[] recent = Items(data, "recent");
             for (int i = 0; i < Math.Min(recent.Length, past.Length); i++)
             {
@@ -133,8 +163,6 @@ namespace DuelFrame
                 past[i].BackColor = won ? Mint : lost ? Color.FromArgb(252, 232, 226) : Paper;
                 past[i].ForeColor = won ? Accent : lost ? Color.FromArgb(153, 65, 14) : Ink;
             }
-            if (data["result"] != null)
-                Write(HistoryMode() + "    " + metricDetail[0].Text + T("    胜率 ", "    Win rate ") + metricValue[0].Text);
         }
     }
 }

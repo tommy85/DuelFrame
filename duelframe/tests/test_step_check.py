@@ -147,7 +147,7 @@ class Trace(unittest.TestCase):
             self.compare()
         messages.pop(0)
         self.compare()
-        sdk["projection"] = 4
+        sdk["projection"] = 5
         with self.assertRaisesRegex(ValueError, "unsupported SDK exchange"):
             self.compare()
 
@@ -162,7 +162,7 @@ class Trace(unittest.TestCase):
 
     def test_history_projection_preserves_the_recorded_contract_and_deck_positions(self):
         from duelframe.room.samples import seat_history
-        if seat_history() is None:
+        if seat_history(3) is None:
             self.skipTest("streaming SDK required")
         group = "1f000002" + struct.pack("<I3BI3B",77,1,1,4,33,1,1,2).hex()
         ordered = "1f000002" + struct.pack("<I3BI3B",33,1,1,0,77,1,1,1).hex()
@@ -190,6 +190,24 @@ class Trace(unittest.TestCase):
         first["batches"][0]["messages"].pop(1)
         self.assertEqual(self.compare()["messages"],5)
         second["projection"] = 2
+        with self.assertRaisesRegex(ValueError,"projection changed"):
+            self.compare()
+
+    def test_a_new_trace_cannot_switch_formats_or_retain_hidden_deck_slots(self):
+        from duelframe.room.samples import seat_history
+        if seat_history(4) is None:
+            self.skipTest("projection 4 required")
+        for i in (1,3):
+            self.entries[i]["sdk"]["projection"] = 4
+        move = "32" + struct.pack("<I8BI",0,1,1,6,8,1,2,1,10,0).hex()
+        self.questions[1][1][0]["news"].insert(0,move)
+        batch = self.entries[3]["sdk"]["batches"][0]["messages"]
+        batch.insert(0,move)
+        with self.assertRaisesRegex(ValueError,"SDK exchange mismatch"):
+            self.compare()
+        batch[0] = "32" + struct.pack("<I8BI",0,1,1,0,8,1,2,1,10,0).hex()
+        self.assertEqual(self.compare()["messages"],3)
+        self.entries[3]["sdk"]["projection"] = 3
         with self.assertRaisesRegex(ValueError,"projection changed"):
             self.compare()
 

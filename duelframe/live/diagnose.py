@@ -97,11 +97,12 @@ def main(argv=None):
     deck = None
     def selected():
         nonlocal deck
-        deck = active_deck(args.mode) if args.selected else load_deck(args.deck)
+        names = []
+        deck = active_deck(args.mode, on_name=names.append) if args.selected else load_deck(args.deck)
         if args.selected:
             from .history import History, default_path
             from ..cards import Cards
-            History(default_path(), args.mode, Cards.load().md_key(deck)).report()
+            History(default_path(), args.mode, Cards.load().md_key(deck), names[0] if names else None).report()
         else:
             game(deck, args.mode)
 

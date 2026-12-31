@@ -48,7 +48,7 @@ class DeferredPromotion(unittest.TestCase):
         rows,names = [self.mark,self.append],self.names_after
         def check(events,pile=names):
             return list(grave_highlights(events,dict(pile_names=pile),[5,0]))
-        self.assertEqual(check(rows),[(0,((11,0),(12,0),(13,0),(11,0)))])
+        self.assertEqual(check(rows),[(0,((11,0),(12,0),(13,0),(11,0)),())])
         self.assertEqual(check(rows,names[:-1]),[])
         self.assertEqual(check(rows,names[:-1]+[names[0]]),[])
         self.assertEqual(check(rows,names[:-1]+[[0,GRAVE,4,13,13]]),[])
@@ -84,3 +84,47 @@ class DeferredPromotion(unittest.TestCase):
         self.assertEqual(t.field.promoted,{})
         t.raised_grave(0,(*after[:3],(11,2)))
         self.assertEqual([x.arrival for x in t.observed_order(0,GRAVE)],[1,3,4,2])
+
+    def test_numbered_departure_exposes_which_namesake_survived_after_a_highlight(self):
+        def grave(i):
+            return 1<<14 | GRAVE<<1 | i<<6
+        for left,target in ((1,3),(3,1)):
+            with self.subTest(left=left):
+                state = Standing(Cards.load())
+                state.hear(dict(log_at=0,log=[["DuelStart",0,0,0,0]] + [
+                    ["CardMove",0,30,grave(i),v] for i,v in enumerate(self.names)]))
+                rows = [self.mark,self.append,["CardHappen",grave(4),11,12<<16,11],
+                        ["CardMove",0,30,grave(5),12],["CardMove",0,grave(5),30,11]]
+                facts = dict(log_at=5,log=rows,pile_refs=[[7,left],[9,left]],
+                             pile_names=[[0,GRAVE,i,v,v] for i,v in enumerate([12,13,11,14,12])])
+                state.hear(facts)
+                state.hear(facts)
+                state.hear(dict(log_at=10,log=[["PhaseChange",0,5,0,0]]))
+                t = self.t
+                t.field.promoted.clear()
+                t.rows, t.skip = state.convert.log, 6
+                self.assertEqual(t.rows[5].grave_exits, ((left,11),))
+                self.assertEqual(t.rows[5].grave_order, ((12,0),(13,0),(11,0)))
+                t.CardLockon(5,*self.mark[1:])
+                self.assertEqual(t.observed_order(0,GRAVE)[-1].arrival,target)
+                self.assertEqual([x.arrival for x in self.pile],[1,2,3,4])
+                self.assertEqual(t.out, [])
+                for bad in (dict(pile_refs=[[7,left]]), dict(pile_refs=[[9,left]]),
+                            dict(pile_refs=[[7,left],[9,target]]),
+                            dict(pile_names=facts["pile_names"][:-1]+[[0,GRAVE,4,13,13]])):
+                    with self.subTest(bad=bad):
+                        trial = Standing(Cards.load())
+                        trial.hear(dict(log_at=0,log=[["DuelStart",0,0,0,0]] + [
+                            ["CardMove",0,30,grave(i),v] for i,v in enumerate(self.names)]))
+                        trial.hear(dict(facts, **bad))
+                        self.assertFalse(getattr(trial.convert.log[5],"grave_order",None))
+
+    def test_departure_alone_cannot_identify_the_highlight(self):
+        for survivor,exits in (
+            (((12,0),(11,0),(13,0)), ((1,11),)),  # remaining order never changed
+            (((12,0),(13,0),(11,0)), ((1,13),)),  # wrong departure name
+            (((12,0),(13,0),(11,0)), ((8,11),)),  # unknown stay
+            (((12,0),(13,0),(11,1)), ((1,11),)),  # departed stay claimed again
+        ):
+            self.t.raised_grave(0,survivor,exits)
+            self.assertEqual(self.t.field.promoted,{})

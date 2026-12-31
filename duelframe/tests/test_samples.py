@@ -84,7 +84,8 @@ class Training(unittest.TestCase):
         activity = dict(batches=[])
         trace_batch(activity,messages,answer,history=history)
         trace_batch(activity,[end],history=history)
-        expected = [m.hex() for m in (start,shown,move,shuffle,ask,end)]
+        source = wire.say(wire.MOVE,"I8BI",0,1,1,0,8,1,2,3,10,0) if getattr(history,"projection",3) == 4 else move
+        expected = [m.hex() for m in (start,shown,source,shuffle,ask,end)]
         self.assertEqual(game["messages"],expected)
         self.assertEqual(labels,[dict(message=4,response=answer.hex())])
         self.assertEqual([m for batch in activity["batches"] for m in batch["messages"]],expected)
@@ -134,7 +135,7 @@ class Training(unittest.TestCase):
         d.trace(report,packets)
         self.assertEqual(report["projection"],2)
         self.assertEqual(report["batches"][0]["messages"],[shown.hex(),ask.hex()])
-        for version,header in ((None,None),("1.9.1",None),("1.9","3"),("1.9.1","4")):
+        for version,header in ((None,None),("1.9.1",None),("1.9","3"),("1.9.1","5")):
             report = dict(batches=[])
             d.observer(version,header)
             d.trace(report,packets)
@@ -144,13 +145,46 @@ class Training(unittest.TestCase):
             report = dict(batches=[])
             d.trace(report,packets)
             self.assertEqual(report,{})
-        if seat_history() is not None:
+        if seat_history(3) is not None:
             d.observer("1.9.1","3")
             report = dict(batches=[])
             d.trace(report,packets)
             self.assertEqual(report["projection"],3)
             self.assertEqual(report["batches"][0]["messages"],
                              [wire.say(wire.CONFIRM_CARDS,"3BI3BI3B",0,0,2,5,1,1,0,9,1,1,1).hex(),ask.hex()])
+
+    def test_unmarked_intermediate_history_cannot_claim_the_preview_contract(self):
+        class Intermediate:
+            def feed(self,msg,body):
+                return [] if msg==wire.HINT else [(msg,body[:3]+bytes(8))]
+
+            def finish(self):
+                return []
+
+        with patch("ladder_sdk.SeatHistory",Intermediate,create=True):
+            self.assertIsNone(seat_history(3))
+            self.assertIsNone(seat_history(4))
+
+    def test_trace_uses_the_participants_contract_for_hints_timing_and_source_slots(self):
+        d = Duel("stream",1,None,print)
+        hint = wire.say(wire.HINT,"BBI",2,0,73)
+        move = wire.say(wire.MOVE,"I8BI",0,1,1,37,8,1,2,5,10,911)
+        ask = wire.say(wire.SELECT_CHAIN,"3BII",0,0,0,3,77)
+        raw = [hint,move,ask]
+        idle = bytes([wire.SELECT_IDLECMD])+bytes(8)+bytes([1,1])
+        self.assertEqual(public_packets([idle],legacy=True),[idle.hex()])
+        earlier = [hint.hex(),(move[:-4]+bytes(4)).hex(),ask.hex()]
+        current = [wire.say(wire.MOVE,"I8BI",0,1,1,0,8,1,2,5,10,0).hex(),
+                   (ask[:-8]+bytes(8)).hex()]
+        for sdk,revision,expected in (("1.9",2,earlier),("1.9.1",3,earlier),("1.9.1",4,current)):
+            d.observer(sdk,None if revision==2 else str(revision))
+            report = dict(batches=[])
+            d.trace(report,raw)
+            if revision>2 and seat_history(revision) is None:
+                self.assertEqual(report,{})
+            else:
+                self.assertEqual(report["projection"],revision)
+                self.assertEqual(report["batches"][0]["messages"],expected)
 
     def test_unconfirmed_actions_and_damaged_or_mismatched_results_are_rejected(self):
         for event in ("ManualInput", "SubmitError", "Gap", "Stalled"):

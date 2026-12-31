@@ -22,15 +22,29 @@ def model_packets(messages):
             yield raw
 
 
-def seat_history():
-    """Return the installed SDK's streaming projection, if available."""
+def seat_history(projection=None):
+    """Use the installed SDK for new samples, or the exact recorded format for an audit."""
     try:
         import ladder_sdk
     except ImportError:
         return None
     factory = getattr(ladder_sdk, "SeatHistory", None)
-    if getattr(ladder_sdk,"__version__",None) in SDK_CLIENTS and factory:
+    if getattr(ladder_sdk,"__version__",None) not in SDK_CLIENTS or not factory:
+        return None
+    if projection is None:
         return factory()
+    if type(projection) is not int or projection not in (3,4):
+        return None
+    if hasattr(factory,"for_trace"):
+        return factory.for_trace(projection)
+    # An intermediate, unpublished build changed packets before adding
+    # the marker. Test a fresh stream before labelling an unmarked SDK.
+    if projection == 3 and not hasattr(factory,"projection"):
+        probe = factory()
+        packets = [(wire.HINT,bytes([2,0,1,0,0,0])),
+                   (wire.SELECT_CHAIN,bytes([0,0,0,1,0,0,0,2,0,0,0]))]
+        if [x for msg,body in packets for x in probe.feed(msg,body)] == packets and not probe.finish():
+            return factory()
 
 
 def public_packets(messages, *, history=None, legacy=False):
@@ -46,8 +60,9 @@ def public_packets(messages, *, history=None, legacy=False):
                 for msg,body in ladder_sdk.public_messages((r[0],r[1:]) for r in messages)]
     out = []
     for raw in model_packets(messages):
-        if legacy and raw[0] in (wire.CONFIRM_CARDS, wire.SELECT_CARD):
-            # Projection 2 kept the group slots and the rollback flag.
+        if legacy and raw[0] not in (wire.MOVE, wire.UPDATE_DATA, wire.UPDATE_CARD):
+            # The 1.9 client only masked movement and query reasons. Keep
+            # the original timing words, hints, menu flags and display slots.
             out.append(raw.hex())
             continue
         pair = ladder_sdk.public_message(raw[0], raw[1:])
