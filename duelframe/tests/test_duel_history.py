@@ -1,4 +1,5 @@
 import io
+import sqlite3
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,7 +11,6 @@ from duelframe.cards import Cards
 from duelframe.live.events import ROOM
 from duelframe.live.history import History
 from duelframe.live.series import Series
-from duelframe.live.solo import exchange, terminal_result
 from duelframe.windows.ui_tree import collect_go_texts
 
 
@@ -43,14 +43,15 @@ class DuelStats(unittest.TestCase):
         self.s.update("room-one", "heads", "Win")
         History(self.path, "room", "two").update("room-two", "tails", "Draw")
         History(self.path, "ranked", "one").update("rank", "heads", "Lose")
-        solo = History(self.path, "solo", "one")
-        solo.update("solo", None, "Win")
+        with sqlite3.connect(self.path) as db:
+            db.execute("INSERT INTO results VALUES ('old','solo','one',0,NULL,'Win')")
         with self.assertRaises(ValueError):
-            solo.update("room-one", "tails")
+            History(self.path, "solo", "one").update("room-one", "tails")
         state = self.s.update()
         self.assertEqual([state[k]["games"] for k in ("deck","selected","overall")], [1,2,3])
         self.assertEqual(state["overall"]["heads"], 2)
-        self.assertEqual(solo.update()["deck"]["known"], 0)
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT result FROM results WHERE duel='old'").fetchone(), ("Win",))
 
     def test_alternate_printings_and_order_are_one_list(self):
         cards = Cards([[3], [4], [5]], artworks=[(20, 3)])
@@ -65,24 +66,6 @@ class DuelStats(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as output:
             self.s.report("one", "heads", "Win")
         self.assertIn("stats_error", output.getvalue())
-
-    def test_solo_outcome_survives_a_final_service_error(self):
-        ending = [dict(name="Outcome", result="Win", finish=1), dict(name="Detached")]
-        final = dict(lost=0, log=[["DuelEnd", 2, 1, 0, 0]], log_at=10)
-        self.assertIsNone(terminal_result(ending, final, 0))
-        self.assertEqual(terminal_result(ending, final, 1), "Win")
-        self.assertIsNone(terminal_result(ending[1:], final, 1))
-        for missing in (None, {}, dict(final, lost=1), dict(final, log=[["DuelEnd"]])):
-            self.assertIsNone(terminal_result(ending, missing, 1))
-        link, hand, record = Mock(), Mock(), Mock()
-        link.read.return_value = dict(duel="duel", seq=1, frame=dict(board=dict(my_player=1), choices=[]),
-                                      events=ending, terminal=final, armed=False)
-        hand.room.me = 1
-        with patch("duelframe.live.solo.Remote") as remote:
-            remote.return_value.side_effect = ConnectionError("service")
-            with self.assertRaises(ConnectionError):
-                exchange(link, hand, Mock(), Mock(), "engine", Mock(), on_result=record)
-        record.assert_called_once_with("Win")
 
 
 class TossObservation(unittest.TestCase):

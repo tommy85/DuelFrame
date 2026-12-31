@@ -19,16 +19,10 @@ internal static class DesktopTests
         }
         if (args.Length > 0)
         {
-            if (args.Length < 2 || args[0] is not ("room" or "solo"))
-                throw new ArgumentException("expected room|solo and one or more engine traces");
-            Traced.Room = args[0] == "room";
-            int start = 1;
-            if (!Traced.Room && args[1] == "--frames" && args.Length >= 4)
-            {
-                Replay.CaptureDirectory = Directory.CreateDirectory(args[2]).FullName;
-                start = 3;
-            }
-            Environment.ExitCode = Replay.Run(args[start..], !Traced.Room);
+            if (args.Length < 2 || args[0] != "room")
+                throw new ArgumentException("expected room and one or more engine traces");
+            Traced.Room = true;
+            Environment.ExitCode = Replay.Run(args[1..], false);
             return;
         }
         int pid = Environment.ProcessId;
@@ -43,7 +37,8 @@ internal static class DesktopTests
         Check(!(config with { session = "../other" }).Valid(pid));
         Check(!config.Valid(pid + 1));
         Check(!(config with { output = "mouse" }).Valid(pid));
-        Check((config with { mode = "solo", output = "mouse" }).Valid(pid));
+        Check(!(config with { mode = "solo", output = "mouse" }).Valid(pid));
+        Check(!(config with { mode = "solo", output = "engine" }).Valid(pid));
         var game = new Game(typeof(Fake));
         var told = new Told(game, 1);
         var fieldReader = new Told(new Game(typeof(Traced)), 1);
@@ -137,22 +132,22 @@ internal static class DesktopTests
         var summon = new Game.Choice("command", new[] { 1, 13, 0, 4 });
         Fake.Calls = 0;
         Fake.CachedGameMode = "SoloSingle";
-        Game.Choice? clicked = null;
-        game.Pointer = (row, _, _) => clicked = row;
-        game.Submit(summon, worker, "WaitInput", 2);
-        Check(clicked == summon && Fake.Calls == 0);
-        game.Pointer = null;
-        game.Submit(summon, worker, "WaitInput", 2);
-        Check(Fake.Calls == 1);
+        Check(!game.Allowed);
+        game.DesktopMode = "solo";
+        Check(!game.Allowed);
+        try { game.Submit(summon, worker, "WaitInput", 2); throw new Exception("retired mode"); }
+        catch (InvalidOperationException) { }
+        Check(Fake.Calls == 0);
+        game.DesktopMode = "";
         Fake.CachedGameMode = "Room";
         Fake.BothHuman = true;
         Check(!game.Allowed);
         game.DesktopMode = "room";
         Check(game.Allowed);
         game.Submit(summon, worker, "WaitInput", 2);
-        Check(Fake.Calls == 2);
+        Check(Fake.Calls == 1);
         game.DesktopMode = "ranked";
-        foreach (string mode in new[] { "Room", "RankSingle", "DuelistCup", "RankEvent", "SoloSingle", "Unknown" })
+        foreach (string mode in new[] { "Room", "RankSingle", "DuelistCup", "RankEvent", "Rate", "SoloSingle", "Unknown" })
         {
             Fake.CachedGameMode = mode;
             Check(!game.Allowed);
@@ -163,7 +158,13 @@ internal static class DesktopTests
         Fake.Replay = false;
         Check(game.Allowed);
         game.Submit(summon, worker, "WaitInput", 2);
-        Check(Fake.Calls == 3);
+        Check(Fake.Calls == 2);
+        game.DesktopMode = "rating";
+        Check(!game.Allowed);
+        Fake.CachedGameMode = "Rate";
+        Check(game.Allowed);
+        Fake.CachedGameMode = "SoloSingle";
+        Check(!game.Allowed);
         game.DesktopMode = "room";
         Fake.CachedGameMode = "Room";
         Fake.Calls = 2;

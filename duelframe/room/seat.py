@@ -766,7 +766,7 @@ class Seat(md.Seat):
                 self.standing.selected_display(event)
             elif event["name"] == "CardMove" and (
                     event.get("entry") is not None or event.get("log_at") is not None):
-                # The Solo serializer also writes both optional fields
+                # Older recordings can carry both optional fields
                 # as null for ordinary moves. A partial reference is invalid.
                 self.standing.moved(event)
         if given:

@@ -43,7 +43,7 @@ namespace DuelFrame
 
         string HistoryMode()
         {
-            return Mode == "solo" ? T("单人关卡", "Solo") : Mode == "room" ?
+            return Mode == "room" ?
                 T("私人房间", "Room") : T("排位测试", "Ranked test");
         }
 
@@ -59,9 +59,8 @@ namespace DuelFrame
         {
             historyTitle.Text = HistoryMode() + T("    /    最近使用的卡组", "    /    Recent decks");
             metricTitle[0].Text = T("卡组胜率", "Deck win rate");
-            bool solo = Mode == "solo";
-            metricTitle[1].Text = solo ? T("单人关卡总胜率", "All Solo decks") : T("卡组正面率", "Heads with this deck");
-            metricTitle[2].Text = solo ? T("卡组已开局", "Starts with this deck") : T("本模式正面率", "Heads in this mode");
+            metricTitle[1].Text = T("卡组正面率", "Heads with this deck");
+            metricTitle[2].Text = T("本模式正面率", "Heads in this mode");
             metricTitle[3].Text = T("硬币正面 · 胜率", "Deck win rate · Heads");
             metricTitle[4].Text = T("硬币反面 · 胜率", "Deck win rate · Tails");
             metricTitle[5].Text = T("硬币未确认 · 胜率", "Deck win rate · Unknown");
@@ -69,13 +68,11 @@ namespace DuelFrame
             {
                 metricValue[i].Text = "—";
                 metricDetail[i].Text = "";
-                metricValue[i].Parent.Visible = i < 3 || !solo;
             }
             historyRecent.Text = T("本卡组最近 10 局    最新在左", "Last 10 results with this deck, newest first");
             foreach (var box in past) { box.Text = "·"; box.BackColor = Paper; box.ForeColor = Muted; }
             historySource.Text = "";
-            historyNote.Text = (solo ? T("单人关卡不统计硬币。", "Solo has no coin toss. ") :
-                T("正面表示我方有先后攻选择权。未确认的开局不计入正面率。", "Heads means we choose turn order. Only confirmed tosses count toward the heads rate."))
+            historyNote.Text = T("正面表示我方有先后攻选择权。未确认的开局不计入正面率。", "Heads means we choose turn order. Only confirmed tosses count toward the heads rate.")
                 + Environment.NewLine + T("胜率按胜场除以已结算局数计算，含平局。更换牌表会单独统计，改名或更换异画不影响记录。",
                     "Win rate includes draws. A changed list starts a new record. Renaming and alternate artwork keep it.");
         }
@@ -112,14 +109,11 @@ namespace DuelFrame
             int games = Number(ObjectAt(data, "deck"), "games");
             quickStats.Text = String.Format(T("总胜率 {0}  ·  {1} 局", "Win rate {0}  ·  {1} games"), metricValue[0].Text, games);
             outputTips.SetToolTip(quickStats, "");
-            if (Mode != "solo")
-            {
-                quickStats.Text += Environment.NewLine + String.Format(
-                    T("正面胜率 {0}   反面胜率 {1}", "Win %   Heads {0}   Tails {1}"), metricValue[3].Text, metricValue[4].Text);
-                outputTips.SetToolTip(quickStats, metricTitle[1].Text + " " + metricValue[1].Text + Environment.NewLine
-                    + String.Format(T("开局 {0} 局", "{0} starts"), Number(ObjectAt(data, "deck"), "started")) + "    "
-                    + metricDetail[1].Text + Environment.NewLine + T("按选择权统计，详见战绩统计。", "See Duel stats for the full breakdown."));
-            }
+            quickStats.Text += Environment.NewLine + String.Format(
+                T("正面胜率 {0}   反面胜率 {1}", "Win %   Heads {0}   Tails {1}"), metricValue[3].Text, metricValue[4].Text);
+            outputTips.SetToolTip(quickStats, metricTitle[1].Text + " " + metricValue[1].Text + Environment.NewLine
+                + String.Format(T("开局 {0} 局", "{0} starts"), Number(ObjectAt(data, "deck"), "started")) + "    "
+                + metricDetail[1].Text + Environment.NewLine + T("按选择权统计，详见战绩统计。", "See Duel stats for the full breakdown."));
             if (data["result"] != null)
                 Write(HistoryMode() + "    " + metricDetail[0].Text + T("    胜率 ", "    Win rate ") + metricValue[0].Text);
             UpdateDeckList(preserveSelection);
@@ -135,26 +129,17 @@ namespace DuelFrame
             historyTitle.Text += String.Format(T("    /    已结算 {0} 局", "    /    {0} completed"), games);
             WinMetric(0, deck);
             var selected = ObjectAt(data, "selected");
-            if (Mode == "solo")
+            TossMetric(1, deck);
+            TossMetric(2, selected);
+            var split = ObjectAt(data, "by_toss");
+            if (split != null)
             {
-                WinMetric(1, selected);
-                metricValue[2].Text = Number(deck, "started").ToString();
-                metricDetail[2].Text = T("单人关卡不统计硬币", "No tosses in Solo");
+                WinMetric(3, ObjectAt(split, "heads"));
+                WinMetric(4, ObjectAt(split, "tails"));
+                WinMetric(5, ObjectAt(split, "unknown"));
             }
-            else
-            {
-                TossMetric(1, deck);
-                TossMetric(2, selected);
-                var split = ObjectAt(data, "by_toss");
-                if (split != null)
-                {
-                    WinMetric(3, ObjectAt(split, "heads"));
-                    WinMetric(4, ObjectAt(split, "tails"));
-                    WinMetric(5, ObjectAt(split, "unknown"));
-                }
-                historySource.Text = String.Format(T("全部线上对局    正面 {0} / {1}    {2}", "All online modes    Heads {0} / {1}    {2}"),
-                    Number(all, "heads"), Number(all, "known"), Ratio(Number(all, "heads"), Number(all, "known")));
-            }
+            historySource.Text = String.Format(T("全部线上对局    正面 {0} / {1}    {2}", "All online modes    Heads {0} / {1}    {2}"),
+                Number(all, "heads"), Number(all, "known"), Ratio(Number(all, "heads"), Number(all, "known")));
             object[] recent = Items(data, "recent");
             for (int i = 0; i < Math.Min(recent.Length, past.Length); i++)
             {

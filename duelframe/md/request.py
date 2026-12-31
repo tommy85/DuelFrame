@@ -1,6 +1,6 @@
 """A Master Duel request as a board and a menu, for the converter (view.py).
 
-It reads what the client side sends (the Solo plugin, the offline driver): the board the seat sees, the rows it can answer
+It reads what the client side sends (the room client or the offline driver): the board the seat sees, the rows it can answer
 with and the "facts". A request that does not fit together, or whose meaning is not known, raises Unclear: nothing is guessed.
 
     reader = Reader(cards, face_down)            # one for each seat and duel

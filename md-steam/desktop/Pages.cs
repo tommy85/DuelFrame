@@ -26,8 +26,8 @@ namespace DuelFrame
                 "本机使用默认密钥时留空。远程填入服务端单独配置的密钥。公网请使用 HTTPS。\r\n保存时仅供当前 Windows 用户使用，修改推理服务地址会清除密钥。",
                 "Leave blank for the local default. Enter your private server key for remote use.\r\nUse HTTPS over the internet. Saved for this Windows user. Changing the URL clears the key."));
             Explain(output[0], T(
-                "在游戏窗口内移动鼠标并点击选项。切到后台会暂停，切回游戏后继续。\r\n私人房间无需插件。单人关卡需插件读取局面。按 F8 停止。",
-                "Moves the pointer and clicks game controls. Refocus the game to resume.\r\nRoom works without a plugin. Solo needs the plugin to read the duel. F8 stops input."));
+                "在游戏窗口内移动鼠标并点击选项。切到后台会暂停，切回游戏后继续。\r\n私人房间无需插件。按 F8 停止。",
+                "Moves the pointer and clicks game controls. Refocus the game to resume.\r\nRoom works without a plugin. F8 stops input."));
             Explain(output[1], T(
                 "由游戏插件提交决策并推进抽牌动画。房间里的空闲移动和连打仍使用鼠标。\r\n点击检查插件，确认后才会安装。仅在获得授权时使用。按 F8 停止。",
                 "The plugin submits decisions and advances draws. Room still uses the mouse\r\nfor idle movement and rematches. Click to check the plugin. Install only with\r\npermission and confirmation. F8 stops input."));
@@ -69,9 +69,8 @@ namespace DuelFrame
             turns[1] = ButtonAt(p, "后攻", 558, 48, 162, delegate { prefs.Second = true; Switches(); });
             TextAt(p, "对局模式", 24, 111, 260, 25, 15, Ink, true);
             TextAt(p, "操作方式", 388, 111, 260, 25, 15, Ink, true);
-            room[0] = ButtonAt(p, "私人房间", 24, 144, 105, delegate { SelectMode(0); });
-            room[1] = ButtonAt(p, "单人关卡", 135, 144, 105, delegate { SelectMode(1); });
-            room[2] = ButtonAt(p, "排位测试", 246, 144, 105, delegate { SelectMode(2); });
+            room[0] = ButtonAt(p, "私人房间", 24, 144, 159, delegate { SelectMode(false); });
+            room[1] = ButtonAt(p, "排位测试", 192, 144, 159, delegate { SelectMode(true); });
             var mouseArea = Place(p, new Panel(), 388, 144, 162, 37);
             var engineArea = Place(p, new Panel(), 558, 144, 162, 37);
             output[0] = ButtonAt(mouseArea, "鼠标点击", 0, 0, 162, delegate { SelectOutput(false); });
@@ -115,11 +114,10 @@ namespace DuelFrame
                 Write(T("已选择鼠标点击，游戏在前台时执行。", "Mouse selected. Input runs while the game is active."));
         }
 
-        void SelectMode(int index)
+        void SelectMode(bool rankedTest)
         {
             if (child != null) return;
-            ranked = index == 2;
-            if (!ranked) prefs.Solo = index == 1;
+            ranked = rankedTest;
             authorized.Checked = continuous.Checked = false;
             ResetActiveDeck();
             Switches();
@@ -142,7 +140,7 @@ namespace DuelFrame
         {
             for (int i = 0; i < room.Length; i++)
             {
-                bool mode = i == (ranked ? 2 : prefs.Solo ? 1 : 0);
+                bool mode = i == (ranked ? 1 : 0);
                 room[i].BackColor = mode ? Mint : Paper;
                 room[i].ForeColor = mode ? Accent : Muted;
                 room[i].FlatAppearance.BorderSize = mode ? 1 : 0;
@@ -155,14 +153,13 @@ namespace DuelFrame
                 output[i].ForeColor = direct ? Color.White : Muted;
                 output[i].FlatAppearance.BorderSize = direct ? 1 : 0;
                 output[i].FlatAppearance.BorderColor = Accent;
-                bool selected = prefs.Second == (i == 1) && Mode != "solo";
+                bool selected = prefs.Second == (i == 1);
                 turns[i].BackColor = selected ? Mint : Paper;
                 turns[i].ForeColor = selected ? Accent : Muted;
                 turns[i].FlatAppearance.BorderSize = selected ? 1 : 0;
                 turns[i].FlatAppearance.BorderColor = Accent;
-                turns[i].Enabled = child == null && Mode != "solo";
+                turns[i].Enabled = child == null;
             }
-            continuous.Visible = Mode != "solo";
             authorized.Visible = ranked;
             UpdateListen();
             note.ForeColor = ranked ? Color.FromArgb(153, 65, 14) : Muted;
@@ -174,12 +171,9 @@ namespace DuelFrame
                     "Open Standard or Rating before listening. Start manually and stay present. F8 stops play.");
                 return;
             }
-            note.Text = (prefs.Solo
-                ? T("请在单人关卡选好自组卡组，确认已加载桌面插件，再开始监听。", "Select your own deck in Solo and load the desktop plugin before listening.")
-                : T("请在游戏房间里选好卡组。开始监听后，双方手动开始第一局。", "Select a deck in the private room. Start listening, then begin the first duel manually."))
+            note.Text = T("请在游戏房间里选好卡组。开始监听后，双方手动开始第一局。", "Select a deck in the private room. Start listening, then begin the first duel manually.")
                 + Environment.NewLine + (prefs.Direct
-                    ? (prefs.Solo ? T("桌面插件处理决策与抽牌动画。", "The plugin handles decisions and draw animations.")
-                                  : T("插件处理决策与抽牌动画。空闲移动与连打仍需鼠标。", "The plugin handles decisions and draws. Idle movement and rematches use the mouse."))
+                    ? T("插件处理决策与抽牌动画。空闲移动与连打仍需鼠标。", "The plugin handles decisions and draws. Idle movement and rematches use the mouse.")
                     : T("请保持游戏在前台。接管前先按 F8 停止鼠标操作。", "Keep the game in the foreground. Press F8 before taking over the mouse."));
         }
 

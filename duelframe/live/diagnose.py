@@ -96,7 +96,7 @@ def main(argv=None):
     parser.add_argument("--plugin-only", action="store_true")
     parser.add_argument("--server", default="http://127.0.0.1:19441")
     parser.add_argument("--room-key-file", type=Path)
-    parser.add_argument("--mode", choices=(*ONLINE, "solo"), default="room")
+    parser.add_argument("--mode", choices=tuple(ONLINE), default="room")
     parser.add_argument("--output", choices=("engine", "mouse"), default="mouse")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--stop", type=Path)
@@ -124,9 +124,8 @@ def main(argv=None):
             checks.append(("deck", selected))
         checks.append(("service", lambda: Service(args.server, deck=deck, key=key).prepare(args.server, deck)
                        if deck else server(args.server, key=key)))
-        if args.mode in ONLINE or args.game:
-            checks.append(("rules", lambda: engine(args.game)))
-    if args.plugin_only or args.mode == "solo" or args.output == "engine":
+        checks.append(("rules", lambda: engine(args.game)))
+    if args.plugin_only or args.output == "engine":
         checks.append(("plugin", lambda: probe(args.stop)))
     for name, test in checks:
         if args.stop and args.stop.exists():

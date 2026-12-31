@@ -247,7 +247,7 @@ namespace DuelFrame
                     StatusLine();
                     Write(T("游戏已回到前台，正在核对当前画面。", "Game active. Checking the current prompt."));
                 }
-                else if (body.StartsWith("engine issued ") || body.StartsWith("solo click "))
+                else if (body.StartsWith("engine issued "))
                 {
                     string state = frameTag + T("已发出操作，等待游戏回执", "Action issued. Waiting for game receipt");
                     Write(state, true);

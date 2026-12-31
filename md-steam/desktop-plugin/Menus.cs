@@ -13,20 +13,20 @@ internal sealed partial class Game
     // md-gy-command/2 (TR-09): MD numbers its own graveyard commands from the
     // zone. Command 0 only opens MD's graveyard list and names no card;
     // command k >= 1 acts on slot k-1, so the top card is k = n. Every request
-    // declares it (Bridge.Request.gy_command). Banished commands keep k = slot.
+    // declares it (gy_command). Banished commands keep k = slot.
     internal const int Grave = 16, GyCommand = 2;
     // md-ed-command/2: MD numbers its own Extra Deck commands the same way.
     // Command 0 only opens MD's Extra Deck list (RunList 39) and names no card;
     // command k >= 1 acts on slot k-1, so the last card is k = n. Up to 0.1.10
     // the plugin read k as the slot: each row named the next card and the last
-    // card was never asked. Every request declares it (Bridge.Request.ed_command).
+    // card was never asked. Every request declares it (ed_command).
     internal const int Extra = 14, EdCommand = 2;
     // md-attack-targets/1: every Attack command row carries MD's own
     // GetAttackTargetMask(player, zone) for its attacker (Choice.attack_targets),
     // read while the menu is built, before any answer: bit z (0-6) the
     // opponent's monster in zone z, bit 7 a direct attack. The service writes a
     // direct attack (YGOPro's flag of MSG_SELECT_BATTLECMD) from bit 7 only.
-    // Every request declares it (Bridge.Request.attack_targets).
+    // Every request declares it (attack_targets).
     internal const int AttackTargets = 1;
     static readonly string[] Dialogs = {
         "Ok","Info","Confirm","YesNo","Effect","Sort","Select","Phase","SelType","SelAttr",
@@ -52,7 +52,7 @@ internal sealed partial class Game
     }
 
     Frame Menu(object worker, Prompt prompt, Board board, List<int> keys, Dictionary<int, Card> visible,
-        Dictionary<int, int> materials, bool input, Told? told = null)
+        Dictionary<int, int> materials, bool input, IMenuTrace? told = null)
     {
         int me = board.my_player;
         var choices = new List<Choice>();
@@ -82,7 +82,7 @@ internal sealed partial class Game
         return new Frame(board, prompt.Name, type, choices, selection);
     }
 
-    void Wait(int type, Board board, List<Choice> options, object? hud, Dictionary<int, Card> visible, Told? told = null, int flag = -1)
+    void Wait(int type, Board board, List<Choice> options, object? hud, Dictionary<int, Card> visible, IMenuTrace? told = null, int flag = -1)
     {
         int me = board.my_player;
         if (type < 1 || type > 9 || (type <= 3 && board.turn_player != me)) return;
@@ -210,7 +210,7 @@ internal sealed partial class Game
     // masks leave out: an own card in the GY or banished pile reads Look only,
     // e.g. a GY trigger in the End Phase. YGOPro offers them in
     // MSG_SELECT_CHAIN. Each such listed card gets one Action row unless its
-    // mask already offers one; SoloActions submits it through the list.
+    // mask already offers one; EngineActions submits it through the list.
     // A graveyard card at slot s is command s + 1, as its mask row would be.
     void TimingRows(int me, List<Choice> options, object? hud, Dictionary<int, Card> visible)
     {
@@ -563,7 +563,7 @@ internal sealed partial class Game
         return new Selection(1, 1, names.Length, false, Array.Empty<int>(), declaration: menu.Kind);
     }
     Selection? ListMenu(Prompt prompt, List<Choice> options, List<int> keys,
-        Dictionary<int, Card> visible, Dictionary<int, int> materials, object? hud, Told? told = null)
+        Dictionary<int, Card> visible, Dictionary<int, int> materials, object? hud, IMenuTrace? told = null)
     {
         int type = prompt.B;
         // ListType SelAll... (140 to 149) offers names, not physical cards: a bounded list

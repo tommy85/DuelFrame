@@ -1,5 +1,4 @@
 """Typed names use the public monster predicate and exact card identities."""
-from collections import Counter
 import json
 import struct
 from types import SimpleNamespace
@@ -12,8 +11,6 @@ from duelframe.live.clicks import Clicks
 from duelframe.live.player import fits, sends
 from duelframe.live.packets import RESULT
 from duelframe.live.focus import Suspended
-from duelframe.live.session import Service
-from duelframe.live.solo import exchange
 from duelframe.md.server import LARGEST
 from duelframe.room import wire
 from duelframe.room.ask import Question
@@ -279,40 +276,6 @@ class Declare(unittest.TestCase):
         self.assertEqual(len(codes), len(set(codes)))
         self.assertTrue(all(cards.stats[code][0] & 0x4001 == 1 for code in codes))
         self.assertGreater(len(codes), 256)
-
-    def test_complete_solo_http_body_without_a_local_engine_in_both_output_modes(self):
-        for kind in (140, 141, 143, 147):
-            with self.subTest(kind=kind):
-                self.check_solo_name_request(kind)
-
-    def check_solo_name_request(self, kind):
-        rows, selection = names_menu(kind=kind)
-        managed = [dict(row, own_deck_candidate=False, candidate_slot=None) for row in rows]
-        board = dict(my_player=0, turn_player=0, turn=2, phase=2, lp=[8000, 8000],
-                     counts=[[0] * 18 for _ in range(2)], cards=[])
-        frame = dict(board=board, choices=managed, selection=selection, window="RunList", subtype=kind, gate="HUD")
-        q = dict(duel="solo", seq=1, frame=frame, armed=True, events=[], facts_version=9,
-                 facts=dict(ask=["RunList", 0, kind, 0], log_at=10, log=[], texts=[[0, 0]] * len(rows)))
-        if kind in (140, 141, 143):
-            self.assertGreater(len(json.dumps(q).encode()), LARGEST)
-        end = dict(q, seq=2, armed=False, frame=dict(frame, choices=[]), events=[
-            dict(name="Submitted", request=1, choice=7), dict(name="Outcome", result="Win"), dict(name="Detached")])
-        for mode in ("engine", "mouse"):
-            link = Mock()
-            events = {"ready": dict(me=0, mode="solo"), "frame-1": q, "frame-2": end}
-            link.read.side_effect = lambda name: events.pop(name, None)
-            hand = Mock(counts=Counter(), room=None)
-            hand.hold.side_effect = lambda ready, seconds: Clicks.hold(hand, ready, seconds)
-            with patch("duelframe.live.session.HTTPConnection") as http:
-                conn = http.return_value
-                conn.getresponse.return_value.status = 200
-                conn.getresponse.return_value.read.side_effect = [
-                    b'{"duel":"solo","seq":1,"index":7}', b'{"duel":"solo","seq":2,"index":null}']
-                exchange(link, hand, Service("http://localhost", timeout=3), Mock(), mode, Mock())
-                payload = conn.request.call_args_list[0].args[2]
-                self.assertLess(len(payload.encode()), LARGEST)
-                self.assertEqual(json.loads(payload)["frame"]["choices"], rows)
-                self.assertEqual(link.send.call_args_list[0].args[1]["index"], 7)
 
     def test_an_enumerated_declaration_or_an_empty_other_list_stays_distinct(self):
         for args in (dict(kind=145), dict(kind=148,low=0), dict(kind=145,high=1), dict(kind=148,multi=True)):

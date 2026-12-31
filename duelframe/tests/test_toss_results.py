@@ -27,9 +27,8 @@ class TossResults(unittest.TestCase):
                 ("c", 3, "tails", "Lose"), ("d", 4, "tails", "Win"),
                 ("e", 5, None, "Win"), ("f", 6, "tails", None)])
         History(self.path, "room", "other").update("g", "tails", "Lose")
-        solo = History(self.path, "solo", "deck").update("h", result="Win")
-        self.assertEqual(solo["by_toss"], {})
-        self.assertEqual(solo["deck"]["won"], 1)
+        with self.assertRaises(ValueError):
+            History(self.path, "solo", "deck").update("h", result="Win")
         state = json.loads(json.dumps(self.history.update()))
         self.assertEqual(state["by_toss"], {
             "heads": dict(won=1, lost=0, drawn=1, games=2),
@@ -67,14 +66,14 @@ class TossResults(unittest.TestCase):
         for i in range(23):
             record = History(self.path, "room", str(i), "My deck " + str(i))
             record.update(str(i), "heads", "Lose")
-        History(self.path, "solo", "22", "Other mode").update("s", result="Draw")
+        History(self.path, "ranked", "22", "Other mode").update("s", result="Draw")
         History(self.path, "room", "not-played", "Ignore").update()
         History(self.path, "room", "3", "  New\r\nName  ").update()
         rows = recent_decks(self.path, "room")["lists"]
         self.assertEqual([d["deck_key"] for d in rows], list(map(str,range(22,2,-1))))
         self.assertEqual(rows[-1]["name"], "New Name")
         self.assertEqual(rows[0]["name"], "My deck 22")
-        self.assertEqual(recent_decks(self.path, "solo")["lists"][0]["name"], "Other mode")
+        self.assertEqual(recent_decks(self.path, "ranked")["lists"][0]["name"], "Other mode")
         played = History(self.path, "room", "0")
         played.update("again", "tails", "Win")
         played.update("again", "tails", "Win")

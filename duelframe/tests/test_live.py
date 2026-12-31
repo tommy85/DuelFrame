@@ -12,11 +12,10 @@ from unittest.mock import Mock, patch
 
 from duelframe.cards import Cards
 from duelframe.live.decks import artwork, encode, export
-from duelframe.live.events import RANKED, ROOM, SOLO, RoomEnded, Snapshot, entries, local_mode
+from duelframe.live.events import RANKED, ROOM, RATING, RoomEnded, Snapshot, entries, local_mode
 from duelframe.live.link import Link
 from duelframe.live.clicks import CheckedInput, Clicks, bind_list
 from duelframe.live.direct import Direct
-from duelframe.live.solo import SoloShadow, exchange
 from duelframe.live.player import Frames, Player, fits, sends
 from duelframe.live.steps import Steps
 from duelframe.live.packets import CLOCK, COMMAND, RESULT, PHASE, INPUT, EFFECT, chain
@@ -356,7 +355,7 @@ class Decks(unittest.TestCase):
         data = {"Room": dict(deck_info=info), "Solo": dict(deck_info=info), "Deck": {"maindeck_id": 7}}
         cached = {12: ([20, 10], [30]), 7: ([40], [])}
         self.assertEqual(selected_recipe(data, cached, "room"), encode([30, 40], []))
-        self.assertEqual(selected_recipe(data, cached, "solo"), encode([30, 40], []))
+        self.assertIsNone(selected_recipe(data, cached, "solo"))
         self.assertEqual(selected_recipe(data, cached, "ranked"), encode([40], []))
         info["possession"] = False
         self.assertIsNone(selected_recipe(data, cached, "solo"))
@@ -487,7 +486,7 @@ class Transport(unittest.TestCase):
                         link.send("command", {"seq": 1})
                     self.assertFalse((link.folder / "command.json").exists())
             with patch.dict("os.environ", DUELFRAME_SESSION="b" * 32):
-                with Link(11, "solo", "mouse", folder / "links") as following:
+                with Link(11, "room", "engine", folder / "links") as following:
                     following.send("reply-1", {"seq": 1})
                     self.assertEqual(following.read("reply-1"), {"seq": 1})
 
@@ -762,10 +761,10 @@ class Transport(unittest.TestCase):
         engine.get.return_value = None
         with self.assertRaises(ValueError):
             local_mode(ctx,ROOM)
-        for actual in [0, 1, 2, 3, 6, 9, 10, 11]:
+        for actual in [0, 1, 2, 3, 6, 9, 10, 11, 19]:
             engine.get.return_value = actual
-            for wanted in (ROOM, SOLO, RANKED, 1):
-                self.assertEqual(local_mode(ctx, wanted), wanted in (10, 9, 3) and actual == wanted)
+            for wanted in (ROOM, RATING, RANKED, 9, 1):
+                self.assertEqual(local_mode(ctx, wanted), wanted in (10, 19, 3) and actual == wanted)
 
     def test_circular_queue(self):
         collection, array = Mock(), Mock()
@@ -795,7 +794,7 @@ class Transport(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             with Link(23, "room", "engine", folder) as link:
                 with self.assertRaises(RuntimeError):
-                    with Link(23, "solo", "mouse", folder):
+                    with Link(23, "room", "engine", folder):
                         self.fail()
                 link.send("reply-1", {"seq": 1})
                 self.assertEqual(link.read("reply-1"), {"seq": 1})
@@ -880,85 +879,6 @@ class Transport(unittest.TestCase):
         self.assertEqual(hand.a.win.move_to.call_count, 3)
         hand.a.execute.assert_not_called()
 
-    def test_solo_with_and_without_clicks(self):
-        board = dict(my_player=1, turn_player=1, turn=0, phase=2, lp=[8000, 8000])
-        row = dict(api="phase", args=[5])
-        q = dict(duel="D", seq=1, armed=True, events=[], frame=dict(board=board, choices=[row]))
-        end = dict(
-            q,
-            seq=2,
-            armed=False,
-            events=[dict(name="Submitted", request=1, choice=0), dict(name="Outcome", result="Win"), dict(name="Detached")],
-        )
-        for mode in ["engine", "mouse"]:
-            link, hand = Mock(), Mock(counts=Counter(), room=None)
-            hand.hold.side_effect = lambda ready, seconds: Clicks.hold(hand, ready, seconds)
-            service = Mock(timeout=1, side_effect=[0, None])
-            data = {"ready": dict(me=1, mode="solo"), "frame-1": q, "frame-2": end}
-
-            def read(name):
-                return data.pop(name, None)
-
-            def sent(name, value):
-                if name == "reply-1" and mode == "mouse":
-                    data["mouse-1"] = dict(row=row, view="WaitInput", kind=2)
-
-            link.read.side_effect, link.send.side_effect = read, sent
-            with patch("duelframe.live.solo.pointer") as click:
-                result = exchange(link, hand, service, Mock(), mode, Mock())
-                self.assertEqual(click.call_count, int(mode == "mouse"))
-                self.assertEqual((result["decisions"], result["frames"]), (1, 2))
-                self.assertEqual(link.send.call_count, 2)
-
-    def test_solo_shadow_receives_only_the_observed_request_then_the_receipt(self):
-        local = next(iter(CARDS.md))
-        process, journal = Mock(), Mock()
-        process.question.return_value = dict(seq=2, needs=["opens"], ahead=dict(opens={"0": [21]}))
-        shadow = SoloShadow(process, encode([local], []), journal, Mock())
-        mine, other = [0] * 18, [0] * 18
-        mine[13] = 1
-        other[13:16] = 5, 10, 35
-        board = dict(
-            my_player=1,
-            turn=0,
-            turn_player=0,
-            counts=[other, mine],
-            cards=[dict(player=1, locate=13, card_id=local, index=0)],
-        )
-        q = dict(
-            duel="solo",
-            facts_version=9,
-            seq=2,
-            armed=True,
-            facts=dict(log=[], log_at=0, ask=["WaitInput", 4, 0, 2]),
-            frame=dict(
-                board=board,
-                window="WaitInput",
-                subtype=4,
-                gate="HUD",
-                choices=[dict(api="command", args=[1, 13, 0, 3], own_deck_candidate=False)],
-            ),
-        )
-        got = shadow.observe(q)
-        process.start.assert_called_once_with(encode([local], []), 1, True, (40, 10), room=False)
-        self.assertEqual(got["facts"]["opens"], {"0": [21]})
-        self.assertNotIn("opens", process.question.call_args.args[0]["facts"])
-        self.assertIsNone(process.question.call_args.args[0]["frame"]["gate"])
-        self.assertIsNone(journal.call_args_list[0].kwargs["decks"][0])
-        process.answer.assert_not_called()
-        with self.assertRaises(OutOfSync):
-            shadow.confirm(1, 0)
-        shadow.confirm(2, 0)
-        process.answer.assert_called_once_with(2, row=0)
-        outcome = dict(result="Lose", finish=1)
-        process.finish.return_value = dict(through_end=True, questions=1, rows=1)
-        terminal = dict(log_at=0, log=[["DuelEnd", 1, 1, 0, 0]], throws=[])
-        with self.assertRaises(OutOfSync):
-            shadow.finish(dict(terminal, lost=1), board, outcome)
-        with self.assertRaises(OutOfSync):
-            shadow.finish(terminal, board, dict(outcome, result="Win"))
-        shadow.finish(terminal, board, outcome)
-        process.finish.assert_called_once_with(dict(terminal, board=board, result=1, finish=1))
 
     def test_replay_measures_the_current_shadow_independently_of_recorded_counts(self):
         q = dict(seq=1, frame={}, facts=dict(log_at=0, log=[]), row=0, stats=dict(alternate_responses=9))

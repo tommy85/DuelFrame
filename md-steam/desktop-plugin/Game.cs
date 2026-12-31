@@ -3,6 +3,15 @@ using System.Text.Json.Serialization;
 
 namespace MirrorForce.MD;
 
+// The offline trace tests observe menu construction through this interface.
+// The live plugin passes no recorder and only submits matched room commands.
+internal interface IMenuTrace
+{
+    uint Zones { get; }
+    void Seen(Dictionary<int, Game.Card> visible, Dictionary<int, int> under);
+    void Met(int uid);
+}
+
 // Only public managed interop methods. Resolve after the first scene, never on a worker.
 internal sealed partial class Game
 {
@@ -243,7 +252,7 @@ internal sealed partial class Game
     }
 
 #if DUELFRAME_DESKTOP
-    // The local Solo DLL cannot describe the remote player's current hand.
+    // The local client cannot describe the remote player's current hand.
     // Require the live display callback as well as the same visible instance
     // in the local room reader. Nothing is transmitted to the SDK here.
     int openHandPlayer = -1;
@@ -367,7 +376,7 @@ internal sealed partial class Game
 #endif
 
     // told: what the seat is told beyond the frame; it learns what the seat sees now and what a list names to it.
-    public Sample Capture(object worker, Prompt? prompt, Told? told = null)
+    public Sample Capture(object worker, Prompt? prompt, IMenuTrace? told = null)
     {
         if (!Allowed) throw new InvalidOperationException("inactive capture mode");
         int me = Seat();
@@ -382,7 +391,6 @@ internal sealed partial class Game
         bool input = (bool)Read(engine, "InputNow");
         bool available = (bool)Read(worker, "inputAvailable");
         bool mine = (bool)Call("IsHuman", me), rival = (bool)Call("IsHuman", 1 - me);
-        // In 2.9.0 Solo, InputNow stays false even on a confirmed Main1 prompt.
         // The field can also be unavailable while a selection dialog has focus.
         bool inputView = Enabled(worker, "isInputViewType");
         var hud = worker.GetType().GetProperty("duelHUD")?.GetValue(worker);
@@ -416,7 +424,7 @@ internal sealed partial class Game
                 && Int(Read(worker, "currentActType")) == 8 && CurrentHandOrder(currentOrder, prompt))
             shown = true;
 #endif
-        if (prompt != null && shown && CanReadPrompt(mine, rival, ready))
+        if (prompt != null && shown && CanReadPrompt(mine, ready))
         {
             frame = Menu(worker, prompt, board, keys, visible, materials, input, told) with { gate = gate };
             if (frame.window == "RunDialog" && frame.subtype == 10 && Diagnostics)

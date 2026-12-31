@@ -85,7 +85,7 @@ namespace DuelFrame
             autoTables.Enabled = !busy;
             tableUpdate.Enabled = !busy && !checkingTables;
             replace.Enabled = !busy && !currentEditor.Checked;
-            foreach (var t in turns) t.Enabled = !busy && Mode != "solo";
+            foreach (var t in turns) t.Enabled = !busy;
             if (!busy) UpdateListen();
             stopDeck.Enabled = stopAudit.Enabled = stop.Enabled = busy;
             badge.Text = busy ? T("●   运行中", "●   Running") : T("○   等待启动", "○   Ready");
@@ -174,8 +174,8 @@ namespace DuelFrame
                         throw new InvalidOperationException("请先确认本次测试已取得 Konami 授权。");
                     if (ranked) args.Add("--konami-authorized");
                     if (simulate.Checked) args.Add("--simulate-output");
-                    if (Mode != "solo") args.AddRange(new[] { "--turn", prefs.Second ? "second" : "first" });
-                    if (Mode != "solo" && continuous.Checked) args.Add("--continuous");
+                    args.AddRange(new[] { "--turn", prefs.Second ? "second" : "first" });
+                    if (continuous.Checked) args.Add("--continuous");
                 }
                 if (command != "decks" && command != "stats" && prefs.Engine != "") args.AddRange(new[] { "--game", prefs.Engine });
                 if (command == "decks") ResetDeckStatus();

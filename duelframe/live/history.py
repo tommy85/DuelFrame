@@ -31,15 +31,13 @@ def _scope(db, mode):
 
 
 def _scores(db, mode, deck):
-    by_toss = {}
-    if mode != "solo":
-        by_toss = {key: dict(won=0, lost=0, drawn=0, games=0)
-                   for key in ("heads", "tails", "unknown")}
-        for coin_side, won, lost, drawn in db.execute(
-                """SELECT coin, sum(result='Win'), sum(result='Lose'), sum(result='Draw')
-                   FROM results WHERE mode=? AND deck=? AND result IS NOT NULL GROUP BY coin""",
-                (mode, deck)):
-            by_toss[coin_side or "unknown"] = dict(won=won, lost=lost, drawn=drawn, games=won+lost+drawn)
+    by_toss = {key: dict(won=0, lost=0, drawn=0, games=0)
+               for key in ("heads", "tails", "unknown")}
+    for coin_side, won, lost, drawn in db.execute(
+            """SELECT coin, sum(result='Win'), sum(result='Lose'), sum(result='Draw')
+               FROM results WHERE mode=? AND deck=? AND result IS NOT NULL GROUP BY coin""",
+            (mode, deck)):
+        by_toss[coin_side or "unknown"] = dict(won=won, lost=lost, drawn=drawn, games=won+lost+drawn)
     recent = [r[0] for r in db.execute(
         """SELECT result FROM results WHERE mode=? AND deck=? AND result IS NOT NULL
            ORDER BY started DESC, duel DESC LIMIT 10""", (mode, deck))]
@@ -48,7 +46,7 @@ def _scores(db, mode, deck):
 
 def recent_decks(path, mode):
     """Return up to 20 distinct lists by last start, without the game or a service."""
-    if mode not in ("room", "ranked", "solo"):
+    if mode not in ("room", "ranked"):
         raise ValueError("invalid duel mode")
     if not path or not path.is_file():
         return dict(mode=mode, lists=[])
@@ -81,9 +79,8 @@ class History:
         self.label = ' '.join(label.split())[:120] if isinstance(label, str) else ''
 
     def update(self, duel=None, coin=None, result=None):
-        if (self.mode not in ("room", "ranked", "solo") or not isinstance(self.deck, str) or not self.deck
+        if (self.mode not in ("room", "ranked") or not isinstance(self.deck, str) or not self.deck
                 or result not in (None, "Win", "Lose", "Draw") or coin not in (None, "heads", "tails")
-                or self.mode == "solo" and coin is not None
                 or duel is None and (coin is not None or result is not None)
                 or duel is not None and (not isinstance(duel, str) or not duel)):
             raise ValueError("invalid duel statistics")
@@ -137,7 +134,7 @@ class History:
 def main(argv=None):
     """Refresh the dashboard from the game, without contacting the inference server."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", required=True, choices=("solo", "room", "ranked"))
+    parser.add_argument("--mode", required=True, choices=("room", "ranked"))
     parser.add_argument("--stop", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--history", type=Path, default=default_path())

@@ -14,8 +14,8 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("DuelFrame")]
 [assembly: System.Reflection.AssemblyProduct("DuelFrame")]
-[assembly: System.Reflection.AssemblyDescription("Master Duel · Solo, private rooms and authorized ranked tests")]
-[assembly: System.Reflection.AssemblyVersion("1.9.15.0")]
+[assembly: System.Reflection.AssemblyDescription("Master Duel · Private rooms and authorized ranked tests")]
+[assembly: System.Reflection.AssemblyVersion("1.9.16.0")]
 
 namespace DuelFrame
 {
@@ -66,7 +66,6 @@ namespace DuelFrame
         public string Engine = "";
         public string PluginGame = "";
         public string Logs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DuelFrame", "runs");
-        public bool Solo;
         public bool Direct;
         public bool SimulateOutput;
         public bool UpdateTables = true;
@@ -97,7 +96,7 @@ namespace DuelFrame
         string editorStamp, editorTarget;
         readonly Label title = new Label(), badge = new Label(), deckInfo = new Label(), note = new Label(), deckFile = new Label(),
             deckProgress = new Label(), replayStatus = new Label();
-        readonly Button[] room = new Button[3], output = new Button[2], turns = new Button[2];
+        readonly Button[] room = new Button[2], output = new Button[2], turns = new Button[2];
         readonly Label activeDeck = new Label();
         readonly ComboBox language = new ComboBox();
         int pageIndex;
@@ -105,7 +104,7 @@ namespace DuelFrame
         Button listen;
         // Authorization and automatic rematches never enter settings.json.
         bool ranked;
-        string Mode { get { return ranked ? "ranked" : prefs.Solo ? "solo" : "room"; } }
+        string Mode { get { return ranked ? "ranked" : "room"; } }
         readonly Button stop = new Button(), stopDeck = new Button(), stopAudit = new Button();
         readonly Label stopKey = new Label();
         readonly Profile prefs;

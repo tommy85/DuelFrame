@@ -24,7 +24,6 @@ def publish(path, message):
 class Link:
     def __init__(self, pid, mode, output, root=None):
         if (mode, output) not in {("room", "engine"), ("ranked", "engine"), ("rating", "engine"),
-                                   ("solo", "mouse"), ("solo", "engine"),
                                    ("check", "none")}:
             raise ValueError("unsupported plugin mode")
         root = Path(root) if root else Path(os.environ["LOCALAPPDATA"]) / "DuelFrame" / "links"

@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from duelframe.live import __main__ as app
-from duelframe.live.events import RANKED, ROOM, RoomEnded, SOLO, Snapshot
+from duelframe.live.events import RANKED, ROOM, RoomEnded, Snapshot
 from duelframe.live.focus import Focus, Suspended
 from duelframe.live.clicks import CheckedInput
 from duelframe.live.series import Series, next_button, result_button, reward_button, turn_button
@@ -79,10 +79,10 @@ class Rematch(unittest.TestCase):
         self.confirmed = dict(shadow=dict(through_end=True), changed=0, unforeseen=0)
 
     def test_mode_and_authorization(self):
-        for args in (["--mode", "ranked"], ["--mode", "solo", "--continuous"]):
+        for args in (["--mode", "ranked"], ["--mode", "solo"], ["--mode", "solo", "--continuous"]):
             with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 app.main(["--game", ".", "--deck", "missing.ydk"] + args)
-        for mode in (SOLO, 7):
+        for mode in (9, 7):
             with self.assertRaises(ValueError):
                 Snapshot(mode)
 

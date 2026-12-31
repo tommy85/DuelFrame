@@ -10,7 +10,8 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
-from duelframe import catalog
+from duelframe import Cards, catalog
+from duelframe.room.seat import Seat
 from duelframe.live.activity import failure_code
 from duelframe.live.diagnose import server
 from duelframe.live.session import Service
@@ -153,3 +154,21 @@ class RoomAccess(unittest.TestCase):
         self.assertFalse(access.accepts(["Bearer \u00ff"], self.key))
         self.assertFalse(access.accepts(["Basic " + self.key], self.key))
         self.assertTrue(access.accepts([value], self.key))
+
+    def test_null_fields_are_not_a_departure_but_partial_reference_is_invalid(self):
+        seat = Seat(Cards.load(), [])
+        for data in ({}, dict(log_at=None, entry=None)):
+            seat.settle([dict(name="CardMove", **data)])
+        self.assertEqual(seat.standing.departures, {})
+        for data in (dict(log_at=0), dict(entry=2), dict(log_at=None, entry=2), dict(log_at=0, entry=False)):
+            with self.assertRaisesRegex(ValueError, "invalid public departure"):
+                seat.settle([dict(name="CardMove", **data)])
+        seat.settle([dict(name="CardMove", log_at=0, entry=2)])
+        self.assertEqual(seat.standing.departures, {0: 2})
+
+    def test_retired_mode_cannot_open_a_desktop_lease(self):
+        from duelframe.live.link import Link
+        with TemporaryDirectory() as root:
+            for output in ("mouse", "engine"):
+                with self.assertRaises(ValueError):
+                    Link(13, "solo", output, Path(root))

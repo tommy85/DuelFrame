@@ -126,7 +126,7 @@ def selected_id(data, mode, *, screen=None):
             return None
     elif mode == "ranked":
         selected = _fields(data.get("Deck"), 50).get("maindeck_id")
-    elif mode in ("room", "solo"):
+    elif mode == "room":
         info = _fields(_fields(data.get(mode.title()), 100).get("deck_info"), 20)
         if info.get("possession") is False:
             return None
@@ -141,7 +141,7 @@ def selected_recipe(data, cached, mode, *, screen=None):
     selected = selected_id(data, mode, screen=screen)
     if selected is None:
         return None
-    if mode in ("room", "solo"):
+    if mode == "room":
         info = _fields(_fields(data.get(mode.title()), 100).get("deck_info"), 20)
         saved = _fields(info.get("deck"), 10)
         if saved.get("m") and saved.get("e"):
@@ -199,7 +199,7 @@ def game_deck(reader, actuator, mode, *, display=None, queue=None):
         if (len(buttons) != 1 or not name or str(name).strip() not in
                 {v.strip() for v in (*buttons[0].texts, buttons[0].match_label) if v}):
             raise DeckUnavailable("the selected Rating deck does not match the current lobby")
-    # Room and Solo can provide their own full list even with an empty
+    # Room can provide its own full list even with an empty
     # DeckList. The standard queue uses Deck.maindeck_id.
     recipe = selected_recipe(data, {}, mode, screen=screen)
     if recipe is None:

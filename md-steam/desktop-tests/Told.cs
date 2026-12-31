@@ -9,7 +9,7 @@ namespace MirrorForce.MD;
 // was shown the card. It also keeps the order of the questions: whether to activate before which effect or line, and
 // the zone of a monster before its position (Open, Answer). solo-tests replays the driver's recorded duels through
 // this code and compares what is sent, request for request.
-internal sealed partial class Told
+internal sealed partial class Told : IMenuTrace
 {
     // What "facts" hold, and the order of the questions (the driver's FACTS).
 #if DUELFRAME_DESKTOP
@@ -87,7 +87,7 @@ internal sealed partial class Told
     // Each deck's size: cards have the unique ids 2, 4 ... and 3, 5 ...; the ones after these are Tokens'.
     internal int[]? Dealt;
     internal int Commanded;  // the unique id of the card the seat has just commanded to activate
-    internal uint Zones;  // the zones offered for a monster whose position Master Duel asks for, while they are asked
+    public uint Zones { get; private set; }  // the zones offered for a monster whose position Master Duel asks for, while they are asked
     internal Game.Prompt? Asked;  // what the seat is asked: the client's prompt, or the question before it (Real set)
     internal int Lost;  // events that could not be read: the facts are not whole
 
@@ -373,7 +373,7 @@ internal sealed partial class Told
     }
 
     // The cards of the board just read: what the seat sees now.
-    internal void Seen(Dictionary<int, Game.Card> visible, Dictionary<int, int> under)
+    public void Seen(Dictionary<int, Game.Card> visible, Dictionary<int, int> under)
     {
 #if DUELFRAME_DESKTOP
         ReadPendingCoin();
@@ -388,7 +388,7 @@ internal sealed partial class Told
     }
 
     // A card a list has named to the seat.
-    internal void Met(int uid) => met.Add(uid);
+    public void Met(int uid) => met.Add(uid);
 
     // The number of a card the seat places, only where it can tell: it sees the card, saw it or had it named in this
     // choice, or it is a Token, which the effect that makes it names.

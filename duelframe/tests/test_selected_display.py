@@ -2,14 +2,11 @@
 import struct
 from types import SimpleNamespace as Obj
 import unittest
-from unittest.mock import Mock, patch
-from collections import Counter
+from unittest.mock import Mock
 
 from duelframe import Cards
-from duelframe.live.decks import encode
 from duelframe.live.player import Player, Frames
 from duelframe.live.session import Follower
-from duelframe.live.solo import SoloShadow, exchange
 from duelframe.room import wire
 from duelframe.room.field import Card, Field
 from duelframe.room.seat import Standing
@@ -146,39 +143,6 @@ class SelectedDisplay(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"overlap"):
             s.blind_display(dict(self.event,name="BlindDisplay"))
 
-    def test_solo_forwards_confirmations_for_automatic_and_armed_frames(self):
-        for armed in (False,True):
-            process, journal = Mock(),Mock()
-            process.question.return_value = dict(seq=1,selected_displays=[self.marker])
-            process.finish.return_value = dict(through_end=True)
-            local = next(iter(self.cards.md))
-            mine,other = [0]*18,[0]*18
-            mine[13],other[13],other[15] = 1,5,35
-            board = dict(my_player=0,turn=0,turn_player=0,counts=[mine,other],
-                         cards=[dict(player=0,locate=13,card_id=local,index=0)])
-            shadow = SoloShadow(process,encode([local],[]),journal,Mock())
-            frame = dict(board=board,window="RunList",subtype=6,choices=[dict(api="list",args=[0])])
-            first = dict(duel="d",seq=1,facts_version=9,frame=frame,armed=armed,events=[],
-                         facts=dict(log=self.run_rows+self.rows,log_at=0,ask=["RunList",0,6,0]))
-            if not armed:
-                first["local"] = frame["choices"][0]
-            receipt = [dict(name="Submitted",request=1,choice=0)] if armed else []
-            last = dict(duel="d",seq=2,armed=False,frame=dict(board=board,choices=[]),
-                        terminal=dict(log_at=5,log=[["DuelEnd",1,1,0,0]],throws=[]),
-                        events=receipt+[dict(name="Outcome",result="Win",finish=1),dict(name="Detached")])
-            link, hand = Mock(),Mock(counts=Counter())
-            hand.room.me = 0
-            link.read.side_effect = [first,last]
-            with patch("duelframe.live.solo.Remote") as endpoint:
-                remote = endpoint.return_value
-                remote.side_effect = [0 if armed else None,None]
-                exchange(link,hand,Mock(),journal,"engine",Mock(),shadow)
-            a,b = [c.args[0] for c in remote.call_args_list]
-            self.assertEqual(a["events"],[self.event])
-            self.assertEqual(a["armed"],armed)
-            self.assertEqual(b["events"],last["events"])
-            self.assertEqual(process.question.call_args.args[0]["events"],[])
-            self.assertEqual(process.answer.call_count,1)
 
     def test_shadow_finish_proves_only_the_new_disclosure_after_the_last_question(self):
         f = ShadowFollower.__new__(ShadowFollower)
@@ -220,23 +184,3 @@ class SelectedDisplay(unittest.TestCase):
             follower.finish(dict(terminal,log_at=1))
         journal.assert_called_once_with(terminal=terminal)
         process.finish.assert_called_once_with(terminal)
-
-    def test_solo_last_interval_is_verified_before_forwarding_win(self):
-        board = dict(my_player=0)
-        outcome = dict(name="Outcome",result="Win",finish=1)
-        terminal = dict(log_at=0,log=self.run_rows+self.rows+[["DuelEnd",1,1,0,0]],throws=[])
-        last = dict(duel="d",seq=1,armed=False,frame=dict(board=board,choices=[]),facts=None,
-                    terminal=terminal,events=[outcome,dict(name="Detached")])
-        shadow,link,hand = Mock(),Mock(),Mock(counts=Counter())
-        shadow.observe.side_effect = lambda said,local:said
-        shadow.finish.return_value = dict(through_end=True,selected_displays=[self.marker])
-        hand.room.me = 0
-        link.read.side_effect = [last]
-        with patch("duelframe.live.solo.Remote") as endpoint:
-            remote = endpoint.return_value
-            remote.return_value = None
-            result = exchange(link,hand,Mock(),Mock(),"engine",Mock(),shadow)
-        shadow.finish.assert_called_once_with(terminal,board,outcome)
-        self.assertEqual(result["shadow"],shadow.finish.return_value)
-        self.assertIn(self.event,remote.call_args.args[0]["events"])
-        self.assertFalse(display.events(dict(through_end=False,selected_displays=[self.marker])))

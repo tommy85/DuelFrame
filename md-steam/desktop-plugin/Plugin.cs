@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using MelonLoader;
 using MirrorForce.MD;
 
-[assembly: MelonInfo(typeof(DesktopPlugin), "DuelFrame Desktop", "1.2.1", "DuelFrame")]
+[assembly: MelonInfo(typeof(DesktopPlugin), "DuelFrame Desktop", "1.3.0", "DuelFrame")]
 [assembly: MelonGame("Konami Digital Entertainment Co., Ltd.", "masterduel")]
 
 namespace MirrorForce.MD;
@@ -13,7 +13,6 @@ public sealed class DesktopPlugin : MelonMod
 {
     readonly List<object[]> listeners = new();
     Game? game;
-    Bridge? solo;
     Exchange? link;
     object? hud, host;
     MethodInfo? find, remove;
@@ -23,7 +22,6 @@ public sealed class DesktopPlugin : MelonMod
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
-    long pausedAt, pausedDuration;
     static bool InForeground()
     {
         var window = GetForegroundWindow();
@@ -60,8 +58,6 @@ public sealed class DesktopPlugin : MelonMod
 
     void Close()
     {
-        try { solo?.Close(); }
-        catch (Exception error) { LoggerInstance.Warning(error.GetBaseException().Message); }
         foreach (var args in listeners)
         {
             try { remove!.Invoke(host, args); }
@@ -69,14 +65,12 @@ public sealed class DesktopPlugin : MelonMod
         }
         listeners.Clear();
         if (link != null) ended = link.Config.session;
-        if (game != null) game.Pointer = null;
         prompt = null;
         consumed = reported = drawEvents = 0;
         lastGate = null;
         game?.ResetHand();
         game?.ResetDraw();
-        pausedAt = pausedDuration = 0;
-        hud = host = solo = null;
+        hud = host = null;
         link = null;
     }
 
@@ -85,13 +79,6 @@ public sealed class DesktopPlugin : MelonMod
         hud = obj;
         link = new Exchange(lease);
         int me = game!.Seat();
-        if (!game.DesktopOnline)
-        {
-            if (lease.output == "mouse") game.Pointer = link.Click;
-            solo = new Bridge(msg => LoggerInstance.Warning(msg), send: link.Frame, stableMs: 200,
-                materialLocal: true, confirmLocal: lease.output == "engine",
-                told: new Told(game, me), dialogKind: game.DialogKind);
-        }
         host = game.Read(obj, "host");
         var add = host.GetType().GetMethod("AddEffectHandler")!;
         remove = host.GetType().GetMethod("RemoveEffectHandler")!;
@@ -104,9 +91,8 @@ public sealed class DesktopPlugin : MelonMod
             if (!Enum.TryParse(viewType, name, out var view)) continue;
             Action<int, int, int> handler = (a, b, c) =>
             {
-                if (solo == null) game.ObserveHand(name, a, b, c, me);
-                if (solo != null) solo.Effect(name, a, b, c);
-                else if (name is "RunDialog" or "WaitInput" || name == "RunList" && a == me)
+                game.ObserveHand(name, a, b, c, me);
+                if (name is "RunDialog" or "WaitInput" || name == "RunList" && a == me)
                     prompt = new Game.Prompt(name, name == "RunDialog" ? game.DialogKind(a) : a, b, c);
                 else if (name != "CardUpdate" && !Game.LogOnly.Contains(name)) prompt = null;
             };
@@ -208,25 +194,11 @@ public sealed class DesktopPlugin : MelonMod
             if (!game.Allowed) { Close(); return; }
             if ((bool)game.Read(hud, "duelOver"))
             {
-                if (solo != null)
-                {
-                    var (result, finish) = game.Outcome();
-                    solo.End(result, finish, game.FinalBoard());
-                }
                 Close();
                 return;
             }
             if (!Active(hud)) { Close(); return; }
-            if (!InForeground())
-            {
-                if (pausedAt == 0) pausedAt = now;
-                return;
-            }
-            if (pausedAt != 0)
-            {
-                pausedDuration += now - pausedAt;
-                pausedAt = 0;
-            }
+            if (!InForeground()) return;
             object worker = game.Read(host!, "effectWorker");
             if (lease.output == "engine" && game.AdvanceDraw(worker,
                     () => Exchange.Current() == lease && InForeground() && Active(hud)) is int stage && stage > 0)
@@ -234,12 +206,7 @@ public sealed class DesktopPlugin : MelonMod
                 link!.Post("draw-" + ++drawEvents, new { phase = stage });
                 return;
             }
-            if (solo != null)
-            {
-                solo.Tick(game, worker, true, now - pausedDuration);
-                if (solo.OkNeedsClick && lease.output == "engine") game.DismissOk(worker);
-            }
-            else Room(worker);
+            Room(worker);
         }
         catch (Exception e)
         {

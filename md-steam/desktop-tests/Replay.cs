@@ -47,8 +47,8 @@ static class Traced
     static bool F(string name, params object?[] args) => (T(name, args) & 255) != 0;
 
     public static bool InputNow => false;
-    public static bool Room;
-    public static string CachedGameMode => Room ? "Room" : "SoloSingle";
+    public static bool Room = true;
+    public static string CachedGameMode => Room ? "Room" : "Unknown";
     public static bool IsReplayMode() => false;
     public static int Myself() => Me;
     public static bool IsMyself(int p) => p == Me;
@@ -349,7 +349,7 @@ static class Replay
         foreach (var side in sides)
         {
 #if DUELFRAME_DESKTOP
-            side.Game.DesktopMode = Traced.Room ? "room" : "solo";
+            side.Game.DesktopMode = "room";
 #endif
             side.Told = new Told(side.Game, side.Me) { Dealt = dealt };
             if (!bridged) continue;

@@ -536,7 +536,7 @@ internal static class PublicEvents
 
     static void OpenHand()
     {
-        // Leave the Solo hand flag unavailable. Online input needs
+        // Leave the local hand flag unavailable. Online input needs
         // the observed reveal and the same public, currently legal UID.
         var previous = Traced.Room;
         var seat = Traced.Me;

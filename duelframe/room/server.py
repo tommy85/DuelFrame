@@ -3,8 +3,7 @@
     python3 -m duelframe.room --cards cards.cdb
     python3 -m ladder_sdk play --server http://127.0.0.1:19441 --ladder md --agent my_agent --name me --version 1 --deck my.ydk
 
-What plays in Master Duel, its plugin or a program that reads the client, posts each request of a duel to /v1/frame, as to
-../md/server.py, and the reply names the row to take. A duel that asks its first question is given to a player that waits in the
+What plays in Master Duel, its plugin or a program that reads the client, posts each request of a duel to /v1/frame, and the reply names the row to take. A duel that asks its first question is given to a player that waits in the
 lobby, as a match of one game: the address of its room, and which of the player's decks Master Duel plays. In the room the player
 hears the duel as from YGOPro's server (seat.py). A request waits for its player until the next request of that duel comes.
 """

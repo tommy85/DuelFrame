@@ -64,11 +64,11 @@ internal static class HistorySmoke
         }
     }
 
-    static void Show(string language, bool solo, string folder)
+    static void Show(string language, string folder)
     {
-        Call("SelectMode", solo ? 1 : 0);
+        Call("SelectMode", false);
         var live = Scores("a0000001",false);
-        live["mode"] = solo ? "solo" : "room";
+        live["mode"] = "room";
         live["selected"] = new Data { {"won",3}, {"lost",6}, {"drawn",1}, {"games",10}, {"known",10}, {"heads",5}, {"started",11} };
         live["overall"] = new Data { {"known",21}, {"heads",13} };
         live["result"] = null;
@@ -84,23 +84,16 @@ internal static class HistorySmoke
         string original = summary.Text;
         Check(picker.Items.Count == 2 && picker.SelectedIndex == 0, "Current list duplicated");
         Check(values[0].Text == "40.0%" && original.Contains("40.0%"), "Deck win rate");
-        Capture(folder, language + (solo ? "-solo" : "-room"),4);
-        for (int i=3; i<6; ++i) Check(values[i].Visible == !solo, "Toss visibility");
-        if (solo)
-        {
-            Check(values[1].Text == "30.0%" && !original.Contains("\n"), "Solo results");
-        }
-        else
-        {
-            Check(values[1].Text == "33.3%" && values[3].Text == "50.0%" && values[4].Text == "33.3%"
-                && values[5].Text == "\u2014", "Toss split");
-            Check(original.Contains("50.0%") && original.Contains("33.3%") && original.Contains("\n"), "Quick split");
-            Check(details[3].Text.StartsWith("1 ") && details[3].Text.Contains("0 "), "Heads counts");
-            Check(details[4].Text.StartsWith("1 ") && details[4].Text.Contains("2 "), "Tails counts");
-            foreach (var line in original.Split('\n'))
-                Check(TextRenderer.MeasureText(line.Trim(),summary.Font).Width <= summary.Width, "Clipped quick statistics");
-            Capture(folder, language+"-summary",0);
-        }
+        Capture(folder, language + "-room",4);
+        for (int i=3; i<6; ++i) Check(values[i].Visible, "Toss visibility");
+        Check(values[1].Text == "33.3%" && values[3].Text == "50.0%" && values[4].Text == "33.3%"
+            && values[5].Text == "\u2014", "Toss split");
+        Check(original.Contains("50.0%") && original.Contains("33.3%") && original.Contains("\n"), "Quick split");
+        Check(details[3].Text.StartsWith("1 ") && details[3].Text.Contains("0 "), "Heads counts");
+        Check(details[4].Text.StartsWith("1 ") && details[4].Text.Contains("2 "), "Tails counts");
+        foreach (var line in original.Split('\n'))
+            Check(TextRenderer.MeasureText(line.Trim(),summary.Font).Width <= summary.Width, "Clipped quick statistics");
+        Capture(folder, language+"-summary",0);
         picker.SelectedIndex = 1;
         Check(values[0].Text == "100.0%" && original == summary.Text, "Historical deck changed live summary");
         Check(Field<Label[]>("past")[1].Text == "\u00b7", "Stale recent game");
@@ -123,6 +116,11 @@ internal static class HistorySmoke
         string saved = (string)prefs.GetType().GetField("ProtectedRoomKey").GetValue(prefs);
         var decrypt = type.GetMethod("DecryptRoomKey", BindingFlags.NonPublic|BindingFlags.Static);
         Check((string)decrypt.Invoke(null,new object[] { url.Text, saved }) == value, "Cannot restore key");
+        using (var restored = (Form)Activator.CreateInstance(type))
+        {
+            var field = (TextBox)type.GetField("roomKey", Member).GetValue(restored);
+            Check(field.Text == value && field.UseSystemPasswordChar, "Restoring protected settings");
+        }
         var start = new System.Diagnostics.ProcessStartInfo { UseShellExecute = false };
         Call("ConfigureRoom", start, true);
         Check(start.EnvironmentVariables["DUELFRAME_ROOM_KEY"] == value && !start.Arguments.Contains(value),
@@ -147,13 +145,16 @@ internal static class HistorySmoke
         Directory.CreateDirectory(args[1]);
         try
         {
-            File.WriteAllText(profile,"{\"UpdateTables\":false}");
+            File.WriteAllText(profile,"{\"UpdateTables\":false,\"Solo\":true}");
             settings.SetValue(null,profile);
             form = (Form)Activator.CreateInstance(type);
             form.StartPosition = FormStartPosition.Manual;
             form.Location = new Point(-3000,0);
             form.Show();
+            Check(Field<Button[]>("room").Length == 2 && !Field<bool>("ranked"), "Legacy mode must open a private Room");
             CheckRoomKey(profile);
+            Check(!File.ReadAllText(profile).Contains("Solo"), "Retired preference");
+
             var prior = new Dictionary<Control,string>();
             foreach (string lang in new[] {"zh","en"})
             {
@@ -170,11 +171,10 @@ internal static class HistorySmoke
                         "Missing output help or stale language");
                     prior[c] = help;
                 }
-                Show(lang,false,args[1]);
-                Show(lang,true,args[1]);
+                Show(lang,args[1]);
                 Capture(args[1],lang + "-settings",3);
             }
-            Console.WriteLine("Room and Solo, history picker, current win rates and bilingual tooltips passed.");
+            Console.WriteLine("Room, history picker, current win rates and bilingual tooltips passed.");
         }
         finally
         {

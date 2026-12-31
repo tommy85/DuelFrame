@@ -8,11 +8,9 @@ from unittest.mock import Mock, patch
 
 from duelframe.live.clicks import CheckedInput, Clicks, PendingClick, list_binding
 from duelframe.live.direct import Direct
-from duelframe.live.events import ROOM, SOLO, RoomEnded
+from duelframe.live.events import ROOM, RATING, RoomEnded
 from duelframe.live.focus import Suspended
 from duelframe.live.simulation import Simulation, mouse_operation, simulation
-from duelframe.live.solo import exchange, pointer
-from duelframe.shadow.client import OutOfSync
 
 
 class Output(unittest.TestCase):
@@ -152,50 +150,11 @@ class Output(unittest.TestCase):
         self.assertEqual(h.do(("WaitInput", 2, 0, 2), [], [], None), (4, [0, 7, 0, 12]))
         self.assertEqual([x.args[0].kind for x in h.execute.call_args_list], ["SELECT_LIST", "SELECT_PLACE"])
 
-    def test_solo_rechecks_the_original_menu_after_focus_loss(self):
-        h = self.hand
-        h.simulation, h.patience = self.sim, 10
-        h.tend, h.ours, h.agree = Mock(), Mock(), Mock(return_value=False)
-        h.prompt = Mock(side_effect=[SimpleNamespace(kind="SELECT_LIST", signature=x) for x in ("A", "B")])
-        h.move = Mock(return_value={"indices": [0]})
-        h.execute = Mock(side_effect=Suspended())
-        with self.assertRaises(OutOfSync):
-            pointer(h, dict(row=dict(api="list", args=[0]), view="RunList", kind=6))
-        h.execute.assert_called_once()
-
-    def test_solo_picks_share_the_same_deadline_through_final_submission(self):
-        board = dict(my_player=1, turn_player=1, turn=0, phase=2, lp=[8000, 8000])
-        for mode in ("mouse", "engine"):
-            link, hand = Mock(), Mock(counts=Counter(), room=None)
-            hand.hold.side_effect = lambda ready, seconds: Clicks.hold(hand, ready, seconds)
-            rng = Mock()
-            rng.randint.return_value = 500
-            rng.uniform.return_value = 8.
-            hand.simulation = Simulation(rng, lambda: self.time)
-            data = {"ready": dict(me=1, mode="solo")}
-            for seq, api in enumerate(("pick", "pick", "multi", None), 1):
-                row = dict(api=api, args=[0], card_id=1)
-                event = "Picked" if seq < 4 else "Submitted"
-                events = [dict(name=event, request=seq-1, choice=0)] if seq > 1 else []
-                if not api:
-                    events.extend([dict(name="Outcome", result="Win"), dict(name="Detached")])
-                data[f"frame-{seq}"] = dict(duel="D", seq=seq, armed=bool(api), events=events,
-                                            frame=dict(board=board, choices=[row] if api else []))
-
-            def answer(said):
-                if said["seq"] == 1:
-                    self.advance(.55)
-                return 0 if said["armed"] else None
-            link.read.side_effect = lambda name: data.pop(name, None)
-            result = exchange(link, hand, Mock(timeout=1, side_effect=answer), Mock(), mode, Mock())
-            self.assertEqual(result["decisions"], 3)
-            rng.randint.assert_called_once_with(200, 500)
-            self.assertIsNone(hand.simulation.deadline)
 
     def test_idle_motion_yields_to_clicks_draws_stop_and_focus(self):
         h = self.hand
         h.simulation = self.sim
-        for mode in (ROOM, SOLO):
+        for mode in (ROOM, RATING):
             for engine in (True, False):
                 with self.subTest(engine=engine, mode=mode), patch("time.sleep"), patch(
                         "duelframe.live.clicks.time.monotonic", side_effect=lambda: self.time):

@@ -112,7 +112,6 @@ namespace DuelFrame
                         case "window paused": text.AppendLine(T("切到后台，暂停输入", "Background. Input paused")); break;
                         case "window resumed": text.AppendLine(T("已回前台，重新核对", "Foreground. Checking the prompt")); break;
                         case "engine issued": text.AppendLine(T("已发送引擎指令", "Engine command issued")); break;
-                        case "solo click": text.AppendLine(T("已发送单人关卡点击", "Solo click issued")); break;
                     }
                 }
                 else if (kind == "receipt")

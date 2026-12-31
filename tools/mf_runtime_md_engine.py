@@ -1,13 +1,13 @@
-"""One offline duel of Master Duel's own engine with both seats answered from outside, each seeing what the Solo plugin
-would send for it. Runs under Wine's Windows Python (standard library only), without the game client and without a network:
+"""One offline duel of Master Duel's own engine with both seats answered from outside, each seeing what a local seat
+would see for it. Runs under Wine's Windows Python (standard library only), without the game client and without a network:
 
     mf_runtime_md_engine.py <game dir> <deck 1 json> <deck 2 json> <engine seed> <answer seed> <True|False: deck 1 first> <out.jsonl.gz>
-        [port of a service on this machine that is asked for the answers, as the plugin asks its own (duelframe/md/server.py), - for none]
+        [port of a service on this machine that is asked for the answers, using duelframe/room/server.py, - for none]
         [room: each seat is told what a private room's client is told, and what else it has to know a follower finds out (duelframe/shadow)]
         [fixed deal file, for the offline server only. See tools/fixed_openings.md.]
 
 The engine is driven as the release's two-player server drives it: both seats human, the seat asked read from work memory.
-Every row of the output is one request of the Solo plugin's schema (md-steam/solo-plugin/Bridge.cs) for one seat, with
+Every row of the output is one request of the single-seat frame schema for one seat, with
 "seat" and, when that seat was asked, "row", the row answered: at random, or as the service said. "facts" holds what the engine's public calls say
 beyond that schema, only of cards the seat can see. "engine" rows are for offline checks alone: never a policy's input.
 """

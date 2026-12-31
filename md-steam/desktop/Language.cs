@@ -17,7 +17,7 @@ namespace DuelFrame
             { "展开记录", "Expand log" },
             { "本方卡组", "Game deck" }, { "我方选择先后攻时", "When you win the toss" },
             { "先攻", "Go first" }, { "后攻", "Go second" }, { "对局模式", "Duel mode" },
-            { "私人房间", "Room" }, { "单人关卡", "Solo" }, { "排位测试", "Ranked test" },
+            { "私人房间", "Room" }, { "排位测试", "Ranked test" },
             { "操作方式", "Controls" }, { "鼠标点击", "Mouse" }, { "引擎直出", "Engine" },
             { "自动连打", "Auto-rematch" }, { "仿真输出", "Simulated output" },
             { "我已取得 Konami 对本次排位测试的授权", "Konami authorized this ranked test" },

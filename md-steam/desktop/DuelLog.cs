@@ -302,7 +302,7 @@ namespace DuelFrame
                     StopProgress();
                     string mode = (string)d["mode"];
                     situation = String.Format(T("第 {0} 局", "Duel {0}"), d["game"]) + "    " +
-                        (mode == "ranked" ? T("排位测试", "Ranked test") : mode == "room" ? T("私人房间", "Room") : T("单人关卡", "Solo")) +
+                        (mode == "ranked" ? T("排位测试", "Ranked test") : T("私人房间", "Room")) +
                         "    " + ((string)d["output"] == "engine" ? T("引擎直出", "Engine") : T("鼠标点击", "Mouse"));
                     if ((bool)d["continuous"]) situation += T("    自动连打", "    Auto-rematch");
                     Write(situation);

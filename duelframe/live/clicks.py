@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from ..cards import Cards, NAME_SEARCHES
 from ..shadow import engine as d
 from ..windows.notices import ACKNOWLEDGEMENTS
-from .events import QUEUES, ROOM, SOLO, RoomEnded, local_mode
+from .events import QUEUES, ROOM, RoomEnded, local_mode
 from .focus import Focus, Suspended, active, now as active_time
 from .press import (address, binary_control, binary_dialog, bind_display, compact_choices, compact_display, confirm_selection, consume_display,
                     display_source, list_buttons, list_control, pending_choices, press, press_display)
@@ -503,7 +503,7 @@ class Clicks:
     def notice_guard(self):
         """A decision or a new packet during hover invalidates the press."""
         self.ours()
-        if self.responding or self.mode != SOLO and self.advanced():
+        if self.responding or self.advanced():
             self.idle_box = self.box = None
             raise Suspended()
 
@@ -794,9 +794,9 @@ class Clicks:
             return None
         source = p.raw_data.get("blind_source")
         args = row["args"]
-        if (not source or self.mode != SOLO and self.blind_source != source
+        if (not source or self.blind_source != source
                 or not ready(self.a,p,len(p.options),(p.min_select,p.max_select))
-                or self.mode != SOLO and self.advanced()):
+                or self.advanced()):
             return None
         if row["api"] == "pass":
             return 0 if not args and not p.min_select else None
@@ -1534,8 +1534,6 @@ class Clicks:
             if api in ("list", "multi"):
                 at = [next((x.index for x in o if x.meta.get("eng_idx") == i), None) for i in args]
                 if None in at:
-                    if self.mode == SOLO:
-                        return None
                     uids = self.room.names["itemUids"]
                     at = [next((x.index for x in o if x.uid and x.uid == uids[i]), None) for i in args]
                 return None if None in at else dict(indices=at)
@@ -1632,13 +1630,6 @@ class Clicks:
 
             return (
                 one(lambda x: does(x) and x.uid and x.uid == uid)
-                or one(
-                    lambda x: self.mode == SOLO
-                    and does(x)
-                    and mine(x)
-                    and x.pos_id == args[1]
-                    and (args[1] < d.HAND or x.slot_index == args[2])
-                )
                 or one(lambda x: does(x) and x.pos_id == args[1] and args[1] in d.PILES)
                 or (
                     one(lambda x: x.action_type == "dialog" and x.index == 0)
@@ -1675,8 +1666,6 @@ class Clicks:
 
     def subject(self, args):
         p, z, i = args[:3]
-        if self.mode == SOLO:
-            return None
         return (
             self.room.list()["items"][i][1] if z == d.NOWHERE else self.room.at(p, z, i - (z in d.PILES and args[3] != 12))
         )

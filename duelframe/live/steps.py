@@ -65,7 +65,7 @@ class Steps:
             self.closed = True
         elif name in ("public", "click", "button pressed", "button still pending", "list confirmation", "window paused",
                       "window resumed", "engine issued", "engine waiting", "engine accepted",
-                      "solo click", "draw", "engine draw", "client already answered timing",
+                      "draw", "engine draw", "client already answered timing",
                       "client already answered blind list", "local blind selection",
                       "on the screen is something else", "shadow ready", "match screen", "对局操作", "toss",
                       "simulation enabled", "response delay", "pointer moved", "input state", "reader state",

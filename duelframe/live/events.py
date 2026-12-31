@@ -23,7 +23,6 @@ from .packets import ANSWERS, DATA, LAST, TIME, unpack
 from ..room.access import child_environment
 
 ROOM = 10
-SOLO = 9
 RANKED = 3
 RATING = 19
 # Only the two public choices appear on the command line. The client
@@ -42,7 +41,7 @@ class IncompleteQueue(ValueError):
 
 
 def local_mode(ctx, mode):
-    if mode not in (ROOM, SOLO, *RANKED_MODES):
+    if mode not in (ROOM, *RANKED_MODES):
         return False
     engine = ctx.get_class("YgomGame.Duel.Engine").get("s_instance")
     if engine is None:

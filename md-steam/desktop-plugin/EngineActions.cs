@@ -2,21 +2,14 @@ using System.Reflection;
 
 namespace MirrorForce.MD;
 
-// Compiled only by the Solo project and its offline test fixtures.
 internal sealed partial class Game
 {
-    public bool Solo => Mode == "SoloSingle" && !IsReplay;
-    public bool Rank => (Mode is "Rank" or "RankSingle" or "DuelistCup" or "RankEvent") && !IsReplay;
-#if DUELFRAME_DESKTOP
-    // An explicit, live desktop lease is required even for Solo in the desktop build.
-    internal string DesktopMode = "solo";
+    internal string DesktopMode = "";
     internal bool DesktopOnline => DesktopMode is "room" or "ranked" or "rating";
-    internal Action<Choice, string, int>? Pointer;
     public bool Allowed
     {
         get
         {
-            if (DesktopMode == "solo") return Solo;
             if (!DesktopOnline || IsReplay) return false;
             var mode = Read(engine, "CachedGameMode");
             // One lease identifies one exact queue, even when the UI
@@ -30,13 +23,7 @@ internal sealed partial class Game
             };
         }
     }
-    bool CanReadPrompt(bool mine, bool rival, bool ready) => mine && ready && (DesktopOnline || !rival);
-#else
-    // This build serves Solo only: Rank modes are recognised but never attached.
-    public bool Allowed => Solo;
-    // Rank is a two-human client; Solo still rejects a second human seat.
-    bool CanReadPrompt(bool mine, bool rival, bool ready) => mine && ready && (Rank || !rival);
-#endif
+    static bool CanReadPrompt(bool mine, bool ready) => mine && ready;
 
     void RequireDuel()
     {
@@ -44,8 +31,6 @@ internal sealed partial class Game
         int me = Seat();
         if (!(bool)Call("IsHuman", me))
             throw new InvalidOperationException("local seat is not human");
-        if (Solo && (bool)Call("IsHuman", 1 - me))
-            throw new InvalidOperationException("unexpected Solo seats");
     }
 
     // What is written to the loader's log about an answer, when the plugin sets it.
@@ -132,13 +117,6 @@ internal sealed partial class Game
     public void Submit(Choice choice, object worker, string window, int subtype = 0)
     {
         RequireDuel();
-#if DUELFRAME_DESKTOP
-        if (Pointer != null)
-        {
-            Pointer(choice, window, subtype);
-            return;
-        }
-#endif
         if (window == "RunList" && subtype >= 140 && subtype <= 149)
         {
             // The declaration panel translates the selected name to the

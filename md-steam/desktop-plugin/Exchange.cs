@@ -7,7 +7,7 @@ internal sealed record Lease(int pid, string session, string mode, string output
 {
     internal bool Valid(int process) => channel == 2 && process == pid && Guid.TryParseExact(session, "N", out _)
         && (control == null || Guid.TryParseExact(control, "N", out _))
-        && (mode == "check" && output == "none" || mode == "solo" && output is "mouse" or "engine"
+        && (mode == "check" && output == "none"
             || mode is "room" or "ranked" or "rating" && output == "engine");
 }
 
@@ -22,7 +22,6 @@ internal sealed class Exchange
     static readonly string Control = Path.Combine(Root, Environment.ProcessId + ".json");
     readonly string folder;
     internal readonly Lease Config;
-    int pointer;
     int commands;
     Command? pending;
 
@@ -92,26 +91,6 @@ internal sealed class Exchange
         commands++;
         return pending = command;
     }
-
-    internal async Task<Bridge.Reply?> Frame(Bridge.Request request)
-    {
-        Post("frame-" + request.seq, request);
-        string name = Path.Combine(folder, "reply-" + request.seq);
-        string file = name + ".json";
-        while (Current() == Config)
-        {
-            if (File.Exists(name + ".ready"))
-            {
-                using var stream = OpenMessage(file);
-                return JsonSerializer.Deserialize<Bridge.Reply>(stream);
-            }
-            await Task.Delay(15).ConfigureAwait(false);
-        }
-        return null;
-    }
-
-    internal void Click(Game.Choice row, string view, int kind)
-        => Post("mouse-" + ++pointer, new { view, kind, row });
 
     // Match a row against the current Unity prompt. Only the local menu
     // supplies arguments to the engine. A different prompt cannot reuse it.

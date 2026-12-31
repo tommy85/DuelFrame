@@ -1,18 +1,10 @@
-using System.Net.Http.Json;
 using System.Text.Json;
 
 namespace MirrorForce.MD;
 
 internal sealed class Bridge
 {
-    static readonly HttpClient Http = new(new HttpClientHandler
-    {
-        UseProxy = false,
-        AllowAutoRedirect = false,
-        UseCookies = false
-    })
-    { Timeout = TimeSpan.FromSeconds(8), MaxResponseContentBufferSize = 4096 };
-
+    // In-process recorder for offline event and terminal-frame tests only.
     internal sealed record Event(string name, int? choice = null, long? request = null, int? card_id = null,
         string? result = null, int? finish = null, int? entry = null, long? log_at = null,
         int? player = null, int? zone = null, int? link = null, int[]? cards = null,
@@ -90,16 +82,16 @@ internal sealed class Bridge
     internal bool DrawNeedsClick { get; private set; }
     internal bool OkNeedsClick { get; private set; }
 
-    // Every decision waits the same stability delay: the Solo build has no
+    // Every decision waits the same stability delay: the trace fixture has no
     // human-like timing.
     // materialLocal: answer a list of Xyz material copies the service cannot
     // tell apart before it is armed (UserData/MirrorForce.material-copies).
     // confirmLocal: press the End button of MD's confirm list for the local
     // seat (UserData/MirrorForce.confirm-list); see CloseConfirm.
-    internal Bridge(Action<string> log, Func<Request, Task<Reply?>>? send = null, int stableMs = 350,
+    internal Bridge(Action<string> log, Func<Request, Task<Reply?>> send, int stableMs = 350,
         bool materialLocal = false, bool confirmLocal = false, Told? told = null, Func<int, int>? dialogKind = null)
     {
-        this.send = send ?? Post;
+        this.send = send;
         this.log = log;
         this.stableMs = stableMs;
         this.materialLocal = materialLocal;
@@ -107,16 +99,6 @@ internal sealed class Bridge
         this.told = told;
         this.dialogKind = dialogKind ?? (kind => kind);
         candidateDelay = stableMs;
-    }
-
-    static async Task<Reply?> Post(Request request)
-    {
-        using var body = new StringContent(JsonSerializer.Serialize(request), System.Text.Encoding.UTF8, "application/json");
-        using var message = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:19441/v1/frame") { Content = body };
-        message.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "duelframe-local");
-        using var result = await Http.SendAsync(message).ConfigureAwait(false);
-        result.EnsureSuccessStatusCode();
-        return await result.Content.ReadFromJsonAsync<Reply>().ConfigureAwait(false);
     }
 
     internal void Effect(string view, int a, int b, int c = 0)
@@ -143,7 +125,7 @@ internal sealed class Bridge
         unreadSince = null;
         reportedUnread = false;
         prompt = view is "WaitInput" or "RunDialog" or "RunList" ? new(view, a, b, c) : null;
-        // A list is its player's; every other prompt of a Solo duel asks the local seat.
+        // A list is its player's; every other prompt in these recordings asks the local seat.
         Hear(view, a, b, c, prompt != null && told != null && (view != "RunList" || a == told.Me) ? prompt : null);
         if (prompt != null)
         {

@@ -188,7 +188,7 @@ def room(args, deck, service, again=False, report=say):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="duelframe.live", description=__doc__)
-    parser.add_argument("--mode", choices=("solo", *ONLINE), default="room")
+    parser.add_argument("--mode", choices=tuple(ONLINE), default="room")
     parser.add_argument("--continuous", action="store_true", help="after the manual first duel, continue in this mode")
     parser.add_argument("--konami-authorized", action="store_true", help="confirm Konami authorization for this ranked test")
     parser.add_argument("--output", choices=("mouse", "engine"), default="mouse")
@@ -209,9 +209,7 @@ def main(argv=None):
     key = access.read_key(args.room_key_file)
     if args.mode == "ranked" and not args.konami_authorized:
         parser.error("排位测试须先取得 Konami 授权，并明确确认 --konami-authorized。")
-    if args.mode == "solo" and args.continuous:
-        parser.error("Solo does not support automatic rematches")
-    if args.mode in ONLINE and not args.game:
+    if not args.game:
         parser.error("two-player duels require --game")
     args.out.mkdir(parents=True, exist_ok=True)
     args.stop = args.stop or args.out / "stop"
@@ -219,8 +217,7 @@ def main(argv=None):
         parser.error(f"stop file already present: {args.stop}")
     fixed, turn = load_recipe(args.deck) if args.deck else (None, "first")
     args.second = (args.turn or turn) == "second"
-    if args.mode in ONLINE:
-        say("turn preference", "second" if args.second else "first")
+    say("turn preference", "second" if args.second else "first")
 
     again, game = False, 0
     while not args.stop.exists():
@@ -244,10 +241,6 @@ def main(argv=None):
         say("prepared", dict(game=game, id=args.duel[:8]))
         args.record = args.out / (time.strftime("%Y%m%d-%H%M%S-") + args.duel + ".jsonl.gz")
         try:
-            if args.mode == "solo":
-                from .solo import solo
-
-                return solo(args, deck, service, say)
             room(args, deck, service, again)
         except (RoomEnded, InterruptedError):
             if not args.stop.exists():
