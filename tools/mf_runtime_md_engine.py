@@ -115,6 +115,45 @@ def service(port):
     return ask
 
 
+def room_request(seat, said, keys):
+    # Mirror matches have identical keys. Check the actual observer too.
+    side = said["frame"]["board"]["my_player"]
+    if type(side) is not int or side not in (0, 1) or side != seat.me:
+        raise ValueError("room frame belongs to another seat")
+    return dict(said, deck_key=keys[side])
+
+
+def room_service(ports, decks):
+    """Use the desktop handshake, with one unordered local recipe per seat."""
+    from duelframe.live.session import Service
+    clients = []
+    for port, deck in zip(ports, decks, strict=True):
+        url = f"http://127.0.0.1:{port}"
+        client = Service(url, deck=deck)
+        client.prepare(url, deck)
+        clients.append(client)
+
+    def ask(said):
+        side = said["frame"]["board"]["my_player"]
+        if type(side) is not int or side not in (0, 1) or clients[side].deck_key != said.get("deck_key"):
+            raise ValueError("unexpected room seat or deck")
+        return clients[side](said)
+
+    return ask
+
+
+def room_decision(query, seat, said, write):
+    """Keep the pending frame when a live SDK request fails. Never invent a reply."""
+    try:
+        choice = query(seat, said)
+        if type(choice) is not int or not 0 <= choice < len(said["frame"]["choices"]):
+            raise ValueError(f"no valid SDK decision at {said['seq']}")
+        return choice
+    except Exception as error:
+        write(pending=said, seat=seat.me, failed=repr(error))
+        raise
+
+
 class Room:
     """What a private room's client is told of the duel, for one seat. What the client answers by itself is answered here, and what the log had told with it
     is told with the next question. What Master Duel shows only once a choice has begun a follower knows, in a process of its own (duelframe/shadow): the
@@ -304,7 +343,7 @@ def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, follower
         said = service_frame(said)
         if not ask:
             return None
-        request = dict(said, deck_key=keys[seat.me]) if rooms else said
+        request = room_request(seat, said, keys) if rooms else said
         reply = ask(request)
         if exchanges:
             trace(exchanges[seat.me], request, reply)
@@ -402,11 +441,10 @@ def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, follower
                     break
                 materials = fused(said["facts"])
                 seat.fused = getattr(seat, "fused", 0) if materials else 0
-                i, manual = alone if alone is not None else query(seat, said), False
+                i, manual = alone, False
+                if i is None:
+                    i = room_decision(query, seat, said, write) if rooms and ask is not None else query(seat, said)
                 if i is None:  # nobody answers for the seat, or the service leaves it to the user
-                    if rooms and ask is not None and alone is None:
-                        write(pending=said, seat=who, failed="missing SDK decision")
-                        raise ValueError(f"no SDK decision at {said['seq']}")
                     i, manual = choose(rng, seat.prompt[0], kind, rows, again, (said["facts"].get("said") or {}).get("text", 0), materials, seat.fused,
                                        counted(said["facts"]), said["facts"].get("forced", ())), ask is not None
                 seat.fused += materials and rows[i]["api"] != "pass"
@@ -456,14 +494,15 @@ def main(root, deck1, deck2, seed, choices, first, path, port=None, room=None, f
         from duelframe.opening import fingerprint
     with gzip.open(path, "wt", encoding="utf8", compresslevel=3) as f:
         decks = [Path(x).stem for x in (deck1, deck2)]
-        if fixed is not None and port and port != "-":
-            ports = [int(p) for p in port.split(",")]
-            if len(set(ports)) != 2 or len(ports) != 2 or not all(0 < p <= 65535 for p in ports):
-                raise ValueError("expected one local service per seat")
-            endpoints = [service(p) for p in ports]
-
-            def ask(said):
-                return endpoints[said["frame"]["board"]["my_player"]](said)
+        recipes = [json.loads(Path(x).read_text()) for x in (deck1, deck2)]
+        if room and port and port != "-":
+            if fixed is not None:
+                ports = [int(p) for p in port.split(",")]
+                if len(set(ports)) != 2 or len(ports) != 2 or not all(0 < p <= 65535 for p in ports):
+                    raise ValueError("expected one local service per seat")
+            else:
+                ports = [int(port)] * 2
+            ask = room_service(ports, recipes)
         else:
             ask = service(int(port)) if port and port != "-" else None
         active = {}
@@ -481,7 +520,7 @@ def main(root, deck1, deck2, seed, choices, first, path, port=None, room=None, f
             return ask(said)
 
         try:
-            play(Path(root), *[json.loads(Path(x).read_text()) for x in (deck1, deck2)], int(seed), int(choices), first == "True", f, room=bool(room),
+            play(Path(root), *recipes, int(seed), int(choices), first == "True", f, room=bool(room),
                  ask=post if ask else None, fixed=fixed)
         finally:
             # A failed isolated simulation releases its own seats. Otherwise

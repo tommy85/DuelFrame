@@ -63,6 +63,8 @@ python -m duelframe.regression generate out/wine100 \
 
 Windows 上直接使用 Windows Python，省略 `--wine` 和 `--python`。游戏目录下应有 `masterduel_Data/Plugins/x86_64/duel.dll` 和对应的规则资源。策略可替换为本机支持的 SDK 策略。每局独立启动两席，记录目录内的 `games` 保存规则引擎输入、回答与终局，`sdk` 保存两席分别收到的消息和回答。每席影子只接受本方牌表和当前已收到的事件。
 
+直接使用 `tools/mf_runtime_md_engine.py` 的 `room` 模式连接本机推理服务时，驱动会像 Windows App 一样分别检查每席的卡组。单端口运行需要 SDK 同时接待两席，启动 SDK 客户端时加 `--parallel 2`。服务允许从客户端接收卡组时，每席只提交自己无序的主卡组和额外卡组。第一个对局帧携带这份牌表，之后只带卡组摘要。固定注册卡组的服务仍按摘要匹配。固定起手和牌堆顺序留在发牌端。
+
 只验证引擎时可用 `--random` 替代 `--agent` 和 `--cards`。该模式使用种子加 1753 初始化内置选项生成器，不产出 SDK 日志。策略不同、模型版本不同、牌表或游戏版本变化都可能改变对局走向。固定原局回放和按种子重打是两种独立测试。
 
 ## 回放与定位
