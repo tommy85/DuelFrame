@@ -134,6 +134,17 @@ def _validate(blobs):
         code in ranks and isinstance(bounds,list) and len(bounds)==3 and all(type(x) is int for x in bounds)
         and 0 < bounds[0] == ranks[code] and 2 <= bounds[1] <= 7 and bounds[1] <= bounds[2] <= 255
         for code,bounds in xyz.items()), "invalid standard Xyz procedure")
+    groups = tables["room/asks.json"].get("resolution_groups",{})
+    require(isinstance(groups,dict), "invalid resolution group table")
+    for code,entries in groups.items():
+        require(code.isascii() and code.isdecimal() and str(int(code))==code and int(code) in codes
+                and isinstance(entries,list) and 1 <= len(entries) <= 32 and all(
+                    isinstance(row,list) and len(row)==3 and all(type(x) is int for x in row)
+                    and 0<=row[0]<16 and row[1] in (506,519) and 2<=row[2]<=9
+                    for row in entries), "invalid resolution group")
+        keys = {(effect,purpose) for effect,purpose,_ in entries}
+        require(len(keys)==len(entries) and all((effect,519) in keys for effect,_ in keys),
+                "ambiguous or incomplete resolution group")
     for name,width in (("materials",2),("material_names",3),("series",2),("references",2),("counter_permits",2)):
         require(isinstance(cards[name],list) and all(isinstance(row,list) and len(row)>=width
                 and (name!="materials" or len(row)==2)

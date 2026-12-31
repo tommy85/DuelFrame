@@ -48,6 +48,21 @@ class Catalog(TestCase):
         self.requests.append(name)
         return c.read(self.feed/name,limit)
 
+    def test_resolution_groups_need_one_literal_bound_per_operation(self):
+        tables = c.unpack(self.index,self.archive)
+        asks = c.decode(tables["room/asks.json"])
+        asks.pop("resolution_groups",None)
+        def verify():
+            tables["room/asks.json"] = c.encode(asks)
+            c.verify_tables(tables)
+        verify()  # old immutable recordings
+        for rows in ([[1,519,True]], [[1,519,2],[1,519,3]], [[1,506,2]], [[16,519,2]], [[1,520,2]]):
+            with self.subTest(rows=rows), self.assertRaises(c.CatalogError):
+                asks["resolution_groups"] = {str(self.code):rows}
+                verify()
+        asks["resolution_groups"] = {str(self.code):[[2,519,3],[2,506,2]]}
+        verify()
+
     def update(self):
         return updater.update(self.store,"test",fetch=self.fetch)
 

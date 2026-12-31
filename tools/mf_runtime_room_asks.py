@@ -7,6 +7,7 @@ the strings its script asks with, in the order it comes to them: [the string as 
 resolves, 0 for the others, the effect's own string or -1]. "words" has which of Master Duel's texts the strings are asked in, for cards
 that ask with several. "counters" has YGOPro's number of the counters a card has a place for, and of those it puts on others, 0 for none.
 "solving" holds an unambiguous SelectEffectYesNo about the handler itself during EVENT_CHAIN_SOLVING.
+"resolution_groups" records the effect index, public purpose and fixed number of cards.
 "xyz" holds the required level and the minimum and maximum material count of a standard Xyz procedure.
 "binary" links an operation's only SelectYesNo to the script's activation and question descriptions.
 """
@@ -177,6 +178,100 @@ def solving(code, script):
     return [effect["Range"].removeprefix("LOCATION_"), int(ask[3])]
 
 
+def direct_bindings(script, owner):
+    """Accept only a file of named handlers with simple local bindings."""
+    protected = {owner,"id","tp","Duel","aux","Card","Effect","_ENV"}
+    assignment = r"(?<![=~<>])=(?!=)"
+    text = re.sub(r"^\s*local s,id,o=GetID\(\)\s+","",script,count=1)
+    handler = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if not handler:
+            if not re.fullmatch(rf"function {owner}\.\w+\([\w, ]*\)",raw.rstrip()):
+                return False
+            handler = True
+            continue
+        if raw.rstrip()=="end":
+            handler = False
+            continue
+        if not raw[0].isspace() or re.search(r"\bfunction\b",line):
+            return False
+        if not re.search(assignment+r"|\blocal\b",line):
+            continue
+        binding = re.fullmatch(r"local (\w+)=(.+)",line)
+        if (not binding or binding[1] in protected or binding[1].isupper()
+                or re.search(assignment+r"|\blocal\b",binding[2])):
+            return False
+    return not handler
+
+
+def resolution_groups(code, script):
+    """Literal operation bounds when the script and the client use different group sizes."""
+    if "Duel.RemoveOverlayCard" not in script or re.search(r"\[=*\[",script):
+        return []
+    clean = re.sub(r"--[^\n]*", "", script)
+    if re.search(r"""["';\[\]]""",clean):
+        return []
+    header = re.match(rf"\s*(?:local s,id,o=GetID\(\)\s+)?function (s|c{code})\.initial_effect\(c\)[ \t]*\n"
+                      r"(.*?)^end\b",clean,re.S|re.M)
+    if (not header or clean.count("initial_effect")!=1 or header[1]=="s" and "GetID()" not in header[0]
+            or re.search(r"\b(?:if|for|while|repeat|return|function|do|end)\b|\blocal c\b",header[2])
+            or not direct_bindings(clean,header[1])):
+        return []
+    owner,initial = header.groups()
+    all_effects = created(initial)
+    out = []
+    for effect in all_effects:
+        index,handler = effect["string"],effect["Operation"].strip()
+        if (effect["clone"] or type(index) is not int or not 0<=index<16
+                or sum(e["string"]==index for e in all_effects)!=1
+                or effect["Type"] not in ("EFFECT_TYPE_IGNITION","EFFECT_TYPE_QUICK_O","EFFECT_TYPE_TRIGGER_O")
+                or effect["Range"]!="LOCATION_MZONE" or not re.fullmatch(rf"{owner}\.\w+", handler)):
+            continue
+        fn = re.escape(handler)
+        registration = re.findall(rf"^\s*(\w+):SetOperation\({fn}\)\s*$",initial,re.M)
+        if len(registration)!=1:
+            continue
+        name, = registration
+        own = [line.strip() for line in initial.splitlines() if re.search(rf"\b{name}\b",line)]
+        if (own[0]!=f"local {name}=Effect.CreateEffect(c)" or own[-1]!=f"c:RegisterEffect({name})"
+                or effect["Description"]!=f"aux.Stringid(id,{index})"
+                or not all(re.fullmatch(rf"{name}:Set\w+\(.*\)",x) for x in own[1:-1])
+                or any(sum(x.startswith(f"{name}:Set{k}(") for x in own)!=1
+                       for k in ("Description","Operation","Range","Type"))):
+            continue
+        ops=re.findall(rf"^function {fn}\(e,tp,eg,ep,ev,re,r,rp\)[ \t]*\n(.*?)^end\b",clean,re.M|re.S)
+        if (len(ops)!=1 or len(re.findall(rf"\bfunction\s+{fn}\b",clean))!=1
+                or re.search(rf"{fn}\s*=",clean)):
+            continue
+        body,=ops
+        if re.search(r"\b(?:for|while|repeat|function)\b",body):
+            continue
+        # Only the first operation may be contracted. In particular a
+        # second selection in another branch cannot supply its bounds.
+        detach = re.match(rf"\s*(?:local (\w+)=Duel\.GetMatchingGroup\({owner}\.\w+,tp,LOCATION_DECK,0,nil\)\s+)?"
+                          r"if Duel\.RemoveOverlayCard\(tp,1,0,([2-9]),\2,REASON_EFFECT\)",body)
+        if not detach or body.count("RemoveOverlayCard")!=1:
+            continue
+        var,size = detach.groups()
+        rest = body[detach.end():]
+        if not re.match(r"(?:==0 then return end|~=0\s+(?:then|and))\b",rest):
+            continue
+        out.append([index,519,int(size)])
+        if not var or var in ("tp","e","Duel","Card","aux"):
+            continue
+        search = re.fullmatch(rf"~=0\s+and {var}:GetClassCount\(Card\.GetCode\)>=([2-9]) then\s+"
+                              r"Duel\.Hint\(HINT_SELECTMSG,tp,HINTMSG_ATOHAND\)\s+"
+                              rf"local (\w+)={var}:SelectSubGroup\(tp,aux\.dncheck,false,\1,\1\)\s+"
+                              r"if \2 then\s+Duel\.SendtoHand\(\2,nil,REASON_EFFECT\)\s+"
+                              r"(?:Duel\.ConfirmCards\(1-tp,\2\)\s+)?end\s+end\s*",rest)
+        if search:
+            out.append([index,506,int(search[1])])
+    return sorted(out)
+
+
 def xyz_procedure(code, script):
     """Literal base bounds of a standard summon without an alternate overlay route.
 
@@ -211,7 +306,7 @@ def main():
     with sqlite3.connect(f"file:{a.project / 'cards.cdb'}?mode=ro&immutable=1", uri=True) as db:
         named = {c: words for c, *words in db.execute("select id, " + ", ".join(f"str{k}" for k in range(1, 17)) + " from texts order by id")}
     table, words, counters, resolution, scripts = {}, {}, {}, {}, hashlib.sha256()
-    binary_prompts, xyz = {}, {}
+    binary_prompts, xyz, groups = {}, {}, {}
     for path in sorted((a.project / "script").glob("c*.lua")):
         text = path.read_bytes()
         scripts.update(path.name.encode() + hashlib.sha256(text).digest())
@@ -220,6 +315,8 @@ def main():
         kinds = [{int(x, 16) for x in sign.findall(text)} for sign in (HOLDS, PUTS)]
         if code.isdigit() and any(len(x) == 1 for x in kinds):
             counters[int(code)] = [x.pop() if len(x) == 1 else 0 for x in kinds]
+        if code.isdigit() and (group := resolution_groups(int(code),text)):
+            groups[int(code)] = group
         if code.isdigit() and (bounds := xyz_procedure(int(code),text)):
             xyz[int(code)] = bounds
         if code.isdigit() and (question := solving(int(code),text)):
@@ -235,8 +332,8 @@ def main():
                     words[text] = fits
     source = dict(cards=hashlib.sha256((a.project / "cards.cdb").read_bytes()).hexdigest(), scripts=scripts.hexdigest())
     lines = [",\n".join(f'  "{k}": {json.dumps(v)}' for k, v in sorted(rows.items()))
-             for rows in (table, words, counters, resolution, binary_prompts, xyz)]
-    a.out.write_text('{"schema": "mirrorforce.room.asks/4",\n "source": %s,\n "asks": {\n%s\n },\n "words": {\n%s\n },\n "counters": {\n%s\n },\n "solving": {\n%s\n },\n "binary": {\n%s\n },\n "xyz": {\n%s\n }}\n'
+             for rows in (table, words, counters, resolution, binary_prompts, xyz, groups)]
+    a.out.write_text('{"schema": "mirrorforce.room.asks/4",\n "source": %s,\n "asks": {\n%s\n },\n "words": {\n%s\n },\n "counters": {\n%s\n },\n "solving": {\n%s\n },\n "binary": {\n%s\n },\n "xyz": {\n%s\n },\n "resolution_groups": {\n%s\n }}\n'
                      % (json.dumps(source), *lines), "utf8")
     print(len(table), "cards that ask,", sum(len({x[0] for x in v}) > 1 for v in table.values()), "with several strings,", len(words), "of them with words")
 
