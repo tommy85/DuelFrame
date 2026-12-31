@@ -74,10 +74,10 @@ def public_packets(messages, *, history=None, legacy=False):
 
 def export(path):
     """Return (SDK game, labels) after checking the original response stream."""
-    from .record import lines
+    from .record import checked_lines
 
     broken = []
-    rows = list(lines(path, broken))
+    rows = list(checked_lines(path, broken))
     if broken or not rows or rows[-1].get("over") not in ("Win", "Lose", "Draw"):
         raise ValueError("a complete game is required")
     if any(k in row for row in rows for k in ("failed", "amended", "refused", "left")):

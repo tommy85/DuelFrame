@@ -2,7 +2,8 @@ using System.Text.Json;
 
 namespace MirrorForce.MD;
 
-internal sealed record Lease(int pid, string session, string mode, string output, string? control = null, int channel = 0)
+internal sealed record Lease(int pid, string session, string mode, string output, string? control = null, int channel = 0,
+                             string? declarations = null)
 {
     internal bool Valid(int process) => channel == 2 && process == pid && Guid.TryParseExact(session, "N", out _)
         && (control == null || Guid.TryParseExact(control, "N", out _))
@@ -34,6 +35,16 @@ internal sealed class Exchange
 
     internal static bool Connected(Lease lease) =>
         lease.Valid(Environment.ProcessId) && File.Exists(Path.Combine(Root, lease.session, "connected.ready"));
+
+    internal void ReadDeclarations(Game game)
+    {
+        if (Config.declarations is not { Length: 64 } digest)
+            throw new InvalidDataException("Update the DuelFrame app for versioned card declarations");
+        using var stream = OpenMessage(Path.Combine(folder, "declarations.json"));
+        if (stream.Length is <= 0 or > 16 * 1024 * 1024) throw new InvalidDataException("Invalid catalogue length");
+        using var reader = new BinaryReader(stream);
+        game.LoadDeclarations(reader.ReadBytes((int)stream.Length), digest);
+    }
 
     static FileStream OpenMessage(string path) => new FileStream(path, FileMode.Open,
         FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);

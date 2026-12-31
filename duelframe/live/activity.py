@@ -101,6 +101,8 @@ def public_event(row, me):
 def failure_code(error):
     """One localizable reason. Exception strings stay in the local diagnostic log."""
     text = str(error)
+    if type(error).__name__ == "CatalogError":
+        return "tables"
     if type(error).__name__ == "DeckUnavailable":
         return "deck"
     if type(error).__name__ == "EditorChanged":

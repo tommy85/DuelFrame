@@ -27,6 +27,7 @@ from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from .. import catalog
 from ..cards import check_sections
 from ..md.server import LARGEST, PORT, SCHEMA
 from ..seat import Unclear
@@ -340,6 +341,7 @@ class Host:
                 self.cards.deck_key(deck["main"], deck["extra"]) == selected
                 for entry in active for deck in self.entries[entry].values())
             return dict(service="duelframe.room", sdk=SDK_VERSIONS[0], sdks=SDK_VERSIONS,
+                        table_id=catalog.current().id, table_revision=catalog.current().revision,
                         ready=bool(active) and registered, game_decks=self.game_decks and len(active) == 1)
 
     def client_recipe(self, key, recipe):
@@ -662,6 +664,9 @@ def lobby(host, address="127.0.0.1", port=PORT):
             self.reply(code, json.dumps(dict(error=dict(zh=words, en=words, ja=words))).encode())
 
         def do_POST(self):
+            if self.path in ("/v1/deck", "/v1/frame") and not catalog.compatible(self.headers.get("X-DuelFrame-Tables")):
+                self.close_connection = True
+                return self.refuse(409, "DuelFrame table versions differ")
             if self.path in ("/api/enter", "/api/wait") and self.headers.get("X-Ladder-SDK") not in SDK_CLIENTS:
                 return self.refuse(400, "DuelFrame requires ladder_sdk 1.9")
             size = self.headers.get("Content-Length", "")

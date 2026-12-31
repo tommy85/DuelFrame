@@ -97,6 +97,9 @@ def audit(root, path, library=None, stopped=lambda: False):
     try:
         with (lzma if path.suffix == ".xz" else gzip).open(path, "rt", encoding="utf8") as f:
             head, *rows = map(json.loads, f)
+        from .. import catalog
+        catalog.verify_recording(head)
+        report["table_id"] = catalog.current().id
         if head.get("mode") == "solo":
             starts = [row for row in rows if "decks" in row]
             if len(starts) != 1 or starts[0].get("room") is not False:

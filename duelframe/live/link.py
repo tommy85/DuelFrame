@@ -9,6 +9,8 @@ import threading
 import time
 from uuid import UUID, uuid4
 
+from .. import catalog
+
 
 def publish(path, message):
     # A Windows rename can become visible while the writer still owns a
@@ -34,7 +36,8 @@ class Link:
         self.stop = root.parent / "stops" / control
         self.folder = root / self.id
         self.active = root / f"{pid}.json"
-        self.config = dict(pid=pid, session=self.id, mode=mode, output=output, channel=2)
+        self.config = dict(pid=pid, session=self.id, mode=mode, output=output, channel=2,
+                           declarations=catalog.current().files["md/declarations.json"])
         self.commands = 0
         if token:
             self.config["control"] = control
@@ -48,11 +51,17 @@ class Link:
                 if time.time() - self.active.stat().st_mtime < 8:
                     raise RuntimeError("a desktop session is already using this client")
                 self.active.unlink()
+            # Transfer only the verified public declaration table. A lease
+            # carries a digest, never a path supplied by another process.
+            raw = catalog.read(catalog.path("md/declarations.json"),catalog.TABLE_LIMIT)
+            catalog.require(catalog.sha(raw)==self.config["declarations"], "changed declaration catalogue")
+            (self.folder/"declarations.json").write_bytes(raw)
             with self.active.open("x", encoding="utf8") as f:
                 json.dump(self.config, f)
             self.heartbeat.start()
             return self
         except BaseException:
+            (self.folder/"declarations.json").unlink(missing_ok=True)
             self.folder.rmdir()
             raise
 
@@ -101,6 +110,8 @@ class Link:
             self.check()
             stop()
             if (reply := self.read("listening")) is not None:
+                if isinstance(reply,dict) and "declarations" not in reply:
+                    raise RuntimeError("update the desktop plugin for versioned card declarations")
                 if reply != self.config:
                     raise RuntimeError("the plugin acknowledged another client")
                 self.check()

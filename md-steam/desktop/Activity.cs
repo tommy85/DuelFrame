@@ -56,6 +56,11 @@ namespace DuelFrame
             string why;
             switch (failureCode)
             {
+                case "tables":
+                    why = command == "audit" ? T("找不到录像对应的本地卡表，请恢复原卡表后复验。", "Restore the recording's table version locally and try again.")
+                        : T("卡表版本不一致。请在连接设置中检查卡表更新，并让推理服务加载同一版卡表。",
+                            "Card tables differ. Check for updates in Settings and load the same release on the server.");
+                    break;
                 case "editor":
                     why = T("请打开目标卡组并重新核对。编辑器已关闭、切换或内容已改变。",
                         "Open the target deck and check again. The editor closed or the selection changed."); break;

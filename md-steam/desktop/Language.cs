@@ -34,6 +34,8 @@ namespace DuelFrame
             { "SDK 推理服务", "SDK server" }, { "Python 解释器", "Python" }, { "规则引擎", "Rules engine" },
             { "已内置", "Built in" }, { "本地读取", "Local reader" },
             { "引擎插件", "Engine plugin" },
+            { "检查卡表更新", "Update card tables" },
+            { "启动时检查卡表", "Check on startup" },
             { "内置只读组件已安装", "Bundled read-only component installed" },
             { "未找到只读组件，请重新安装。", "Reader missing. Reinstall DuelFrame." },
             { "记录目录", "Log folder" }, { "浏览", "Browse" }, { "保存设置", "Save settings" }
@@ -54,6 +56,7 @@ namespace DuelFrame
         {
             foreach (var pair in captions) pair.Key.Text = T(pair.Value, English[pair.Value]);
             OutputHelp();
+            TableCaption();
             ShowPage(pageIndex);
             ResetActiveDeck();
             ReplayNote();

@@ -20,7 +20,6 @@ cards both players were shown and no names. It is written as the duel goes on, s
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 import sys
@@ -30,7 +29,7 @@ import zlib
 from contextlib import suppress
 from pathlib import Path
 
-from .. import __version__
+from .. import __version__, catalog
 from ..cards import Cards
 from ..seat import Unclear
 from . import wire
@@ -39,7 +38,7 @@ from .seat import Refused, Seat
 
 SCHEMA = "duelframe.room.record/1"
 FILE = re.compile(r"\d{8}-\d{6}-\d+\.jsonl\.gz")
-TABLES = "cards.json", "md/effects.json", "md/order.json", "md/traits.json", "room/asks.json"
+TABLES = tuple(catalog.FILES)
 SAYS = {getattr(wire, name): name for name in """HINT START WIN UPDATE_DATA SELECT_BATTLECMD SELECT_IDLECMD SELECT_EFFECTYN SELECT_YESNO
         SELECT_OPTION SELECT_CARD SELECT_CHAIN SELECT_PLACE SELECT_POSITION SELECT_TRIBUTE SELECT_DISFIELD SORT_CARD SELECT_UNSELECT_CARD
         CONFIRM_DECKTOP CONFIRM_CARDS SHUFFLE_DECK SHUFFLE_HAND SHUFFLE_SET_CARD NEW_TURN NEW_PHASE MOVE POS_CHANGE SET SWAP SUMMONING
@@ -66,10 +65,10 @@ class Record:
         for x in old[:max(0, len(old) + 1 - most)] if most > 0 else ():
             x.unlink(missing_ok=True)
         self.lock, self.log, self.press = threading.Lock(), log, zlib.compressobj(6, zlib.DEFLATED, 31)
-        here = Path(__file__).resolve().parent.parent
+        snapshot = catalog.current()
         self(schema=SCHEMA, version=__version__, match=match, duel=duel, begun=time.strftime("%Y-%m-%d %H:%M:%S %z"),
              terminal_version=int(require_closing),
-             tables={name: hashlib.sha256((here / name).read_bytes()).hexdigest() for name in TABLES})
+             table_id=snapshot.id, table_revision=snapshot.revision, tables=snapshot.files)
 
     def __call__(self, **line):
         with self.lock:
@@ -161,12 +160,24 @@ def same(a, b):
     return kind in b and (kind in ("refused", "failed") or a[kind] == b[kind])
 
 
+def checked_lines(path, broken):
+    """Check the entire envelope before a converter can skip metadata rows."""
+    for i,row in enumerate(lines(path, broken)):
+        if i == 0:
+            if "table_id" in row and row.get("schema")!=SCHEMA:
+                raise catalog.CatalogError("missing or invalid SDK recording schema")
+            catalog.verify_recording(row)
+        elif any(key in row for key in ("schema","table_id","tables","table_revision")):
+            raise catalog.CatalogError("unexpected SDK recording header")
+        yield row
+
+
 def check(path, cards):
     """Goes through a file again: (what was counted, [(number of the request, what is to be said of it)])."""
     seat, notes, broken, count = None, [], [], dict(requests=0, questions=0, refused=0, failed=0, amended=0, otherwise=0, broken=0)
     head = opening = None
     strict, result_sent, outcome, wins = False, False, None, 0
-    for said, done in parts(lines(path, broken)):
+    for said, done in parts(checked_lines(path, broken)):
         if said is None:
             x = done[0]
             if "schema" in x:

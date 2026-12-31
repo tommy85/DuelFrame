@@ -168,10 +168,12 @@ class Observations:
 
 def journal(path, cards, observations=None):
     """Validate a one-sided journal, including actions with no visible local receipt."""
+    from .. import catalog
     counts, posted = Counter(), {}
     end = terminal = None
     with gzip.open(path, "rt", encoding="utf-8") as stream:
         head = json.loads(next(stream))
+        catalog.verify_recording(head)
         decks = head["decks"]
         if observations is not None and "terminal_pile_refs" in head:
             require(type(head["terminal_pile_refs"]) is int and head["terminal_pile_refs"] == 1,

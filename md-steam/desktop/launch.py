@@ -14,7 +14,18 @@ if __name__ == "__main__":
     elif command == "decks":
         from duelframe.live.decks import main
     elif command == "audit":
+        from duelframe.catalog import pin_recording, CatalogError
+        try:
+            pin_recording(sys.argv[1])
+        except CatalogError:
+            print(json.dumps(dict(event="failure",code="tables")),flush=True)
+            raise SystemExit(1)
+        except (OSError,ValueError,IndexError,EOFError):
+            # The audit itself will issue a detailed invalid-file report.
+            pass
         from duelframe.shadow.audit import main
+    elif command == "tables":
+        from duelframe.table_update import main
     elif command == "check":
         from duelframe.live.diagnose import main
     elif command == "stats":

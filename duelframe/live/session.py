@@ -283,6 +283,9 @@ class Journal:
         self.file = gzip.open(path, "xt", encoding="utf8", compresslevel=3)
 
     def __call__(self, **entry):
+        if not self.file.tell():
+            from .. import catalog
+            entry.update(table_id=catalog.current().id, table_revision=catalog.current().revision)
         self.file.write(json.dumps(entry, separators=(",", ":"), allow_nan=False) + "\n")
         if "frame" in entry or "end" in entry or "failed" in entry:
             self.file.flush()
@@ -404,7 +407,8 @@ class Service:
             address.hostname, address.port, timeout=self.timeout
         )
         try:
-            headers = {"Content-Type": "application/json"}
+            from .. import catalog
+            headers = {"Content-Type": "application/json", "X-DuelFrame-Tables": catalog.current().id}
             if path == "/v1/frame" and body["armed"]:
                 headers["X-DuelFrame-Activity"] = "1"
             trace = path == "/v1/frame" and self.steps is not None
@@ -414,6 +418,8 @@ class Service:
             response = link.getresponse()
             limit = 4 * 1024 * 1024 if trace else 65536
             payload = response.read(limit + 1)
+            if response.status == 409:
+                raise catalog.CatalogError("DuelFrame table versions differ")
             if response.status != 200 or len(payload) > limit:
                 raise OutOfSync(f"room server returned HTTP {response.status} ({len(payload)} bytes)")
             return json.loads(payload)

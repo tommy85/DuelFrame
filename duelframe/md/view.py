@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from collections import Counter, defaultdict
 from itertools import takewhile
-from pathlib import Path
+from .. import catalog
 
 import numpy as np
 
@@ -75,7 +75,7 @@ NOW = 270
 USES = {226: 95, 490: 95, NOW: 94}
 RELEASE = 335, 336, 338  # "Release 1 (n) monsters for the Tribute Summon?", "... n monsters for the Special Summon?"
 STRINGS = 10000  # a hint from here on is a card's text (its code * 16 + the text's index), below it a system string
-HERE = Path(__file__).parent
+HERE = catalog.current().folder / "md"
 FACTS = 9  # the "facts" this reads (mf_runtime_md_engine.py), and those before them that say less and nothing else:
 READ = 8, FACTS
 EFFECTS = HERE / "effects.json"  # tools/mf_runtime_md_effects.py

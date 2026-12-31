@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using MelonLoader;
 using MirrorForce.MD;
 
-[assembly: MelonInfo(typeof(DesktopPlugin), "DuelFrame Desktop", "1.1.3", "DuelFrame")]
+[assembly: MelonInfo(typeof(DesktopPlugin), "DuelFrame Desktop", "1.2.0", "DuelFrame")]
 [assembly: MelonGame("Konami Digital Entertainment Co., Ltd.", "masterduel")]
 
 namespace MirrorForce.MD;
@@ -177,9 +177,18 @@ public sealed class DesktopPlugin : MelonMod
             if (game == null) Bind();
             if (lease.session != listening)
             {
+                var exchange = new Exchange(lease);
+                try { exchange.ReadDeclarations(game!); }
+                catch (Exception error)
+                {
+                    ended = lease.session;
+                    exchange.Post("error", error.GetBaseException().Message);
+                    return;
+                }
                 if (lease.control == null)
-                    new Exchange(lease).Post("listening", new { lease.pid, lease.session, lease.mode, lease.output, lease.channel });
-                else new Exchange(lease).Post("listening", lease);
+                    exchange.Post("listening", new { lease.pid, lease.session, lease.mode, lease.output,
+                        lease.channel, lease.declarations });
+                else exchange.Post("listening", lease);
                 listening = lease.session;
             }
             if (lease.mode == "check" || !Exchange.Connected(lease)) return;

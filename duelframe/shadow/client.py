@@ -11,6 +11,7 @@ import sys
 import threading
 
 from . import AHEAD, visible_board
+from .. import catalog
 
 BOOT = "import sys;sys.path.insert(0,sys.argv[1]);from duelframe.shadow.__main__ import serve;serve(sys.argv[2])"
 FAILURES = ("error", "behind", "landed", "stood", "mismatch", "differs")
@@ -38,7 +39,7 @@ class Process:
             stdout=subprocess.PIPE,
             stderr=stderr,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", DUELFRAME_TABLES_ID=catalog.current().id),
         )
         self.inbox = queue.Queue()
         self.timeout = timeout

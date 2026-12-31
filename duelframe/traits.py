@@ -1,9 +1,9 @@
 """Prompt semantics inferred from the installed script catalogue, without runtime Lua or NumPy."""
 
 import json
-from pathlib import Path
+from . import catalog
 
-_data = json.loads((Path(__file__).parent / "md" / "traits.json").read_text(encoding="utf8"))
+_data = json.loads(catalog.path("md/traits.json").read_text(encoding="utf8"))
 if _data.get("schema") != "duelframe.traits/1":
     raise ValueError("unsupported script traits")
 SOURCE = _data["source"]

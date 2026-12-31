@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .. import catalog
 from .constants import (
     ATTRIBUTE_NAMES,
     RACE_NAMES,
@@ -179,7 +180,7 @@ class CardDB:
         strings_path: Optional[str | os.PathLike] = None,
     ) -> None:
         self.cdb_path = Path(cdb_path) if cdb_path else DEFAULT_DATA_DIR / card_file_name("cards.cdb", LANG)
-        self.cid_map_path = Path(cid_map_path) if cid_map_path else Path(__file__).resolve().parents[1] / "cards.json"
+        self.cid_map_path = Path(cid_map_path) if cid_map_path else catalog.path("cards.json")
         self.strings_path = Path(strings_path) if strings_path else DEFAULT_DATA_DIR / card_file_name("strings.conf", LANG)
 
         self._conns: Dict[str, sqlite3.Connection] = {}  # chosen language first

@@ -278,7 +278,8 @@ namespace DuelFrame
             bool installed = File.Exists(Reader);
             TextAt(p, "本地读取", 23, 230, 135, 37, 14, Ink, true);
             TextAt(p, installed ? "内置只读组件已安装" : "未找到只读组件，请重新安装。",
-                164, 230, 555, 37, 14, installed ? Accent : Color.Firebrick);
+                164, 230, 345, 37, 14, installed ? Accent : Color.Firebrick);
+            SetupTables(p);
             Work(p, "检查连接", 24, 299, 149, Diagnose, false);
             Work(p, "引擎插件", 184, 299, 152, ManagePlugin, false);
             Work(p, "保存设置", 570, 299, 149, delegate {

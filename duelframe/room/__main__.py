@@ -11,9 +11,7 @@ import threading
 import time
 
 from ..cards import Cards
-from ..md.server import PORT
 from . import SDK_CLIENTS
-from .server import first, serve
 
 
 def from_game(url, agent, parallel, cache):
@@ -75,7 +73,8 @@ def participant(url, agent, decks, parallel):
 def main():
     p = argparse.ArgumentParser(prog="duelframe.room", description="Duels of Master Duel for a program written for the agent ladder.")
     p.add_argument("--cards", help="a cards.cdb for the players; not needed where the SDK has played on the ladder before")
-    p.add_argument("--port", type=int, default=PORT, help="of the lobby and of Master Duel's requests")
+    p.add_argument("--port", type=int, help="lobby and Master Duel requests (default 19441)")
+    p.add_argument("--offline-tables", action="store_true", help="use the last verified local MD tables")
     p.add_argument("--room-port", type=int, default=0, help="of the rooms; any free one without it")
     p.add_argument("--listen", default="127.0.0.1", help="the address; one that others reach lets them play your duels")
     p.add_argument("--agent", help="also run this ladder SDK agent module or Python file")
@@ -98,10 +97,20 @@ def main():
     if a.agent and a.go_on:
         p.error("automatic fallback answers are disabled when running a local agent")
 
+    # Check before importing any converter with module-level lookup tables.
+    from .. import catalog, table_update
+    checked = table_update.check(offline=a.offline_tables)
+    os.environ["DUELFRAME_TABLES_ID"] = checked["id"]
+    if catalog.current().id != checked["id"]:
+        p.error("DuelFrame loaded different tables before the update. Restart the server.")
+    print("MD tables",checked["status"],checked["version"],checked["id"],flush=True)
+    from ..md.server import PORT
+    from .server import first, serve
+
     def run(url):
         return participant(url, a.agent, a.deck, a.parallel)
 
-    return serve(Cards.load(), a.cards, a.listen, a.port, a.room_port, first if a.go_on else None,
+    return serve(Cards.load(), a.cards, a.listen, PORT if a.port is None else a.port, a.room_port, first if a.go_on else None,
                  lambda text: print(time.strftime("%H:%M:%S"), text, flush=True), None if a.no_record else a.record,
                  a.most, run if a.agent else None, game_decks=not a.fixed_decks)
 

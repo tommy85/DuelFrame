@@ -512,24 +512,45 @@ internal sealed partial class Game
 
     // Use exactly the Python catalogue and order for typed searches.
     sealed record NameMenu(string Kind, int[] Ids);
-    static readonly Lazy<Dictionary<int, NameMenu>> NameMenus = new(() =>
+    Dictionary<int, NameMenu>? nameMenus;
+    static Dictionary<int, NameMenu> ReadMenus(Stream input)
     {
-        using Stream input = typeof(Game).Assembly.GetManifestResourceStream("DuelFrame.Declarations")
-            ?? throw new InvalidOperationException("Card name catalogue missing");
         using var tables = JsonDocument.Parse(input);
         var root = tables.RootElement;
         if (root.GetProperty("schema").GetString() != "duelframe.declarations/1")
             throw new InvalidOperationException("Unsupported declaration catalogue");
-        return root.GetProperty("menus").EnumerateObject().ToDictionary(x => int.Parse(x.Name),
+        var loaded = root.GetProperty("menus").EnumerateObject().ToDictionary(x => int.Parse(x.Name),
             x => new NameMenu(x.Value.GetProperty("kind").GetString()!,
                 x.Value.GetProperty("ids").EnumerateArray().Select(v => v.GetInt32()).ToArray()));
-    });
+        foreach (var (type, kind) in new[] { (140,"card"), (141,"main"), (143,"monster"), (147,"normal") })
+            if (!loaded.TryGetValue(type, out var menu) || menu.Kind != kind || menu.Ids.Length == 0 ||
+                    menu.Ids.Any(id => id <= 0) || menu.Ids.Distinct().Count() != menu.Ids.Length)
+                throw new InvalidDataException("Invalid declaration catalogue");
+        return loaded;
+    }
+
+    internal void LoadDeclarations(byte[] data, string digest)
+    {
+        string actual = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data));
+        if (!actual.Equals(digest, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Declaration catalogue checksum mismatch");
+        using var input = new MemoryStream(data, writable:false);
+        nameMenus = ReadMenus(input);
+    }
 
     NameMenu? TypedMenu(int type)
     {
         var kind = type switch { 140 => "card", 141 => "main", 143 => "monster", 147 => "normal", _ => null };
         if (kind == null) return null;
-        if (!NameMenus.Value.TryGetValue(type, out var menu) || menu.Kind != kind || menu.Ids.Length == 0)
+        if (nameMenus == null)
+        {
+            // Standalone fixtures have no desktop lease. The Windows plugin
+            // has no embedded table and requires a verified session instead.
+            using var input = typeof(Game).Assembly.GetManifestResourceStream("DuelFrame.Declarations")
+                ?? throw new InvalidOperationException("No declaration catalogue for this session");
+            nameMenus = ReadMenus(input);
+        }
+        if (!nameMenus.TryGetValue(type, out var menu) || menu.Kind != kind || menu.Ids.Length == 0)
             throw new InvalidOperationException("Missing or mismatched name catalogue");
         return menu;
     }

@@ -120,7 +120,7 @@ internal static class HistorySmoke
         Directory.CreateDirectory(args[1]);
         try
         {
-            File.WriteAllText(profile,"{}");
+            File.WriteAllText(profile,"{\"UpdateTables\":false}");
             settings.SetValue(null,profile);
             form = (Form)Activator.CreateInstance(type);
             form.StartPosition = FormStartPosition.Manual;

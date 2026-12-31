@@ -14,6 +14,7 @@ namespace DuelFrame
         void Save()
         {
             prefs.SimulateOutput = simulate.Checked;
+            prefs.UpdateTables = autoTables.Checked;
             prefs.Deck = file.Text.Trim();
             prefs.Server = server.Text.Trim();
             prefs.Python = File.Exists(EmbeddedPython) ? EmbeddedPython : python.Text.Trim();
@@ -80,6 +81,8 @@ namespace DuelFrame
             foreach (Control control in new Control[] { language, file, server, python, engine, logs, recipe, replace, templates, replay, authorized, continuous, simulate })
                 control.Enabled = !busy;
             currentEditor.Enabled = !busy;
+            autoTables.Enabled = !busy;
+            tableUpdate.Enabled = !busy && !checkingTables;
             replace.Enabled = !busy && !currentEditor.Checked;
             foreach (var t in turns) t.Enabled = !busy && Mode != "solo";
             if (!busy) UpdateListen();

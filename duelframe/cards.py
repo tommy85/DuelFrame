@@ -9,6 +9,9 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
+from . import catalog
+
+# Build tools write to the source tree. Runtime callers use the selected snapshot.
 TABLE = Path(__file__).with_name("cards.json")
 EXTRA_MONSTER_TYPES = 0x40 | 0x2000 | 0x800000 | 0x4000000  # Fusion, Synchro, Xyz, Link
 # Typed searches use the public catalogue. Other declaration types
@@ -29,7 +32,7 @@ RACES = dict(enumerate((
 @lru_cache(maxsize=1)
 def declarations():
     """Public, deck-independent filters and their YGOPro opcodes."""
-    data = json.loads((TABLE.parent / "md" / "declarations.json").read_text("utf8"))
+    data = json.loads(catalog.path("md/declarations.json").read_text("utf8"))
     if data["schema"] != "duelframe.declarations/1":
         raise ValueError("unsupported name catalogue")
     return ({int(k): (v["kind"], tuple(v["ids"]), tuple(v["opcodes"])) for k, v in data["menus"].items()},
@@ -127,8 +130,8 @@ class Cards:
         self.stats.update((code, self.stats[card]) for code, card in self.art.items() if code not in self.stats)
 
     @classmethod
-    def load(cls, path=TABLE):
-        data = json.loads(Path(path).read_text())
+    def load(cls, path=None):
+        data = json.loads((Path(path) if path is not None else catalog.path("cards.json")).read_text("utf8"))
         return cls(data["cards"], data["artworks"], data["md"], data.get("materials", ()),
                    data.get("material_names", ()), data.get("placements", ()), data.get("series", ()), data.get("references", ()),
                    data.get("md_artworks", ()), data.get("counter_permits", ()))

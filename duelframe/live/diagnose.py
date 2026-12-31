@@ -10,6 +10,7 @@ import sys
 from contextlib import closing
 
 from .session import Service, active_deck, load_deck, local_deck
+from .. import catalog
 from .events import ONLINE
 from .link import Link
 from ..room import SDK_VERSIONS
@@ -41,6 +42,8 @@ def server(url, deck_key=None, *, allow_game_deck=False):
         if (message.get("service") != "duelframe.room" or versions != list(SDK_VERSIONS)
                 or message.get("sdk", SDK_VERSIONS[0]) != SDK_VERSIONS[0]):
             raise ValueError("服务版本不匹配，请使用仅接入 SDK 1.9 的 DuelFrame 服务")
+        if not catalog.compatible(message.get("table_id")):
+            raise catalog.CatalogError("DuelFrame table versions differ")
         if not message.get("ready") and not (allow_game_deck and deck_key and message.get("game_decks") is True):
             raise ValueError("服务可达，等待 SDK 程序登记所选卡组" if deck_key else "服务可达，等待 SDK 程序登记卡组")
         return message
@@ -125,7 +128,7 @@ def main(argv=None):
             test()
         except Exception as e:
             failures.append(name + "  " + str(e))
-            stage(name, "failed")
+            stage("tables" if isinstance(e,catalog.CatalogError) else name, "failed")
         else:
             stage(name, "ok")
             print("通过  " + name)

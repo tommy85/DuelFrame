@@ -22,6 +22,7 @@ from http.client import HTTPConnection
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from duelframe import catalog  # noqa: E402
 from duelframe.cards import Cards  # noqa: E402
 from duelframe.traits import WHOLE as RITUAL_LEVEL  # noqa: E402
 from duelframe.shadow import AHEAD, alike, coin, needs  # noqa: E402
@@ -98,7 +99,8 @@ def service(port):
     def ask(said):
         link = HTTPConnection("127.0.0.1", port, timeout=60)
         try:
-            link.request("POST", "/v1/frame", json.dumps(said, separators=(",", ":")), {"Content-Type": "application/json"})
+            link.request("POST", "/v1/frame", json.dumps(said, separators=(",", ":")),
+                         {"Content-Type": "application/json","X-DuelFrame-Tables":catalog.current().id})
             response = link.getresponse()
             reply = json.loads(response.read())
             if response.status != 200:
@@ -465,6 +467,7 @@ def main(root, deck1, deck2, seed, choices, first, path, port=None, room=None, f
         active = {}
         f.write(json.dumps(dict(decks=decks, seed=int(seed), choices=int(choices), first=first == "True",
                                 facts=FACTS, laws=list(LAWS), served=ask is not None,
+                                table_id=catalog.current().id,table_revision=catalog.current().revision,
                                 **(dict(room=True) if room else {}),
                                 **(dict(fixed=fingerprint(fixed)) if fixed is not None else {}))) + "\n")
 

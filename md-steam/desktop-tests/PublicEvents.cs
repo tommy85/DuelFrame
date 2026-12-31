@@ -604,6 +604,25 @@ internal static class PublicEvents
         }
     }
 
+    static void ExternalDeclarations()
+    {
+        var game = new Game(typeof(Traced));
+        foreach (int first in new[] { 210, 321 })
+        {
+            var menus = new Dictionary<string,object>();
+            foreach (var (id,kind) in new[] { (140,"card"), (141,"main"), (143,"monster"), (147,"normal") })
+                menus[id.ToString()] = new { kind, ids = new[] { first, first+1 } };
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(new { schema="duelframe.declarations/1", menus });
+            var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
+            game.LoadDeclarations(bytes,digest);
+            var rows = new List<Game.Choice>();
+            Require(game.NameOptions(140,rows) != null && rows.Count==2 && rows[0].card_id==first);
+            bytes[0] ^= 1;
+            try { game.LoadDeclarations(bytes,digest); Require(false); }
+            catch (InvalidDataException) { }
+        }
+    }
+
     internal static void Run()
     {
         int pid = Environment.ProcessId;
@@ -616,6 +635,7 @@ internal static class PublicEvents
         Traced.Strict = true;
         Traced.Missed.Clear();
         Traced.Calls.Clear();
+        ExternalDeclarations();
         SingleHandDisplay();
         Piles();
         GravePromotion();

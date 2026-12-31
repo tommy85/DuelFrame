@@ -40,6 +40,7 @@ namespace DuelFrame
         public bool Solo;
         public bool Direct;
         public bool SimulateOutput;
+        public bool UpdateTables = true;
         public bool Second;
         public bool English;
     }
@@ -231,6 +232,7 @@ namespace DuelFrame
             file.Text = prefs.Deck;
             CaptureLabels(this);
             ApplyLanguage();
+            Shown += delegate { CheckTables(prefs.UpdateTables); };
             language.SelectedIndexChanged += delegate {
                 prefs.English = language.SelectedIndex == 1;
                 ApplyLanguage();

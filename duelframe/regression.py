@@ -124,7 +124,8 @@ def one_each(decks,base=PAIRED_SEED):
 
 
 def prepare(source, dest, size=100, base=FIRST_SEED, *, previous=None,paired=False,metadata=None):
-    from .cards import Cards, TABLE, check_md_sections
+    from . import catalog
+    from .cards import Cards, check_md_sections
     from .live.session import load_recipe
 
     paths = ydk_paths(source)
@@ -199,7 +200,8 @@ def prepare(source, dest, size=100, base=FIRST_SEED, *, previous=None,paired=Fal
                           main=len(deck["m"]["ids"]), extra=len(deck["e"]["ids"])))
         if paired:
             decks[-1].update(inputs[i])
-    result = dict(schema=FORMAT, base=base, decks=decks, cases=pairs, environment=dict(cards=sha(TABLE)))
+    result = dict(schema=FORMAT, base=base, decks=decks, cases=pairs,
+                  environment=dict(cards=catalog.current().files["cards.json"], table_id=catalog.current().id))
     if stages:
         result.update(schema=EXTENDED,stages=[*stages,size])
     elif paired:
@@ -208,8 +210,13 @@ def prepare(source, dest, size=100, base=FIRST_SEED, *, previous=None,paired=Fal
     return result
 
 
-def load(folder):
+def load(folder, *, replay=False):
     manifest = json.loads((folder/"matrix.json").read_bytes())
+    if replay:
+        # A paired schedule checks each list against the card catalogue
+        # below. Pin the run's snapshot before the first such lookup.
+        from . import catalog
+        pin_worker(manifest.get("environment",{}).get("table_id",catalog.bootstrap().id))
     size = len(manifest["decks"])
     base = manifest.get("base", FIRST_SEED)
     paired = manifest["schema"]==PAIRED
@@ -462,6 +469,17 @@ def command(args):
     return ([args.wine] if args.wine else []) + [args.python or sys.executable, "-I", "-B"]
 
 
+def worker_environment(wine):
+    from . import catalog
+    return dict(os.environ,DUELFRAME_TABLES_ID=catalog.current().id,
+                DUELFRAME_TABLES_HOME=local_path(catalog.cache_dir(),wine))
+
+
+def pin_worker(identifier):
+    from . import catalog
+    catalog.pin(identifier)
+
+
 def replay_case(args, case):
     folder = args.folder
     game = folder/"games"/f"{case['seed']}.jsonl.gz"
@@ -483,7 +501,8 @@ def replay_case(args, case):
             win = lambda path: local_path(path,args.wine)
             cmd = command(args) + ["-c",boot,win(ROOT),win(game),"--game",win(args.game),
                                    "--library",win(folder/"library"),"--out",win(tmp)]
-            process = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            process = subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,
+                                     env=worker_environment(args.wine))
             output = Path(tmp)/"audit.json"
             if not output.exists():
                 raise RuntimeError(process.stderr[-400:].decode("utf-8",errors="replace") or "no shadow report")
@@ -508,7 +527,7 @@ def run_driver(args, case, game, port):
     cmd = command(args) + [win(DRIVER),win(args.game),win(a),win(b),str(seed),str(seed+CHOICE_OFFSET),
                            str(case.get("first",True)),win(game),str(port) if port else "-","room"]
     with (args.out/"logs"/f"{seed}.engine.log").open("xb") as log:
-        process = subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT)
+        process = subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT,env=worker_environment(args.wine))
     if process.returncode:
         raise RuntimeError(f"engine exited with {process.returncode}, see logs/{seed}.engine.log")
 
@@ -531,7 +550,7 @@ def run_with_agent(args, case, game):
                        "--parallel","2"]
                 for deck in sorted(set(case["decks"])):
                     cmd.extend(["--deck",str((args.out/"ydk"/f"{deck}.ydk").resolve())])
-                env = dict(os.environ,LADDER_CACHE=tmp,PYTHONDONTWRITEBYTECODE="1")
+                env = dict(worker_environment(False),LADDER_CACHE=tmp,PYTHONDONTWRITEBYTECODE="1")
                 with subprocess.Popen(cmd,stdout=log,stderr=subprocess.STDOUT,env=env) as child:
                     try:
                         while True:
@@ -603,10 +622,11 @@ def measure(args, case):
 
 
 def run(args, source, selected):
+    from . import catalog
     generate = args.action == "generate"
     report = args.out/"results.jsonl" if generate else args.out
     if generate:
-        from .cards import TABLE, check_md_sections
+        from .cards import check_md_sections
         from .live.session import load_recipe
         if not DRIVER.is_file():
             raise ValueError("run the generator from a DuelFrame source checkout")
@@ -635,13 +655,16 @@ def run(args, source, selected):
             if load_recipe(args.out/"ydk"/f"{key}.ydk",catalogue())[0] != original:
                 raise ValueError(f"card mapping changed for {key}, prepare a new schedule")
         env = dict(driver=sha(DRIVER),policy=sha(args.agent) if args.agent else "random",
-                   cards=sha(TABLE),duel_dll=sha(args.game/"masterduel_Data/Plugins/x86_64/duel.dll"))
+                   cards=catalog.current().files["cards.json"],table_id=catalog.current().id,
+                   duel_dll=sha(args.game/"masterduel_Data/Plugins/x86_64/duel.dll"))
         if args.agent:
             import ladder_sdk
             env.update(sdk=ladder_sdk.__version__,database=sha(args.cards))
         selected = [dict(seed=c["seed"],decks=c["decks"],history=c.get("history",[]),
                          **({"first":c["first"]} if source["schema"]==PAIRED else {})) for c in selected]
     else:
+        if args.check!="files":
+            pin_worker(source.get("environment",{}).get("table_id",catalog.bootstrap().id))
         report.parent.mkdir(parents=True,exist_ok=True)
     failed = 0
     inputs = input_digest(source)
@@ -655,7 +678,8 @@ def run(args, source, selected):
         # Do not send the entire filter to each worker for every duel.
         args = argparse.Namespace(**{k:v for k,v in vars(args).items()
                                     if k in ("action","folder","check","game","python","wine")})
-    with report.open("x",encoding="utf-8") as stream, executor(max_workers=workers) as pool:
+    init = dict(initializer=pin_worker,initargs=(catalog.current().id,)) if executor is ProcessPoolExecutor else {}
+    with report.open("x",encoding="utf-8") as stream, executor(max_workers=workers,**init) as pool:
         futures = {}
         for case in selected:
             try:
@@ -754,7 +778,7 @@ def main(argv=None):
                     else prepare(args.ydk,args.folder,previous=args.previous))
             print(f"{len(plan['decks'])} decks, {len(plan['cases'])} games in {args.folder}")
             return 0
-        source = load(args.folder)
+        source = load(args.folder,replay=args.action=="replay" and args.check!="files")
         selected = select(source,args)
         if args.action == "list":
             for case in selected:
