@@ -1,4 +1,5 @@
 """Import into the already open draft without selecting a deck by name."""
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as Record
@@ -65,6 +66,81 @@ class CurrentEditor(unittest.TestCase):
         self.assertTrue((backup / "original.ydk").is_file())
         self.assertTrue((backup / "saved.ydk").is_file())
         self.assertNotEqual((backup / "original.ydk").read_bytes(), (backup / "saved.ydk").read_bytes())
+
+    def prepare_repeat(self):
+        ids = self.proposed["m"]["ids"]
+        self.state.main_cards = [Record(cid=mid, count=1) for mid in ids]
+        self.state.main_count = len(ids)
+        self.state.deck_name = self.summary.decks[1].name = "edited"
+        self.editor.goal = Counter(zip(ids, [1, 2]))
+        self.manager.active_prints.return_value = self.editor.goal
+        self.saved[24] = (ids[::-1], [])
+        self.meta = dict(deck_id=24, name="edited", regulation_id=1)
+        self.record = dict(m=dict(ids=ids[::-1], r=[2, 1]), e=dict(ids=[], r=[]))
+        self.data = {"Deck": {"list": {"24": self.meta}}, "DeckList": {"24": self.record}}
+        self.editor.context.return_value = (None, self.data)
+
+    def test_repeat_import_verifies_both_copies_without_a_save_receipt(self):
+        self.prepare_repeat()
+        _, stamp = self.editor.current(self.proposed)
+        self.assertEqual(self.editor.import_deck(None, "edited", current=True, expected=stamp), 24)
+        self.assertEqual(self.writes, [])
+        self.assertTrue(self.log[-1][1]["unchanged"])
+        self.assertTrue((self.folder / (self.log[-1][1]["key"] + ".json")).is_file())
+
+    def test_existing_deck_by_id_can_also_match_without_a_write(self):
+        self.prepare_repeat()
+        self.manager.reader._pid = 123
+        self.assertEqual(self.editor.import_deck(None, "edited", replace="24"), 24)
+        self.assertFalse(self.writes)
+        self.assertTrue(self.log[-1][1]["unchanged"])
+
+    def test_saved_deck_must_match_the_open_editor_before_skipping_writes(self):
+        self.prepare_repeat()
+        goal = self.editor.goal
+        for attr, key, bad in [(self.meta, "regulation_id", 2), (self.meta, "regulation_id", True),
+                               (self.meta, "name", "other"),
+                               (self.meta, "deck_id", 3), (self.record["m"], "r", [1, 2]),
+                               (self.saved, 24, ([self.names[1]], [self.names[2]]))]:
+            old = attr[key]
+            attr[key] = bad
+            with self.subTest(key=key):
+                self.assertFalse(self.editor._already_stored(self.state, "edited", self.proposed, {24: "edited"}))
+            attr[key] = old
+        self.manager.active_prints.return_value = Counter(zip(self.names[1:], [1, 1]))
+        self.assertNotEqual(self.manager.active_prints.return_value, goal)
+        self.assertFalse(self.editor._already_stored(self.state, "edited", self.proposed, {24: "edited"}))
+
+    def test_draft_matches_but_saved_card_differs_requires_a_real_save(self):
+        self.prepare_repeat()
+        self.saved[24] = ([self.names[1]], [])
+        self.assertEqual(self.editor.import_deck(None, "edited", current=True), 24)
+        self.assertEqual(self.writes, ["sync_deck", "save"])
+        self.assertFalse(self.log[-1][1]["unchanged"])
+
+    def test_saved_finish_change_before_repeat_verification_is_rejected(self):
+        self.prepare_repeat()
+        def summary(*, pid):
+            if self.manager.get_account_summary.call_count == 2:
+                self.record["m"]["r"] = [1, 1]
+            return self.summary
+        self.manager.get_account_summary.side_effect = summary
+        with self.assertRaises(EditorChanged):
+            self.editor.import_deck(None, "edited", current=True)
+        self.assertFalse(self.writes)
+        self.assertNotIn("verified", [event for event, _ in self.log])
+
+    def test_only_the_live_finish_changes_while_rereading_the_summary(self):
+        self.prepare_repeat()
+        def summary(*, pid):
+            if self.manager.get_account_summary.call_count == 2:
+                self.manager.active_prints.return_value = Counter(zip(self.names[1:], [1, 1]))
+            return self.summary
+        self.manager.get_account_summary.side_effect = summary
+        with self.assertRaisesRegex(EditorChanged, "draft finish"):
+            self.editor.import_deck(None, "edited", current=True)
+        self.assertFalse(self.writes)
+        self.assertNotIn("verified", [event for event, _ in self.log])
 
     def test_unsaved_draft_is_verified_under_its_assigned_id(self):
         self.state.deck_id = 0

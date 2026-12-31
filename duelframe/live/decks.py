@@ -869,6 +869,31 @@ class Editor:
         self.pid = ui.pid
         return state, stamp
 
+    @staticmethod
+    def _matches_slot(data, active):
+        from .session import _fields
+        entries = _fields(_fields(data.get("Deck"), 50).get("list"), 100)
+        meta = _fields(entries.get(str(active.deck_id)), 40)
+        slot, rule = meta.get("deck_id", active.deck_id), meta.get("regulation_id")
+        return (type(slot) is int and slot == active.deck_id and meta.get("name") == active.deck_name
+                and type(active.regulation_id) is type(rule) is int and rule == active.regulation_id)
+
+    def _already_stored(self, active, name, deck, existing):
+        """A template can become playable after crafting without any deck changes."""
+        if (not active.deck_id or not self.goal or active.deck_name != name
+                or existing.get(active.deck_id) != name or sections(contents(active)) != sections(deck)
+                or self.m.active_prints(active.deck_id) != self.goal):
+            return False
+        from .session import _fields
+        _, data = self.context()
+        if not self._matches_slot(data, active):
+            return False
+        saved = self.m._read_deck_list_cache(data).get(active.deck_id)
+        if saved is None or sections(encode(*saved)) != sections(deck):
+            return False
+        record = _fields(_fields(data.get("DeckList"), 100).get(str(active.deck_id)), 20)
+        return saved_prints(record) == self.goal
+
     def import_deck(self, path, name, replace=None, allow_missing=False, *, current=False, expected=None):
         if (current and replace is not None) or (not current and expected is not None):
             raise ValueError("choose one import target")
@@ -936,6 +961,31 @@ class Editor:
             self.m.reader.editor_pid = self.pid
             self.draft = self.m.bound = Draft(self.pid, active, name, deck)
             self.m.check_selected()
+        if self.stopped():
+            raise InterruptedError("the user stopped the import")
+        unchanged = requested is not None and self._already_stored(active, name, deck, existing)
+        if unchanged:
+            self.m.check_selected()
+        else:
+            self._sync(active, name, deck, allow_missing)
+        after = self.m.get_editor_state()
+        if (
+            not after.in_editor
+            or after.deck_id != active.deck_id
+            or after.deck_name != name
+            or sections(contents(after)) != sections(deck)
+            or self.goal is not None and self.m.active_prints(active.deck_id) != self.goal
+        ):
+            raise RuntimeError("the editor contents differ from the YDK, save cancelled")
+        if not unchanged:
+            self.m.save_slot = active.deck_id
+            try:
+                self.edit("save")
+            finally:
+                self.m.save_slot = None
+        return self._verify(after, name, deck, existing, requested, current, missing, unchanged)
+
+    def _sync(self, active, name, deck, allow_missing):
         if active.deck_name != name:
             self.edit("rename_deck", name=name)
         # Pass MD IDs explicitly. Passwords with leading zeroes otherwise
@@ -959,23 +1009,11 @@ class Editor:
             self.draft.action = "ready"
             self.m.check_selected()
         self.edit("sync_deck", cards=spec, confirm=True, allow_unowned=allow_missing)
-        after = self.m.get_editor_state()
-        if (
-            not after.in_editor
-            or after.deck_id != active.deck_id
-            or after.deck_name != name
-            or sections(contents(after)) != sections(deck)
-            or self.goal is not None and self.m.active_prints(active.deck_id) != self.goal
-        ):
-            raise RuntimeError("the editor contents differ from the YDK, save cancelled")
-        self.m.save_slot = active.deck_id
-        try:
-            self.edit("save")
-        finally:
-            self.m.save_slot = None
+
+    def _verify(self, after, name, deck, existing, requested, current, missing, unchanged):
         # Read the saved deck list, independently of the still-open editor.
         summary = self.m.get_account_summary(pid=self.pid) if current else self.m.get_account_summary()
-        if current:
+        if current or unchanged:
             latest = {x.deck_id for x in summary.decks}
             if (not summary.connected or summary.error or summary.pid != self.pid or len(latest) != len(summary.decks)
                     or len(latest) != summary.deck_count or not set(existing) <= latest
@@ -987,6 +1025,8 @@ class Editor:
             if x.name == name and (x.deck_id == requested if requested is not None else x.deck_id not in existing)
         ]
         _, data = self.context()
+        if unchanged and not self._matches_slot(data, after):
+            raise EditorChanged("the saved deck changed during verification")
         cache = self.m._read_deck_list_cache(data)
         if len(ids) != 1 or ids[0] not in cache or sections(encode(*cache[ids[0]])) != sections(deck):
             raise RuntimeError("could not verify the saved deck in the client's deck list")
@@ -995,10 +1035,15 @@ class Editor:
             record = _fields(data.get("DeckList"), 100).get(str(ids[0]))
             if saved_prints(_fields(record, 20)) != self.goal:
                 raise EditorChanged("saved artwork or finish differs from the import")
+        if unchanged:
+            self.m.check_selected()
+            if self.m.active_prints(after.deck_id) != self.goal:
+                raise EditorChanged("the draft finish changed during verification")
         self.folder.mkdir(parents=True, exist_ok=True)
         key = self.cards.md_key(deck)
         (self.folder / (key + ".json")).write_text(json.dumps(encode(*cache[ids[0]])), "utf8")
-        self.report("verified", name=name, key=key, missing=missing, legal=bool(after.audit and after.audit.is_legal))
+        self.report("verified", name=name, key=key, missing=missing, unchanged=unchanged,
+                    legal=bool(after.audit and after.audit.is_legal))
         return ids[0]
 
 

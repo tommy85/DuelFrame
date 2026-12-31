@@ -171,7 +171,11 @@ namespace DuelFrame
                         "Added {0} of {1} distinct cards. Keep the game in the foreground."), deckAdded, deckTotal);
                     return;
                 case "verified":
-                    deckProgress.Text = String.Format(T("已保存并核对卡组「{0}」。", "Saved and verified “{0}”. "), data["name"])
+                    object unchanged;
+                    string verified = data.TryGetValue("unchanged", out unchanged) && Convert.ToBoolean(unchanged)
+                        ? T("已核对卡组「{0}」，内容一致，无需保存。", "Verified “{0}”. No changes to save. ")
+                        : T("已保存并核对卡组「{0}」。", "Saved and verified “{0}”. ");
+                    deckProgress.Text = String.Format(verified, data["name"])
                         + ((bool)data["legal"] ? T("规则检查通过。", "Rules check passed.") : T("请核对游戏内限制。", "Check in-game restrictions."));
                     deckProgress.ForeColor = Accent; break;
                 default: return;
