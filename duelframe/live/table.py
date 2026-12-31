@@ -255,14 +255,14 @@ class Table:
             for row in q.rows():
                 self.display(row,p)
 
-    def happen(self, view, a, b, c, who):
+    def happen(self, view, a, b, c, who, *, room_confirmation=False):
         if self.selected_target and view in d.LOGGED:
             chosen, source = self.selected_target[:2]
             if (view != "ChainRun" or self.seat.log or who != self.me
                     or (a,b,c) != (self.me*257,chosen.zone,source << 16 | 1)):
                 self.selected_target = None
                 self.flush_target()
-        self.public.event(view, a, b, c)
+        self.public.event(view, a, b, c, room_confirmation=room_confirmation)
         offset = len(self.seat.log)
         self.seat.event(view, a, b, c, who)
         restored = False
@@ -308,8 +308,11 @@ class Table:
                     and (said := self.seat.request(False))):
                 yield "tell", said
             self.happen(view, a, b, c, me)
-            if view == "CardLockon" and c == 2:  # a room is not sent the notice that names the card
-                self.happen("RunDialog", 2, 0, self.flip or room.at(a & 1, b & 255, b >> 8), 1 - me)
+            if view == "CardLockon" and c == 2:
+                # The server sends the lock without the local confirmation
+                # text. Keep this provenance local to the generated event.
+                uid = self.flip or room.at(a & 1, b & 255, b >> 8)
+                self.happen("RunDialog", 2, 0, uid, 1 - me, room_confirmation=True)
             if view != "CpuThinking":
                 self.flip = None
             if view == "DuelEnd":

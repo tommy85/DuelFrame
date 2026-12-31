@@ -1,11 +1,11 @@
-"""Master Duel's own engine (duel.dll) in this process, each seat seeing what the Solo plugin would send for it. It runs under Windows or Wine with
+"""Master Duel's own engine (duel.dll) in this process, each seat seeing what a client would see. It runs under Windows or Wine with
 the standard library alone, without the game client and without a network; the library itself is the user's own copy.
 
     e = Engine(root, deck1, deck2, seed, first)      # root: the game's directory; decks by Master Duel's numbers {"m", "e", "s": {"ids": [...]}}
     public = Public(e); seat = Seat(e, public, 0, "name")
 
 The engine is driven as the release's two-player server drives it: both seats human, the seat asked read from work memory. What a seat is asked and
-sees is one request of the Solo plugin's schema (md-steam/solo-plugin/Bridge.cs). "facts" holds what the engine's public calls say beyond that schema,
+sees is one request of the single-seat frame schema. "facts" holds what the engine's public calls say beyond that schema,
 only of cards the seat can see.
 """
 
@@ -522,7 +522,7 @@ class Public:
         self.equips = {}  # the card an equip is on, by unique id, while both stay on the field
         self.shown = {z: ({}, {}) for z in (DECK, EXTRA)}  # by pile and player, the cards shown there until it changes: uid -> n
 
-    def tell(self, view, a, b, c):
+    def tell(self, view, a, b, c, *, room_confirmation=False):
         """The rows both seats' logs get: each card a player shows (CardLockon, 2), with its place; a choice made as an
         effect is activated or resolves (RunDialog: the player, the kind of thing chosen, it); a link that takes effect
         (ChainStep), and each open link whose card has its effects negated (CardDisable)."""
@@ -542,7 +542,8 @@ class Public:
             # Some single-card displays also get a confirmation panel.
             # Fold only its immediately adjacent lock + notice, and
             # only for the same instance, place and public printing.
-            if notice and b == 590 and c >> 16 == p and notice == (p,z,index,uid,self.e.card(uid)):
+            confirmation = (b == 590 and c >> 16 == p) or (room_confirmation and b == 0 and c == uid)
+            if notice and confirmation and notice == (p,z,index,uid,self.e.card(uid)):
                 return
             shown(p,z,index if index is not None else at,uid)
         elif view == "HandOpen" and b == 3:
@@ -566,8 +567,8 @@ class Public:
         elif view == "CardDisable":
             self.told += [[view, 0, 0, x["number"], x["card"]] for x in self.chain if x["uid"] == c and x["state"] != 2]
 
-    def event(self, view, a, b, c):
-        self.tell(view, a, b, c)
+    def event(self, view, a, b, c, *, room_confirmation=False):
+        self.tell(view, a, b, c, room_confirmation=room_confirmation)
         placed = self.placed
         if view in LOGGED:
             self.placed = c if view == "CardMove" else a if view == "CardFlipTurn" and b == 1 else None
@@ -624,7 +625,7 @@ class Public:
 
 
 class Seat:
-    """What the Solo plugin sees and sends for one seat (Game.Capture, Game.Menu, Bridge.Tick)."""
+    """What the local seat can observe and report for one player."""
 
     def __init__(self, e, public, me, duel):
         self.e, self.public, self.me, self.duel, self.seq, self.visible = e, public, me, duel, 0, {}
