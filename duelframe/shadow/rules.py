@@ -5286,6 +5286,9 @@ class Rules:
                 # instead can change the following response window.
                 return [say(1)]
             if a == 3:
+                if b==83 and rows and rows[0][0]=="CardMove" and continuation.finished_transfers(self):
+                    self.stats["selection complete at published grave arrivals"] += 1
+                    return [say(0)]
                 if (b==1 and c and rows and rows[0][0]=="ChainEnd"
                         and (change:=observed_values.increase(self,c,delayed=True))):
                     self.stats["activation checked against visible attack and defense"] += 1

@@ -1,5 +1,6 @@
 """Private confirmations whose complete public result is already in this interval."""
 
+from . import engine as d
 from .base import DECK, GRAVE, HAND, OUT
 from .piles import resolving_link
 from .ledger import place
@@ -332,6 +333,82 @@ def generated_summons(s, mid, source, uid, start, end):
             return False
         i += 2
     return at < i < end and s.want[i] == ["ChainEnd", *source]
+
+
+def finished_transfers(s):
+    """A repeated list may collect several choices before emitting any
+    movement. Match each public arrival with the corresponding committed
+    local choice. The deck index is private and never compared."""
+    p,at = s.him,s.cursor
+    more = ("RunDialog",3,83,0,p)
+    selection = ("RunList",p,6,0,p)
+    if (s.waiting!=more or s.e.waiting!=more or s.next>=len(s.asked)
+            or s.public.said!=dict(text=58,mix=[]) or s.public.activating or s.public.locked
+            or s.e.dialog()["mix"]!=[[1,113],[8,1]] or not (link:=resolving_link(s.public,p))):
+        return False
+    q = s.asked[s.next]
+    end = q["end"]
+    if not 0<=at<end<=len(s.want) or not q.get("said"):
+        return False
+    packet = q["said"][0]
+    f = packet["facts"]
+    base = f.get("log_at")
+    if (type(base) is not int or not 0<=base<=at or f.get("log")!=s.want[base:end]
+            or not q.get("ask") or f.get("ask")!=q["ask"] or packet["frame"]["board"].get("my_player")!=s.me):
+        return False
+    actor = s.public.chain[link[2]-1].get("uid")
+    boundary = next((k+1 for k in range(at-1,base-1,-1) if s.want[k][0] in
+                     ("ChainRun","ChainStep","ChainSet","ChainEnd","PhaseChange","TurnChange")),0)
+    if not actor or s.card(actor)!=link[3] or not same_link(s,boundary,base,link,actor):
+        return False
+    picks,expected = [],selection
+    for point in reversed(s.stack):
+        if point.cursor!=at or point.next!=s.next:
+            break
+        if point.waiting not in (selection,more):
+            break
+        if point.waiting!=expected or not 1<=point.n<=len(point.ways) or not point.applied:
+            return False
+        calls = point.ways[point.n-1]
+        if not calls or tuple(calls) not in point.applied:
+            return False
+        if point.waiting==more:
+            if calls!=[("DuelDlgSetResult",1)]:
+                return False
+            expected = selection
+            continue
+        if len(calls[-1])!=2:
+            return False
+        i = calls[-1][1]
+        if (type(i) is not int or not 0<=i<len(point.offer) or point.offer.count(point.offer[i])!=1
+                or calls!=[("DuelListSetCardExData",i,1),("DuelListSetIndex",i)]):
+            return False
+        picks.append(point.offer[i])
+        expected = more
+    if expected!=more:
+        return False
+    picks.reverse()
+    stop = at+len(picks)
+    if (stop+2>end or s.want[stop:stop+2]!=[["DeckShuffle",p,0,0,0],["ChainEnd",*link]]
+            or not all(picks) or len(set(picks))!=len(picks) or actor in picks):
+        return False
+    deck = s.pile(p,DECK)
+    if (not all(deck) or len(set(deck))!=len(deck) or len(deck)!=s.e("DuelGetCardNum",p,DECK)
+            or not set(picks).issubset(deck) or s.public.shown[DECK][p]):
+        return False
+    grave = s.e("DuelGetCardNum",p,GRAVE)
+    for k,u in enumerate(picks):
+        if (u&1!=p or not s.card(u) or grave+k>=255
+                or s.want[at+k]!=["CardMove",0,p|DECK<<1,p|GRAVE<<1|(grave+k)<<6|1<<14,s.card(u)]):
+            return False
+    with d.aside(s.e):
+        seen = []
+        d.after(s.e,[("DuelDlgSetResult",0)],seen,stop_at="ChainEnd")
+        events = [r for r in seen if r[0]!="CardUpdate" and r!=("DeckReset",p,DECK,0)]
+        if events[len(picks):]!=[("DeckShuffle",p,0,0),("ChainEnd",p*257,link[1],actor<<16|link[2])]:
+            return False
+        return all(v=="CardMove" and uid==picks[k] and src&~(255<<6)==s.want[at+k][2]
+                   and dst==s.want[at+k][3] for k,(v,uid,src,dst) in enumerate(events[:len(picks)]))
 
 
 def another(s, kind, mix):

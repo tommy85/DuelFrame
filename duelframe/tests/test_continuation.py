@@ -1,7 +1,9 @@
 """Evidence boundaries for private continuation questions."""
 from collections import Counter
+from contextlib import nullcontext
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from duelframe.shadow import continuation
 from duelframe.shadow.base import DECK, GRAVE, HAND
@@ -28,6 +30,70 @@ class Engine:
 
     def dialog(self):
         return dict(mix=self.mix)
+
+
+class DeckTransfers(unittest.TestCase):
+    def setUp(self):
+        s = self.s = Rules()
+        s.me,s.him,s.cursor,s.next,s.stats,s.room = 0,1,2,0,Counter(),True
+        s.want = [["ChainRun",257,2,1,77],["ChainStep",257,2,0,77],
+                  ["CardMove",0,31,16545,78],["CardMove",0,31,16609,78],
+                  ["DeckShuffle",1,0,0,0],["ChainEnd",257,2,1,77]]
+        s.uids = [5,0]
+        ask = ["RunDialog",4,1,3]
+        self.facts = dict(log_at=0,log=s.want,ask=ask)
+        s.asked = [dict(end=6,ask=ask,said=[dict(facts=self.facts,frame=dict(board=dict(my_player=0)))])]
+        s.waiting = ("RunDialog",3,83,0,1)
+        s.e = Engine([[1,113],[8,1]],1)
+        s.e.waiting = s.waiting
+        s.pile = lambda p,z:[7,9,11]
+        s.card = {5:77,7:78,9:78,11:78}.get
+        s.whose = lambda at:0
+        s.public = SimpleNamespace(resolving=1,chain=[dict(player=1,zone=2,number=1,card=77,state=1,uid=5)],
+                                   said=dict(text=58,mix=[]),activating=None,locked=[],shown={DECK:({},{})})
+        def point(prompt,offer,calls):
+            return SimpleNamespace(cursor=2,next=0,n=1,waiting=prompt,offer=offer,ways=[calls],applied={tuple(calls)})
+        pick = [("DuelListSetCardExData",0,1),("DuelListSetIndex",0)]
+        menu = ("RunList",1,6,0,1)
+        s.stack = [point(menu,[7,9,11],pick),point(s.waiting,[],[("DuelDlgSetResult",1)]),point(menu,[9,11],pick)]
+        self.events = [("CardMove",7,95,16545),("CardMove",9,31,16609),
+                       ("DeckShuffle",1,0,0),("DeckReset",1,15,0),("ChainEnd",257,2,5<<16|1)]
+        def observe(e,calls,seen,*,stop_at):
+            self.assertEqual(calls,[("DuelDlgSetResult",0)])
+            self.assertEqual(stop_at,"ChainEnd")
+            seen.extend(self.events)
+        a = patch.object(continuation.d,"aside",return_value=nullcontext())
+        b = patch.object(continuation.d,"after",side_effect=observe)
+        a.start()
+        self.run_step = b.start()
+        self.addCleanup(a.stop)
+        self.addCleanup(b.stop)
+
+    def test_follow_the_distinct_confirmed_choices_without_a_third_pick(self):
+        s = self.s
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",0)]])
+        self.run_step.assert_called_once()
+        self.events[0] = ("CardMove",7,95|1<<14,16545)
+        self.assertFalse(continuation.finished_transfers(s))
+        self.events[0] = ("CardMove",7,95,16545)
+        self.events[1] = ("CardMove",11,31,16609)
+        self.assertFalse(continuation.finished_transfers(s))
+
+    def test_missing_confirmation_address_or_receipt_keeps_the_question_open(self):
+        s = self.s
+        original = s.stack
+        for rows in (original[:1],original[1:],original[::2],original[:2]):
+            with patch.object(s,"stack",rows):
+                self.assertFalse(continuation.finished_transfers(s))
+        with patch.object(original[1],"applied",set()):
+            self.assertFalse(continuation.finished_transfers(s))
+        for obj,k,x in ((s.uids,0,7),(s.want[1],2,3),(s.want[2],3,16609),(s.want[2],2,95),
+                        (s.want[4],1,0),(s.want[5],3,2),(s.asked[0],"end",5),(self.facts,"log_at",1),
+                        (original[2].offer,0,7)):
+            old,obj[k] = obj[k],x
+            self.assertFalse(continuation.finished_transfers(s))
+            obj[k] = old
+        self.run_step.assert_not_called()
 
 
 class Continuation(unittest.TestCase):
