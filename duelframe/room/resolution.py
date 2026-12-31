@@ -314,6 +314,11 @@ def distinct(q,rows,cards,host,size):
                 q.read = ask()
                 return None
             offered = tuple(r["card_id"] for r in q.actions)
+            if q.tell.conversion_version>=5:
+                # The hidden-deck menu was sorted by card_operation_sort.
+                # The same native comparator moves the completed group.
+                # Do not change either of the agent's recorded replies.
+                chosen.sort()
             counts = q.now.data["counts"][host.source.me]
             q.resolution = Adding(host,offered,tuple(offered[rows[k]] for k in chosen),counts[HAND],counts[DECK])
             return rows[chosen[0]],()

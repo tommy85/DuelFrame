@@ -21,6 +21,7 @@ function s.choose(e,tp,eg,ep,ev,re,r,rp)
         local chosen=pile:SelectSubGroup(tp,aux.dncheck,false,2,2)
         if chosen then
             Duel.SendtoHand(chosen,nil,REASON_EFFECT)
+            Duel.ConfirmCards(1-tp,chosen)
         end
     end
 end
@@ -65,6 +66,7 @@ end
     def test_search_must_be_fixed_distinct_and_sent_to_hand(self):
         for before,after in (("false,2,2","false,1,2"), ("false,2,2","true,2,2"),
                              ("aux.dncheck","s.test"), ("pile:Select","other:Select"),
+                             ("Duel.ConfirmCards(1-tp,chosen)",""),("ConfirmCards(1-tp,chosen)","ConfirmCards(tp,chosen)"),
                              ("SendtoHand","SendtoGrave"), ("HINTMSG_ATOHAND","HINTMSG_REMOVE")):
             with self.subTest(after=after):
                 self.assertEqual(resolution_groups(100,SCRIPT.replace(before,after)),[[4,519,3]])

@@ -940,6 +940,11 @@ class Seat(md.Seat):
         if follow_pick is not None and (continued is not None or next_material is not None
                                         or k is not None and k!=follow_pick):
             raise ValueError("conflicting operation continuation")
+        if isinstance(operation,resolution.Adding) and self.teller.conversion_version>=5:
+            # Both choices have already been made. Keep the public log
+            # together until the second receipt, including when there
+            # are several legal rows in this intermediate window.
+            return self.give(follow_pick,own=False)
         if k is not None:
             if k==0 and msg==wire.SELECT_CARD and not self.open.plan and not operation:
                 self.open.resolution = resolution.Host.first(now,self.facts,self.teller)

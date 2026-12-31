@@ -8,6 +8,7 @@ resolves, 0 for the others, the effect's own string or -1]. "words" has which of
 that ask with several. "counters" has YGOPro's number of the counters a card has a place for, and of those it puts on others, 0 for none.
 "solving" holds an unambiguous SelectEffectYesNo about the handler itself during EVENT_CHAIN_SOLVING.
 "resolution_groups" records the effect index, public purpose and fixed number of cards.
+An addition is included only when the script publicly confirms that same complete group.
 "xyz" holds the required level and the minimum and maximum material count of a standard Xyz procedure.
 "binary" links an operation's only SelectYesNo to the script's activation and question descriptions.
 """
@@ -266,7 +267,7 @@ def resolution_groups(code, script):
                               r"Duel\.Hint\(HINT_SELECTMSG,tp,HINTMSG_ATOHAND\)\s+"
                               rf"local (\w+)={var}:SelectSubGroup\(tp,aux\.dncheck,false,\1,\1\)\s+"
                               r"if \2 then\s+Duel\.SendtoHand\(\2,nil,REASON_EFFECT\)\s+"
-                              r"(?:Duel\.ConfirmCards\(1-tp,\2\)\s+)?end\s+end\s*",rest)
+                              r"Duel\.ConfirmCards\(1-tp,\2\)\s+end\s+end\s*",rest)
         if search:
             out.append([index,506,int(search[1])])
     return sorted(out)

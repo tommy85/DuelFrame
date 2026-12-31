@@ -87,6 +87,7 @@ class Teller:
         self.top_closed = False
         self.pending_shuffle = None
         self.shown_hand = self.shown_selection = None
+        self.before_search = None
 
     def code(self, card):
         """A card's passcode by Master Duel's number, that of the card itself where it is one with another artwork."""
@@ -133,7 +134,7 @@ class Teller:
             if view not in ("Idle","CardLockon"):
                 self.shown_hand = None
                 self.top_menu = self.top_choice = None
-            if view == "DeckShuffle" and self.selection_shuffles(k,a):
+            if view == "DeckShuffle" and (self.search_disclosure(k,a) or self.selection_shuffles(k,a)):
                 # Both invalidations are already public, contiguous with
                 # the end of this link and in the same seat interval.
                 emitted = k + 2
@@ -1057,6 +1058,7 @@ class Teller:
         self.say(wire.CHAINED, "B", c)
 
     def ChainRun(self, k, a, b, c, card):
+        self.before_search = None
         self.shown_hand = self.shown_selection = None
         self.extra_group = self.extra_choice = None
         self.extra_placing = None
@@ -1077,6 +1079,11 @@ class Teller:
         actor = (a & 1, b, self.code(card))
         if actor == self.running_link == self.chain_cards.get(self.resolving, ())[:3]:
             self.applied_link = self.resolving
+            if (self.conversion_version>=5 and self.before_search is None and self.field
+                    and str(actor[2]) in scripts().get("resolution_groups",{})):
+                p = actor[0]
+                self.before_search = (self.resolving, self.chain_cards[self.resolving],
+                                      len(self.field.pile(p,HAND)), len(self.field.pile(p,DECK)))
             owner = 1-actor[0]
             if self.inspection(owner) == "immediate":
                 self.own_extra(owner)
@@ -1109,6 +1116,7 @@ class Teller:
         self.over = c
 
     def ChainEnd(self, k, a, b, c, card):
+        self.before_search = None
         if k < len(self.rows) and getattr(self.rows[k], "public_return", None):
             from .deck_order import public_return
             public_return(self, k, (a & 1, b, self.code(card)))
@@ -1786,6 +1794,76 @@ class Teller:
                 and paid == ["CardMove",0,owner | HAND<<1 | index<<6 | 1<<14,
                              owner | BANISHED<<1 | len(self.field.pile(owner,BANISHED))<<6,
                              hand[4] if owner == self.me else 0])
+
+    def search_disclosure(self,k,p):
+        """Coalesce public moves and confirmations of a single fixed search.
+
+        MD moves and reveals each addition separately. The native script
+        transfers the group, reveals it once, shuffles hand then deck,
+        and ends the link. Only a complete interval can prove that group.
+        """
+        link = self.resolving
+        if (self.conversion_version<5 or p not in (0,1) or not link or link!=self.applied_link
+                or link in self.disabled or link in self.negated or k+2>=len(self.rows)
+                or self.rows[k]!=["DeckShuffle",p,0,0,0] or self.rows[k+2]!=["HandShuffle",p,0,0,0]):
+            return False
+        actor = self.chain_cards.get(link)
+        if not actor or len(actor)!=4 or actor[:3]!=self.running_link or actor[0]!=p:
+            return False
+        _,zone,code,effect = actor
+        close = self.rows[k+1]
+        if (type(effect) is not int or not 0<=zone<7 or not code
+                or close[:4]!=["ChainEnd",257*p,zone,link] or self.code(close[4])!=code):
+            return False
+        index = lookup()[0]["cards"].get(str(code),{}).get(str(effect))
+        groups = scripts().get("resolution_groups",{}).get(str(code),())
+        size = next((count for text,hint,count in groups if text==index and hint==506),0)
+        offset = len(self.field.pile(p,HAND))-size
+        if not size or k<2*size or len(self.out)<2*size or offset<0 or offset+size>255:
+            return False
+        if self.before_search!=(link,actor,offset,len(self.field.pile(p,DECK))+size):
+            return False
+        # The converter inserts an Idle tuple at a client question
+        # boundary. Only that exact synthetic boundary can join pairs.
+        end, pairs = k,[]
+        for _ in range(size):
+            if end<2:
+                return False
+            pairs.append(self.rows[end-2:end])
+            end -= 2
+            if end and self.rows[end-1]==("Idle",0,0,0,0):
+                end -= 1
+        # A larger sequence cannot prove the literal group by its tail.
+        # In an uninterrupted interval this search follows detachment.
+        if end:
+            prev,reason,src,dst,_ = self.rows[end-1]
+            if (prev!="CardMove" or reason or place(src)[0]!=p or place(src)[1]>=7 or not place(src)[2]
+                    or place(dst)[1] not in (GRAVE,BANISHED)):
+                return False
+        player = self.player(p)
+        moves, reveals, names = [], [], set()
+        for i,(add,shown) in enumerate(reversed(pairs)):
+            slot = offset+i
+            mid = shown[4]
+            name = self.code(mid)
+            if (not name or name in names or shown!=["CardLockon",p,HAND | slot<<8,2,mid]
+                    or add!=["CardMove",ADDED<<16,p | DECK<<1,p | HAND<<1 | slot<<6,mid if p==self.me else 0]):
+                return False
+            move = self.out[2*(i-size)]
+            reveal = self.out[2*(i-size)+1]
+            if (len(move)!=17 or move[0]!=wire.MOVE or move[5:7]!=bytes([player,wire.DECK])
+                    or move[9:12]!=bytes([player,wire.HAND,slot])
+                    or int.from_bytes(move[1:5],"little")!=(name if p==self.me else 0)
+                    or reveal!=wire.say(wire.CONFIRM_CARDS,"3BI3B",1-player,0,1,name,player,wire.HAND,slot)):
+                return False
+            names.add(name)
+            moves.append(move)
+            reveals.append(reveal[4:])
+        # Public slots stay paired with names. A grouped display cannot
+        # supply the engine's unobserved card creation order.
+        group = bytes([wire.CONFIRM_CARDS,1-player,0,size])+b"".join(reveals)
+        self.out[-2*size:] = [*moves,group]
+        return True
 
     def selection_shuffles(self,k,p):
         """YGOPro shuffles hand, then deck, then marks this link solved.

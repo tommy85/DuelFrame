@@ -176,6 +176,7 @@ class Operation(TestCase):
         self.assertIsNone(self.deck_search().read)
 
     def test_confirm_deck_move_reveal_and_reordered_remaining_offers(self):
+        self.t.conversion_version=4
         q = self.deck_search()
         q.read(bytes([1,2]))
         self.assertEqual(q.read(bytes([1,0])),(0,()))
@@ -202,6 +203,18 @@ class Operation(TestCase):
                 nxt=self.window((8,),**{**data,**changes})
                 with self.assertRaises(ValueError):
                     q.resolution.advance(nxt.now,nxt.facts,self.t)
+
+    def test_group_is_applied_in_native_order_without_changing_the_chosen_set(self):
+        for first,second in ((2,0),(0,1)):
+            q = self.deck_search()
+            self.assertIsNone(q.read(bytes([1,first])))
+            self.assertEqual(q.read(bytes([1,second])),(3,()))
+            self.assertEqual(q.resolution.choices,(5,7))
+            move = ["CardMove",11<<16,1 | DECK<<1,1 | HAND<<1 | 3<<6,5]
+            shown = ["CardLockon",1,HAND | 3<<8,2,5]
+            nxt = self.window((8,),at=6,moves=[move,shown],deck=(7,7,6),grave=(9,))
+            nxt.now.data["cards"][-1]["card_id"]=5
+            self.assertEqual(q.resolution.advance(nxt.now,nxt.facts,self.t),(0,None))
 
     def test_unseen_rows_or_a_second_host_cannot_supply_a_group(self):
         start=self.opened()
