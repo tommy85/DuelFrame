@@ -16,7 +16,13 @@ python -m duelframe.room --cards cards.cdb --agent examples/first_action.py --re
 
 Use your own YGOPro database. The example always returns the first available action. To use your model, replace the path with its module or Python file. Keep your usual [SDK callback](https://github.com/tommy85/ygoagent-ladder/blob/sdk-v1.9/ladder_sdk/README.en.md), either `choose(state)` returning an index into `state.actions`, or `open_seat(info)` returning a seat with `answer(messages)` that produces YGOPro response bytes. The default local service accepts the deck selected by the Windows client. You can omit `--deck` entirely.
 
-The default endpoint is `http://127.0.0.1:19441`. The Windows app connects to this service. If it runs on a different host, use a protected private connection or local forwarding. The test service accepts game actions and deck information and should remain inaccessible from the public internet.
+The default endpoint is `http://127.0.0.1:19441`. Leave **Room key** blank for a default loopback service. A non-loopback listener requires a private key. Generate a random single-line token and store it outside the repository. Start Room with `--key-file /path/to/room.key` and enter the same value under **Settings → Room key**. A change of endpoint clears the key. A keyed server keeps the SDK worker and game endpoints separate. Use an encrypted tunnel or an HTTPS reverse proxy that forwards only the three game endpoints. Set a private key even for a reverse proxy that connects over loopback.
+
+The [inference example](../examples/sdk_policy.py) builds a list of candidate features and validates a score for each action. The [separate worker](../examples/sdk_worker.py) runs in your model environment and connects to the loopback lobby printed by the Room process.
+
+Desktop software, SDK and MD data have independent versions. The app checks the MD version file at startup. A running duel keeps the data it started with. Restart a service after updating its tables. Use `python -m duelframe.table_update status` to check the active version without a network request.
+
+Install the same SDK in the service, model, verification and export environments. Version 1.9.1 is required for trace projections 3 and 4. A 1.9 service can omit SDK trace diagnostics from newer workers. The sample exporter applies the installed version. The Windows app connects to the Room service. If it runs on a different host, use a protected private connection or local forwarding. The test service accepts game actions and deck information and should remain inaccessible from the public internet.
 
 ## On Windows
 
@@ -25,7 +31,7 @@ Download `DuelFrame-x64.msi` from the [latest release](https://github.com/tommy8
 1. Select English in the app. Configure the local rule engine and the inference endpoint. Supply a compatible engine and matching card data locally. See the [build notes](windows.md).
 2. Select your deck in the game. Set the mode, preferred turn order and output method in the app. Check the connection before enabling input. The app transmits your main and extra deck for the game, without requiring an equivalent server-side YDK.
 3. Start listening before entering the first duel. In mouse mode, keep the game in the foreground. Returning it to the foreground resumes the same session. Press F8 to stop and take over manually. Starting to listen halfway through a duel is unsupported.
-4. For a private Room, use a separate client for each seat. Solo and engine output require permission to use the desktop plugin and a compatible MelonLoader .NET 6 installation. A replay that contains one seat's hand and deck should be treated as private.
+4. For a private Room, use a separate client for each seat. Engine output requires permission to use the desktop plugin and a compatible MelonLoader .NET 6 installation. A replay that contains one seat's hand and deck should be treated as private.
 
 ### Manage engine output
 
@@ -35,7 +41,7 @@ If the loader is missing, use the [official MelonLoader installer](https://githu
 
 ## Match training and inference
 
-When training from YGOPro recordings, start with messages already routed to one seat. Call `msg, body = ladder_sdk.public_message(msg, body)` before applying them to the model's history. This clears the mandatory MOVE reason field and removes QUERY_REASON and QUERY_REASON_CARD while preserving card passcodes and effect identifiers. The filter assumes privacy was enforced before recording.
+When training from YGOPro recordings, start with messages already routed to one seat. On 1.9 use `public_message` for each packet. With 1.9.1, run one ordered stream per seat through `public_messages`, or retain one `SeatHistory` per seat, then construct label indices. Do this only for raw inputs. This clears the mandatory MOVE reason field and removes QUERY_REASON and QUERY_REASON_CARD while preserving card passcodes and effect identifiers. The filter assumes privacy was enforced before recording.
 
 ```sh
 python -m duelframe.room.record records/GAME.jsonl.gz
@@ -45,7 +51,7 @@ python -m duelframe.room.samples records/GAME.jsonl.gz --out input.json.gz --lab
 
 Match a client journal and a service record from the same seat. Export creates independent files for the recorded messages and action labels. Each label points to the zero-based message index of its question. Use only the prefix ending at that question for the corresponding training example. A game can include an entire final turn without an input prompt. For current recordings the final public interval and WIN must both be verified. Check `sdk_through_end` when auditing earlier recordings.
 
-For a two-player duel recorded in Room format, you can check a detailed Windows trace alongside the two logs from the same seat. Solo uses a different format and cannot be checked with this command.
+For a two-player duel recorded in Room format, you can check a detailed Windows trace alongside the two logs from the same seat.
 
 ```sh
 python -m duelframe.room.verify client/GAME.jsonl.gz records/GAME.jsonl.gz --steps client/GAME.steps.jsonl

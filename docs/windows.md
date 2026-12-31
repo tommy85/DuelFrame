@@ -32,7 +32,7 @@ Only use the plugin with permission and a compatible [MelonLoader .NET 6 setup](
 dotnet run --project .\md-steam\desktop-tests\DesktopTests.csproj -c Release
 ```
 
-The second command exercises fake game objects. For Solo or engine output, select **Settings → Engine plugin** and choose your existing `masterduel.exe`. Review the folder before confirming the installation. The app checks the game and engine versions, the packaged DLL checksum and its per-user installation record. It places only `DuelFrame.Desktop.dll` in `Mods`. Third-party loader setup remains a separate manual step.
+The second command exercises fake game objects. For engine output, select **Settings → Engine plugin** and choose your existing `masterduel.exe`. Review the folder before confirming the installation. The app checks the game and engine versions, the packaged DLL checksum and its per-user installation record. It places only `DuelFrame.Desktop.dll` in `Mods`. Third-party loader setup remains a separate manual step.
 
 The game must be closed for installation, repair and removal. With your confirmation, conflicting legacy MirrorForce input plugins in the same folder are renamed with a `.duelframe-disabled` suffix. Uninstall the plugin from the app before uninstalling DuelFrame. Removal also works after an unsupported game update. Keep the per-user records in `%LOCALAPPDATA%\DuelFrame\plugins` and the disabled originals together until removal succeeds. If a managed file changes unexpectedly, inspect it before retrying. No other installed mods or loaders are removed.
 

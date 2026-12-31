@@ -1,6 +1,6 @@
 """Small, deterministic CPU inference example for Agent Ladder and DuelFrame.
 
-Run: python -m ladder_sdk check --offline --agent examples/sdk_policy.py
+Run with SDK 1.9.1 using python -m ladder_sdk check --offline --agent examples/sdk_policy.py
 Replace Model with your trained network. Keep encode and the index mapping
 identical in your dataset producer and your inference process.
 """
