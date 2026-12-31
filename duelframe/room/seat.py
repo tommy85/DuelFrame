@@ -18,7 +18,7 @@ from ..layout import MESSAGES
 from ..md import seat as md
 from ..md.request import LIST, words
 from ..md.view import BANISHED, DECK, GRAVE, HAND, PURPOSE
-from . import covered, wire, xyz
+from . import covered, wire, xyz, xyz_materials
 from .ask import Question, follow, typed_group
 from .tell import Teller
 
@@ -347,6 +347,7 @@ class Standing(md.Standing):
         self.confirmed_graves = {}
         self.returned_groups = {}
         self.disclosure = None
+        self.xyz_group = None
         self.departures, self.received_departures = {}, {}
         self.covered_pick = None
 
@@ -638,6 +639,7 @@ class Seat(md.Seat):
         self.extra_request = None
         self.deck_order = self.confirmed_order = None
         self.detach_request = self.detach_confirmed = None
+        self.xyz_source = None
         self.top_request = None
         self.waiting = []  # messages for the player
         self.asked = None  # the open question
@@ -777,6 +779,15 @@ class Seat(md.Seat):
                 if len(markers) != 1:
                     raise ValueError("duplicate deck return")
                 proved.bottom(self, markers[0])
+        if answer or events:
+            controls = [e for e in events if e["name"] in (*md.TAKEN,*md.OTHER,"Gap","Stalled")]
+            if answer or controls:
+                self.xyz_source = None
+                if self.submitted(answer,accepted,controls):
+                    self.xyz_source = xyz_materials.summon_command(
+                        self.said,answer,self.teller,self.standing.reader.last)
+                else:
+                    self.standing.xyz_group = None
         self.confirm_detach(answer, events, accepted)
         self.confirm_selection(answer, events, accepted)
         for event in events:
@@ -809,6 +820,12 @@ class Seat(md.Seat):
                 self.standing.covered_pick = pick
             self.again, self.replies = [] if self.standing is given else self.replies, []
 
+    def submitted(self, answer, accepted, controls):
+        return (accepted and answer and self.seq == answer[0]+1 and len(controls)==1
+                and controls[0]["name"] == "Submitted" and all(type(controls[0].get(k)) is int
+                                                              for k in ("request","choice"))
+                and (controls[0]["request"],controls[0]["choice"]) == answer)
+
     def confirm_detach(self, answer, events, accepted):
         """A skipped packet does not prove that the handler was accepted."""
         pending, self.detach_request = self.detach_request, None
@@ -817,11 +834,7 @@ class Seat(md.Seat):
         controls = [e for e in events if e["name"] in (*md.TAKEN,*md.OTHER,"Gap","Stalled")]
         if controls or pending:
             self.detach_confirmed = None
-        if (pending and accepted and answer and answer == pending[0] and self.seq == answer[0]+1
-                and len(controls) == 1
-                and controls[0]["name"] == "Submitted" and all(type(controls[0].get(k)) is int
-                                                              for k in ("request","choice"))
-                and (controls[0]["request"],controls[0]["choice"]) == answer):
+        if pending and answer == pending[0] and self.submitted(answer,accepted,controls):
             self.detach_confirmed = pending[1]
 
     def confirm_selection(self, answer, events, accepted):
@@ -865,6 +878,13 @@ class Seat(md.Seat):
             # malformed group. Reject before applying the usual rules.
             raise ValueError("inconsistent disclosure continuation")
         self.open.disclosure = None
+        xyz_source, self.xyz_source = getattr(self,"xyz_source",None), None
+        material, self.open.xyz_group = getattr(self.open,"xyz_group",None), None
+        next_material = (material.advance(now,self.facts,self.teller,reader)
+                         if material and msg == wire.SELECT_CARD else None)
+        if (material and next_material is None and (self.facts.get("ask") or [])[:3] == ["WaitInput",8,material.host]
+                and self.facts.get("log_at") == material.at and not self.facts.get("log")):
+            raise ValueError("Xyz material group changed before the next pick")
         k = now.rule
         proof, self.detach_confirmed = getattr(self,"detach_confirmed",None), None
         host = msg == wire.SELECT_CARD and not self.open.plan and xyz.choose_host(
@@ -875,6 +895,10 @@ class Seat(md.Seat):
             index,self.open.disclosure = continued
             if k is not None and k!=index:
                 raise ValueError("conflicting disclosure continuation")
+        if next_material is not None:
+            pick, self.open.xyz_group = next_material
+            if continued is not None or k is not None and k != pick:
+                raise ValueError("conflicting Xyz material selection")
         if k is not None:
             return self.give(k, own=False)
         frame, done = convert.frame(self.facts, **now.parts()), convert.done
@@ -884,6 +908,8 @@ class Seat(md.Seat):
         self.waiting += self.teller.hear(done, self.open.rows, self.facts, reader.raw, convert.attachments(now.board, self.facts["field"]))
         self.unasked.clear()
         self.open.rows += len(done)
+        if next_material is not None:
+            return self.take(pick)
         if continued is not None:
             return self.take(index)
         for n, step in enumerate(self.open.plan):
@@ -894,7 +920,8 @@ class Seat(md.Seat):
             if step.kind != "end":
                 break
         self.open.plan = ()
-        question = Question(self.teller, convert, now, frame, self.facts, self.open.places, choose_host=host)
+        question = Question(self.teller, convert, now, frame, self.facts, self.open.places,
+                            choose_host=host, xyz_source=xyz_source)
         before = self.asked
         if msg==wire.SELECT_CARD and not self.again and (group:=mandatory_disclosure(question)):
             # Clients still confirm each pick. Only a validated prefix
@@ -939,6 +966,7 @@ class Seat(md.Seat):
             return question
         self.asked, (k, self.open.plan) = None, answer
         self.deck_order = getattr(question, "deck_order", None)
+        self.open.xyz_group = getattr(question, "xyz_group", None)
         result = self.take(k)
         detach = getattr(question,"detach",None)
         if (detach and type(result) is int and self.given == (self.said["seq"], result)

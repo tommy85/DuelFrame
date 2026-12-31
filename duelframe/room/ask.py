@@ -22,6 +22,7 @@ from ..traits import GROUP_HINT, TYPED
 from . import wire, xyz
 from .field import PILES, spot
 from .deck_order import DeckOrder
+from .xyz_materials import Group as XyzGroup, MATERIAL as XYZ_MATERIAL
 from .selection import TopMenu, deck_sequences, ordered as selection_order
 from .scripts import scripts
 
@@ -135,11 +136,11 @@ def typed_group(data, facts, cards):
 
 
 class Question:
-    def __init__(self, teller, converter, now, frame, facts, places, *, choose_host=False):
+    def __init__(self, teller, converter, now, frame, facts, places, *, choose_host=False, xyz_source=None):
         """places: YGOPro's of the cards offered since a choice began, by Master Duel's place and the name; kept by the caller."""
         self.tell, self.convert, self.now, self.frame, self.facts, self.places = teller, converter, now, frame, facts, places
         self.me, self.actions, self.menu, self.aux = teller.player(teller.me), now.data["actions"], now.menu, frame["menu_aux"]
-        self.choose_host = choose_host
+        self.choose_host, self.xyz_source = choose_host, xyz_source
         self.ops = [row[1] for row in now.semantic]
         self.leave = next((k for k, op in enumerate(self.ops) if op == CANCEL), None)
         self.finish = next((k for k, x in enumerate(now.menu) if x[5]), None)
@@ -654,6 +655,19 @@ class Question:
         elif convert.limit and hand[0]:
             low = high = max(1, int(hand[3]))
         attack = self.frame["msg"] == 15 and self.hint() == ATTACKED
+        if not bounds and convert.summon and convert.summoned and not stage and not convert.going:
+            group = XyzGroup.read(self,rows,cards)
+            if group:
+                n = len(rows)
+                self.say(wire.SELECT_CARD, bytes([self.me,1,n,n,n]) + self.shown(cards), XYZ_MATERIAL)
+
+                def materials(response):
+                    if whole(response) == -1:
+                        return self.leave, ()
+                    picks = self.picked(response,n,n,n)
+                    self.xyz_group = group.select(picks)
+                    return rows[picks[0]], ()
+                return materials
         if convert.going or not bounds and convert.summon and convert.summoned and not stage:
             return self.another(rows, cards, bounds, ends)
         if not bounds and convert.summon and not stage and not convert.limit:

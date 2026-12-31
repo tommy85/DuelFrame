@@ -7,6 +7,7 @@ the strings its script asks with, in the order it comes to them: [the string as 
 resolves, 0 for the others, the effect's own string or -1]. "words" has which of Master Duel's texts the strings are asked in, for cards
 that ask with several. "counters" has YGOPro's number of the counters a card has a place for, and of those it puts on others, 0 for none.
 "solving" holds an unambiguous SelectEffectYesNo about the handler itself during EVENT_CHAIN_SOLVING.
+"xyz" holds the required level and the minimum and maximum material count of a standard Xyz procedure.
 "binary" links an operation's only SelectYesNo to the script's activation and question descriptions.
 """
 
@@ -176,6 +177,32 @@ def solving(code, script):
     return [effect["Range"].removeprefix("LOCATION_"), int(ask[3])]
 
 
+def xyz_procedure(code, script):
+    """Literal base bounds of a standard summon without an alternate overlay route.
+
+    Leave conditional registrations, level-free procedures, variable counts and
+    cards with additional procedures to their own step-by-step selections.
+    """
+    if ("AddXyzProcedure" not in script or re.search(r"\[=*\[", script)
+            or re.search(r"""["']""",re.sub(r"--[^\n]*","",script))):
+        return None
+    clean = re.sub(r"--[^\n]*", "", script)
+    if (clean.count("initial_effect") != 1 or clean.count("AddXyzProcedure") != 1
+            or "EFFECT_SPSUMMON_PROC" in clean):
+        return None
+    # Start at the file boundary. A nested, shadowed, reassigned or quoted
+    # declaration cannot establish an unconditional summon procedure.
+    match = re.match(rf"\s*(?:local s,id,o=GetID\(\)\s+function (?:s|c{code})|function c{code})"
+                     r"\.initial_effect\(c\)[ \t]*\n\s*aux\.AddXyzProcedure\(\s*c\s*,\s*nil\s*,\s*"
+                     r"([1-9]\d{0,2})\s*,\s*([1-9]\d{0,2})(?:\s*,\s*nil\s*,\s*nil\s*,\s*"
+                     r"([1-9]\d{0,2}))?\s*\)[ \t]*(?:\n|$)", clean)
+    if not match:
+        return None
+    level, minimum, maximum = int(match[1]), int(match[2]), int(match[3] or match[2])
+    if 1 <= level <= 255 and 2 <= minimum <= 7 and minimum <= maximum <= 255:
+        return [level, minimum, maximum]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("project", type=Path)
@@ -184,7 +211,7 @@ def main():
     with sqlite3.connect(f"file:{a.project / 'cards.cdb'}?mode=ro&immutable=1", uri=True) as db:
         named = {c: words for c, *words in db.execute("select id, " + ", ".join(f"str{k}" for k in range(1, 17)) + " from texts order by id")}
     table, words, counters, resolution, scripts = {}, {}, {}, {}, hashlib.sha256()
-    binary_prompts = {}
+    binary_prompts, xyz = {}, {}
     for path in sorted((a.project / "script").glob("c*.lua")):
         text = path.read_bytes()
         scripts.update(path.name.encode() + hashlib.sha256(text).digest())
@@ -193,6 +220,8 @@ def main():
         kinds = [{int(x, 16) for x in sign.findall(text)} for sign in (HOLDS, PUTS)]
         if code.isdigit() and any(len(x) == 1 for x in kinds):
             counters[int(code)] = [x.pop() if len(x) == 1 else 0 for x in kinds]
+        if code.isdigit() and (bounds := xyz_procedure(int(code),text)):
+            xyz[int(code)] = bounds
         if code.isdigit() and (question := solving(int(code),text)):
             resolution[int(code)] = question
         if code.isdigit() and (found := asks(int(code), text)):
@@ -206,8 +235,8 @@ def main():
                     words[text] = fits
     source = dict(cards=hashlib.sha256((a.project / "cards.cdb").read_bytes()).hexdigest(), scripts=scripts.hexdigest())
     lines = [",\n".join(f'  "{k}": {json.dumps(v)}' for k, v in sorted(rows.items()))
-             for rows in (table, words, counters, resolution, binary_prompts)]
-    a.out.write_text('{"schema": "mirrorforce.room.asks/4",\n "source": %s,\n "asks": {\n%s\n },\n "words": {\n%s\n },\n "counters": {\n%s\n },\n "solving": {\n%s\n },\n "binary": {\n%s\n }}\n'
+             for rows in (table, words, counters, resolution, binary_prompts, xyz)]
+    a.out.write_text('{"schema": "mirrorforce.room.asks/4",\n "source": %s,\n "asks": {\n%s\n },\n "words": {\n%s\n },\n "counters": {\n%s\n },\n "solving": {\n%s\n },\n "binary": {\n%s\n },\n "xyz": {\n%s\n }}\n'
                      % (json.dumps(source), *lines), "utf8")
     print(len(table), "cards that ask,", sum(len({x[0] for x in v}) > 1 for v in table.values()), "with several strings,", len(words), "of them with words")
 

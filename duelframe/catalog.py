@@ -127,6 +127,13 @@ def _validate(blobs):
     require(all(k in md and v in md and v not in originals and md[k]==md[v]
                 for k,v in originals.items()), "inconsistent alternate artwork")
     check_pool(cards,tables["md/pool.json"])
+    # Older snapshots predate the numeric procedure table and replay step by step.
+    xyz = tables["room/asks.json"].get("xyz",{})
+    ranks = {str(row[0]):row[4] & 255 for row in cards["cards"] if row[1] & 0x800000}
+    require(isinstance(xyz,dict) and all(
+        code in ranks and isinstance(bounds,list) and len(bounds)==3 and all(type(x) is int for x in bounds)
+        and 0 < bounds[0] == ranks[code] and 2 <= bounds[1] <= 7 and bounds[1] <= bounds[2] <= 255
+        for code,bounds in xyz.items()), "invalid standard Xyz procedure")
     for name,width in (("materials",2),("material_names",3),("series",2),("references",2),("counter_permits",2)):
         require(isinstance(cards[name],list) and all(isinstance(row,list) and len(row)>=width
                 and (name!="materials" or len(row)==2)
