@@ -1,4 +1,4 @@
-"""Translate a fully determined public Xyz material group into one YGOPro reply."""
+"""Translate a standard public Xyz material group into one YGOPro reply."""
 from typing import NamedTuple
 
 from ..md.request import CANCEL, EXTRA, LINK, SPECIAL, XYZ
@@ -46,17 +46,24 @@ def visible(data, teller, zone, mid, level):
         return obj.position
 
 
-def members(now, facts, teller, host, level, *, first):
+def members(now, facts, teller, host, level, *, first, may_finish=False):
     """Match each visible material to one specific field slot, never by name."""
     data, me = now.data, teller.me
     if (data.get("me") != me or data.get("prompt") != "WaitInput" or data.get("subtype") != 8
             or data.get("selection") or data.get("typed_group") or data.get("joined")
-            or facts.get("ask") != ["WaitInput",8,host,2] or facts.get("said") != dict(text=385,mix=[])
+            or facts.get("ask") != ["WaitInput",8,host,4 if may_finish else 2]
+            or facts.get("said") != dict(text=385,mix=[])
             or facts.get("resolving") or facts.get("activating") or facts.get("chain") or facts.get("locked")
             or len(now.semantic) != len(data["actions"])):
         return None
-    result, back = {}, 0
+    result, back, finish = {}, 0, None
     for i,(row,meaning) in enumerate(zip(data["actions"],now.semantic)):
+        if row.get("api") == "finish" and row.get("args") == []:
+            if (not may_finish or finish is not None or meaning != (wire.SELECT_CARD,0,0,None,None,"finish",())
+                    or row.get("card_id") != 0 or row.get("text_id") != 0):
+                return None
+            finish = i
+            continue
         if row.get("api") == "pass" and row.get("args") == []:
             if (meaning != (wire.SELECT_CARD,CANCEL,0,None,None,"pass",())
                     or row.get("card_id") != 0 or row.get("text_id") != 0):
@@ -78,7 +85,22 @@ def members(now, facts, teller, host, level, *, first):
         if zone in result or position is None:
             return None
         result[zone] = (code,mid,position,i)
-    return result if back == int(first) else None
+    if back != int(first) or (finish is not None) != may_finish:
+        return None
+    return result,finish
+
+
+def unrestricted(teller, facts, cards, level):
+    """A partial group needs unchanged, unmodified base materials."""
+    if facts.get("blocked") != []:
+        return False
+    for z,code,mid,_ in cards:
+        shown = [f for f in facts.get("field",()) if f.get("at") == [teller.me,z]]
+        if (len(shown) != 1 or shown[0].get("current_id") != mid or shown[0].get("effects") != []
+                or shown[0].get("under") != [] or shown[0].get("trap_form") is not None
+                or shown[0].get("negated") is not False or teller.cards.stats[code][3] & 255 != level):
+            return False
+    return True
 
 
 class Group(NamedTuple):
@@ -86,11 +108,14 @@ class Group(NamedTuple):
     at: int
     level: int
     cards: tuple
-    used: int
+    low: int
+    high: int
+    count: int = 0
+    used: int = 0
 
     @classmethod
     def read(cls, q, rows, cards):
-        """All eligible rows must be required by a single standard procedure."""
+        """Use only the literal bounds of an unambiguous standard procedure."""
         t, f, convert = q.tell, q.facts, q.convert
         ask = f.get("ask")
         if (getattr(t,"conversion_version",1) < 2 or not isinstance(ask,list) or len(ask) != 4
@@ -110,36 +135,50 @@ class Group(NamedTuple):
                 or q.xyz_source != (t.me,host,convert.last[3])):
             return None
         level, low, high = procedure
-        if not 2 <= low == len(rows) == len(cards) <= high:
+        if not 2 <= low <= len(rows) == len(cards) <= 7:
             return None
-        offered = members(q.now, f, t, host, level, first=True)
-        if not offered or len(offered) != low:
+        matches = members(q.now, f, t, host, level, first=True)
+        if not matches or len(matches[0]) != len(rows):
             return None
+        offered,_ = matches
         items = []
         for k,(name, p, loc, zone, pos) in zip(rows,cards):
             if (p != q.me or loc != wire.MZONE or zone not in offered or not 0 <= k < len(q.actions)
                     or offered[zone] != (name,q.actions[k]["card_id"],pos,k)):
                 return None
             items.append((zone,name,q.actions[k]["card_id"],pos))
-        if len({i[0] for i in items}) == low:
-            return cls(host,f["log_at"],level,tuple(items),0)
+        if len(items) > low and not unrestricted(t,f,items,level):
+            return None
+        if len({i[0] for i in items}) == len(rows):
+            return cls(host,f["log_at"],level,tuple(items),low,min(high,len(rows)))
 
     def select(self, picks):
         """Keep the SDK permutation together with the original public identities."""
-        if sorted(picks) != list(range(len(self.cards))):
-            raise ValueError("expected the full Xyz material group")
-        return self._replace(cards=tuple(self.cards[i] for i in picks),used=1)
+        if (not self.low <= len(picks) <= self.high or len(set(picks)) != len(picks)
+                or any(type(k) is not int or not 0 <= k < len(self.cards) for k in picks)):
+            raise ValueError("invalid Xyz material group")
+        indices = [*picks, *(i for i in range(len(self.cards)) if i not in picks)]
+        return self._replace(cards=tuple(self.cards[i] for i in indices), count=len(picks), used=1)
 
     def advance(self, now, facts, teller, reader):
         if (facts.get("log_at") != self.at or facts.get("log") != []
                 or reader.materials != [item[:2] for item in self.cards[:self.used]]
                 or any(visible(now.data,teller,z,mid,self.level) != pos for z,_,mid,pos in self.cards[:self.used])):
             return None
-        offered = members(now,facts,teller,self.host,self.level,first=False)
+        if len(self.cards) > self.low and not unrestricted(teller,facts,self.cards,self.level):
+            return None
+        match = members(now,facts,teller,self.host,self.level,first=False,may_finish=self.used>=self.low)
+        if not match:
+            return None
+        offered,finish = match
         remaining = self.cards[self.used:]
         if (not offered or len(offered) != len(remaining)
                 or any(zone not in offered or offered[zone][:3] != (code,mid,pos)
                        for zone,code,mid,pos in remaining)):
             return None
+        if self.used == self.count:
+            return (finish,None) if finish is not None else None
         k = offered[remaining[0][0]][3]
-        return k, self._replace(used=self.used+1) if len(remaining)>1 else None
+        # The client closes at the maximum. Otherwise it offers an explicit
+        # Finish row, which is the only way to submit a shorter chosen group.
+        return k, self._replace(used=self.used+1) if self.used+1 < self.high else None

@@ -63,6 +63,73 @@ class SummonMaterial(unittest.TestCase):
             self.assertEqual(q.cards()(bytes([255]*4)),(2,()))
             self.assertFalse(hasattr(q,"xyz_group"))
 
+    def optional(self, n=3):
+        q=self.question((20574,20573,20572,20572)[:n])
+        q.facts.update(blocked=[],field=[dict(at=[1,r["locate"]],current_id=r["card_id"],negated=False,
+                                              effects=[],under=[]) for r in q.now.data["cards"]])
+        return q
+
+    @staticmethod
+    def next_window(q, positions, finish):
+        now=Obj(data=q.now.data.copy(),semantic=[q.now.semantic[i] for i in positions])
+        now.data["actions"]=[q.actions[i] for i in positions]
+        f=dict(q.facts,ask=["WaitInput",8,20577,4 if finish else 2])
+        if finish:
+            now.data["actions"].insert(0,dict(api="finish",args=[],card_id=0,text_id=0))
+            now.semantic.insert(0,(15,0,0,None,None,"finish",()))
+        return now,f
+
+    def test_select_two_or_three_and_follow_actual_finish_row(self):
+        for n in (2,3):
+            q=self.optional()
+            choose=q.cards()
+            self.assertEqual(q.messages[-1].hex(),"0f0001020303adbb83000004020156444e0400040301cdf1220200040401")
+            for b in (bytes([1,2]),bytes([2,0,0]),bytes([4,1,0,2,3])):
+                with self.assertRaises(ValueError):
+                    choose(b)
+            self.assertEqual(choose(bytes([n,2,0,1][:n+1])),(2,()))
+            r=Obj(materials=[(4,35844557)])
+            now,f=self.next_window(q,[1,0],False)
+            pick,plan=q.xyz_group.advance(now,f,q.tell,r)
+            self.assertEqual(pick,1)
+            r.materials.append((2,8633261))
+            now,f=self.next_window(q,[1],True)
+            self.assertEqual(plan.advance(now,f,q.tell,r),(0 if n==2 else 1,None))
+            for rows in (now.semantic,now.data["actions"]):
+                rows.reverse()
+            self.assertEqual(plan.advance(now,f,q.tell,r),(1 if n==2 else 0,None))
+            for rows in (now.semantic,now.data["actions"]):
+                rows.pop()
+            self.assertIsNone(plan.advance(now,f,q.tell,r))
+            now,f=self.next_window(q,[1],False)
+            self.assertIsNone(plan.advance(now,f,q.tell,r))
+
+    def test_no_explicit_finish_after_selecting_the_procedure_maximum(self):
+        q=self.optional()
+        with patch("duelframe.room.xyz_materials.scripts",return_value={"xyz":{"7511613":[4,2,2]}}):
+            choose=q.cards()
+            self.assertEqual(q.messages[-1][:6],bytes([15,0,1,2,2,3]))
+            with self.assertRaises(ValueError):
+                choose(bytes([3,0,1,2]))
+            self.assertEqual(choose(bytes([2,0,2])),(0,()))
+        now,f=self.next_window(q,[1,2],False)
+        self.assertEqual(q.xyz_group.advance(now,f,q.tell,Obj(materials=[(2,8633261)])),(1,None))
+
+    def test_optional_order_rechecks_unpicked_cards_and_affected_materials(self):
+        q=self.optional(4)
+        self.assertEqual(q.cards()(bytes([2,0,3])),(0,()))
+        now,f=self.next_window(q,[1,2,3],False)
+        r=Obj(materials=[(2,8633261)])
+        self.assertEqual(q.xyz_group.advance(now,f,q.tell,r)[0],2)
+        for field,value in (("effects",[1]), ("under",[1]),("current_id",0),("negated",True)):
+            with patch.dict(f["field"][1],{field:value}):
+                self.assertIsNone(q.xyz_group.advance(now,f,q.tell,r))
+                self.assertIsNone(Group.read(q,[0,1,2,3],q.listing([0,1,2,3])))
+        with patch.dict(f,blocked=[1]):
+            self.assertIsNone(q.xyz_group.advance(now,f,q.tell,r))
+        with patch.dict(now.data["actions"][1],args=[1,5,0,12]):
+            self.assertIsNone(q.xyz_group.advance(now,f,q.tell,r))
+
     def test_same_name_three_materials_use_field_positions_not_card_codes(self):
         q=self.question((20574,20574,20572))
         with patch("duelframe.room.xyz_materials.scripts",return_value={"xyz":{"7511613":[4,3,3]}}):

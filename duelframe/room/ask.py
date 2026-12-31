@@ -659,12 +659,12 @@ class Question:
             group = XyzGroup.read(self,rows,cards)
             if group:
                 n = len(rows)
-                self.say(wire.SELECT_CARD, bytes([self.me,1,n,n,n]) + self.shown(cards), XYZ_MATERIAL)
+                self.say(wire.SELECT_CARD, bytes([self.me,1,group.low,group.high,n]) + self.shown(cards), XYZ_MATERIAL)
 
                 def materials(response):
                     if whole(response) == -1:
                         return self.leave, ()
-                    picks = self.picked(response,n,n,n)
+                    picks = self.picked(response,group.low,group.high,n)
                     self.xyz_group = group.select(picks)
                     return rows[picks[0]], ()
                 return materials
