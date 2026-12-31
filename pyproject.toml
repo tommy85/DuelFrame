@@ -4,19 +4,19 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "duelframe"
-version = "1.9.16"
+version = "1.9.17"
 description = "Single-seat Master Duel adapter for YGOPro agents using Agent Ladder SDK 1.9"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
 dependencies = [
     "numpy>=1.23",
-    "agent-ladder-sdk @ https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9/Agent-Ladder-SDK-1.9.zip#sha256=6baf2e0337905b85c791ac3c19270fbc124ecff8d64ff007bc6dddbdaa7efe59",
+    "agent-ladder-sdk @ https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9.1/Agent-Ladder-SDK-1.9.1.zip#sha256=17feff409d8b8344164fd7848d03dc2f489cb78aeb3a49950bc46ab0bcf1e5ee",
 ]
 
 [project.urls]
 Source = "https://github.com/tommy85/DuelFrame"
-SDK = "https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9"
+SDK = "https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1"
 
 [tool.setuptools]
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]

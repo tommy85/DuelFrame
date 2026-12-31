@@ -1,6 +1,6 @@
 # DuelFrame
 
-[Windows 安装包](https://github.com/tommy85/DuelFrame/releases/latest) · [Windows 使用说明](md-steam/desktop/README.md) · [English guide](docs/guide.en.md) · [Agent Ladder SDK 1.9](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9)
+[Windows 安装包](https://github.com/tommy85/DuelFrame/releases/latest) · [Windows 使用说明](md-steam/desktop/README.md) · [English guide](docs/guide.en.md) · [Agent Ladder SDK 1.9.1](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1)
 
 DuelFrame 把 Master Duel 中本方可见的对局转换为 YGOPro 的单席消息。用同一个 Python 模型入口，可以回放训练样本、接入 Agent Ladder，也可以在获得授权的环境中测试 Master Duel。Windows App 负责观察游戏和执行动作，推理服务可以在本机或另一台受信任的机器上。
 
@@ -27,13 +27,13 @@ python -m pip install .
 python -m duelframe.room --cards cards.cdb --agent examples/first_action.py --record records
 ```
 
-默认监听 `127.0.0.1:19441`。示例只返回第一个合法动作，用于检查连通性。推理服务调用 [标准 SDK](https://github.com/tommy85/ygoagent-ladder/blob/sdk-v1.9/ladder_sdk/README.md) 的 `choose(state)` 或 `open_seat(info).answer(messages)`。前者返回 `state.actions` 的下标，后者返回 YGOPro 的响应字节。无需第二种菜单或专用的模型接口。
+默认监听 `127.0.0.1:19441`。示例只返回第一个合法动作，用于检查连通性。推理服务调用 [标准 SDK](https://github.com/tommy85/ygoagent-ladder/blob/sdk-v1.9.1/ladder_sdk/README.md) 的 `choose(state)` 或 `open_seat(info).answer(messages)`。前者返回 `state.actions` 的下标，后者返回 YGOPro 的响应字节。无需第二种菜单或专用的模型接口。
 
-Agent Ladder 和 DuelFrame 共用同一份 [SDK 1.9 发布包](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9)。SDK 源码由 Agent Ladder 维护，DuelFrame 的推理服务直接依赖其 [Agent-Ladder-SDK-1.9.zip](https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9/Agent-Ladder-SDK-1.9.zip)，校验值固定在 [pyproject.toml](pyproject.toml)。如需离线安装，先在联网环境取得同一 ZIP、NumPy 和构建依赖，核对 [SDK 校验文件](https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9/Agent-Ladder-SDK-1.9.zip.sha256)。在已有 setuptools、wheel 和 NumPy 的环境中执行以下命令。
+Agent Ladder 和 DuelFrame 共用同一份 [SDK 1.9.1 发布包](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1)。SDK 源码由 Agent Ladder 维护，DuelFrame 的推理服务直接依赖其 [Agent-Ladder-SDK-1.9.1.zip](https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9.1/Agent-Ladder-SDK-1.9.1.zip)，校验值固定在 [pyproject.toml](pyproject.toml)。如需离线安装，先在联网环境取得同一 ZIP、NumPy 和构建依赖，核对 [SDK 校验文件](https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9.1/Agent-Ladder-SDK-1.9.1.zip.sha256)。在已有 setuptools、wheel 和 NumPy 的环境中执行以下命令。
 
 ```sh
-python -m pip install --no-build-isolation --no-deps Agent-Ladder-SDK-1.9.zip
-python -m pip install --no-build-isolation --no-deps .
+python -m pip install --no-index --no-build-isolation --no-deps Agent-Ladder-SDK-1.9.1.zip
+python -m pip install --no-index --no-build-isolation --no-deps .
 python -c "import ladder_sdk, duelframe; print(ladder_sdk.__version__, duelframe.__version__)"
 ```
 
@@ -45,7 +45,9 @@ python -c "import ladder_sdk, duelframe; print(ladder_sdk.__version__, duelframe
 
 跟随器在本地独立进程中重建对局。它使用本方实际牌表、公开事件、合法选项和回执，未知对手手牌或卡组保留为未定对象。影子引擎可以依照后来公开的证据校正先前的对象对应关系。影子引擎的工作内存及候选分支不会发送给模型。
 
-SDK 1.9 保留卡号和原始效果描述编号。`MSG_MOVE` 固定长度的原因字置零，卡片查询移除 `QUERY_REASON` 和 `QUERY_REASON_CARD`。自行处理 YGOPro 训练录像时，先取得单席可见的消息，再用与推理端同一版本的 SDK 生成输入。1.9 使用 `public_message`。1.9.1 使用 `public_messages` 或每席独立的 `SeatHistory`，按输出重新计算标签位置。已经交给在线模型的消息无需再处理。
+SDK 1.9 系列保留卡号和原始效果描述编号。`MSG_MOVE` 固定长度的原因字置零，卡片查询移除 `QUERY_REASON` 和 `QUERY_REASON_CARD`。自行处理 YGOPro 训练录像时，先取得单席可见的消息，再用与推理端同一版本的 SDK 生成输入。1.9 使用 `public_message`。1.9.1 使用 `public_messages` 或每席独立的 `SeatHistory`，按输出重新计算标签位置。已经交给在线模型的消息无需再处理。
+
+首次接入时，用 [SDK 字段手册](https://github.com/tommy85/ygoagent-ladder/blob/sdk-v1.9.1/ladder_sdk/API.md) 核对输入、合法动作和返回格式。用 `python -m ladder_sdk check --offline --agent examples/sdk_policy.py` 验证单席录像，再按[接入指南](docs/ai-integration.md)检查各类决策。
 
 ```sh
 python -m duelframe.room.record records/GAME.jsonl.gz

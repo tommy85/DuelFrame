@@ -34,7 +34,14 @@ def choose(state):
 
 ## 先离线检查
 
-在仓库根目录，使用实际部署的虚拟环境。`python -m pip install .` 的依赖版本和下载摘要见 [pyproject.toml](../pyproject.toml)。要核对 1.9.1 的候选包，可在独立虚拟环境安装同一份经过校验的 SDK ZIP、NumPy 和构建依赖，再执行 `python -m pip install --no-deps .`。
+在仓库根目录激活部署使用的虚拟环境。联网时执行 `python -m pip install .`，固定版本和下载摘要见 [pyproject.toml](../pyproject.toml)。离线时，先准备好 setuptools、wheel、NumPy 和已核对摘要的 [SDK 1.9.1 发布包](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1)。确保前三项已安装到当前环境，将 ZIP 放在当前目录后执行以下命令。
+
+```sh
+python -m pip install --no-index --no-build-isolation --no-deps Agent-Ladder-SDK-1.9.1.zip
+python -m pip install --no-index --no-build-isolation --no-deps .
+```
+
+安装完成后检查版本和模型入口。
 
 ```sh
 python -c "import ladder_sdk; print(ladder_sdk.__version__)"
@@ -71,7 +78,7 @@ python -m duelframe.room --cards cards.cdb --sdk-port 19442 --record records
 python examples/sdk_worker.py --server http://127.0.0.1:19442 --agent examples/sdk_policy.py
 ```
 
-使用 1.9.1 候选包时，服务、独立模型进程、复验与导出环境均安装相同的 1.9.1 包。默认 `pip install .` 仍固定为 1.9。1.9 服务遇到 1.9.1 的新消息投影时会省略不支持的逐帧 SDK 诊断。复验第 3、4 版投影需要 1.9.1。`room.samples` 使用导出机安装的 SDK 重新生成样本。
+默认 `pip install .` 固定使用 1.9.1 发布包。请让服务、独立模型进程、复验与导出环境使用同一份包。1.9 服务遇到 1.9.1 的新消息投影时会省略不支持的逐帧 SDK 诊断。复验第 3、4 版投影需要 1.9.1。`room.samples` 使用导出机安装的 SDK 重新生成样本。
 
 Windows 端仍连接 `http://127.0.0.1:19441`。远程部署见[私人推理服务](architecture.md#私人推理服务)。服务按游戏里的本方牌表分配席位，无需在服务器上手动挑选同名 YDK。
 

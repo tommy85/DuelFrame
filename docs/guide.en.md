@@ -1,4 +1,4 @@
-# DuelFrame for Agent Ladder SDK 1.9
+# DuelFrame for Agent Ladder SDK 1.9.1
 
 DuelFrame lets a single Python policy use the YGOPro interface in a Master Duel test environment. A local Windows client reads one seat's observations and validates its actions. The service can run on another trusted host. Keep the first game under manual control until the app reports that it is listening.
 
@@ -6,7 +6,7 @@ Use a test environment you control and obtain both players' consent for a privat
 
 ## Run the model service
 
-From the repository root in a Python 3.10+ environment, install the project. This fetches NumPy and the exact [Agent Ladder SDK 1.9 release](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9) specified in [pyproject.toml](../pyproject.toml).
+From the repository root in a Python 3.10+ environment, install the project. This fetches NumPy and the exact [Agent Ladder SDK 1.9.1 release](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1) specified in [pyproject.toml](../pyproject.toml).
 
 ```sh
 python -m pip install .
@@ -14,9 +14,11 @@ python -m unittest discover -s duelframe/tests
 python -m duelframe.room --cards cards.cdb --agent examples/first_action.py --record records
 ```
 
-Use your own YGOPro database. The example always returns the first available action. To use your model, replace the path with its module or Python file. Keep your usual [SDK callback](https://github.com/tommy85/ygoagent-ladder/blob/sdk-v1.9/ladder_sdk/README.en.md), either `choose(state)` returning an index into `state.actions`, or `open_seat(info)` returning a seat with `answer(messages)` that produces YGOPro response bytes. The default local service accepts the deck selected by the Windows client. You can omit `--deck` entirely.
+Use your own YGOPro database. The example always returns the first available action. To use your model, replace the path with its module or Python file. Keep your usual [SDK callback](https://github.com/tommy85/ygoagent-ladder/blob/sdk-v1.9.1/ladder_sdk/README.en.md), either `choose(state)` returning an index into `state.actions`, or `open_seat(info)` returning a seat with `answer(messages)` that produces YGOPro response bytes. The default local service accepts the deck selected by the Windows client. You can omit `--deck` entirely.
 
 The default endpoint is `http://127.0.0.1:19441`. Leave **Room key** blank for a default loopback service. A non-loopback listener requires a private key. Generate a random single-line token and store it outside the repository. Start Room with `--key-file /path/to/room.key` and enter the same value under **Settings → Room key**. A change of endpoint clears the key. A keyed server keeps the SDK worker and game endpoints separate. Use an encrypted tunnel or an HTTPS reverse proxy that forwards only the three game endpoints. Set a private key even for a reverse proxy that connects over loopback.
+
+Check the [SDK input and output reference](https://github.com/tommy85/ygoagent-ladder/blob/sdk-v1.9.1/ladder_sdk/API.en.md) for message layouts and response examples. Run `python -m ladder_sdk check --offline --agent examples/sdk_policy.py` to verify the recorded seats.
 
 The [inference example](../examples/sdk_policy.py) builds a list of candidate features and validates a score for each action. The [separate worker](../examples/sdk_worker.py) runs in your model environment and connects to the loopback lobby printed by the Room process.
 

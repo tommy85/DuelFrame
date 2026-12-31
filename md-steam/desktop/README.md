@@ -94,7 +94,7 @@ F8 由独立线程处理。即使主窗口正在查看大文件或导出记录�
 
 工具支持 SDK 1.9 系列，包括 1.9.1。服务检查模型登记时的 SDK 版本，App 在每局前检查服务版本和所选牌表。YGOPro 和 MD 的程序都通过 SDK 接收同一格式的单席消息。SDK 1.9 将 `MSG_MOVE` 的原因字置零并从卡片查询里移除 `QUERY_REASON` 和 `QUERY_REASON_CARD`，保留效果描述编号和胜负原因。训练前先取得同一席位可见的消息。SDK 1.9 逐条调用 `public_message`。1.9.1 从开局按顺序调用 `public_messages`，再生成特征和响应标签。
 
-服务器端安装 NumPy，将 `duelframe` 和 SDK 1.9 放入模块搜索路径。替换下面的卡库文件和模型模块名称即可启动。
+在服务端的源码目录执行 `python -m pip install .`，安装 DuelFrame、NumPy 和固定版本的 SDK 1.9.1。替换下面的卡库文件和模型模块名称即可启动。
 
 ```sh
 python -m duelframe.room --cards cards.cdb --record records --most 0 --agent my_agent
