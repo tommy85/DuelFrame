@@ -23,6 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from duelframe import catalog  # noqa: E402
+from duelframe.md_prompts import order_menu  # noqa: E402
 from duelframe.cards import Cards  # noqa: E402
 from duelframe.traits import WHOLE as RITUAL_LEVEL  # noqa: E402
 from duelframe.shadow import AHEAD, alike, coin, needs  # noqa: E402
@@ -398,6 +399,7 @@ def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, follower
                 check_deal(e, ordered)
             for seat in seats:
                 tell(seat)
+        order_event = None
         if view == "RunDialog" and a in NOTICES:
             calls = acknowledge(view, a, b)
         else:
@@ -468,9 +470,14 @@ def _play(root, deck1, deck2, seed, choices, first, out, ask, patience, follower
                     seat.commanded = activation_uid(seat,view,kind,rows[i])
                     seat.scales = rows[i]["api"] == "command" and args[1] in SCALES and args[3] == 2
                     calls = submit(e, view, kind, rows[i])
+                    if (alone is None and not manual and view == "RunList" and rows[i]["api"] == "multi"
+                            and order_menu(kind, said["facts"].get("said"))):
+                        order_event = seat.events[-1]
                     break
                 seat.picks.append(rows[i]["args"][0])
         e.respond(waiting, calls)
+        if order_event is not None:
+            order_event["receipt"] = "matched"
     for seat in seats:
         if over:  # as the plugin tells it: the engine's result is player 0's
             result = e("DuelGetDuelResult")

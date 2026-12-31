@@ -21,6 +21,7 @@ from ..strings import FIRST, SYSTEM
 from ..traits import GROUP_HINT, TYPED
 from . import wire
 from .field import PILES, spot
+from .deck_order import DeckOrder
 from .selection import TopMenu, deck_sequences, ordered as selection_order
 from .scripts import scripts
 
@@ -553,14 +554,19 @@ class Question:
     def order(self):
         """The first card of an order comes to lie above the others, in YGOPro as in Master Duel."""
         rows = [k for k in range(len(self.ops)) if k not in (self.leave, self.finish)]
-        cards = [x[:4] for x in self.listing(rows)]
+        group = DeckOrder.read(self, rows)
+        cards = ([(code, self.me, wire.DECK, group.size - 1 - i) for i, code in enumerate(group.codes)]
+                 if group else [x[:4] for x in self.listing(rows)])
         self.say(wire.SORT_CARD, bytes([self.me, len(cards)]) + b"".join(wire.pack("<I3B", *x) for x in cards))
 
         def read(response):
             ranks = list(range(len(rows))) if response[0] == 255 else list(response[:len(rows)])
             if sorted(ranks) != list(range(len(rows))):
                 raise ValueError("an order")
-            return self.several([rows[ranks.index(n)] for n in range(len(rows))])
+            order = [rows[ranks.index(n)] for n in range(len(rows))]
+            if group:
+                self.deck_order = group._replace(order=tuple(order), cancelled=response[0] == 255)
+            return self.several(order)
         return read
 
     # Cards ---------------------------------------------------------------------------------------------------------------

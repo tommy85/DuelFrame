@@ -631,6 +631,7 @@ class Seat(md.Seat):
     def __init__(self, cards, main, extra=()):
         self.teller = Teller(cards, extra)
         self.extra_request = None
+        self.deck_order = self.confirmed_order = None
         self.top_request = None
         self.waiting = []  # messages for the player
         self.asked = None  # the open question
@@ -729,7 +730,9 @@ class Seat(md.Seat):
         board = said["frame"].get("board") or {}
         won, reason = WON[outcome["result"]], outcome.get("finish")
         if "closing" in said:
-            news += self.closing_news(tell, said, won + 1, reason)
+            closing = self.closing_news(tell, said, won + 1, reason)
+            # Settling the final receipt can complete a sort before the tail.
+            news += self.news() + closing
         else:
             news += self.final_time(tell, board)
         news += [wire.say(wire.LPUPDATE, "Bi", tell.player(p), lp)
@@ -754,7 +757,21 @@ class Seat(md.Seat):
         answer = self.given
         given = self.given and self.open
         super().settle(events)
-        self.confirm_selection(answer, events, given is not None and self.standing is given)
+        accepted = given is not None and self.standing is given
+        if self.deck_order or self.confirmed_order:
+            controls = [e for e in events if e["name"] in (*md.TAKEN, *md.OTHER, "Gap", "Stalled")]
+            if controls:
+                self.confirmed_order = None
+            pending, self.deck_order = self.deck_order, None
+            if pending and accepted and len(controls) == 1:
+                self.deck_order = pending.accepted(self, answer, controls[0])
+            markers = [e for e in events if e["name"] == "DeckBottom"]
+            if markers and self.confirmed_order:
+                proved, self.confirmed_order = self.confirmed_order, None
+                if len(markers) != 1:
+                    raise ValueError("duplicate deck return")
+                proved.bottom(self, markers[0])
+        self.confirm_selection(answer, events, accepted)
         for event in events:
             if event["name"] == "MissedEffect":
                 self.standing.missed(event)
@@ -804,6 +821,8 @@ class Seat(md.Seat):
                               and obj in t.confirmed_extra(1-t.me) else None)
 
     def ask(self):
+        # The follower reports a completed order at the next question.
+        self.confirmed_order = None
         reader, convert = self.open.reader, self.open.convert
         self.now = now = reader.read(dict(self.said, facts=self.facts), self.main)
         if now.rule is None and (group := typed_group(now.data, self.facts, self.cards)):
@@ -885,6 +904,7 @@ class Seat(md.Seat):
         if answer is None:
             return question
         self.asked, (k, self.open.plan) = None, answer
+        self.deck_order = getattr(question, "deck_order", None)
         result = self.take(k)
         top = getattr(question,"top_request",None)
         if (top and type(result) is int and k == result and self.given == (self.said["seq"], result)

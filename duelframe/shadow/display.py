@@ -499,7 +499,12 @@ def events(result):
     if (not isinstance(result,dict) or any(key in result for key in FAILURES)
             or result.get("through_end") is False):
         return []
-    return ([dict(name="SelectedDisplay",log_at=at,player=p,link=link,count=n)
+    bottom = result.get("deck_bottom")
+    extra = []
+    if bottom:
+        at, p, link, n, size = bottom
+        extra.append(dict(name="DeckBottom", log_at=at, player=p, link=link, count=n, size=size))
+    return (extra + [dict(name="SelectedDisplay",log_at=at,player=p,link=link,count=n)
              for at,p,link,n in result.get("selected_displays",())]
             + [dict(name="SelectedDisplay",log_at=at,player=p,link=link,count=n,grave_entries=list(entries))
                for at,p,link,n,entries in result.get("mixed_displays",())])

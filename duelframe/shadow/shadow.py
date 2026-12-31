@@ -103,6 +103,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         self.seat.verified_inspections = set()
         self.seat.deck_orders = {}
         self.seat.order_pins = set()
+        self.seat.bottom_order = None
         self.seat.known_hand_entries = {}
         self.book, self.uids, self.binds, self.told, self.waive = (
             Ledger(self.fits, self.suits),
@@ -2373,6 +2374,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         payment_at,comparison = self.cursor,{}
         pair = None
         entry = display.selected_entry(self,calls)
+        sorted_prefix = None
         if calls is None:
             # Our SDK may have picked a zone before a position or one
             # card of a multi-pick. No complete command left that panel.
@@ -2396,6 +2398,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 self.stats["sets bound by original ownership"] += 1
             if self.waiting and self.waiting[:2] == ("RunList",self.me):
                 self.remember_order(calls)
+                if self.room:
+                    from . import deck_order
+                    sorted_prefix = deck_order.submission(self, calls)
                 local = (piles.target_receipt(self,calls) if self.waiting[2] == 6
                          else piles.target_group(self,calls))
                 if local != calls:
@@ -2562,6 +2567,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                 n = len(seat.log)
                 seat.event(view, a, b, c, who)
                 self.trail.append((view, a, b, c))
+                if sorted_prefix and len(self.trail) == len(sorted_prefix[-1]):
+                    deck_order.observe(self, sorted_prefix)
+                    sorted_prefix = None
                 for row in seat.log[n:]:
                     self.check(row, (view, a, b, c), entry)
                 if view in d.ASKING.values():

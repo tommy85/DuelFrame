@@ -17,6 +17,7 @@ from ..cards import NAME_SEARCHES, matches_listing, same_declared_name
 from ..shadow import token_placement
 from ..shadow.client import FAILURES, OutOfSync
 from ..shadow import display
+from ..md_prompts import order_menu
 from .packets import CANCEL, COMMAND, LIST, PHASE, RESULT
 from .simulation import simulation
 
@@ -145,6 +146,7 @@ class Player:
         self.planned = deque()
         self.submitting, self.zone_frame = [], None
         self.zone_receipt = None
+        self.order_observed = False
         self.token_placement = None
         self.pile, self.owed, self.early, self.begun = (
             None,
@@ -181,8 +183,8 @@ class Player:
         seat = self.t.seat
         seat.events += [dict(name="Outcome", result=result, finish=finish), dict(name="Detached")]
         closing = self.t.terminal()
-        if display.at_end(closing):
-            seat.events.extend(display.events(self.follower.finish(closing)))
+        if getattr(self, "order_observed", False) or display.at_end(closing):
+            seat.events.extend(self.public_evidence(self.follower.finish(closing)))
         said = seat.request(False)
         # The final interval may include client-only acknowledgements.
         # Send exactly the same public rows the shadow consumes, without
@@ -194,13 +196,17 @@ class Player:
         self.frames.post(said)
 
     # One question of the server's, which may be several of the converter's ---------------------------------------------------
+    def public_evidence(self, report):
+        observed, self.order_observed = self.order_observed, False
+        return [e for e in display.events(report) if e["name"] != "DeckBottom" or observed]
+
     def hears(self, said, first, *, requested=False):
         """The follower is told a request: the first at once, what is asked after it once the client has sent the answer."""
         if first or not requested:
             self.token_placement = None
         if first:
             self.follower.question(said)
-            if displays := display.events(getattr(self.follower,"got",None)):
+            if displays := self.public_evidence(getattr(self.follower,"got",None)):
                 self.frames.events.extend(displays)
         else:
             self.owed.append(("question", said))
@@ -617,6 +623,23 @@ class Player:
             seat.events = [e for e in seat.events if e["name"] not in ("Picked", "Submitted")] + [dict(name="ManualInput")]
             if (n := next((n for n, x in enumerate(self.owed) if x[0] == "answer"), None)) is not None:
                 self.owed = [*self.owed[:n], ("answer", self.owed[n][1], self.real(self.owed[n][1], ask, got))]
+        if (status == "matched" and seq and ask[0] == "RunList" and got[0] == LIST
+                and isinstance(got[1], dict) and got[1].get("multi") is True and self.owed
+                and self.owed[-1][0] == "answer"):
+            # The clicks were planned before the hand acted. Certify the
+            # final multi-submit only when the actual LIST includes every
+            # ordered index. Progress without a local receipt is insufficient.
+            _, request, how = self.owed[-1]
+            result = got[1].get("res")
+            if (request and order_menu(ask[2], (request.get("facts") or {}).get("said"))
+                    and isinstance(result, list) and all(type(i) is int for i in result)
+                    and len(result) >= 2 and sorted(result) == list(range(len(result)))
+                    and plan and plan[-1].get("api") == "multi" and plan[-1]["args"] == result
+                    and type(how.get("row")) is int):
+                marks = [e for e in seat.events if e["name"] == "Submitted" and e["request"] == seq]
+                if len(marks) == 1 and marks[0]["choice"] == how["row"]:
+                    marks[0]["receipt"] = "matched"
+                    self.order_observed = True
         # The source of the next effect dialog belongs to the receipt.
         # A pile command may have been collapsed to a header, or the
         # operator may have selected a different identical copy.

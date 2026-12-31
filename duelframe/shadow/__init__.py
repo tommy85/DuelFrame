@@ -151,4 +151,6 @@ class Follower:
             groups = [*display.candidates(s.want,terminal["log_at"]),
                       *display.mixed_candidates(s.want,terminal["log_at"])]
             display.confirmed(s,groups,report)
+            from . import deck_order
+            deck_order.report(s, len(s.asked)-1, report)
         return report

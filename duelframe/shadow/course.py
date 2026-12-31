@@ -10,7 +10,7 @@ import traceback
 from contextlib import contextmanager
 
 from ..cards import RACES
-from . import engine as d, extra, eligibility, coin, display, token_placement, battle, registration
+from . import engine as d, extra, eligibility, coin, display, token_placement, battle, registration, deck_order
 from .base import ERRORS, EXTRA, HAND, OUT, PENDING_PHASE, Drawn, Fail, Lost, Off, Point, differ
 from .land import ASKED
 from .ledger import orders, place
@@ -237,6 +237,7 @@ class Course:
         if not on:
             groups += tuple(display.mixed_candidates(self.want,q["facts"]["log_at"]))
         token = not on and self.room and token_placement.missing(q, self.me, self.e.dealt)
+        returned = not on and self.room and deck_order.just_ordered(self, len(self.asked) - 2)
         if groups and q["facts"]["ask"][0] == "RunList" and q["facts"]["ask"][2] == 138:
             groups = tuple(g for g in groups if len(g)==5 or g[0]+g[3] < len(self.want))
         try:
@@ -244,11 +245,11 @@ class Course:
                 raise Lost("adrift")
             if self.landing and not on:
                 self.depart()
-            if (goal := self.settled()) >= self.next or wanted or groups or token:
+            if (goal := self.settled()) >= self.next or wanted or groups or token or returned:
                 out["runs"] = self.catch(goal)
             else:
                 out["late"] = 1
-            if wanted or groups or token:
+            if wanted or groups or token or returned:
                 self.look(q, out, groups, wanted)
         except ERRORS as error:
             out.pop("ahead", None)
@@ -337,6 +338,8 @@ class Course:
             card = None if "differs" in out else token_placement.generated(self, self.said, q)
             if groups and "differs" not in out:
                 display.confirmed(self,groups,out,display.blind_markers(q))
+            if "differs" not in out:
+                deck_order.report(self, len(self.asked)-2, out)
             if wanted:
                 out["ahead"] = self.ahead(q)
         if card:
