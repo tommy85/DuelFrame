@@ -1,6 +1,7 @@
 """Run with Python on any OS. No installer is created."""
 import hashlib
 import runpy
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -15,6 +16,22 @@ check_server = tools["check_server"]
 
 
 class Bundle(unittest.TestCase):
+    def test_display_table_is_limited_to_names_for_supported_prints(self):
+        build = runpy.run_path(str(Path(SCRIPT).with_name("package.py")))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "cards.cdb"
+            db = sqlite3.connect(path)
+            try:
+                db.execute("create table texts(id int, name text, desc text)")
+                db.executemany("insert into texts values(?,?,?)", [
+                    (12,"Title","effect text"),(30," Other ","extra"), (50,"   ","blank"),
+                    (52,"unrelated","not mapped")])
+                db.commit()
+            finally:
+                db.close()
+            data = {"md": [[101,13],[102,30],[103,50]], "artworks": [[13,12]]}
+            self.assertEqual(build["card_labels"](path,data), {12:"Title", 30:"Other"})
+
     def test_cli_checks_external_archive_before_creating_the_msi(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)

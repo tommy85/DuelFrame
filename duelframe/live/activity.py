@@ -27,8 +27,10 @@ def labels(lang):
         return {}
     try:
         data = json.loads(Path(__file__).with_name("names." + lang + ".json").read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+        if not isinstance(data, dict):
+            return {}
+        return data
+    except (OSError, ValueError, RecursionError):
         return {}
 
 
@@ -50,15 +52,42 @@ def clean_label(name, lang):
     return name
 
 
-def card_name(database, mid, lang):
-    """Prefer the requested local language. Never let a missing name affect input."""
-    if not mid:
+def display_title(mid, lang):
+    data = labels(lang)
+    if "schema" not in data:
+        return clean_label(data.get(str(mid)), lang)  # Legacy files used MD numbers.
+    names = data.get("names")
+    if data["schema"] != "duelframe.display-names/1" or not isinstance(names, dict):
         return ""
+    from ..cards import name_catalogue
+
     try:
-        name = database.name_in(lang, mid) if database else ""
-    except Exception:
-        name = ""
-    return clean_label(name, lang) or clean_label(labels(lang).get(str(mid)), lang)
+        cards = name_catalogue()
+    except (OSError, ValueError):
+        return ""
+    # Bind through this duel's active mapping, never through a previous MD number.
+    code = cards.md.get(mid)
+    if not code:
+        return ""
+    title = clean_label(names.get(str(code)), lang)
+    if not title and code in cards.art:
+        title = clean_label(names.get(str(cards.art[code])), lang)
+    return title
+
+
+def card_name(database, mid, lang):
+    """Resolve a public identifier for display only. Chinese logs can fall back to English."""
+    if type(mid) is not int or mid <= 0:
+        return ""
+    for language in (("zh", "en") if lang == "zh" else (lang,)):
+        try:
+            name = database.name_in(language, mid) if database else ""
+        except Exception:
+            name = ""
+        title = clean_label(name, language) or display_title(mid, language)
+        if title:
+            return title
+    return ""
 
 
 def prompt(said):

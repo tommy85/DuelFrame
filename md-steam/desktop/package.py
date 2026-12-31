@@ -15,10 +15,11 @@ def card_labels(path, cards):
         names = dict(db.execute("SELECT id, name FROM texts"))
     art = dict(cards["artworks"])
     labels = {}
-    for mid, code in cards["md"]:
-        name = names.get(code) or names.get(art.get(code))
-        if isinstance(name, str) and name.strip():
-            labels[mid] = name
+    for _, code in cards["md"]:
+        for key in (code, art.get(code)):
+            name = names.get(key)
+            if isinstance(name, str) and name.strip():
+                labels[key] = name.strip()
     return labels
 
 
@@ -78,8 +79,11 @@ def package(source, app, reader, runtime, out, plugin=None, names_zh=None, names
     for lang, db in (("zh", names_zh), ("en", names_en)):
         if db:
             names = card_labels(db, cards)
-            print(lang, "display names", len(names), "of", len(cards["md"]))
-            put("duelframe/live/names." + lang + ".json", json.dumps(names, ensure_ascii=False).encode())
+            if not names:
+                raise ValueError(f"empty {lang} display name table")
+            print(lang, "display names", len(names))
+            data = {"schema": "duelframe.display-names/1", "names": names}
+            put("duelframe/live/names." + lang + ".json", json.dumps(data, ensure_ascii=False, sort_keys=True).encode())
     put("SHA256SUMS", "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in sorted(files.items())).encode())
     with ZipFile(out, "x") as z:
         for name, data in sorted(files.items()):

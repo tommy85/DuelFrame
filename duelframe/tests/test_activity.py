@@ -3,12 +3,13 @@
 from copy import deepcopy
 from types import SimpleNamespace
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from duelframe.live.activity import card_name, decision, failure_code, public_event, stop_cause
+from duelframe.live.activity import card_name, decision, failure_code, labels, public_event, stop_cause
 from duelframe.live.session import Remote, Service
 from duelframe.live.steps import Steps
 
@@ -131,6 +132,57 @@ class Activity(unittest.TestCase):
                         self.assertEqual(card_name(db, 2, lang), "")
                 db.name_in.return_value = "Ａ・Ｂ"
                 self.assertEqual(card_name(db, 1, lang), "Ａ・Ｂ")
+
+    def test_public_summon_uses_chinese_before_english_without_extra_information(self):
+        hand = SimpleNamespace(reader=SimpleNamespace(db=None), say=Mock())
+        remote = Remote(None, hand, None)
+        shown = ["RunSpSummon", 1, 0, 0, 18825]
+        table = {"zh": {"18825": "红龙"}, "en": {"18825": "Crimson Dragon"}}
+        with patch.dict(os.environ, DUELFRAME_LANG="zh"), patch(
+                "duelframe.live.activity.labels", side_effect=table.get) as lookup:
+            remote.public(shown, 0)
+            hand.say.assert_called_with("public", dict(action="RunSpSummon", mine=False, link=0,
+                                                      card=18825, name="红龙"))
+            lookup.assert_called_once_with("zh")
+            for missing in (None, "", "  ", "ドラゴン", []):
+                table["zh"]["18825"] = missing
+                remote.public(shown, 0)
+                self.assertEqual(hand.say.call_args.args[1]["name"], "Crimson Dragon")
+                row = dict(api="command", args=[0, 14, 0, 2], card_id=18825)
+                self.assertEqual(decision(self.request(row), 0, 1)["name"], "Crimson Dragon")
+            lookup.reset_mock()
+            remote.public(["RunSpSummon", 1, 0, 0, 0], 0)
+            self.assertNotIn("name", hand.say.call_args.args[1])
+            lookup.assert_not_called()
+
+    def test_display_names_follow_current_mapping_and_artwork(self):
+        self.addCleanup(labels.cache_clear)
+        labels.cache_clear()
+        data = {"schema": "duelframe.display-names/1", "names": {"10": "甲", "11": "ドラゴン", "20": "乙", "21": "丙"}}
+        cards = SimpleNamespace(md={100: 10, 101: 11, 102: 20, 103: 21}, art={11: 10, 21: 20})
+        with patch.object(Path, "read_text", return_value=json.dumps(data)), patch(
+                "duelframe.cards.name_catalogue", return_value=cards):
+            self.assertEqual(card_name(None, 101, "zh"), "甲")
+            self.assertEqual(card_name(None, 103, "zh"), "丙")
+            self.assertEqual(card_name(None, 100, "zh"), "甲")
+            labels.cache_clear()
+            cards.md[100] = 20
+            self.assertEqual(card_name(None, 100, "zh"), "乙")
+            self.assertEqual(card_name(None, 10, "zh"), "")
+            self.assertEqual(card_name(None, True, "zh"), "")
+
+    def test_local_english_fallback_never_replaces_a_packaged_chinese_title(self):
+        db = Mock()
+        db.name_in.side_effect = lambda lang, mid: "Local name" if lang == "en" else ""
+        with patch("duelframe.live.activity.labels", return_value={"1": "甲"}):
+            self.assertEqual(card_name(db, 1, "zh"), "甲")
+            self.assertEqual(card_name(db, 2, "zh"), "Local name")
+            self.assertEqual(card_name(db, 1, "en"), "Local name")
+        self.addCleanup(labels.cache_clear)
+        for obj in ({"2": "旧表"}, {"schema": "unsupported", "2": "错误"}, []):
+            labels.cache_clear()
+            with patch.object(Path,"read_text",return_value=json.dumps(obj)):
+                self.assertEqual(card_name(None, 2, "zh"), "旧表" if obj and "schema" not in obj else "")
 
     def test_reporting_is_optional_and_not_in_the_sdk_frame(self):
         q = self.request(dict(api="phase", args=[5]))

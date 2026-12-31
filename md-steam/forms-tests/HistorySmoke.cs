@@ -113,7 +113,9 @@ internal static class HistorySmoke
         foreach (bool enabled in new[] { true, false })
         {
             target.Enabled = enabled;
-            Call("QueueOutputHint", target);
+            var hit = enabled ? target : target.Parent;
+            typeof(Control).GetMethod("OnMouseEnter", Member).Invoke(hit, new object[] { EventArgs.Empty });
+            Check(Field<Control>("hintTarget") == target, "Hover handler bound to the wrong output control");
             Check(timer.Enabled && !panel.Visible, "No hover delay");
             Call("LeaveOutputHint", target, inside);
             Call("ShowOutputHint", inside);
@@ -131,6 +133,14 @@ internal static class HistorySmoke
             Check(!panel.Visible && !timer.Enabled, "Hint persisted outside its control");
         }
         target.Enabled = true;
+        Call("QueueOutputHint", target);
+        Call("ShowOutputHint", inside);
+        var args = new object[] { new Message(), Keys.Escape };
+        Check((bool)type.GetMethod("ProcessCmdKey",Member).Invoke(form,args) && !panel.Visible,
+              "Escape did not dismiss the explanation");
+        Call("QueueOutputHint", target);
+        typeof(Form).GetMethod("OnDeactivate",Member).Invoke(form,new object[] { EventArgs.Empty });
+        Check(!timer.Enabled && Field<Control>("hintTarget") == null, "Hover survived window deactivation");
         Call("QueueOutputHint", target);
         Call("ShowOutputHint", outside);
         Check(!panel.Visible && !timer.Enabled, "Stale hover after leaving");
