@@ -17,7 +17,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import AHEAD, Follower, alike
+from . import AHEAD, Follower, alike, question_evidence
 from . import engine as d
 from .placement import preview
 
@@ -149,12 +149,7 @@ def check(root, library, path, dest, trace=None):
                         flush=True,
                     )
             frame, board = q["frame"], q["frame"]["board"]
-            said = {k: q[k] for k in ("seq", "frame")}
-            said["facts"] = {k: v for k, v in q["facts"].items() if k not in AHEAD}
-            if q.get("events"):
-                from .display import blind_markers
-                if markers := [e for e in blind_markers(q) if e["player"]==me]:
-                    said["events"] = markers
+            said = question_evidence(q, me, recorded=True)
             real = q.get("engine_ahead", {k: q["facts"][k] for k in AHEAD if k in q["facts"]})
             labelled = head.get("reference", bool(head.get("seed")) or "engine_ahead" in q)
             got = follower.question(said, terminal is None and k == len(asked[me]) - 1)

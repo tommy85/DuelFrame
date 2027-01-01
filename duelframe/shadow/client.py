@@ -9,7 +9,7 @@ import subprocess
 import sys
 import threading
 
-from . import AHEAD, visible_board
+from . import question_evidence, visible_board
 from .. import catalog
 from ..room.access import child_environment
 
@@ -104,13 +104,7 @@ class Process:
         if type(seq) is not int or self.last is not None and seq <= self.last:
             raise ValueError("expected a new question")
         visible_board(q["frame"]["board"], self.me)
-        msg = {key: q[key] for key in ("seq", "frame", "facts")}
-        if q.get("events"):
-            from .display import blind_markers
-            if markers := [e for e in blind_markers(q) if e["player"]==self.me]:
-                msg["events"] = markers
-        if any(k in msg["facts"] for k in AHEAD):
-            raise ValueError("a real engine answer was included in the input")
+        msg = question_evidence(q, self.me)
         result = self._exchange("question", q=msg)
         if result.get("seq") != seq:
             self.close()

@@ -18,6 +18,23 @@ from .shadow import Shadow
 __all__ = ["AHEAD", "Follower", "alike", "needs"]
 
 
+def question_evidence(q, seat, *, recorded=False):
+    """Use the same public interval for live play and both replay paths."""
+    facts = q["facts"]
+    if recorded:
+        facts = {k: v for k, v in facts.items() if k not in AHEAD}
+    elif any(k in facts for k in AHEAD):
+        raise ValueError("a real engine answer was included in the input")
+    msg = dict(seq=q["seq"], frame=q["frame"], facts=facts)
+    if q.get("events"):
+        # The owner sees the public range, never the other seat's menu.
+        # Derive the viewer's marker later from their own blind prompt.
+        markers = display.blind_markers(dict(msg, events=q["events"]))
+        if own := [e for e in markers if e["player"] == seat]:
+            msg["events"] = own
+    return msg
+
+
 def visible_board(board, me):
     """Screen the fixed public board schema before sending it to a shadow.
     The command list and explicit reveal events carry any visible exceptions.

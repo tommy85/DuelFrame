@@ -8,13 +8,14 @@ import json
 import lzma
 from pathlib import Path
 
-from . import AHEAD, Follower, alike
+from . import AHEAD, Follower, alike, question_evidence
 
 
-def evidence(frame):
-    """Copy only the current seat's unlabelled question into the engine."""
-    facts = {k: v for k, v in frame["facts"].items() if k not in AHEAD}
-    return dict(seq=frame["seq"], frame=frame["frame"], facts=facts)
+def evidence(frame, seat=None):
+    """Accept the original one-argument form used by offline replay tools."""
+    if seat is None:
+        seat = frame["frame"].get("board", {}).get("my_player")
+    return question_evidence(frame, seat, recorded=True)
 
 
 def audit_seat(root, deck, seat, first, counts, room, frames, reference, stopped, terminal=None):
@@ -25,7 +26,7 @@ def audit_seat(root, deck, seat, first, counts, room, frames, reference, stopped
             if stopped():
                 raise InterruptedError("replay stopped")
             result["at"] = row["seq"]
-            q = evidence(row)
+            q = evidence(row, seat)
             if q["facts"]["log_at"] != result["rows"]:
                 raise ValueError("gap or duplication in the public log")
             got = follower.question(q, terminal is None and k == len(frames) - 1)

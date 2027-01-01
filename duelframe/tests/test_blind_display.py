@@ -2,7 +2,7 @@
 from types import SimpleNamespace as Obj
 import struct
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from duelframe import Cards
 from duelframe.room import wire
@@ -11,6 +11,8 @@ from duelframe.room.seat import Standing
 from duelframe.room.tell import Teller
 from duelframe.shadow.engine import Seat, DECK, blind_observation
 from duelframe.shadow.display import blind_markers
+from duelframe.shadow import question_evidence
+from duelframe.shadow.audit import audit_seat, evidence
 
 
 class BlindDisplay(unittest.TestCase):
@@ -53,6 +55,39 @@ class BlindDisplay(unittest.TestCase):
             self.assertEqual(blind_markers(dict(owner,events=[dict(self.event,**fields)])),[])
         owner["facts"]["log"] = self.rows[::-1]
         self.assertEqual(blind_markers(dict(owner,events=events)),[])
+
+    def test_desktop_audit_matches_live_public_display_before_answer(self):
+        event = dict(self.event, log_at=0)
+        live = dict(seq=9, frame=dict(board=dict(my_player=1)), facts=dict(log_at=0, log=self.rows),
+                    events=[dict(name="Picked", choice=2), dict(event, index=2, private=[1234])])
+        recording = dict(live, facts=dict(live["facts"], opens={"0": [1]}),
+                         row=0, engine_ahead={}, prediction=dict(played=1))
+        expected = dict(live, events=[event])
+        self.assertEqual(question_evidence(live, 1), expected)
+        self.assertEqual(evidence(recording), expected)
+        self.assertEqual(question_evidence(recording, 1, recorded=True), expected)
+        with self.assertRaisesRegex(ValueError, "engine answer"):
+            question_evidence(recording, 1)
+        observed = []
+        with patch("duelframe.shadow.audit.Follower") as factory:
+            follower = factory.return_value
+            follower.question.side_effect = lambda q, final: observed.append(q.copy()) or {}
+            follower.finish.return_value = dict(questions=1, rows=3, stats={})
+            result = audit_seat(".", {}, 1, True, (40, 15), True, [recording], True, lambda: False)
+        self.assertTrue(result["complete"], result)
+        self.assertEqual(observed, [expected])
+        self.assertEqual(follower.answer.call_args.args[0], dict(expected, row=0))
+        self.assertIn("opens", recording["facts"])
+
+    def test_audit_ignores_unproven_ranges_and_other_seats_events(self):
+        owner = dict(seq=5, frame=dict(board=dict(my_player=1)),
+                     facts=dict(log_at=5, log=self.rows))
+        for changes in (dict(player=0), dict(log_at=4), dict(count=4), dict(link=False)):
+            self.assertEqual(evidence(dict(owner, events=[dict(self.event, **changes)])), owner)
+        self.assertEqual(evidence(dict(owner, events=[self.event]), 0), owner)
+        # The viewer's marker is reconstructed from the visible prompt inside the follower.
+        viewer = dict(seq=5, frame=self.frame, facts=self.facts)
+        self.assertEqual(evidence(dict(viewer, events=[self.event]), 0), viewer)
 
     def test_owner_observes_only_the_previous_reveal_without_reading_a_menu(self):
         s = Seat.__new__(Seat)
