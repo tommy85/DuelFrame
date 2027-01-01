@@ -735,7 +735,7 @@ class MasterDuelReader:
                     loc = cr.try_get("cardLocator")
                     place = loc.try_get("cardPlace") if isinstance(loc, OwnedRef) else None
                     pos_id = place.try_get("position", -1) if isinstance(place, OwnedRef) else cr.try_get("position", -1)
-                    if snap.current_act_type in (3, 8):
+                    if snap.current_act_type in (3, 8, 9):
                         team = place.try_get("team") if isinstance(place, OwnedRef) else None
                         face = cr.try_get("isFace")
                         index = cr.try_get("index")
@@ -837,9 +837,10 @@ class MasterDuelReader:
                         snap.phase = nphase
                         snap.phase_name = MD_PHASES[nphase]
                     wtn = di.try_get("bWhichTurnNow")
-                    snap.battle_visible = (known_team and type(nturn) is int and nturn >= 0
-                                           and type(nphase) is int and nphase == 3
-                                           and type(wtn) is int and wtn == my_team)
+                    snap.turn_visible = (known_team and type(nturn) is int and nturn >= 0
+                                         and type(nphase) is int and 0 <= nphase < len(MD_PHASES)
+                                         and type(wtn) is int and wtn in (0, 1))
+                    snap.battle_visible = snap.turn_visible and nphase == 3 and wtn == my_team
                     if isinstance(wtn, int) and wtn in (0, 1):
                         snap.turn_player = 0 if wtn == my_team else 1
                     mp = di.try_get("nMovablePhase", 0)

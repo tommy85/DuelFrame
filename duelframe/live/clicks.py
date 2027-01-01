@@ -860,7 +860,8 @@ class Clicks:
                 # A partially populated prompt can omit the chosen
                 # monster. Record the same checks as for an empty prompt.
                 snapshot = self.input_state(s)
-                if any(not row["ready"] or not row["offered"] for row in snapshot.get("field", ())):
+                if any(not row["ready"] or not row["offered"] or not row["in_menu"]
+                       for row in snapshot.get("field", ())):
                     state = snapshot
             if state and state != self.last_input_state:
                 self.say("input state", state)
@@ -889,6 +890,11 @@ class Clicks:
                                 packet=bool(self.room.DuelComGetCommandMask(p,z,0) & (1 << BITS[command])),
                                 native=bool(card and card.command_mask & (1 << BITS[command])),
                                 offered=bool(card and command in card.commands),
+                                in_menu=bool(snap.prompt and any(
+                                    item.uid == uid and item.pos_id == z and not item.slot_index
+                                    and item.meta.get("is_mine") == (p == self.room.me)
+                                    and item.action_type == ("target" if command == "Decide" else "attack")
+                                    for item in snap.prompt.options)),
                                 ready=self.field_matches(snap, p, z, uid, name)))
         return state
 
@@ -1010,14 +1016,76 @@ class Clicks:
             uid = self.room.at(player, zone, 0)
             seat = int(player != self.room.me)
             card = cards.get(uid)
-            if card is None and seat and command == "Decide":
+            occupant = snap.boards[seat].mzone.get(zone)
+            if self.mode == ROOM and self.target_act == 9 and occupant and card and occupant is not card:
+                # The command menu enumerates by UID; the board groups by
+                # slot. Keep their shared identity only if the two records
+                # and the live field agree. Never merge by name alone.
+                printed = self.lockon_root(snap,player,zone,uid,name)
+                if (not printed or any((c.uid,c.controller,c.pos_id,c.index,c.cid,c.face_up)
+                        != (uid,seat,zone,0,printed,True) for c in (occupant,card))
+                        or any(k != uid and (c.uid == uid or (c.controller,c.pos_id,c.index) == (seat,zone,0))
+                               for k,c in cards.items())
+                        or any(c.uid == uid and c is not occupant
+                               for b in snap.boards for c in b.mzone.values())):
+                    # The UID record can carry its own stale Decide flag.
+                    # Do not let it bypass validation in this snapshot.
+                    card.commands = [cmd for cmd in card.commands if cmd != "Decide"]
+                    continue
+                card = cards[uid] = occupant
+                card.rendered_target = True
+            elif self.target_act in (3, 9) and (card is None or not card.cid):
+                card = self.rendered_field_card(snap,cards,player,zone,uid,name)
+            elif card is None and seat and command == "Decide":
                 card = self.rendered_target(snap, cards, player, zone, uid, name)
-            elif command == "Attack" and (card is None or not card.cid):
-                card = self.rendered_attacker(snap,cards,player,zone,uid,name)
             if (not card or command in card.commands or snap.boards[seat].mzone.get(zone) is not card
                     or not self.field_matches(snap, player, zone, uid, name)):
                 continue
             card.commands.append(command)
+
+    def lockon_root(self, snap, player, zone, uid, name):
+        """A target can be on either field and need not be an attacker.
+        Require the exact public instance and a unique active menu row."""
+        if (self.mode != ROOM or self.target_act != 9 or not uid or not name
+                or not snap.connected or not snap.in_duel or snap.duel_over or not snap.inputting
+                or not snap.field_roots_complete or not snap.turn_visible
+                or snap.my_team != self.room.me or snap.current_act_type != 9
+                or snap.turn != self.room.DuelGetTurnNum() + 1
+                or snap.phase != self.room.DuelGetCurrentPhase()
+                or snap.turn_player != int(self.room.DuelWhichTurnNow() != self.room.me)
+                or self.room.at(player,zone,0) != uid or self.room.card(uid) != name
+                or not self.room.DuelGetCardFace(player,zone,0)
+                or not self.room.DuelComGetCommandMask(player,zone,0) & d.TARGET):
+            return None
+        offered = [n for p,z,n,_ in self.field_rows() if (p,z) == (player,zone)]
+        roots = [r for r in snap.field_roots if r[:2] == (player,zone) or r[2] == uid]
+        if (offered == [name] and len(roots) == 1 and roots[0][:3] == (player,zone,uid)
+                and self.field_name(player,zone,uid,name,roots[0][3])):
+            return roots[0][3]
+        return None
+
+    def rendered_field_card(self, snap, cards, player, zone, uid, name):
+        from ..windows.state import CardSnapshot
+        root = self.lockon_root if self.target_act == 9 else self.attack_root
+        printed = root(snap,player,zone,uid,name)
+        if not printed:
+            return None
+        seat = int(player != self.room.me)
+        board = snap.boards[seat].mzone
+        card = cards.get(uid)
+        if (board.get(zone) is not card
+                or any(c.uid == uid and c is not card for b in snap.boards for c in b.mzone.values())
+                or any(c is not card and c.controller == seat and c.pos_id == zone and not c.index
+                       for c in cards.values())):
+            return None
+        if card is None:
+            card = CardSnapshot(uid=uid, controller=seat, pos_id=zone, is_public=True)
+            board[zone] = cards[uid] = card
+        elif (card.uid != uid or card.controller != seat or card.pos_id != zone or card.index
+              or not card.face_up or card.cid):
+            return None
+        card.cid, card.rendered_target = printed, True
+        return card
 
     def battle_root(self, snap, player, zone, uid, name):
         if self.target_act == 3:
@@ -1066,26 +1134,6 @@ class Clicks:
                 and self.field_name(player,zone,uid,name,matches[0][3],ATTACK_MASK)):
             return matches[0][3]
         return None
-
-    def rendered_attacker(self, snap, cards, player, zone, uid, name):
-        from ..windows.state import CardSnapshot
-        printed = self.attack_root(snap,player,zone,uid,name)
-        if not printed:
-            return None
-        board = snap.boards[0].mzone
-        card = cards.get(uid)
-        if (board.get(zone) is not card
-                or any(c.uid==uid and c is not card for b in snap.boards for c in b.mzone.values())
-                or any(c is not card and not c.controller and c.pos_id==zone and not c.index
-                       for c in cards.values())):
-            return None
-        if card is None:
-            card = CardSnapshot(uid=uid,pos_id=zone,is_public=True)
-            board[zone] = cards[uid] = card
-        elif card.uid!=uid or card.controller or card.pos_id!=zone or card.index or not card.face_up or card.cid:
-            return None
-        card.cid,card.rendered_target = printed,True
-        return card
 
     def rendered_target(self, snap, cards, player, zone, uid, name):
         """A battle target can already be rendered while its command
@@ -1407,16 +1455,18 @@ class Clicks:
             def same_target(snap):
                 current = snap.prompt
                 index = move["index"]
+                root = self.lockon_root if self.target_act == 9 else self.battle_root
                 if (current is None or current.kind != ("BATTLE" if attack else "SELECT_TARGET")
                         or current.act_type != self.target_act or (self.target_act == 3) != attack
                         or current.signature != prompt.signature
-                        or rendered and self.battle_root(snap,player,zone,uid,name) != shown
+                        or rendered and root(snap,player,zone,uid,name) != shown
                         or not 0 <= index < len(current.options)
                         or not self.field_matches(snap, player, zone, uid, name)):
                     return "field target changed"
                 option = current.options[index]
                 if (option.action_type != ("attack" if attack else "target")
                         or attack and option.meta.get("cmd_bit") != "Attack"
+                        or option.meta.get("rendered", False) != rendered
                         or option.uid != uid or option.cid != shown
                         or snap.boards[int(player != self.room.me)].mzone[zone].cid != shown
                         or option.pos_id != zone or option.slot_index

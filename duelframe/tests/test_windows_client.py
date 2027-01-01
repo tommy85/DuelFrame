@@ -21,6 +21,89 @@ from duelframe.windows.state import CardSnapshot, DuelSnapshot, PromptOption
 
 
 class WindowsClient(unittest.TestCase):
+    def test_lockon_keeps_both_same_name_instances_and_rechecks_the_selected_root(self):
+        reader = MasterDuelReader.__new__(MasterDuelReader)
+        reader.db = Mock()
+        reader.db.name_by_cid.return_value = "visible"
+        reader._is_csl_visible = Mock(return_value=False)
+        worker = il2cpp.OwnedRef(None,8,0)
+        worker.try_get = dict(dlgTextId=0, currentViewType=4).get
+        worker.try_any = lambda *keys,default=None: default
+        for me in (0, 1):
+            for seat in (0, 1):
+                player = me if not seat else 1-me
+                hand = Clicks.__new__(Clicks)
+                hand.room, hand.mode, hand.target_act = Room(me), ROOM, 9
+                room = hand.room
+                room.s.info.update(player=me, phase=2, turn=5)
+                room.s.order = [dict(pos=player | z<<8,uid=u) for z,u in ((0,79),(3,3))]
+                room.s.cards = [dict(uid=u,id=55,flags=FACE,commands=1<<12) for u in (79,3)]
+                hand.rows = [dict(api="target",args=[player,z,0,12],card_id=55) for z in (0,3)]
+                selected = hand.rows[1]
+                ask = ("WaitInput",9,59,0)
+                root = player,3,3,55
+
+                def build(issue=None):
+                    snap = DuelSnapshot(my_team=me,connected=True,in_duel=True,inputting=True,
+                                        turn=6,phase=2,turn_visible=True,current_act_type=9,
+                                        field_roots_complete=True,field_roots=[(player,0,79,55),root])
+                    board = snap.boards[seat].mzone
+                    board[0] = CardSnapshot(uid=79,cid=55,pos_id=0,controller=seat,commands=["Decide"])
+                    cards = {79:board[0]}
+                    if issue=="no name":
+                        board[3] = cards[3] = CardSnapshot(uid=3,pos_id=3,controller=seat)
+                    if issue=="occupant":
+                        board[3] = cards[7] = CardSnapshot(uid=7,cid=55,pos_id=3,controller=seat)
+                    if issue in ("duplicate", "different record", "hidden record", "other instance",
+                                 "material", "hand", "team", "name", "second root"):
+                        board[3] = CardSnapshot(uid=3,cid=55,pos_id=3,controller=seat,commands=["Decide"])
+                        cards[3] = CardSnapshot(uid=3,cid=55,pos_id=3,controller=seat,
+                                                commands=[] if issue=="duplicate" else ["Decide"])
+                        if issue=="different record": cards[3].pos_id = 1
+                        if issue=="hidden record": cards[3].face_up = False
+                        if issue=="other instance": cards[3].uid = 22
+                        if issue=="material": cards[3].index = 1
+                        if issue=="hand": cards[3].pos_id = 13
+                        if issue=="team": cards[3].controller = 1-seat
+                        if issue=="name": cards[3].cid = 56
+                        if issue=="second root": snap.field_roots.append(root)
+                    if issue=="different": snap.field_roots[1] = (player,3,7,55)
+                    if issue=="hidden": snap.field_roots[1] = (player,3,3,0)
+                    if issue=="ambiguous": snap.field_roots.append((player,3,7,55))
+                    if issue=="other zone": snap.field_roots.append((player,4,3,55))
+                    if issue=="phase": snap.phase = 3
+                    if issue=="turn": snap.turn += 1
+                    if issue=="player": snap.turn_player = 1
+                    if issue=="missing info": snap.turn_visible = False
+                    if issue=="incomplete": snap.field_roots_complete = False
+                    if issue=="closed": snap.inputting = False
+                    hand.field_targets(snap,cards)
+                    snap.prompt = reader._build_prompt(snap,worker,worker,None,None,me,cards,{}, {})
+                    return snap
+
+                for issue in (None, "no name", "duplicate"):
+                    snap = build(issue)
+                    self.assertEqual([(o.uid,o.pos_id) for o in snap.prompt.options],[(79,0),(3,3)])
+                    move = hand.move(snap.prompt,ask,[selected])
+                    self.assertEqual(move,dict(index=1,field_target=[player,3,3,55]))
+                    hand.a = Mock()
+                    hand.execute(snap.prompt,move)
+                    check = hand.a.execute.call_args.kwargs["sequence_check"]
+                    self.assertEqual(check(snap),"")
+                    snap.field_roots.pop()
+                    self.assertTrue(check(snap))
+                for issue in ("occupant","different","hidden","ambiguous","other zone",
+                              "different record","hidden record","other instance",
+                              "material","hand","team","name","second root",
+                              "phase","turn","player","missing info","incomplete","closed"):
+                    conflict = build(issue)
+                    self.assertIsNone(hand.move(conflict.prompt,ask,[selected]),issue)
+                    self.assertTrue(check(conflict),issue)
+                with patch.dict(room.s.cards[1],commands=0):
+                    self.assertIsNone(hand.move(build().prompt,ask,[selected]))
+                with patch.object(hand,"rows",[*hand.rows,selected]):
+                    self.assertIsNone(hand.move(build().prompt,ask,[selected]))
+
     def test_next_direct_attack_after_a_position_change_uses_the_active_instance(self):
         for me in (0,1):
             hand = Clicks.__new__(Clicks)

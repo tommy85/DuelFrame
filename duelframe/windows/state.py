@@ -199,6 +199,7 @@ class DuelSnapshot:
     # Local, face-up field objects. These handles never leave the reader.
     field_roots: List[tuple] = field(default_factory=list, repr=False)
     field_roots_complete: bool = field(default=False, repr=False)
+    turn_visible: bool = False
     battle_visible: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
