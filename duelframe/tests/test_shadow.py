@@ -113,7 +113,7 @@ class Parts(unittest.TestCase):
 
     def test_private_forfeit_requires_both_public_rows_and_preserves_the_winner_lp(self):
         for result in (1, 2):
-            for reason in (3, 4):
+            for reason in (3, 4, 101):
                 p = 2 - result
                 rows = [["LifeSet", p, 0, 1, 0], ["DuelEnd", result, reason, 0, 0]]
                 before = [6100, 4400]
@@ -123,7 +123,8 @@ class Parts(unittest.TestCase):
                 for actual, outcome, kind, lp in (
                     (rows[1:], result, reason, after), (rows, 3-result, reason, after),
                     (rows, result, 1, after), (rows, result, reason, [0, 0]),
-                    (rows, result, reason, before), (rows, result, 7-reason, after),
+                    (rows, result, reason, before), (rows, result, 4 if reason == 3 else 3, after),
+                    (rows, result, reason, [0, 4000] if p == 0 else [4000, 0]),
                 ):
                     self.assertFalse(pending.forfeit(work, actual, outcome, kind, before, lp))
                     self.assertFalse(any(work))
@@ -133,6 +134,13 @@ class Parts(unittest.TestCase):
                 committed = bytes(work)
                 self.assertFalse(pending.forfeit(work, rows, result, reason, before, after))
                 self.assertEqual(bytes(work), committed)
+
+    def test_external_end_rejects_error_and_no_contest_even_with_zero_lp(self):
+        for reason in (1, 100, 102):
+            rows = [["LifeSet", 0, 0, 1, 0], ["DuelEnd", 2, reason, 0, 0]]
+            work = bytearray(base.LOW)
+            self.assertFalse(pending.forfeit(work, rows, 2, reason, [8000, 8000], [0, 8000]))
+            self.assertFalse(any(work))
 
     def test_branch_counts_track_distinct_responses_within_each_checkpoint(self):
         stats = collections.Counter()

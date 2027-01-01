@@ -411,14 +411,15 @@ def payment(work, prompt, player, paid, *, includes_source=False, confirmed_sour
 
 
 def forfeit(work, rows, result, reason, before, after):
-    """Enqueue the public time-out or surrender on the private simulator.
+    """Enqueue an observed timeout, surrender or disconnect in the simulator.
 
-    This is the single native event following surrender confirmation.
+    The room reports FinishDisconnect (101) with the same two public
+    rows as a forfeit. A local transport failure alone is never evidence.
     Never issue a player command or overwrite LP, winner or finish fields.
     The simulator must produce both public rows and the final result itself.
     """
     if (type(result) is not int or result not in (1, 2) or type(reason) is not int
-            or reason not in (3, 4) or word(work, LENGTH)):
+            or reason not in (3, 4, 101) or word(work, LENGTH)):
         return False
     loser = 2 - result
     if rows != [["LifeSet", loser, 0, 1, 0], ["DuelEnd", result, reason, 0, 0]]:
