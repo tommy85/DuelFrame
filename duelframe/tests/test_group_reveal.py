@@ -7,7 +7,75 @@ from unittest.mock import patch
 from duelframe.md.request import DECK, HAND
 from duelframe.room import wire
 from duelframe.room.field import Card, Field
+from duelframe.room.seat import PublicMove
 from duelframe.room.tell import ADDED,Teller
+
+
+class GraveReturn(TestCase):
+    def setUp(self):
+        self.script = {"deck_order":{"50":"target"}}
+        self.effects = {"cards":{"50":{"11":None}},"purposes":{"50":{"-":[[501,506],[]]}}}
+        for name,value in (("scripts",self.script),("lookup",(self.effects,None))):
+            fake = patch("duelframe.room.tell."+name,return_value=value)
+            self.addCleanup(fake.stop)
+            fake.start()
+
+    def make(self, owner=1, first=1):
+        t = Teller(SimpleNamespace(art={},md={5:50,6:60,7:70}))
+        t.field = Field(first)
+        t.chain_cards[1] = (owner,7,50,11)
+        self.old = Card(60,wire.OPEN,arrival=3)
+        self.second = Card(60,wire.OPEN,arrival=4)
+        t.field.pile(owner,16).extend([self.old,self.second])
+        t.field.pile(owner,HAND).append(Card(70))
+        side = 257*owner
+        move = PublicMove(["CardMove",0,16480+owner,90+owner,6])
+        move.entry = 3
+        t.rows = [["ChainRun",side,7,1,5],["ChainStep",side,7,0,5],move,
+                  ["CardLockon",owner,269,2,6],["ChainEnd",side,7,1,5],["HandShuffle",owner,0,0,0]]
+        return t
+
+    def test_public_move_supplies_the_old_copy_and_its_hand_slot(self):
+        for owner in (0,1):
+            for viewer in (0,1):
+                for first in (0,1):
+                    t = self.make(owner,first)
+                    out = t.hear([(r,None) for r in t.rows],0,{},dict(my_player=viewer),final=True)
+                    self.assertEqual([m[0] for m in out],[72,50,33,73,74])
+                    self.assertEqual(out[1][5:13],bytes([owner^first,16,0,5,owner^first,2,1,10]))
+                    self.assertEqual(int.from_bytes(out[1][1:5],"little"),60 if owner==viewer else 0)
+                    self.assertEqual(t.field.pile(owner,16),[self.second])
+                    self.assertIs(t.field.pile(owner,HAND)[1],self.old)
+                    self.assertEqual(self.old.code,60 if viewer==owner else 0)
+
+    def test_old_recording_keeps_its_extra_display(self):
+        t = self.make()
+        t.conversion_version = 13
+        out = t.hear([(r,None) for r in t.rows],0,{},dict(my_player=1),final=True)
+        self.assertEqual([m[0] for m in out],[72,50,31,73,33,74])
+
+    def test_unknown_script_or_different_target_keeps_the_confirmation(self):
+        for table,key,value in ((self.script,"deck_order",{}),(self.script,"deck_order",{"50":"unchanged"}),
+                                (self.effects,"cards",{"50":{"12":None}}),
+                                (self.effects,"purposes",{"50":{"-":[[501],[506]]}})):
+            with patch.dict(table,{key:value}):
+                t = self.make()
+                out = t.hear([(r,None) for r in t.rows],0,{},dict(my_player=0),final=True)
+                self.assertEqual([m[0] for m in out],[72,50,31,73,33,74])
+
+    def test_no_fold_across_missing_evidence_or_a_second_display(self):
+        for change in (lambda t:t.rows.pop(), lambda t:t.rows.insert(4,t.rows[3]),
+                       lambda t:t.rows[3].__setitem__(4,7),lambda t:t.rows[3].__setitem__(2,13),
+                       lambda t:t.rows[4].__setitem__(3,2),lambda t:t.rows[5].__setitem__(1,0),
+                       lambda t:t.rows[2].__setitem__(2,31),lambda t:t.rows[2].__setitem__(3,27),
+                       lambda t:setattr(t.rows[2],"entry",0),lambda t:setattr(self.old,"code",0),
+                       lambda t:setattr(self.second,"arrival",3),lambda t:t.disabled.add(1),
+                       lambda t:t.negated.add(1),lambda t:t.staying.add((1,16,60,3))):
+            t = self.make()
+            t.resolving = t.applied_link = 1
+            t.running_link = (1,7,50)
+            change(t)
+            self.assertIsNone(t.public_grave_return(2))
 
 
 class GroupReveal(TestCase):

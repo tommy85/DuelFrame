@@ -150,6 +150,14 @@ class Teller:
                 self.close()
             if self.deck_selector and self.deck_selector.observe(self, k):
                 continue
+            if view == "CardMove" and a == 0 and self.public_grave_return(k):
+                self.CardMove(k,a,b,c,card)
+                # The face-up source and the new hand slot are on MOVE.
+                # MD highlights that same object once before shuffling.
+                self.skip = k+2
+                emitted = k+3
+                self.HandShuffle(emitted,b&1,0,0,0)
+                continue
             if view == "CardMove" and a == 0 and fusion.payment(self, k):
                 continue
             if tell := getattr(self, view, None):
@@ -1915,6 +1923,57 @@ class Teller:
         group = bytes([wire.CONFIRM_CARDS,1-player,0,size])+b"".join(reveals)
         self.out[-2*size:] = [*moves,group]
         return True
+
+    def public_grave_return(self,k):
+        """A single public grave stay returned by the resolving link.
+        A first disclosure, a group, or a shuffle across a question
+        cannot be folded into this transfer.
+        """
+        link = self.resolving
+        if (self.conversion_version < 14 or k < 2 or k+3 >= len(self.rows)
+                or not link or self.applied_link != link or link in self.disabled | self.negated
+                or not self.running_link or self.running_link != self.chain_cards.get(link,())[:3]
+                or self.shown_selection or self.deferred_decks or self.pending_shuffle):
+            return None
+        p,z,actor = self.running_link
+        # The generated "target" class has exactly one activation and
+        # no explicit ConfirmCards or unknown operations. A matching
+        # to-hand target hint and an empty operation menu distinguish
+        # this from an effect that reveals a new selection on resolution.
+        key = str(actor)
+        source = self.chain_cards[link]
+        if (len(source) != 4 or type(source[3]) is not int or not 7 <= z < HAND
+                or scripts().get("deck_order",{}).get(key) != "target"):
+            return None
+        effects = lookup()[0]
+        names = effects.get("cards",{}).get(key,{})
+        if list(names) != [str(source[3])]:
+            return None
+        description = names[str(source[3])]
+        label = "-" if description is None else str(description)
+        hints = effects.get("purposes",{}).get(key,{})
+        if (set(hints) != {label} or not hints[label][0] or hints[label][0][-1] != 506
+                or hints[label][1]):
+            return None
+        run,step,move,shown,close,shuffle = self.rows[k-2:k+4]
+        entry = getattr(move,"entry",0)
+        mid, code = move[4], self.code(move[4])
+        if (not actor or not code or not entry or move[:2] != ["CardMove",0]
+                or move[2] >> 14 != 1 or place(move[2])[:2] != (p,GRAVE)
+                or run != ["ChainRun",257*p,z,link,run[4]] or self.code(run[4]) != actor
+                or step != ["ChainStep",257*p,z,0,run[4]]
+                or close != ["ChainEnd",257*p,z,link,run[4]]
+                or shuffle != ["HandShuffle",p,0,0,0]):
+            return None
+        index = len(self.field.pile(p,HAND))
+        if (move[3] != p | HAND<<1 | index<<6
+                or shown != ["CardLockon",p,HAND | index<<8,2,mid]):
+            return None
+        grave = self.field.pile(p,GRAVE)
+        if (place(move[2])[2] >= len(grave) or (p,GRAVE,code,entry) in self.staying
+                or sum(x.arrival == entry for x in grave) != 1):
+            return None
+        return next((x for x in grave if x.arrival == entry and x.code == code and x.position & OPEN),None)
 
     def selection_shuffles(self,k,p):
         """YGOPro shuffles hand, then deck, then marks this link solved.

@@ -139,6 +139,12 @@ end"""
         target = src.replace(" c:RegisterEffect", " e:SetTarget(s.target)\n c:RegisterEffect")
         target += "\nfunction s.target(e,tp)\n Duel.SelectTarget(tp,nil,tp,LOCATION_MZONE,0,1,1,nil)\nend"
         self.assertEqual(deck_order(7,target,[]), "target")
+        returned = target.replace("Duel.Draw(tp,1,REASON_EFFECT)",
+                                  "local tc=Duel.GetFirstTarget()\n Duel.SendtoHand(tc,nil,REASON_EFFECT)")
+        self.assertEqual(deck_order(7,returned,[]),"target")
+        explicit = returned.replace(" Duel.SendtoHand(tc,nil,REASON_EFFECT)",
+                                    " Duel.SendtoHand(tc,nil,REASON_EFFECT)\n Duel.ConfirmCards(1-tp,tc)")
+        self.assertIsNone(deck_order(7,explicit,[]))
         for change in ("tp=1-tp", "local tp=1", "tp,n=1,2", "s.other(e,tp)"):
             self.assertIsNone(deck_order(7,target.replace(" Duel.Select", " "+change+"\n Duel.Select"),[]))
         self.assertIsNone(deck_order(7,target.replace("target(e,tp)", "target(tp,e)"),[]))

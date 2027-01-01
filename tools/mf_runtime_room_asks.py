@@ -407,7 +407,10 @@ def implicit_shuffle(code, script):
 
 def deck_order(code, script, implicit):
     """Prove only straight-line card selection effects. Unknown operations
-    invalidate the selector, including a possible choice by the other seat."""
+    invalidate the selector, including a possible choice by the other seat.
+    The public grave-return projection also relies on "target" excluding
+    explicit confirmations. Never admit ConfirmCards into that class.
+    """
     if "EFFECT_TYPE_ACTIVATE" not in script or re.search(r"\[=*\[", script):
         return None
     clean = re.sub(r"--[^\n]*", "", script)
@@ -449,6 +452,8 @@ def deck_order(code, script, implicit):
                         "Duel.GetMatchingGroup", "Duel.GetTurnPlayer", "Duel.Remove", "Duel.Destroy"})
         rule = "batch"
     elif "Duel.SelectTarget" in clean:
+        if "ConfirmCards" in clean:
+            return None
         target = effect["Target"]
         if (not re.fullmatch(rf"(?:s|c{code})\.\w+", target)
                 or not (body := operation_body(clean, target))
