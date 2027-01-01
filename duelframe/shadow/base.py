@@ -16,7 +16,10 @@ def placeholders(cards):
     Prefer monsters with no effect. A placeholder never identifies a real card.
     """
     normal, xyz, trap, field = 0x11, 0x800001, 4, 0x80002
-    ids = {code: mid for mid, code in sorted(cards.md.items()) if code in cards.stats and code not in cards.art}
+    # An extra illustration must not replace the original in the set of
+    # anonymous class representatives, regardless of which ID is larger.
+    ids = {code: mid for mid, code in cards.md.items()
+           if code in cards.stats and code not in cards.art and cards.original_id(mid)==mid}
     def one(kind, level=None):
         return min(mid for code, mid in ids.items()
                    if cards.stats[code][0] == kind and (level is None or cards.stats[code][3] == level))

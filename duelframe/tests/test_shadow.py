@@ -1581,6 +1581,17 @@ import duelframe.shadow
             fill = base.placeholders(deck)
             self.assertEqual([fill[k] for k in ("m", "m1", "m2", "b", "f", "extra")], list(range(start, start + 6)))
 
+    def test_new_illustrations_never_change_the_anonymous_deck(self):
+        groups = [(17,3),(17,6),(17,8),(4,0),(0x80002,0),(0x800001,4)]
+        stats = [(i,t,0,0,level,0,0) for i,(t,level) in enumerate(groups*2,1)]
+        primary = [(i+100,i) for i in range(1,13)]
+        variants = [(i+k,i) for k in (0,200) for i in range(1,7)]
+        expected = base.placeholders(Cards(stats,md=primary))
+        for rows in (primary+variants,variants+primary):
+            changed = Cards(stats,md=rows,md_artworks=[(mid,100+i) for mid,i in variants])
+            self.assertEqual(base.placeholders(changed),expected)
+            self.assertTrue(all(changed.original_id(mid)==mid for mid in expected.values()))
+
     def test_placement_rules_work_across_artwork_and_use_the_required_class(self):
         cards = Cards(
             [(1, 0x11, 2, 4, 7, 0, 0), (2, 0x11, 4, 2, 8, 0, 0), (3, 0x21, 1, 8, 1, 0, 0)],
