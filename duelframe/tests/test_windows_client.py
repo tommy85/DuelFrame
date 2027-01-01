@@ -21,6 +21,65 @@ from duelframe.windows.state import CardSnapshot, DuelSnapshot, PromptOption
 
 
 class WindowsClient(unittest.TestCase):
+    def test_next_direct_attack_after_a_position_change_uses_the_active_instance(self):
+        for me in (0,1):
+            hand = Clicks.__new__(Clicks)
+            hand.mode,hand.target_act,hand.room = ROOM,3,Room(me)
+            room = hand.room
+            room.s.info.update(player=me,turn=5,phase=3)
+            room.s.order = [dict(pos=me | z<<8,uid=u) for z,u in ((2,21),(3,75))]
+            room.s.cards = [dict(uid=21,id=51,flags=FACE,commands=0),
+                            dict(uid=75,id=52,flags=FACE,commands=1)]
+            room.s.attack[3] = 128
+            attack = dict(api="command",args=[me,3,0,0],card_id=52,attack_targets=128)
+            hand.rows = [attack,dict(api="phase",args=[4]),dict(api="phase",args=[5])]
+            reader = MasterDuelReader.__new__(MasterDuelReader)
+            reader.db = Mock()
+            reader.db.name_by_cid.return_value = "visible"
+            root = (me,3,75,52)
+
+            def build(issue):
+                snap = DuelSnapshot(connected=True,in_duel=True,inputting=True,my_team=me,turn=6,
+                                    current_act_type=3,phase=3,battle_visible=True,field_roots_complete=True,
+                                    field_roots=[root],movable_phases=[4,5])
+                cards = {21:CardSnapshot(uid=21,cid=51,pos_id=2)}
+                snap.boards[0].mzone[2] = cards[21]
+                if issue=="missing name":
+                    snap.boards[0].mzone[3] = cards[75] = CardSnapshot(uid=75,pos_id=3)
+                if issue=="slot conflict":
+                    snap.boards[0].mzone[3] = cards[76] = CardSnapshot(uid=76,cid=52,pos_id=3)
+                if issue=="uid conflict": cards[75] = CardSnapshot(uid=75,pos_id=13)
+                if issue=="incomplete": snap.field_roots_complete = False
+                if issue=="overlap": snap.field_roots.append((me,3,76,52))
+                if issue=="position": snap.field_roots = [(me,4,75,52)]
+                if issue=="different": snap.field_roots = [(me,3,75,55)]
+                if issue=="turn": snap.turn += 1
+                if issue=="closed": snap.inputting = False
+                if issue=="team": snap.my_team = 1-me
+                hand.field_targets(snap,cards)
+                snap.prompt = reader._build_command_prompt(snap,3,"Battle",me,cards,{})
+                return snap
+
+            for issue in ("absent","missing name"):
+                snap = build(issue)
+                self.assertEqual([x.action_type for x in snap.prompt.options],["attack","phase","phase"])
+                move = hand.move(snap.prompt,("WaitInput",3,0,2),[attack])
+                self.assertEqual(move,dict(index=0,field_attack=[me,3,75,52]))
+                hand.a = Mock()
+                hand.execute(snap.prompt,move)
+                check = hand.a.execute.call_args.kwargs["sequence_check"]
+                self.assertEqual(check(snap),"")
+                snap.field_roots.clear()
+                self.assertTrue(check(snap))
+                with patch.dict(room.s.attack,{3:1}):
+                    self.assertTrue(check(build("absent")))
+            for issue in ("slot conflict","uid conflict","incomplete","overlap","position",
+                          "different","turn","closed","team"):
+                snap = build(issue)
+                self.assertEqual([x.action_type for x in snap.prompt.options],["phase","phase"],issue)
+            with patch.dict(room.s.cards[1],commands=0):
+                self.assertEqual(len(build("absent").prompt.options),2)
+
     def test_a_stale_ok_after_list_selection_is_not_a_material_confirmation(self):
         def ref(**fields):
             obj = il2cpp.OwnedRef(None,8,0)

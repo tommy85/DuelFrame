@@ -735,7 +735,7 @@ class MasterDuelReader:
                     loc = cr.try_get("cardLocator")
                     place = loc.try_get("cardPlace") if isinstance(loc, OwnedRef) else None
                     pos_id = place.try_get("position", -1) if isinstance(place, OwnedRef) else cr.try_get("position", -1)
-                    if snap.current_act_type == 8:
+                    if snap.current_act_type in (3, 8):
                         team = place.try_get("team") if isinstance(place, OwnedRef) else None
                         face = cr.try_get("isFace")
                         index = cr.try_get("index")
@@ -2577,7 +2577,8 @@ class MasterDuelReader:
                         uid=c.uid,
                         pos_id=c.pos_id,
                         slot_index=c.index,
-                        meta={"cmd_bit": cmd, "text_id": c.command_text_id, "is_mine": (c.controller == 0)},
+                        meta={"cmd_bit": cmd, "text_id": c.command_text_id, "is_mine": (c.controller == 0),
+                              **({"rendered": True} if cmd == "Attack" and c.rendered_target else {})},
                     )
                 )
 
