@@ -98,8 +98,8 @@ are more of them, each with that number: where there are just so many it puts th
 of its copies). YGOPro then asks for their places alone. Master Duel asks which of them comes next, a question whose
 answers all lead to the same field (md/view.py entirely()).
 
-"plain" lists the cards whose own activation does nothing but put them on the field, while they have an effect to activate from
-there: an activation without a text for YGOPro, and not one of that effect. Both clients ask with the activation of a Continuous
+"plain" lists cards whose initial activation has no description and must not inherit a later effect's description. This
+includes the standard equip activation registered by the utility library. Both clients ask with the activation of a Continuous
 Trap whether to use the effect now, within the same link, and do not offer it in that chain again (processor.cpp add_chain).
 
 With --order a second table is written, duelframe/md/order.json. "ordered" is for the effects of cards with two strings or more that "cards" does not
@@ -584,12 +584,40 @@ def granted(script):
     return None
 
 
-def plain(script):
-    """Whether the card's own activation does nothing but put it there, while it has an effect to activate from the field."""
+def unlabelled_equip(utility):
+    """Verify the activation registered by the utility library, not a namesake."""
+    if re.search(r"\[=*\[", utility) or utility.count("AddEquipSpellEffect") != 1:
+        return False
+    start = re.search(r"^function Auxiliary\.AddEquipSpellEffect\(c,", utility, re.M)
+    if not start:
+        return False
+    source = functions(utility[start.start():]).get("AddEquipSpellEffect", "")
+    activation = [x for x in created(source) if "TYPE_ACTIVATE" in x["Type"]]
+    names = re.findall(r"\b(\w+):SetType\(\s*EFFECT_TYPE_ACTIVATE\s*\)", source)
+    return bool(len(activation) == len(names) == 1 and "CATEGORY_EQUIP" in activation[0]["Category"]
+                and not activation[0]["Description"] and ":SetDescription" not in source
+                and re.search(rf"\blocal\s+{names[0]}\s*=\s*Effect\.CreateEffect\(c\)", source)
+                and re.search(rf"\bc:RegisterEffect\(\s*{names[0]}\s*\)", source))
+
+
+def plain(script, equip=False):
+    """Do not borrow the only numbered description for an unlabelled activation."""
     acts = [x for x in effects(script) if ACTIVATABLE.search(x["Type"])]
     own = [x for x in acts if "TYPE_ACTIVATE" in x["Type"]]
-    return (bool(own) and not any(x[k] for x in own for k in ("Description", "Category", "Cost", "Target", "Operation"))
-            and any(re.search("LOCATION_[SFP]ZONE", x["Range"]) for x in acts))
+    if own:
+        return (not any(x[k] for x in own for k in ("Description", "Category", "Cost", "Target", "Operation"))
+                and any(re.search("LOCATION_[SFP]ZONE", x["Range"]) for x in acts))
+    if (not equip or script.count("AddEquipSpellEffect") != 1 or re.search(r"\[=*\[", script)
+            or not any(x["Description"] for x in acts)):
+        return False
+    # Match from the start so that an assignment split across lines, a
+    # local alias or a later modification cannot masquerade as a bare call.
+    code = re.sub(r"--[^\n]*", "", script).lstrip("\ufeff \t\r\n")
+    return bool(re.match(
+        r"(?:local s,id,o=GetID\(\)\s+)?function (?:s|c\d+)\.initial_effect\(c\)\s+"
+        r"(?:aux\.AddCodeList\(c(?:,\d+)+\)\s+)?"
+        r"(?:aux|Auxiliary)\.AddEquipSpellEffect\(c(?:,\s*[\w.]+){4}\)[ \t]*\r?\n"
+        r"(?!\s*[:.\[(])", code))
 
 
 def lined(script):
@@ -993,6 +1021,7 @@ def main():
         hints = {k: int(v) for k, v in re.findall(r"^(HINTMSG_\w+)\s*=\s*(\d+)", constants, re.M)}
         types = {k: int(v, 0) for k, v in re.findall(r"^(TYPE_\w+)\s*=\s*(0x[0-9a-fA-F]+|\d+)", constants, re.M)}
         sets = {c: (kind, value) for c, kind, value in db.execute("select id, type, setcode from datas")}
+        equip = unlabelled_equip((a.project / "script/utility.lua").read_text("utf8"))
         helpers = {k: v for name in ("utility", "procedure") for k, v in functions((a.project / f"script/{name}.lua").read_text("utf8")).items()}
         texts = {c: (name, desc) for c, name, desc in db.execute("select id, name, desc from texts order by id")}
         named = {c: words for c, *words in db.execute("select id, " + ", ".join(f"str{k}" for k in range(1, 17)) + " from texts")}
@@ -1022,7 +1051,7 @@ def main():
                 closing[code] = kind
             if negating(text):
                 negates.append(code)
-            if plain(text):
+            if plain(text, equip):
                 bare.append(code)
             if GROUPED.search(text):
                 grouped.append(code)
@@ -1102,7 +1131,7 @@ def main():
           len(gives), "that give one,", len(aims), "with choices of cards,", len(pairs), "between two things to do,", len(raises), "with a way to summon,", len(tops), "for the top or the bottom of a deck,",
           len(closing), "with an effect that ends in a summon,", len(asks), "with one of several effects that has lines,", len(negates), "that negate a link,",
           len(applies), "with an effect that is used and chooses cards,", len(swaps), "that let a cost be paid from the deck,", len(fewest), "Fusion Monsters of a varying number of materials,", len(grouped), "that choose a group under a condition,",
-          len(twice), "that ask for one card twice in a row,", len(bare), "whose own activation does nothing,",
+          len(twice), "that ask for one card twice in a row,", len(bare), "with a separate unlabelled activation,",
           len(tells), "with options both players hear of")
     for code, number, times in sorted(json.loads(a.seen.read_text()), key=lambda x: -x[2]) if a.seen else ():
         if number > 10 and number not in table.get(code, ()):
