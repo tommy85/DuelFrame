@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using MelonLoader;
 using MirrorForce.MD;
 
-[assembly: MelonInfo(typeof(DesktopPlugin), "DuelFrame Desktop", "1.3.1", "DuelFrame")]
+[assembly: MelonInfo(typeof(DesktopPlugin), "DuelFrame Desktop", "1.3.2", "DuelFrame")]
 [assembly: MelonGame("Konami Digital Entertainment Co., Ltd.", "masterduel")]
 
 namespace MirrorForce.MD;
@@ -100,7 +100,7 @@ public sealed class DesktopPlugin : MelonMod
             add.Invoke(host, args);
             listeners.Add(args);
         }
-        link.Post("ready", new { mode = lease.mode, me, material_slots = true });
+        link.Post("ready", new { mode = lease.mode, me, material_slots = true, confirm_callbacks = true });
         LoggerInstance.Msg($"DuelFrame connected: {lease.mode}, {lease.output}, seat {me}");
     }
 
@@ -108,10 +108,13 @@ public sealed class DesktopPlugin : MelonMod
     {
         if (game == null || link == null || link.Pending() is not { } command || command.seq <= consumed) return;
         var observed = prompt;
+        bool confirmation = command is { view: "RunDialog", a: 3, b: 1 };
+        if (confirmation && !link.Confirmations.Same(command, observed))
+            throw new InvalidOperationException("Confirmation changed before submission");
         var sample = observed == null ? null : game.CaptureOrder(worker, observed, command);
-        var panel = command.question == null ? null : Game.ReadConfirmation(worker);
+        var panel = confirmation ? Game.ReadConfirmation(worker) : null;
         string? question = panel?.Message;
-        if (observed == null || sample == null || !sample.Ready ||
+        if (observed == null || sample == null || !sample.Ready || (confirmation && panel == null) ||
                 Exchange.Match(command, observed, sample.Frame, question) is not Game.Choice answer)
         {
             // No card names, hidden slots or game object handles in diagnostics.
@@ -143,7 +146,7 @@ public sealed class DesktopPlugin : MelonMod
                 throw new InvalidOperationException("Material instance changed before submission");
             if (!InForeground() || Exchange.Current()!=link.Config || !game.Allowed) return;
         }
-        if (command.question != null)
+        if (confirmation)
         {
             if (panel == null || game.CaptureOrder(worker, observed, command) is not { Ready:true } current ||
                     Exchange.Match(command, observed, current.Frame, question) is not Game.Choice fresh ||
@@ -154,7 +157,8 @@ public sealed class DesktopPlugin : MelonMod
         }
         consumed = command.seq;
         prompt = null;
-        game.Submit(answer, worker, sample.Frame.window, sample.Frame.subtype);
+        if (panel != null) game.DecideConfirmation(panel, answer);
+        else game.Submit(answer, worker, sample.Frame.window, sample.Frame.subtype);
         link.Post("accepted-" + consumed, new { seq = consumed });
     }
 

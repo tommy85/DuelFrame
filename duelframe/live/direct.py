@@ -18,22 +18,23 @@ class ConfirmationMismatch(OutOfSync):
     """The local confirmation did not describe the requested output."""
 
 
-def confirmation(hand, ask, row):
+def confirmation(hand, ask, row, *, callbacks=False):
     """The local, rendered question binds a binary answer across both
     adapters. None means the active dialog has not been identified yet.
     Never add this text to the service's request or its recording.
     """
-    if ask[:3] != ("RunDialog", 3, 1) or row.get("api") != "dialog" or not row.get("card_id"):
+    if ask[:3] != ("RunDialog", 3, 1) or row.get("api") != "dialog" or not (callbacks or row.get("card_id")):
         return {}
     if (row.get("args") not in ([0], [1]) or type(row["args"][0]) is not int
-            or type(row["card_id"]) is not int or row["card_id"] <= 0
+            or type(row.get("card_id")) is not int or row["card_id"] < 0
             or row.get("value") is not None or row.get("text_id") != 1):
         raise ConfirmationMismatch("unexpected confirmation row")
     mix = hand.room.dialog(1)["mix"]
-    # A confirmation can insert the same name more than once. These are
-    # text substitutions, not separate selectable card instances.
+    # A name in the question may have no visible card on the board.
+    # Keep that row anonymous and match the rendered message instead.
+    # For a visible card, repeated substitutions must all agree.
     labels = [v for t, v in mix if t == INS_CARD]
-    if not labels or any(type(v) is not int or v != row["card_id"] for v in labels):
+    if row["card_id"] and (not labels or any(type(v) is not int or v != row["card_id"] for v in labels)):
         raise ConfirmationMismatch("the displayed card no longer matches the question")
     prompt = hand.prompt()
     if (not prompt or prompt.kind != "DIALOG" or prompt.dialog_type not in ("Confirm","YesNo")
@@ -79,6 +80,7 @@ class Direct:
         self.counts, self.seq = hand.counts, 0
         self.bound = False
         self.material_slots = False
+        self.confirm_callbacks = False
         self.draw_event = 1
         self.link = Link(hand.reader._pid, mode, "engine", folder)
 
@@ -110,6 +112,7 @@ class Direct:
                 if ready.get("mode") != self.mode or ready.get("me") != self.room.me:
                     raise OutOfSync("the desktop plugin is attached to another seat")
                 self.material_slots = ready.get("material_slots") is True
+                self.confirm_callbacks = ready.get("confirm_callbacks") is True
                 self.bound = True
                 self.say("attached", self.mode, "engine")
         if self.bound:
@@ -204,7 +207,7 @@ class Direct:
                 if blind and self.hand.blind_control(self.hand.prompt(),ask,action) is None:
                     self.net.pump(0.01)
                     continue
-                extra = confirmation(self.hand, ask, action)
+                extra = confirmation(self.hand, ask, action, callbacks=self.confirm_callbacks)
                 if extra is None:
                     self.net.pump(0.01)
                     continue

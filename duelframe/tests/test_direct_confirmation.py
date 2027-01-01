@@ -43,6 +43,19 @@ class LocalConfirmation(unittest.TestCase):
         self.panel.options.pop()
         self.assertIsNone(confirmation(self.hand,self.ask,self.row))
 
+    def test_callback_binds_the_next_unlabelled_confirmation_to_its_own_panel(self):
+        ask = ("RunDialog",3,1,0)
+        row = dict(self.row,card_id=0)
+        self.assertEqual(confirmation(self.hand,self.ask,row,callbacks=True),
+                         {"question":self.panel.raw_data["ui_msg"]})
+        self.assertEqual(row["card_id"],0)
+        self.hand.room.dialog.return_value = dict(mix=[[1,336],[8,2]])
+        self.panel.raw_data["ui_msg"] = "解放两只怪兽？"
+        self.assertEqual(confirmation(self.hand,ask,row,callbacks=True),{"question":"解放两只怪兽？"})
+        self.assertEqual(confirmation(self.hand,ask,row),{})
+        self.hand.prompt.return_value = None
+        self.assertIsNone(confirmation(self.hand,ask,row,callbacks=True))
+
     def test_conflicts_fail_before_issuing(self):
         for change in (dict(card_id=23),dict(args=[2]),dict(value=1),dict(text_id=2)):
             with self.assertRaises(OutOfSync):

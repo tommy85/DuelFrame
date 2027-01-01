@@ -618,6 +618,18 @@ internal static class PublicEvents
         Traced.Me = seat;
     }
 
+    sealed class ConfirmPanel
+    {
+        public enum Result { Right = 4, Left = 9 }
+        public bool isShowing { get; set; } = true;
+        public List<Result> Answers = new();
+        void OnDecide(Result result)
+        {
+            Answers.Add(result);
+            isShowing = false;
+        }
+    }
+
     static void BinaryConfirmation()
     {
         var worker = new { currentViewType = "RunDialog", confirmDialog = new {
@@ -632,6 +644,42 @@ internal static class PublicEvents
         var rows = new List<Game.Choice> {new("dialog",new[] {1},0,1),new("dialog",new[] {0},0,1)};
         var frame = new Game.Frame(board,"RunDialog",3,rows);
         var prompt = new Game.Prompt("RunDialog",3,1,52);
+        var question = new Exchange.Command(4,"RunDialog",3,1,52,rows[0],question:message);
+        var binding = new Exchange.ConfirmationBinding();
+        Require(binding.Same(question, null));
+        Require(binding.Same(question, prompt with { C=51 }));
+        Require(binding.Same(question, prompt));
+        Require(binding.Same(question, prompt));
+        var replacement = prompt with { };
+        Require(!binding.Same(question, replacement));
+        Require(!binding.Same(question, null));
+        Require(binding.Same(question with {seq=5}, replacement));
+        Require(!binding.Same(question, prompt));
+        Require(Exchange.Match(question,prompt,frame,message) == rows[0]);
+        Require(Exchange.Match(question,prompt,frame,"Another question") == null);
+        Require(Exchange.Match(question with { question=null },prompt,frame,message) == null);
+        Require(Exchange.Match(question,prompt,frame with { choices=new() {rows[0] with {card_id=71},rows[1]} },message) == null);
+        var panel = new ConfirmPanel();
+        var current = proof with { Panel = panel };
+        var game = new Game(typeof(Traced)) { DesktopMode = "room" };
+        bool previous = Traced.Room;
+        Traced.Room = true;
+        int sent = Traced.Done.Count;
+        void Reject(Game.Choice row)
+        {
+            try { game.DecideConfirmation(current, row); }
+            catch (InvalidOperationException) { return; }
+            throw new InvalidDataException("Unexpected confirmation");
+        }
+        Reject(rows[0] with { args = new[] {2} });
+        Reject(rows[0] with { value = 1 });
+        game.DecideConfirmation(current, rows[1]);
+        Reject(rows[0]);
+        panel.isShowing = true;
+        game.DecideConfirmation(current, rows[0]);
+        Require(panel.Answers.SequenceEqual(new[] {ConfirmPanel.Result.Left, ConfirmPanel.Result.Right}));
+        Require(Traced.Done.Count == sent && !panel.isShowing);
+        Traced.Room = previous;
         Require(Game.StillAsking(worker,proof,prompt,prompt));
         Require(!Game.StillAsking(worker,proof,prompt,prompt with { C=53 }));
         Require(!Game.StillAsking(worker,proof,prompt,prompt with { }));

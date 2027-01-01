@@ -112,6 +112,27 @@ internal sealed partial class Game
         return rows;
     }
 
+    // A second confirmation can follow immediately. Let the panel finish
+    // its close callback before opening the next one. Sending a raw result
+    // and calling FinishInput here can leave that next panel invisible.
+    internal void DecideConfirmation(Confirmation confirmation, Choice answer)
+    {
+        RequireDuel();
+        if (answer is not { api: "dialog", text_id: 1, value: null } ||
+                answer.args.Length != 1 || answer.args[0] is not (0 or 1))
+            throw new InvalidOperationException("Invalid confirmation response");
+        object panel = confirmation.Panel;
+        var type = panel.GetType();
+        var result = type.GetNestedType("Result", BindingFlags.Public | BindingFlags.NonPublic);
+        if (result == null || !result.IsEnum || !Enum.IsDefined(result, "Left") ||
+                !Enum.IsDefined(result, "Right") || Get(panel, "isShowing") is not true)
+            throw new InvalidOperationException("Inactive or unsupported confirmation");
+        var decide = type.GetMethod("OnDecide", BindingFlags.Instance | BindingFlags.Public |
+            BindingFlags.NonPublic, null, new[] { result }, null)
+            ?? throw new MissingMethodException(type.FullName, "OnDecide");
+        decide.Invoke(panel, new[] { Enum.Parse(result, answer.args[0] == 1 ? "Right" : "Left") });
+    }
+
     // A list owns its own Cancel button. A generic engine cancellation may
     // return successfully without dismissing that modal window.
     public void Submit(Choice choice, object worker, string window, int subtype = 0)

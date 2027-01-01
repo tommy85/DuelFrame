@@ -46,6 +46,28 @@ internal sealed class Exchange
     }
 
     internal readonly MaterialBinding Materials = new();
+    // A callback may arrive before the panel finishes opening. Even an
+    // identical second callback is another question, not a retry.
+    internal sealed class ConfirmationBinding
+    {
+        int sequence;
+        Game.Prompt? prompt;
+
+        internal bool Same(Command command, Game.Prompt? observed)
+        {
+            if (command.seq > sequence)
+            {
+                sequence = command.seq;
+                prompt = null;
+            }
+            if (command.seq != sequence) return false;
+            if (prompt != null) return ReferenceEquals(prompt, observed);
+            if (observed is { Name: "RunDialog", A: 3, B: 1 } && observed.C == command.c)
+                prompt = observed;
+            return true;
+        }
+    }
+    internal readonly ConfirmationBinding Confirmations = new();
     readonly string folder;
     internal readonly Lease Config;
     int commands;
@@ -159,17 +181,17 @@ internal sealed class Exchange
             return null;
         if (row.material_slot != null && (command.materials == null || row.api != "list")) return null;
         if (command.materials != null && !MaterialRows(command, frame)) return null;
-        if (command.question != null)
+        if (command.question != null || command is { view: "RunDialog", a: 3, b: 1 })
         {
             // A Yes/No result is 0 or 1. The card name in this text is
             // display metadata, sometimes absent from the live menu. It
             // is never sufficient by itself to establish dialog identity.
             if (command is not { view: "RunDialog", a: 3, b: 1, hand_uid: 0 }
                     || String.IsNullOrWhiteSpace(question) || command.question != question
-                    || row is not { api: "dialog", card_id: > 0, text_id: 1, value: null }
+                    || row is not { api: "dialog", card_id: >= 0, text_id: 1, value: null }
                     || row.args.Length != 1 || row.args[0] is not (0 or 1)
                     || frame.selection != null || frame.choices.Count != 2
-                    || !frame.board.cards.Any(x => x.card_id == row.card_id)
+                    || (row.card_id != 0 && !frame.board.cards.Any(x => x.card_id == row.card_id))
                     || !frame.choices.All(x => x is { api: "dialog", text_id: 1, value: null }
                         && x.args.Length == 1 && (x.card_id == 0 || x.card_id == row.card_id))
                     || !frame.choices.Select(x => x.args[0]).OrderBy(x => x).SequenceEqual(new[] { 0, 1 }))
