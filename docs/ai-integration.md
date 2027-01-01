@@ -27,17 +27,17 @@ def choose(state):
 ## 训练和推理读同一份信息
 
 - **可见范围**。训练时先按玩家分发消息。模型不接触另一席位的录像、对方牌表、未公开的牌、影子工作区或未来回复。环境卡池只用于解释规则和生成合法候选。
-- **逐局处理**。在线接口已经按 SDK 版本处理消息。离线的 SDK 1.9 使用 `public_message`。1.9.1 的新样本用 `public_messages`，或为每局每席创建一个 `SeatHistory`，在结束时取出 `finish()` 的尾部。以处理后的提问重新索引标签。记录已经处理过时，先检查生成格式，避免重复处理。
-- **历史中的展示**。1.9.1 的 `state.reveals` 给出上次调用以来的新展示，包含没有操作的只读面板。每条只写入历史一次。`state.public_code(i)` 在前向时查询当前候选，此函数不发网络请求。原始候选带有公开卡号时直接返回该卡号。候选被遮蔽且未展示、位置已经洗混或存在歧义时得到 0。展示 A、A、B 后盲选一张并不揭示是哪张入手。
+- **逐局处理**。在线接口已经按 SDK 版本处理消息。离线的 SDK 1.9 使用 `public_message`。1.9.2 的新样本用 `public_messages`，或为每局每席创建一个 `SeatHistory`，在结束时取出 `finish()` 的尾部。以处理后的提问重新索引标签。记录已经处理过时，先检查生成格式，避免重复处理。
+- **历史中的展示**。1.9.2 的 `state.reveals` 给出上次调用以来的新展示，包含没有操作的只读面板。每条只写入历史一次。`state.public_code(i)` 在前向时查询当前候选，此函数不发网络请求。原始候选带有公开卡号时直接返回该卡号。候选被遮蔽且未展示、位置已经洗混或存在歧义时得到 0。展示 A、A、B 后盲选一张并不揭示是哪张入手。
 - **多次选择**。一次选三张可能有多次 `choose`。每次重新读取 `state.actions`、`state.n` 和 `state.extra["round_index"]`。标记为 `finish` 的完成动作与取消、否定、放弃响应有不同语义。只按训练端相同的规则屏蔽动作，并保留每个选择所需的合法出口。
 - **消息接口**。`info` 提供当前席位以及本方 `main`、`extra`。每次 `answer` 获取自上次回答以来的 `(msg, body)` 列表，最后一项是本次问题。返回一个非空的二进制响应。最后一问之后仍可能有公开事件，结算信息可由可选的模块级回调 `game_over(result)` 接收。
 
 ## 先离线检查
 
-在仓库根目录激活部署使用的 Python 3.10 或更新版本的虚拟环境。联网时执行 `python -m pip install .`，固定版本和下载摘要见 [pyproject.toml](../pyproject.toml)。离线安装会使用当前环境的构建工具。先用 `python -m pip show setuptools wheel numpy` 确认已安装 `setuptools>=61`、`wheel` 和 `numpy>=1.23`。如果包名显示为 `UNKNOWN 0.0.0`，请检查当前环境的 setuptools 版本。将已核对摘要的 [SDK 1.9.1 发布包](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1)放在当前目录后执行以下命令。
+在仓库根目录激活部署使用的 Python 3.10 或更新版本的虚拟环境。联网时执行 `python -m pip install .`，固定版本和下载摘要见 [pyproject.toml](../pyproject.toml)。离线安装会使用当前环境的构建工具。先用 `python -m pip show setuptools wheel numpy` 确认已安装 `setuptools>=61`、`wheel` 和 `numpy>=1.23`。如果包名显示为 `UNKNOWN 0.0.0`，请检查当前环境的 setuptools 版本。将已核对摘要的 [SDK 1.9.2 发布包](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.2)放在当前目录后执行以下命令。
 
 ```sh
-python -m pip install --no-index --no-build-isolation --no-deps Agent-Ladder-SDK-1.9.1.zip
+python -m pip install --no-index --no-build-isolation --no-deps Agent-Ladder-SDK-1.9.2.zip
 python -m pip install --no-index --no-build-isolation --no-deps .
 ```
 
@@ -48,7 +48,7 @@ python -c "import ladder_sdk; print(ladder_sdk.__version__)"
 python -m ladder_sdk check --server= --cards cards.cdb --agent examples/sdk_policy.py
 ```
 
-这里的 `--server=` 显式清空天梯 URL，兼容 1.9 和 1.9.1。把 `cards.cdb` 换成本机卡库路径。SDK 1.9.1 使用内置录像时可以省略 `--cards`，也可以用 `--offline` 代替 `--server=`，还可以单独检查一个决策、列出所有独立场景，或连同宣言卡名所需的本机数据库运行全套。将文件名改为自己的 agent 和卡库路径。
+这里的 `--server=` 显式清空天梯 URL，兼容 1.9 和 1.9.2。把 `cards.cdb` 换成本机卡库路径。SDK 1.9.2 使用内置录像时可以省略 `--cards`，也可以用 `--offline` 代替 `--server=`，还可以单独检查一个决策、列出所有独立场景，或连同宣言卡名所需的本机数据库运行全套。将文件名改为自己的 agent 和卡库路径。
 
 ```sh
 python -m ladder_sdk check --list-cases
@@ -78,7 +78,7 @@ python -m duelframe.room --cards cards.cdb --sdk-port 19442 --record records
 python examples/sdk_worker.py --server http://127.0.0.1:19442 --agent examples/sdk_policy.py
 ```
 
-默认 `pip install .` 固定使用 1.9.1 发布包。请让服务、独立模型进程、复验与导出环境使用同一份包。1.9 服务遇到 1.9.1 的新消息投影时会省略不支持的逐帧 SDK 诊断。复验第 3、4 版投影需要 1.9.1。`room.samples` 使用导出机安装的 SDK 重新生成样本。
+默认 `pip install .` 固定使用 1.9.2 发布包。请让服务、独立模型进程、复验与导出环境使用同一份包。1.9 服务遇到 1.9.2 的新消息投影时会省略不支持的逐帧 SDK 诊断。SDK 1.9.1 可复验第 3、4 版投影，SDK 1.9.2 还支持第 5 版。`room.samples` 使用导出机安装的 SDK 重新生成样本。
 
 Windows 端仍连接 `http://127.0.0.1:19441`。远程部署见[私人推理服务](architecture.md#私人推理服务)。服务按游戏里的本方牌表分配席位，无需在服务器上手动挑选同名 YDK。
 

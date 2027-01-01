@@ -113,7 +113,7 @@ class Duel:
         self.history = self.projection = None
         if sdk == "1.9" and observation is None:
             self.projection = 2
-        elif sdk == "1.9.1" and observation in ("3","4"):
+        elif ((sdk == "1.9.1" and observation in ("3","4")) or (sdk == "1.9.2" and observation == "5")):
             self.history = seat_history(int(observation))
             if self.history is not None:
                 self.projection = int(observation)

@@ -94,9 +94,9 @@ F8 由独立线程处理。即使主窗口正在查看大文件或导出记录�
 
 ## SDK 1.9
 
-工具支持 SDK 1.9 系列，包括 1.9.1。服务检查模型登记时的 SDK 版本，App 在每局前检查服务版本和所选牌表。YGOPro 和 MD 的程序都通过 SDK 接收同一格式的单席消息。SDK 1.9 将 `MSG_MOVE` 的原因字置零并从卡片查询里移除 `QUERY_REASON` 和 `QUERY_REASON_CARD`，保留效果描述编号和胜负原因。训练前先取得同一席位可见的消息。SDK 1.9 逐条调用 `public_message`。1.9.1 从开局按顺序调用 `public_messages`，再生成特征和响应标签。
+工具支持 SDK 1.9 系列，包括 1.9.2。服务检查模型登记时的 SDK 版本，App 在每局前检查服务版本和所选牌表。YGOPro 和 MD 的程序都通过 SDK 接收同一格式的单席消息。SDK 1.9 将 `MSG_MOVE` 的原因字置零并从卡片查询里移除 `QUERY_REASON` 和 `QUERY_REASON_CARD`，保留效果描述编号和胜负原因。训练前先取得同一席位可见的消息。SDK 1.9 逐条调用 `public_message`。1.9.2 从开局按顺序调用 `public_messages`，再生成特征和响应标签。
 
-在服务端的源码目录执行 `python -m pip install .`，安装 DuelFrame、NumPy 和固定版本的 SDK 1.9.1。替换下面的卡库文件和模型模块名称即可启动。
+在服务端的源码目录执行 `python -m pip install .`，安装 DuelFrame、NumPy 和固定版本的 SDK 1.9.2。替换下面的卡库文件和模型模块名称即可启动。
 
 ```sh
 python -m duelframe.room --cards cards.cdb --record records --most 0 --agent my_agent
@@ -124,7 +124,7 @@ python -m duelframe.room --cards cards.cdb --record records --most 0 --agent my_
 
 「已核对终局」表示影子引擎执行了最后一次选择，并通过其后的公开事件走到决斗结束，回合数、双方 LP、胜负和结束原因均一致。旧版录像缺少这段事件时，复验页面会明确标注只核对到最后一问。请将桌面插件和程序一起更新。
 
-在服务端用同一席位的记录检查牌表、动作、结果和消息转换。客户端文件名中带有对局编号，可与服务端记录首行的 `duel` 核对。Room 可加 `--steps` 核对逐帧输入、候选、选择、SDK 消息与回答、操作回执组以及终局。服务、模型、复验和导出环境应安装同一份 SDK。第 3、4 版消息投影的逐帧复验需要 1.9.1。只装 1.9 的服务可能省略新版模型的 SDK 诊断。导出工具按本机 SDK 重新生成样本。旧记录没有逐帧文件时请省略该参数。`matched` 是有本地匹配回执的次数，`advanced` 是游戏已推进但未读到本地回执的次数。
+在服务端用同一席位的记录检查牌表、动作、结果和消息转换。客户端文件名中带有对局编号，可与服务端记录首行的 `duel` 核对。Room 可加 `--steps` 核对逐帧输入、候选、选择、SDK 消息与回答、操作回执组以及终局。服务、模型、复验和导出环境应安装同一份 SDK。SDK 1.9.1 可复验第 3、4 版投影，SDK 1.9.2 还支持第 5 版。只装 1.9 的服务可能省略新版模型的 SDK 诊断。导出工具按本机 SDK 重新生成样本。旧记录没有逐帧文件时请省略该参数。`matched` 是有本地匹配回执的次数，`advanced` 是游戏已推进但未读到本地回执的次数。
 
 ```sh
 python -m duelframe.room.record records/GAME.jsonl.gz

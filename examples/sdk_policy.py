@@ -1,6 +1,6 @@
 """Small, deterministic CPU inference example for Agent Ladder and DuelFrame.
 
-Run with SDK 1.9.1 using python -m ladder_sdk check --offline --agent examples/sdk_policy.py
+Run with SDK 1.9.2 using python -m ladder_sdk check --offline --agent examples/sdk_policy.py
 Replace Model with your trained network. Keep encode and the index mapping
 identical in your dataset producer and your inference process.
 """
@@ -45,7 +45,7 @@ def encode(state):
     recently_shown = {code for _,_,code in reveals if code}
     candidates = []
     for action in state.actions:
-        # On 1.9.1 this also recognizes a still-bound slot in a shown hand
+        # Since 1.9.1 this also recognizes a still-bound slot in a shown hand
         # or Extra Deck. An old reveal alone cannot identify a shuffled slot.
         code = state.public_code(action) if hasattr(state,"public_code") else action.code
         candidates.append(Candidate(

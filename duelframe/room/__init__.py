@@ -3,4 +3,4 @@
 SDK_VERSIONS = ("1.9",)
 # The desktop reports the protocol family. Accept only builds tested
 # against that protocol, including the original release.
-SDK_CLIENTS = ("1.9", "1.9.1")
+SDK_CLIENTS = ("1.9", "1.9.1", "1.9.2")

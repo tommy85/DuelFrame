@@ -23,7 +23,7 @@ from ladder_sdk.lobby import Lobby
 def check_room(lobby):
     info = lobby.call("/api/ready", timeout=8)
     if (info.get("service") != "duelframe.room" or info.get("sdk") != "1.9"
-            or ladder_sdk.__version__ not in ("1.9", "1.9.1")):
+            or ladder_sdk.__version__ not in ("1.9", "1.9.1", "1.9.2")):
         raise ValueError("Expected a private DuelFrame room and a compatible Agent Ladder SDK")
     return info
 

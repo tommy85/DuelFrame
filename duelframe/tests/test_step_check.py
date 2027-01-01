@@ -147,7 +147,7 @@ class Trace(unittest.TestCase):
             self.compare()
         messages.pop(0)
         self.compare()
-        sdk["projection"] = 5
+        sdk["projection"] = 6
         with self.assertRaisesRegex(ValueError, "unsupported SDK exchange"):
             self.compare()
 

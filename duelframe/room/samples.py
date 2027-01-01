@@ -33,9 +33,11 @@ def seat_history(projection=None):
         return None
     if projection is None:
         return factory()
-    if type(projection) is not int or projection not in (3,4):
+    if type(projection) is not int or projection not in (3,4,5):
         return None
     if hasattr(factory,"for_trace"):
+        if projection > getattr(factory,"projection",0):
+            return None
         return factory.for_trace(projection)
     # An intermediate, unpublished build changed packets before adding
     # the marker. Test a fresh stream before labelling an unmarked SDK.

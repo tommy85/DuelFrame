@@ -84,7 +84,7 @@ class Training(unittest.TestCase):
         activity = dict(batches=[])
         trace_batch(activity,messages,answer,history=history)
         trace_batch(activity,[end],history=history)
-        source = wire.say(wire.MOVE,"I8BI",0,1,1,0,8,1,2,3,10,0) if getattr(history,"projection",3) == 4 else move
+        source = wire.say(wire.MOVE,"I8BI",0,1,1,0,8,1,2,3,10,0) if getattr(history,"projection",3) >= 4 else move
         expected = [m.hex() for m in (start,shown,source,shuffle,ask,end)]
         self.assertEqual(game["messages"],expected)
         self.assertEqual(labels,[dict(message=4,response=answer.hex())])
@@ -135,7 +135,7 @@ class Training(unittest.TestCase):
         d.trace(report,packets)
         self.assertEqual(report["projection"],2)
         self.assertEqual(report["batches"][0]["messages"],[shown.hex(),ask.hex()])
-        for version,header in ((None,None),("1.9.1",None),("1.9","3"),("1.9.1","5")):
+        for version,header in ((None,None),("1.9.1",None),("1.9","3"),("1.9.1","5"),("1.9.2","4")):
             report = dict(batches=[])
             d.observer(version,header)
             d.trace(report,packets)
@@ -176,7 +176,7 @@ class Training(unittest.TestCase):
         earlier = [hint.hex(),(move[:-4]+bytes(4)).hex(),ask.hex()]
         current = [wire.say(wire.MOVE,"I8BI",0,1,1,0,8,1,2,5,10,0).hex(),
                    (ask[:-8]+bytes(8)).hex()]
-        for sdk,revision,expected in (("1.9",2,earlier),("1.9.1",3,earlier),("1.9.1",4,current)):
+        for sdk,revision,expected in (("1.9",2,earlier),("1.9.1",3,earlier),("1.9.1",4,current),("1.9.2",5,current)):
             d.observer(sdk,None if revision==2 else str(revision))
             report = dict(batches=[])
             d.trace(report,raw)
@@ -185,6 +185,22 @@ class Training(unittest.TestCase):
             else:
                 self.assertEqual(report["projection"],revision)
                 self.assertEqual(report["batches"][0]["messages"],expected)
+
+    def test_only_projection_five_orders_a_hand_display_and_normalizes_chain_priority(self):
+        duel = Duel("stream",1,None,print)
+        later = wire.say(31,"3BI3BI3B",1,0,2,99,0,2,4,88,0,2,2)
+        ordered = wire.say(31,"3BI3BI3B",1,0,2,88,0,2,2,99,0,2,4)
+        chain = wire.say(wire.SELECT_CHAIN,"3BII2BI4BI",1,1,0,0,0,0,0,77,1,16,3,5,77*16)
+        normalized = chain[:3]+bytes([1])+chain[4:]
+        for version,revision,expected in (("1.9.1",4,[later,chain]),("1.9.2",5,[ordered,normalized])):
+            duel.observer(version,str(revision))
+            report = dict(batches=[])
+            duel.trace(report,[later,chain])
+            if seat_history(revision) is None:
+                self.assertEqual(report,{})
+            else:
+                self.assertEqual(report["projection"],revision)
+                self.assertEqual(report["batches"][0]["messages"],[m.hex() for m in expected])
 
     def test_unconfirmed_actions_and_damaged_or_mismatched_results_are_rejected(self):
         for event in ("ManualInput", "SubmitError", "Gap", "Stalled"):

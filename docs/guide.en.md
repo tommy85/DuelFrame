@@ -1,4 +1,4 @@
-# DuelFrame for Agent Ladder SDK 1.9.1
+# DuelFrame for Agent Ladder SDK 1.9.2
 
 DuelFrame lets a single Python policy use the YGOPro interface in a Master Duel test environment. A local Windows client reads one seat's observations and validates its actions. The service can run on another trusted host. Keep the first game under manual control until the app reports that it is listening.
 
@@ -6,7 +6,7 @@ Use a test environment you control and obtain both players' consent for a privat
 
 ## Run the model service
 
-From the repository root in a Python 3.10+ environment, install the project. This fetches NumPy and the exact [Agent Ladder SDK 1.9.1 release](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.1) specified in [pyproject.toml](../pyproject.toml).
+From the repository root in a Python 3.10+ environment, install the project. This fetches NumPy and the exact [Agent Ladder SDK 1.9.2 release](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.2) specified in [pyproject.toml](../pyproject.toml).
 
 ```sh
 python -m pip install .
@@ -14,24 +14,24 @@ python -m unittest discover -s duelframe/tests
 python -m duelframe.room --cards cards.cdb --agent examples/first_action.py --record records
 ```
 
-For an offline installation, prepare a Python 3.10+ environment with `setuptools>=61`, `wheel` and `numpy>=1.23`. Older versions of setuptools may identify both packages as `UNKNOWN 0.0.0`. Verify the [SDK checksum](https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9.1/Agent-Ladder-SDK-1.9.1.zip.sha256), place the SDK ZIP in the DuelFrame source directory and run these commands there.
+For an offline installation, prepare a Python 3.10+ environment with `setuptools>=61`, `wheel` and `numpy>=1.23`. Older versions of setuptools may identify both packages as `UNKNOWN 0.0.0`. Verify the [SDK checksum](https://github.com/tommy85/ygoagent-ladder/releases/download/sdk-v1.9.2/Agent-Ladder-SDK-1.9.2.zip.sha256), place the SDK ZIP in the DuelFrame source directory and run these commands there.
 
 ```sh
-python -m pip install --no-index --no-build-isolation --no-deps Agent-Ladder-SDK-1.9.1.zip
+python -m pip install --no-index --no-build-isolation --no-deps Agent-Ladder-SDK-1.9.2.zip
 python -m pip install --no-index --no-build-isolation --no-deps .
 ```
 
-Use your own YGOPro database. The example always returns the first available action. To use your model, replace the path with its module or Python file. Keep your usual [SDK callback](https://github.com/tommy85/ygoagent-ladder/blob/sdk-v1.9.1/ladder_sdk/README.en.md), either `choose(state)` returning an index into `state.actions`, or `open_seat(info)` returning a seat with `answer(messages)` that produces YGOPro response bytes. The default local service accepts the deck selected by the Windows client. You can omit `--deck` entirely.
+Use your own YGOPro database. The example always returns the first available action. To use your model, replace the path with its module or Python file. Keep your usual [SDK callback](https://github.com/tommy85/ygoagent-ladder/blob/sdk-v1.9.2/ladder_sdk/README.en.md), either `choose(state)` returning an index into `state.actions`, or `open_seat(info)` returning a seat with `answer(messages)` that produces YGOPro response bytes. The default local service accepts the deck selected by the Windows client. You can omit `--deck` entirely.
 
 The default endpoint is `http://127.0.0.1:19441`. Leave **Room key** blank for a default loopback service. A non-loopback listener requires a private key. Generate a random single-line token and store it outside the repository. Start Room with `--key-file /path/to/room.key` and enter the same value under **Settings → Room key**. A change of endpoint clears the key. A keyed server keeps the SDK worker and game endpoints separate. Use an encrypted tunnel or an HTTPS reverse proxy that forwards only the three game endpoints. Set a private key even for a reverse proxy that connects over loopback.
 
-Check the [SDK input and output reference](https://github.com/tommy85/ygoagent-ladder/blob/sdk-v1.9.1/ladder_sdk/API.en.md) for message layouts and response examples. Run `python -m ladder_sdk check --offline --agent examples/sdk_policy.py` to verify the recorded seats.
+Check the [SDK input and output reference](https://github.com/tommy85/ygoagent-ladder/blob/sdk-v1.9.2/ladder_sdk/API.en.md) for message layouts and response examples. Run `python -m ladder_sdk check --offline --agent examples/sdk_policy.py` to verify the recorded seats.
 
 The [inference example](../examples/sdk_policy.py) builds a list of candidate features and validates a score for each action. The [separate worker](../examples/sdk_worker.py) runs in your model environment and connects to the loopback lobby printed by the Room process.
 
 Desktop software, SDK and MD data have independent versions. The app checks the MD version file at startup. A running duel keeps the data it started with. Restart a service after updating its tables. Use `python -m duelframe.table_update status` to check the active version without a network request.
 
-Install the same SDK in the service, model, verification and export environments. Version 1.9.1 is required for trace projections 3 and 4. A 1.9 service can omit SDK trace diagnostics from newer workers. The sample exporter applies the installed version. The Windows app connects to the Room service. If it runs on a different host, use a protected private connection or local forwarding. The test service accepts game actions and deck information and should remain inaccessible from the public internet.
+Install the same SDK in the service, model, verification and export environments. SDK 1.9.1 can verify trace projections 3 and 4. SDK 1.9.2 also supports projection 5. A 1.9 service can omit SDK trace diagnostics from newer workers. The sample exporter applies the installed version. The Windows app connects to the Room service. If it runs on a different host, use a protected private connection or local forwarding. The test service accepts game actions and deck information and should remain inaccessible from the public internet.
 
 ## On Windows
 
@@ -52,7 +52,7 @@ If the loader is missing, use the [official MelonLoader installer](https://githu
 
 ## Match training and inference
 
-When training from YGOPro recordings, start with messages already routed to one seat. On 1.9 use `public_message` for each packet. With 1.9.1, run one ordered stream per seat through `public_messages`, or retain one `SeatHistory` per seat, then construct label indices. Do this only for raw inputs. This clears the mandatory MOVE reason field and removes QUERY_REASON and QUERY_REASON_CARD while preserving card passcodes and effect identifiers. The filter assumes privacy was enforced before recording.
+When training from YGOPro recordings, start with messages already routed to one seat. On 1.9 use `public_message` for each packet. With 1.9.2, run one ordered stream per seat through `public_messages`, or retain one `SeatHistory` per seat, then construct label indices. Do this only for raw inputs. This clears the mandatory MOVE reason field and removes QUERY_REASON and QUERY_REASON_CARD while preserving card passcodes and effect identifiers. The filter assumes privacy was enforced before recording.
 
 ```sh
 python -m duelframe.room.record records/GAME.jsonl.gz
