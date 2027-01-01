@@ -347,6 +347,40 @@ class OrderedView(unittest.TestCase):
         s.want[19][3] = 34
         self.assertIsNone(s.disclosed_order(cards))
 
+    def test_entire_revealed_group_enters_the_field_in_another_order(self):
+        cards = self.display()
+        s = self.s
+        # The two copies are distinguished by public display ordinal.
+        # The remaining cards are not identified by their summon order.
+        s.want[14:] = [self.display_rows[3][:]]
+        for slot,index in enumerate((2,3,0)):
+            mid = self.display_rows[index][4]
+            dst = 3<<14 | slot<<1
+            s.want.extend([["CardMove",3<<16,30,dst,mid],["RunSpSummon",dst,0,0,mid],
+                           ["CutinSuccess",0,0,132,mid]])
+        s.want.append(["ChainEnd",0,1,1,83])
+        s.asked[0]["end"] = len(s.want)
+        self.assertEqual(s.disclosed_order(cards),[2,0,3,1])
+        self.assertEqual(s.disclosed_order(cards[::-1]),[1,3,0,2])
+        for n,col in ((12,2),(13,4),(15,1),(16,1),(17,3),(18,4),(20,4),(22,1),(24,4)):
+            s.want[n][col] ^= 1
+            self.assertIsNone(s.disclosed_order(cards),(n,col))
+            s.want[n][col] ^= 1
+        s.want[21][3] = s.want[22][1] = s.want[15][3]
+        self.assertIsNone(s.disclosed_order(cards))
+        s.want[21][3] = s.want[22][1] = 3<<14 | 4
+        s.want.pop()
+        s.asked[0]["end"] = len(s.want)
+        self.assertIsNone(s.disclosed_order(cards))
+
+    def test_a_single_summoned_reveal_does_not_prove_a_prefix(self):
+        cards = self.display()
+        s = self.s
+        s.want[13:] = [["CardMove",3<<16,30,49160,90],["RunSpSummon",49160,0,0,90],
+                       ["CutinSuccess",0,0,132,90],["ChainEnd",0,1,1,83]]
+        s.asked[0]["end"] = len(s.want)
+        self.assertIsNone(s.disclosed_order(cards))
+
     def test_our_pending_top_order_precedes_the_next_public_reveal(self):
         s = self.s
         self.q["frame"]["board"]["counts"][1][base.DECK] = 5

@@ -742,7 +742,13 @@ class Whose:
             remaining[mid]-=1
             i+=3
         unseen = sum(remaining.values())
-        if not destinations or not unseen or i+unseen>=end:
+        if not destinations or i+unseen>=end:
+            return None
+        if not unseen:
+            # All shown cards became monsters in this same link. The
+            # second display still binds only their public prefix.
+            if len(destinations)>=2 and self.want[i]==closing:
+                return group,i+1,False
             return None
         first = place(self.want[i][3])[2]
         for offset in range(unseen):
