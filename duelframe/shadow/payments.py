@@ -630,6 +630,74 @@ def fusion_exits(s, offered, taken):
     return [("DuelComDoCommand",*pending[0],12)] if pending else [("DuelComCancelCommand2",1)]
 
 
+def returned_fusion(s, cards, taken):
+    """An exposed hand material and promoted graveyard materials return
+    to the Deck in selection order. Follow the public arrival serials,
+    even when the private list has another copy with the same name.
+    """
+    p, at = s.him,s.cursor
+    if (s.waiting!=("RunList",p,39,0,p) or s.waiting!=s.e.waiting or s.next>=len(s.asked)
+            or at<2 or not (link:=resolving_link(s.public,p))
+            or s.public.activating or s.public.locked):
+        return None
+    q = s.asked[s.next]
+    end = q["end"]
+    if (not q.get("said") or not at+8<=end<=len(s.want)
+            or s.want[at-2:at]!=[["ChainRun",*link],["ChainStep",link[0],link[1],0,link[3]]]):
+        return None
+    chain = s.public.chain[link[2]-1]
+    packet = q["said"][0]
+    facts = packet["facts"]
+    start = s.asked[s.next-1]["end"] if s.next else 0
+    if (not chain.get("uid") or chain["uid"]!=s.uids[at-2] or s.card(chain["uid"])!=link[3]
+            or chain.get("targets")!=[] or start>at-2 or facts.get("log_at")!=start
+            or facts.get("log")!=s.want[start:end] or not q.get("ask") or facts.get("ask")!=q["ask"]
+            or packet["frame"]["board"]["my_player"]!=s.me):
+        return None
+    mark, move = s.want[at:at+2]
+    index = mark[2]>>8
+    hand = s.pile(p,HAND)
+    if (mark!=["CardLockon",p,HAND | index<<8,2,mark[4]] or not mark[4]
+            or not 0<=index<len(hand) or not hand[index] or s.card(hand[index])!=mark[4]
+            or move!=["CardMove",0,p | HAND<<1 | index<<6 | 1<<14,p | DECK<<1,0]
+            or s.whose(at)!=hand[index] or s.whose(at+1)!=hand[index]):
+        return None
+    group = [(hand[index],HAND)]
+    grave = s.pile(p,GRAVE)
+    if not all(hand+grave) or len(set(hand+grave))!=len(hand)+len(grave):
+        return None
+    i = at+2
+    while i<end and s.want[i][:2]==["CardMove",0]:
+        row = s.want[i]
+        slot = len(grave)-len(group)
+        uid = current(s,i)
+        if (slot<0 or not uid or uid not in grave or s.arrivals.by_row[i][1:]!=(p,GRAVE,row[4])
+                or row!=["CardMove",0,p | GRAVE<<1 | slot<<6 | 1<<14,p | DECK<<1,row[4]]):
+            return None
+        group.append((uid,GRAVE))
+        i += 1
+    count = len(group)
+    if (count<2 or i+5>end or len(taken)>=count or list(taken)!=[u for u,_ in group[:len(taken)]]
+            or len({u for u,_ in group})!=count or any(u&1!=p for u,_ in group)
+            or s.public.said!=dict(text=1,mix=[[1,12],[8,count]])):
+        return None
+    departure,summon,success,shuffle,close = s.want[i:i+5]
+    dst,mid = departure[3:]
+    if (departure[:3]!=["CardMove",3<<16,p|EXTRA<<1] or PRINTED.get(mid,(0,))[0]&0x41!=0x41
+            or place(dst)[0]!=p or place(dst)[1]>=7 or place(dst)[2] or dst>>14 not in (1,3)
+            or summon!=["RunSpSummon",dst,0,0,mid] or success!=["CutinSuccess",p,0,0x805,mid]
+            or shuffle!=["DeckShuffle",p,0,0,0] or close!=["ChainEnd",*link]):
+        return None
+    products = [u for j,u in enumerate(s.pile(p,EXTRA)) if u and u&1==p and s.card(u)==mid
+                and not s.e("DuelGetCardFace",p,EXTRA,j)&255]
+    if not fusion_receipts(s,products,taken) or any(row[1] in taken for row in cards):
+        return None
+    uid,zone = group[len(taken)]
+    offered = [j for j,row in enumerate(cards) if row[1]==uid]
+    if len(offered)==1 and tuple(cards[offered[0]][:3])==(s.card(uid),uid,zone):
+        return offered[0]
+
+
 def mixed_fusion(s, cards, taken):
     """A field monster vacates the Fusion Monster's zone, followed
     by a series of graveyard materials. Each material is banished in

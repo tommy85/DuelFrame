@@ -6009,6 +6009,11 @@ class Rules:
                 return []
             self.stats["successive materials bound to public arrivals"] += 1
             return [d.submit(e, view, b, dict(api="list", args=[member]))]
+        if (b==39 and not multi and low==high==1 and rows and rows[0][0]=="CardLockon"
+                and rows[0][3]==2 and rows[0][2]&255==HAND
+                and (member:=payments.returned_fusion(self,cards,taken)) is not None):
+            self.stats["fusion returns bound by public arrivals"] += 1
+            return [d.submit(e,view,b,dict(api="list",args=[member]))]
         if b == 39 and not multi and (revealed := self.revealed_material(cards, taken, rows, about)) is not None:
             return [d.submit(e, view, b, dict(api="list", args=[revealed]))]
         if b == 39 and not multi and (ordered := self.ordered_grave_material(cards, taken, rows)) is not None:
