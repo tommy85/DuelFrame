@@ -4,7 +4,7 @@ from collections import Counter
 from typing import NamedTuple
 
 from ..md.request import FUSED, FUSION, words
-from ..md.view import DECK, EXTRA_DECK, GRAVE, HAND, place
+from ..md.view import BANISHED, DECK, EXTRA_DECK, GRAVE, HAND, place
 from ..md.seat import lookup
 from . import wire
 from .selection import deck_sequences
@@ -93,17 +93,37 @@ def step(t, reader, now, facts):
         if slot is None:
             if not action.get("own_deck_candidate"):
                 return None
-        elif (slot[0] not in (0,1) or slot[1] == HAND and slot[0] != player
-              or slot[1] != HAND and (not 0 <= slot[1] < 7 or slot[2])
+        elif (slot[0] not in (0,1) or slot[1] in (HAND,EXTRA_DECK) and slot[0] != player
+              or slot[1] not in (HAND,GRAVE,BANISHED,EXTRA_DECK) and (not 0 <= slot[1] < 7 or slot[2])
               or tuple(slot) in seen):
             return None
         else:
-            if slot[0] != player:
+            if slot[1] in (GRAVE,BANISHED,EXTRA_DECK):
+                at = t.slots.get(tuple(slot))
+                location = {GRAVE:wire.GRAVE, BANISHED:wire.REMOVED, EXTRA_DECK:wire.EXTRA}[slot[1]]
+                if not at or at[:2] != (t.player(slot[0]),location) or not matches(t,code,at):
+                    return None
+            elif slot[0] != player:
                 obj = t.field.on(*slot[:2])
                 if not obj or not obj.position & wire.OPEN or obj.code != code:
                     return None
             seen.add(tuple(slot))
     return size
+
+
+def matches(t, code, address):
+    """Verify the exact native object, preserving MD indices for the reverse map."""
+    p,z,i,pos = address
+    if p not in (0,1) or (p != t.player(t.me) and not pos & wire.OPEN):
+        return False
+    if z == wire.MZONE:
+        obj = t.field.on(t.player(p),i) if 0 <= i < 7 else None
+    elif z in (wire.HAND,wire.GRAVE,wire.REMOVED,wire.EXTRA):
+        pile = t.field.piles[p,z]
+        obj = pile[i] if 0 <= i < len(pile) else None
+    else:
+        return False
+    return bool(obj and obj.code == code and t.field.place(obj) == address)
 
 
 def materials(question, rows, cards, previous):
@@ -122,15 +142,13 @@ def materials(question, rows, cards, previous):
         shown.append((q.base(code), *at))
     seen = set()
     for code,p,z,i,pos in [*cards,*shown]:
-        if p not in (0,1) or not code or p != q.me and z != wire.MZONE:
+        if p not in (0,1) or not code or p != q.me and z not in (wire.MZONE,wire.GRAVE,wire.REMOVED):
             raise ValueError("unknown fusion material")
         if z == wire.DECK:
             continue
-        if z not in (wire.HAND,wire.MZONE) or (p,z,i) in seen:
+        if (p,z,i) in seen:
             raise ValueError("conflicting fusion material addresses")
-        obj = q.tell.field.find(q.tell.me,HAND,i,code) if z == wire.HAND else q.tell.field.on(q.tell.player(p),i)
-        if (not obj or obj.code != code or q.tell.field.place(obj) != (p,z,i,pos)
-                or p != q.me and not obj.position & wire.OPEN):
+        if not matches(q.tell,code,(p,z,i,pos)):
             raise ValueError("fusion material changed")
         seen.add((p,z,i))
     if len(shown) > 1 and all(x[1:3] == (q.me,wire.HAND) for x in shown):

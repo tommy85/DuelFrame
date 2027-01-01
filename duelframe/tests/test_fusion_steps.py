@@ -91,6 +91,48 @@ class FusionSteps(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fusion.materials(q,[1,0],[items[0],items[0]],{})
 
+    def test_public_grave_copies_keep_distinct_native_addresses(self):
+        t = self.t
+        t.field = Field(1)
+        p = t.player(1)
+        pile = t.field.pile(1,16)
+        pile.extend([Card(103,1),Card(103,1)])
+        slots = [(1,16,i) for i in range(2)]
+        t.slots = {slot:t.field.place(card) for slot,card in zip(slots,reversed(pile))}
+        self.now.data["actions"] = [dict(card_id=53),dict(card_id=53)]
+        self.now.semantic = [(15,i,103,None,s,"list",(i,)) for i,s in enumerate(slots)]
+        check = lambda: fusion.step(t,self.reader,self.now,self.facts)
+        self.assertEqual(check(),2)
+        q = Question.__new__(Question)
+        q.me, q.tell, q.messages = t.player(0), t, []
+        q.leave = q.finish = None
+        q.now = Obj(data={"fusion_size":2},chosen=[])
+        items = [(103,*t.slots[s]) for s in slots]
+        answer = fusion.materials(q,[0,1],items,{})
+        self.assertEqual(q.messages[-1],bytes([26,q.me,0,0,2,2,2]) +
+                         wire.pack("I4B",0,p,wire.GRAVE,1,1) +
+                         wire.pack("I4B",0,p,wire.GRAVE,0,1) + b"\0")
+        self.assertEqual(answer(b"\x01\x01"),(1,()))
+        pile[0].code = 102
+        self.assertIsNone(check())
+        with self.assertRaises(ValueError):
+            fusion.materials(q,[0,1],items,{})
+
+    def test_pile_visibility_and_ownership_are_checked_before_conversion(self):
+        t = self.t
+        for owner,zone,pos,expect in ((1,17,1,2),(1,17,8,None),(0,17,8,2),
+                                      (0,14,8,2),(1,14,1,None)):
+            with self.subTest(owner=owner,zone=zone,pos=pos):
+                slot = (owner,zone,0)
+                t.field = Field(1)
+                obj = Card(103,pos)
+                t.field.pile(owner,zone).append(obj)
+                t.slots = {slot:t.field.place(obj)}
+                self.now.semantic = [(15,0,103,None,slot,"list",(0,))]
+                self.assertEqual(fusion.step(t,self.reader,self.now,self.facts),expect)
+                t.slots.clear()
+                self.assertIsNone(fusion.step(t,self.reader,self.now,self.facts))
+
     def test_payment_checks_every_card_and_preserves_public_arrival(self):
         t = self.t
         t.field.zones[0,wire.MZONE,0] = field = Card(102,1)
