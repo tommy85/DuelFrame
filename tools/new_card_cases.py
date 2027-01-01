@@ -101,6 +101,11 @@ def evidence(game, name, case, cards):
         # The continuous effect activates again at each subsequent Standby Phase.
         if "excluded" in case:
             first = next(i for i,r in enumerate(rows) if r[0]=="ChainSet" and cards.md.get(r[4])==case["code"])
+            if "target_history" in case:
+                selected = [[r[1] & 1, cards.md.get(r[4])] for i, r in enumerate(rows[:first])
+                            if r[0] == "ChainSet" and i and rows[i-1][0] == "CardLockon" and rows[i-1][3] == 0]
+                if selected != case["target_history"]:
+                    raise ValueError(f"{name} seat {side}: wrong target selection history")
             repeats = sum(r[0]=="PhaseChange" and r[2]==1 for r in rows[first:])
             if not repeats:
                 raise ValueError("missing standby activation")
@@ -122,6 +127,25 @@ def evidence(game, name, case, cards):
                 moves = [r for r in rows if r[:3] == ["CardMove", 0, 30+player] and r[3] & 63 == 34+player]
                 if len(moves) != count or any(r[3] >> 14 or bool(r[4]) != (side == player) for r in moves):
                     raise ValueError(f"{name} seat {side}: incorrect hidden exits or visibility")
+    if "native_banish" in case:
+        from duelframe.room import wire
+        from duelframe.room.scripts import scripts
+        # Compare native MOVE packets for both seats, without giving either
+        # participant access to the reference deal or the other player's cards.
+        for side, folder in enumerate("ab"):
+            journal, = (game.parent / folder).glob("*.jsonl.gz")
+            messages = [bytes.fromhex(m) for _, steps in record.parts(record.lines(journal))
+                        for step in steps for m in step.get("news", ())]
+            for owner, expected in enumerate(case["native_banish"]):
+                exits = [m for m in messages if m[0] == wire.MOVE and m[5:7] == bytes([owner,wire.DECK])
+                         and m[9:11] == bytes([owner,wire.REMOVED])]
+                codes = [int.from_bytes(m[1:5], "little") for m in exits]
+                if ([m[11] for m in exits] != list(range(len(expected)))
+                        or any(m[12] != wire.CLOSED for m in exits)
+                        or side != owner and any(codes)):
+                    raise ValueError(f"{name} seat {side}: inconsistent banished backs")
+                if side == owner and scripts().get("deck_order") and codes != expected:
+                    raise ValueError(f"{name} seat {side}: deck exits do not follow native order")
     if name in ("redirect-armor", "redirect-with-target"):
         from duelframe.room import wire
         from duelframe.room.scripts import scripts

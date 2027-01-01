@@ -146,6 +146,11 @@ def _validate(blobs):
         code.isascii() and code.isdecimal() and str(int(code)) == code and int(code) in codes
         and type(index) is int and 0 <= index < 16 for code,index in defaults.items()),
         "invalid battle option metadata")
+    selectors = tables["room/asks.json"].get("deck_order", {})
+    require(isinstance(selectors, dict) and all(
+        code.isascii() and code.isdecimal() and str(int(code)) == code and int(code) in codes
+        and rule in ("unchanged", "target", "batch") and (rule != "batch" or code in deferred)
+        for code,rule in selectors.items()), "invalid deck ordering evidence")
     groups = tables["room/asks.json"].get("resolution_groups",{})
     require(isinstance(groups,dict), "invalid resolution group table")
     for code,entries in groups.items():

@@ -19,7 +19,7 @@ from ..md.view import BANISHED, DECK, EXTRA_DECK, GRAVE, HAND, PENDULUM, TOKEN, 
 from . import wire
 from .field import Card, Field, spot
 from .scripts import scripts
-from .selection import TopMenu
+from .selection import TopMenu, DeckSelector
 from .wire import CLOSED, OPEN
 
 GONE = 18  # the zone of what leaves the duel, as a Token does
@@ -89,6 +89,7 @@ class Teller:
         self.top_closed = False
         self.pending_shuffle = None
         self.deferred_decks = ()
+        self.deck_selector = None
         self.shown_hand = self.shown_selection = None
         self.before_search = None
 
@@ -146,6 +147,8 @@ class Teller:
                 self.HandShuffle(emitted,a,0,0,0)
             if self.closing and view != "HandShuffle" and not (view == "CardMove" and a >> 16 == RESOLVED):
                 self.close()
+            if self.deck_selector and self.deck_selector.observe(self, k):
+                continue
             if tell := getattr(self, view, None):
                 tell(k, a, b, c, card)
         if final:
@@ -303,6 +306,8 @@ class Teller:
                     if z != GONE:
                         counts[p][z] += by
         self.field = Field(first)
+        if not late and self.conversion_version >= 11 and (rules := scripts().get("deck_order")):
+            self.deck_selector = DeckSelector(first, rules)
         for p in (0, 1):
             self.field.pile(p, DECK).extend(Card(position=8) for _ in range(counts[p][DECK]))
             own = [self.code(x["card_id"]) for x in board["cards"] if (x["player"], x["locate"]) == (p, EXTRA_DECK)] if p == self.me else []

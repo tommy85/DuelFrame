@@ -2,7 +2,7 @@
 
 from typing import NamedTuple
 
-from ..md.view import BANISHED, DECK, place
+from ..md.view import BANISHED, DECK, HAND, place
 
 from . import wire
 
@@ -181,3 +181,119 @@ def deck_sequences(cards, me, start=0):
             start += 1
         result.append(card)
     return result
+
+
+class DeckSelector:
+    """Track the provable part of ocgcore's selecting_player.
+
+    field.h initializes it to native seat zero. A card selection, unlike
+    a change of turn, can transfer it. Unknown scripts or operations
+    discard the proof. Only our own deck can have a known sort key.
+    """
+
+    def __init__(self, first, rules):
+        self.player = first
+        self.rules = rules
+        self.batch = False
+
+    def observe(self, t, k):
+        view, a, b, c, mid = t.rows[k]
+        if view in ("BattleAttack", "RunSpSummon", "Begins", "Missed", "CardSwap"):
+            self.player = None
+            self.batch = False
+        elif view == "CardHappen" and str(t.code(mid)) not in self.rules:
+            self.player = None
+            self.batch = False
+        elif view == "ChainSet":
+            code = t.code(mid)
+            rule = self.rules.get(str(code))
+            self.batch = False
+            if (c != 1 or a not in (0,257) or t.resolving or not t.pending_link
+                    or t.pending_link[:3] != (a & 1, b, code)):
+                self.player = None
+            elif rule == "batch":
+                self.batch = self.player == t.me
+                # Only the first removal has a proved ordering. There
+                # can be more player selections later in this operation.
+                self.player = None
+            elif rule == "target":
+                # SelectTarget(tp,...) succeeded only if a target was
+                # announced. A chained response cannot prove this.
+                self.player = a & 1 if k and t.rows[k-1][0] == "CardLockon" and t.rows[k-1][3] == 0 else None
+            elif rule != "unchanged":
+                self.player = None
+        elif view in ("ChainEnd", "Ended"):
+            self.batch = False
+        elif view == "CardMove":
+            from .tell import SPECIAL, RELEASED, NORMAL, NORMAL_TYPE, DISCARDED
+            stats = t.cards.stats.get(t.code(mid)) if a == NORMAL << 16 else None
+            ordinary = (stats and stats[0] == (1 | NORMAL_TYPE) and 1 <= stats[3] & 255 <= 4
+                        and place(b)[1] == HAND and place(c)[1] < 7 and b & 1 == c & 1)
+            kind = a >> 16 & 255
+            # A hand-limit discard itself prompts for cards. Only the
+            # discard of a verified non-selecting operation is exempt.
+            passive = (kind == DISCARDED and t.resolving == t.applied_link and t.running_link
+                       and self.rules.get(str(t.running_link[2])) == "unchanged")
+            if (kind in (SPECIAL, RELEASED, NORMAL) and not ordinary or kind == DISCARDED and not passive):
+                self.player = None
+                self.batch = False
+            elif self.batch and not a and b == (DECK << 1 | t.me) and place(c)[:2] == (t.me, BANISHED):
+                self.batch = False
+                return self.exits(t, k)
+        return False
+
+    @staticmethod
+    def exits(t, start):
+        """Emit a simultaneous group in native order and retain MD addresses.
+        Neither the raw rows nor their per-instance arrival stamps are sorted.
+        """
+        owner = t.me
+        rows = t.rows
+        end = start
+        pile = t.field.pile(owner, BANISHED)
+        items, stamps = [], set()
+        while end < len(rows) and rows[end][:3] == ["CardMove", 0, DECK << 1 | owner]:
+            r = rows[end]
+            code = t.code(r[4])
+            stamp = getattr(r, "back_arrival", 0)
+            if (not code or code not in t.cards.stats or not stamp or stamp in stamps
+                    or t.cards.md.get(r[4]) != code
+                    or r[3] != ((len(pile)+len(items)) << 6 | BANISHED << 1 | owner)):
+                return False
+            stamps.add(stamp)
+            items.append((code, owner, wire.DECK, end-start, 8))
+            end += 1
+        if (len(items) < 2 or len(items) > len(t.field.pile(owner, DECK))
+                or any(x.back in stamps for x in pile)):
+            return False
+        # Validate the entire group, including the other player's
+        # anonymous exits if present, and reject any exposed deck top.
+        other = 1-owner
+        base = len(t.field.pile(other, BANISHED))
+        first = start
+        while first and rows[first-1][0] == "CardMove" and place(rows[first-1][2])[1] == DECK:
+            first -= 1
+            base -= 1
+            if base < 0 or rows[first] != ["CardMove", 0, DECK<<1 | other, base<<6 | BANISHED<<1 | other, 0]:
+                return False
+        stop = end
+        while stop < len(rows) and rows[stop][0] == "CardMove" and place(rows[stop][2])[1] == DECK:
+            if (first != start or stop-end >= len(t.field.pile(other, DECK))
+                    or rows[stop] != ["CardMove", 0, DECK<<1 | other, (base+stop-end)<<6 | BANISHED<<1 | other, 0]):
+                return False
+            stop += 1
+        if owner not in t.implicit_deck_shuffle(stop):
+            return False
+        indices, _ = ordered(range(start, end), items, owner, owner, t.cards.stats)
+        if indices == list(range(start, end)):
+            return False
+        previous = list(t.observed_order(owner, BANISHED))
+        if len(previous) != len(pile) or set(previous) != set(pile):
+            return False
+        inserted = {}
+        for k in indices:
+            t.CardMove(k, *rows[k][1:])
+            inserted[k] = pile[-1]
+        t.field.promoted[t.player(owner), wire.REMOVED] = previous + [inserted[i] for i in range(start, end)]
+        t.skip = end
+        return True

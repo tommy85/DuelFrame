@@ -15,6 +15,8 @@ An addition is included only when the script publicly confirms that same complet
 and leave the shuffle to the core when the operation returns.
 "other_target" identifies the default option of an attack response whose
 menu requires a target outside the pair of battling monsters.
+"deck_order" records simple scripts that preserve the core's last selecting
+player, establish it by targeting, or remove a group before any selection.
 """
 
 from __future__ import annotations
@@ -403,6 +405,86 @@ def implicit_shuffle(code, script):
     return sorted(out)
 
 
+def deck_order(code, script, implicit):
+    """Prove only straight-line card selection effects. Unknown operations
+    invalidate the selector, including a possible choice by the other seat."""
+    if "EFFECT_TYPE_ACTIVATE" not in script or re.search(r"\[=*\[", script):
+        return None
+    clean = re.sub(r"--[^\n]*", "", script)
+    if re.search(r"""["'{}\[\]]|\)\s*\(|\b(?:Duel|Group|Card)\s*=|\b\w+\.\w+\s*=(?!=)""", clean):
+        return None
+    found = effects(clean)
+    active = [x for x in found if x["Type"] == "EFFECT_TYPE_ACTIVATE"]
+    if len(active) != 1 or (not implicit and len(found) != 1):
+        return None
+    effect, = active
+    path = effect["Operation"]
+    if not re.fullmatch(rf"(?:s|c{code})\.\w+", path) or not (operation := operation_body(clean, path)):
+        return None
+    prefix = clean
+    rule = "unchanged"
+    allowed = {"Duel.GetFieldGroup", "Duel.GetFieldGroupCount", "Duel.IsPlayerCanDraw",
+               "Duel.SetOperationInfo", "Duel.Draw", "Duel.SendtoGrave", "Duel.BreakEffect",
+               "Duel.Hint", "Duel.GetFirstTarget", "Duel.SendtoHand",
+               "Duel.IsExistingMatchingCard", "Duel.IsExistingTarget"}
+    if implicit:
+        # The effect's later choices must never update an earlier group.
+        if (len(implicit) != 1 or effect["string"] != implicit[0] or effect["Cost"]
+                or "Duel.Remove(" not in operation):
+            return None
+        if clean.count(operation) != 1 or "RevealSelectDeckSequence" in clean:
+            return None
+        prefix = clean.replace(operation, operation[:operation.rindex("Duel.Remove(")] + "\n")
+        # Separate registered operations cannot run before this removal.
+        for other in found:
+            if other is effect:
+                continue
+            different = other["Operation"]
+            if (not re.fullmatch(rf"(?:s|c{code})\.\w+", different)
+                    or not (later := operation_body(clean, different))
+                    or clean.count(later) != 1 or clean.count(different) != 2):
+                return None
+            prefix = prefix.replace(later, "\n")
+        allowed.update({"Duel.GetMatchingGroupCount", "Duel.IsPlayerCanRemove",
+                        "Duel.GetMatchingGroup", "Duel.GetTurnPlayer", "Duel.Remove", "Duel.Destroy"})
+        rule = "batch"
+    elif "Duel.SelectTarget" in clean:
+        target = effect["Target"]
+        if (not re.fullmatch(rf"(?:s|c{code})\.\w+", target)
+                or not (body := operation_body(clean, target))
+                or not re.search(rf"^function {re.escape(target)}\(e,\s*tp(?:,|\))", clean, re.M)
+                or re.search(r"\blocal\s+tp\b|\btp\s*(?:,\s*\w+\s*)*=(?!=)", body)
+                or clean.count("Duel.SelectTarget") != 1
+                or not re.search(r"\bDuel\.SelectTarget\(tp,", body)
+                or "DiscardHand" in operation):
+            return None
+        if "DiscardHand" in clean:
+            cost = effect["Cost"]
+            if (not re.fullmatch(rf"(?:s|c{code})\.\w+", cost)
+                    or not (paid := operation_body(clean, cost)) or clean.count("DiscardHand") != 1
+                    or "Duel.DiscardHand(tp," not in paid):
+                return None
+            allowed.add("Duel.DiscardHand")
+        allowed.add("Duel.SelectTarget")
+        rule = "target"
+    # Reject helpers with unknown side effects, indirect calls, and
+    # aliases for engine functions. Allow only read-only card methods.
+    allowed.update({"GetID", "Effect.CreateEffect", "aux.Stringid", "if", "and", "or", "not", "return"})
+    prefix = prefix.replace("e:GetHandler():", "handler:")
+    if re.search(r"\bDuel\b(?!\.\w+\s*\()", prefix):
+        return None
+    # Ignore declarations only. A helper call or callback whose body is
+    # not available could choose a card for either player.
+    functions_here = set(re.findall(rf"^function ((?:s|c{code})\.\w+)\(", prefix, re.M))
+    if any(name not in functions_here for name in re.findall(rf"\b((?:s|c{code})\.\w+)\b", prefix)):
+        return None
+    for call in re.findall(r"\b([\w.:]+)\s*\(", prefix):
+        if (call not in allowed and not re.fullmatch(rf"(?:s|c{code})\.\w+", call)
+                and not re.fullmatch(r"\w+:(?:Is\w+|Get\w+|Set\w+|RegisterEffect)", call)):
+            return None
+    return rule
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("project", type=Path)
@@ -412,7 +494,7 @@ def main():
         named = {c: words for c, *words in db.execute("select id, " + ", ".join(f"str{k}" for k in range(1, 17)) + " from texts order by id")}
     table, words, counters, resolution, scripts = {}, {}, {}, {}, hashlib.sha256()
     binary_prompts, xyz, groups, deferred = {}, {}, {}, {}
-    other_targets = {}
+    other_targets, ordering = {}, {}
     for path in sorted((a.project / "script").glob("c*.lua")):
         text = path.read_bytes()
         scripts.update(path.name.encode() + hashlib.sha256(text).digest())
@@ -423,8 +505,11 @@ def main():
             counters[int(code)] = [x.pop() if len(x) == 1 else 0 for x in kinds]
         if code.isdigit() and (group := resolution_groups(int(code),text)):
             groups[int(code)] = group
-        if code.isdigit() and (indices := implicit_shuffle(int(code),text)):
-            deferred[int(code)] = indices
+        if code.isdigit():
+            if indices := implicit_shuffle(int(code),text):
+                deferred[int(code)] = indices
+            if rule := deck_order(int(code), text, indices):
+                ordering[int(code)] = rule
         if code.isdigit() and (index := other_target(int(code),text)) is not None:
             other_targets[int(code)] = index
         if code.isdigit() and (bounds := xyz_procedure(int(code),text)):
@@ -442,8 +527,8 @@ def main():
                     words[text] = fits
     source = dict(cards=hashlib.sha256((a.project / "cards.cdb").read_bytes()).hexdigest(), scripts=scripts.hexdigest())
     lines = [",\n".join(f'  "{k}": {json.dumps(v)}' for k, v in sorted(rows.items()))
-             for rows in (table, words, counters, resolution, binary_prompts, xyz, groups, deferred, other_targets)]
-    a.out.write_text('{"schema": "mirrorforce.room.asks/4",\n "source": %s,\n "asks": {\n%s\n },\n "words": {\n%s\n },\n "counters": {\n%s\n },\n "solving": {\n%s\n },\n "binary": {\n%s\n },\n "xyz": {\n%s\n },\n "resolution_groups": {\n%s\n },\n "implicit_shuffle": {\n%s\n },\n "other_target": {\n%s\n }}\n'
+             for rows in (table, words, counters, resolution, binary_prompts, xyz, groups, deferred, other_targets, ordering)]
+    a.out.write_text('{"schema": "mirrorforce.room.asks/4",\n "source": %s,\n "asks": {\n%s\n },\n "words": {\n%s\n },\n "counters": {\n%s\n },\n "solving": {\n%s\n },\n "binary": {\n%s\n },\n "xyz": {\n%s\n },\n "resolution_groups": {\n%s\n },\n "implicit_shuffle": {\n%s\n },\n "other_target": {\n%s\n },\n "deck_order": {\n%s\n }}\n'
                      % (json.dumps(source), *lines), "utf8")
     print(len(table), "cards that ask,", sum(len({x[0] for x in v}) > 1 for v in table.values()), "with several strings,", len(words), "of them with words")
 
