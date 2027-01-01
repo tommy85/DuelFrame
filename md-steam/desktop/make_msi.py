@@ -1,6 +1,6 @@
 """Build a per-user Windows Installer from a verified DuelFrame portable bundle.
 
-    py -3.12-64 make_msi.py DuelFrame-Windows-x64.zip DuelFrame-x64.msi 1.9.20 --server DuelFrame-Server.zip
+    py -3.12-64 make_msi.py DuelFrame-Windows-x64.zip DuelFrame-x64.msi 1.9.21 --server DuelFrame-Server.zip
 
 No custom actions, services, credentials, game files, or administrator login.
 Only the build machine needs Python 3.12 x64 and its msilib module.
