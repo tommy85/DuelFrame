@@ -83,6 +83,7 @@ class Teller:
         self.extra_placing = None
         self.conversion_version = wire.CONVERSION_VERSION
         self.hand_order = {}
+        self.display_slots = {}
         self.top_menu = self.top_choice = self.repeated_top = None
         self.top_closed = False
         self.pending_shuffle = None
@@ -438,6 +439,11 @@ class Teller:
                     and (p, i) == (owner, index) and shown.code == code and shown in self.field.pile(p, z)
                     and not shown.position & OPEN):
                 return shown
+        if z==HAND and self.conversion_version>=6:
+            shown = self.display_slots.get(p,{}).get(i)
+            if (shown is not None and self.hand_order.get(p,{}).get(i) is shown
+                    and shown in self.field.pile(p,HAND) and code in (0,shown.code)):
+                return shown
         obj = self.field.find(p, z, i, code)
         if (z == EXTRA_DECK and p != self.me and source == (p | EXTRA_DECK<<1)
                 and code and (any(x.code == code and x.position & OPEN for x in self.field.pile(p,z))
@@ -624,6 +630,7 @@ class Teller:
                 self.field.extra_shown[player].clear()
             if zone == HAND:
                 self.hand_order.pop(player,None)
+                self.display_slots.pop(player,None)
         if EXTRA_DECK in (place(b)[1], place(c)[1]):
             self.extra_placing = None
         # Keep the pre-move order until the departing object has been
@@ -1652,6 +1659,30 @@ class Teller:
         assigned = {**anchors, **{i:free[k] for i,k in zip(indices,slots)}}
         return [pile.index(assigned[i]) for i in range(len(pile))]
 
+    def displayed_hand(self,owner,rows):
+        """Reserve every disclosed copy before mapping any one row to an SDK slot."""
+        pile = self.field.pile(owner,HAND)
+        codes = [0]*len(pile)
+        slots = {}
+        for n,(_,p,slot,kind,mid) in enumerate(rows):
+            if slot&255!=HAND:
+                continue
+            i,code = slot>>8,self.code(mid)
+            if (p!=owner or kind!=2 or not 0<=i<len(pile) or not code
+                    or codes[i] not in (0,code)):
+                raise ValueError("conflicting public hand positions")
+            codes[i]=code
+            slots[n]=i
+        if not slots:
+            return {}
+        places=self.hand_places(owner,codes)
+        if places is None:
+            raise ValueError("conflicting public hand disclosure")
+        objects={i:pile[places[i]] for i in slots.values()}
+        self.hand_order.setdefault(owner,{}).update(objects)
+        self.display_slots.setdefault(owner,{}).update(objects)
+        return {n:objects[i] for n,i in slots.items()}
+
     def confirm_selected(self, marker, rows):
         """A selected group discloses names but cannot set the deck top.
         Each seat receives one confirmation. Only hand cards have slots."""
@@ -1962,6 +1993,8 @@ class Teller:
             if (len(rows) == 1 and bound and self.inspection(a & 1) and k+1 < len(self.rows)
                     and self.inspected_exit(a & 1, bound[0], rows[0], self.rows[k+1])):
                 return
+        if c==2 and len(rows)>1 and self.conversion_version>=6 and any(r[2]&255==HAND for r in rows):
+            bound.update(self.displayed_hand(a & 1,rows))
         cards, promoted = [], {}
         for n, (_, p, slot, _, mid) in enumerate(rows):
             p, z, code = p & 1, slot & 255, self.code(mid)
@@ -2062,6 +2095,7 @@ class Teller:
     def HandShuffle(self, k, a, b, c, card):
         """The seat's own cards stay in the order they have here: Master Duel does not say which one its hand takes."""
         self.hand_order.pop(a,None)
+        self.display_slots.pop(a,None)
         pile = self.field.pile(a, HAND)
         for x in pile:
             x.enabled_at = 0  # no individual registration order across a concealed shuffle
@@ -2221,6 +2255,7 @@ class Teller:
         if places is None:
             if zone == HAND:
                 self.hand_order.pop(p,None)
+                self.display_slots.pop(p,None)
             if zone in (HAND, EXTRA_DECK):
                 for x in pile:
                     x.enabled_at = 0
