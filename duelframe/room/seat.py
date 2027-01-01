@@ -176,6 +176,40 @@ def field_target(data, facts, actor, row):
     return True
 
 
+def attack_target(data, facts, phase):
+    """The native server still asks for a single defending monster.
+    Require the attack declaration, not just a lingering target hint.
+    """
+    me, actions = data.get("me"),data.get("actions",())
+    log = facts.get("log") or []
+    if (type(me) is not int or me not in (0,1) or data.get("turn_player")!=me or data.get("prompt")!="WaitInput"
+            or phase!=3 or facts.get("ask")!=["WaitInput",8,49,2]
+            or data.get("subtype")!=8 or data.get("selection") is not None or len(actions)!=1
+            or "joined" in data or data.get("goes_on")
+            or facts.get("activating") or facts.get("resolving") or facts.get("locked")
+            or (facts.get("said") or {}).get("text")!=222 or not log or len(log[-1])!=5):
+        return False
+    view, attacker, defender, zone, card = log[-1]
+    if (view!="BattleAttack" or type(attacker) is not int or attacker & 255 != me
+            or not 0 <= attacker >> 8 < 7 or (defender,zone,card)!=(1-me,-1,0)):
+        return False
+    action = actions[0]
+    args = action.get("args") or ()
+    if (action.get("api")!="target" or len(args)!=4 or any(type(x) is not int for x in args)
+            or args[0]!=1-me or not 0<=args[1]<7 or tuple(args[2:])!=(0,12)):
+        return False
+    for player, slot in ((me,attacker >> 8),(1-me,args[1])):
+        occupants = [c for c in data["cards"] if (c["player"],c["locate"]) == (player,slot)]
+        if data["counts"][player][slot]<1 or len(occupants)!=1 or occupants[0]["index"]!=0:
+            return False
+        unit = occupants[0]
+        if player==me and (not unit["face_up"] or not unit["card_id"]):
+            return False
+        if player!=me and (unit["card_id"]!=action.get("card_id") or bool(unit["card_id"])!=unit["face_up"]):
+            return False
+    return True
+
+
 def one_target(data, facts):
     """A required single target is still a native SELECT_CARD.
 
@@ -927,7 +961,11 @@ class Seat(md.Seat):
         proof, self.detach_confirmed = getattr(self,"detach_confirmed",None), None
         host = msg == wire.SELECT_CARD and not self.open.plan and xyz.choose_host(
             proof,now,self.facts,reader,convert,self.teller)
-        if k is None and not host and not (msg == wire.SELECT_CARD and not self.open.plan and one_target(now.data, self.facts)):
+        explicit = k is None and not host and msg == wire.SELECT_CARD and not self.open.plan and (
+            one_target(now.data,self.facts)
+            or self.teller.conversion_version>=7 and attack_target(
+                now.data,self.facts,self.said.get("frame",{}).get("board",{}).get("phase")))
+        if k is None and not host and not explicit:
             k = convert.settled(now.data, self.facts, msg)
         if continued is not None:
             index,self.open.disclosure = continued

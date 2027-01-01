@@ -9,10 +9,31 @@ from duelframe.layout import MESSAGES
 from duelframe.md.request import Read
 from duelframe.room import wire
 from duelframe.room.ask import Question
-from duelframe.room.seat import Seat, one_target
+from duelframe.room.seat import Seat, attack_target, one_target
 
 
 class SingleTarget(unittest.TestCase):
+    def test_attack_declaration_needs_exactly_one_opposing_zone(self):
+        for p in (0,1):
+            target = dict(api="target",args=[1-p,6,0,12],card_id=0)
+            counts = [[0]*18,[0]*18]
+            counts[p][4] = counts[1-p][6] = 1
+            cards = [dict(player=p,locate=4,index=0,face_up=True,card_id=222),
+                     dict(player=1-p,locate=6,index=0,face_up=False,card_id=0)]
+            data = dict(me=p,turn_player=p,prompt="WaitInput",subtype=8,actions=[target],
+                        cards=cards,counts=counts)
+            attack = ["BattleAttack",p | 4<<8,1-p,-1,0]
+            facts = dict(said=dict(text=222),log=[attack],ask=["WaitInput",8,49,2])
+            self.assertTrue(attack_target(data,facts,3))
+            self.assertFalse(attack_target(data,facts,4))
+            for change in (dict(ask=None),dict(log=[]),dict(log=[attack,["CardMove",0,0,0,0]]),
+                           dict(log=[["BattleAttack",p,1-p,6,0]]),dict(said=dict(text=163)),
+                           dict(resolving=1)):
+                self.assertFalse(attack_target(data,{**facts,**change},3))
+            for change in (dict(cards=[]),dict(joined=True),dict(actions=[target,target]),dict(turn_player=1-p),
+                           dict(actions=[dict(target,args=[p,6,0,12])])):
+                self.assertFalse(attack_target({**data,**change},facts,3))
+
     def scene(self,p=0):
         self.facts = dict(ask=["RunList",p,6,0], locked=[], resolving=None,
                           activating=dict(player=p, zone=2, now=[p,2,0], card=27, effect=9))

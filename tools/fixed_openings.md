@@ -44,3 +44,16 @@ python -m duelframe.opening run case-02 --out run-01 \
 - `server/deal.json` 含完整预设顺序，只交给测试服务器。`server/settings-fragment.json` 是 YgoMaster 的局域网测试配置片段，包含关闭开局洗牌、种子和硬币选择方。仅设置片段不能自动导入牌序或代替玩家选择先后手。
 - `library/` 和 `ydk/` 分别是跟随器和 SDK 的普通牌表。两边独立使用，均不包含测试指定的发牌次序。跟随器沿用正常的开局逻辑。
 - 两份牌表、双席录像、单席日志和运行结果均留在本地。不要将用例目录加入版本库，也不要把服务器文件打包到 Windows 客户端。测试入口只适合可信本地程序，不能作为运行不可信代码的沙箱。
+
+## 2027 年 1 月新卡回归
+
+在源码根目录使用更新后的本地规则数据、卡表和 SDK。下列命令用临时测试构筑跑 12 个固定起手，所有输出写入新的本地目录。
+
+```sh
+python -m tools.new_card_cases --out new-cards-01 --cards cards.cdb \
+  --game "$GAME" --wine "$WINE" --python "$WIN_PYTHON"
+```
+
+可重复使用 `--case` 只选部分场景。例如 `--case five-face-up --case four-face-up` 验证对方有五张或四张表侧卡时，盖放当回合能否发动神圣心灵防护罩。`banish-zero`、`banish-one`、`banish-many` 分别覆盖对方牌组有零张、一张和多张怪兽被里侧除外。
+
+卡号和预设操作只放在测试数据中。每个测试席位只读取自己的操作计划。先验证双方跟随和 SDK 记录直到终局，再核对关键连锁层、破坏数量和里侧除外的可见范围。通过这些用例不代表已验证所有效果分支或线上房间。
