@@ -509,6 +509,40 @@ def ordered(found, code):
     return out if len({k for k in out.values() if k is not None}) > 1 else {}
 
 
+def registration_source(script):
+    """Ignore a saved callback prototype only when it is never registered.
+
+    The guarded assignment ends initial_effect, copies the just-registered
+    effect and has no other use in this script. Leave all other clones for
+    the conservative single-description check.
+    """
+    if "STATUS_COPYING_EFFECT" not in script or ":Clone(" not in script or re.search(r"\[=*\[", script):
+        return script
+    found = re.search(
+        r"^\tc:RegisterEffect\((e[0-9]+)\)\n"
+        r"\tif not (s|c[0-9]+)\.(\w+) and not c:IsStatus\(STATUS_COPYING_EFFECT\) then\n"
+        r"(\t\t\2\.\3=\1:Clone\(\)\n)\tend\nend\s*$", script, re.M)
+    if not found:
+        return script
+    effect, owner, field, _ = found.groups()
+    marker = f"function {owner}.initial_effect(c)\n"
+    prefix, sep, body = script[:found.start()].partition(marker)
+    if (not sep or script.count(field) != 2 or script.count(".initial_effect(") != 1
+            or any(not line.startswith("--") for line in prefix.splitlines() if line.strip())
+            or any(len(re.findall(rf"\b{name}\s*\(", script)) != 1
+                   for name in ("RegisterEffect", "CreateEffect", "SetDescription", "Clone"))):
+        return script
+    lines = [line for line in body.splitlines() if not line.startswith("\t--")]
+    if not lines or lines[0] != f"\tlocal {effect}=Effect.CreateEffect(c)":
+        return script
+    setter = re.compile(rf"\t{effect}:Set(?:Description\(aux\.Stringid\(id,\d+\)\)"
+                        rf"|(?:Category|Type|Code|Property|Range|CountLimit|Condition|Cost|Target|Operation)"
+                        rf"\([\w.+,|]+\))")
+    if not all(setter.fullmatch(line) for line in lines[1:]):
+        return script
+    return script[:found.start(4)] + script[found.end(4):]
+
+
 def single_description(script, found):
     """Only use a single registration when the whole script agrees.
     A clone can change its description. A later operation or a shared
@@ -518,7 +552,7 @@ def single_description(script, found):
     number, effect = next(iter(found.items()))
     if effect["Description"] and effect["string"] is None:
         return {}
-    if re.search(r"\b(?:aux|Auxiliary)\.Enable\w+\(|:Clone\(", script):
+    if re.search(r"\b(?:aux|Auxiliary)\.Enable\w+\(|:Clone\(", registration_source(script)):
         return {}
     declarations = re.findall(r":SetDescription\(([^\n]+)\)", script)
     if any(x != effect["Description"] for x in declarations):
