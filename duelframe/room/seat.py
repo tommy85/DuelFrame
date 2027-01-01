@@ -18,7 +18,7 @@ from ..layout import MESSAGES
 from ..md import seat as md
 from ..md.request import LIST, words
 from ..md.view import BANISHED, DECK, GRAVE, HAND, PURPOSE
-from . import covered, resolution, wire, xyz, xyz_materials
+from . import covered, fusion, resolution, wire, xyz, xyz_materials
 from .ask import Question, follow, typed_group
 from .tell import Teller
 
@@ -832,6 +832,11 @@ class Seat(md.Seat):
                 proved.bottom(self, markers[0])
         if answer or events:
             controls = [e for e in events if e["name"] in (*md.TAKEN,*md.OTHER,"Gap","Stalled")]
+            if (answer or controls) and getattr(self.teller, "conversion_version", 0) >= 12:
+                self.teller.fusion_proof = (
+                    fusion.accepted(self.teller, self.now, self.standing.reader, self.facts)
+                    if self.submitted(answer, accepted, controls) else None
+                )
             if answer or controls:
                 self.xyz_source = None
                 if not self.submitted(answer,accepted,controls,kind="Picked"):
@@ -962,7 +967,13 @@ class Seat(md.Seat):
         proof, self.detach_confirmed = getattr(self,"detach_confirmed",None), None
         host = msg == wire.SELECT_CARD and not self.open.plan and xyz.choose_host(
             proof,now,self.facts,reader,convert,self.teller)
+        if (k is None and not host and msg == wire.SELECT_CARD and not self.open.plan
+                and self.facts.get("resolving") and getattr(self.teller, "conversion_version", 0) >= 12):
+            size = fusion.step(self.teller, reader, now, self.facts)
+            if size is not None:
+                now.data["fusion_size"] = size
         explicit = k is None and not host and msg == wire.SELECT_CARD and not self.open.plan and (
+            "fusion_size" in now.data or
             one_target(now.data,self.facts)
             or self.teller.conversion_version>=7 and attack_target(
                 now.data,self.facts,self.said.get("frame",{}).get("board",{}).get("phase")))

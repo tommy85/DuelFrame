@@ -19,7 +19,7 @@ from ..md.request import CANCEL, DIRECT, DUE, HAND, LINK, POSITIONS, SPECIAL, XY
 from ..md.view import ACTIVATE, ATTACK, EXTRA_DECK, LIMITS, NORMAL, NUMBERED, PURPOSE, SPOKEN, UNUSED, words
 from ..strings import FIRST, SYSTEM
 from ..traits import GROUP_HINT, TYPED
-from . import wire, xyz
+from . import fusion, wire, xyz
 from .field import PILES, spot
 from .deck_order import DeckOrder
 from .xyz_materials import Group as XyzGroup, MATERIAL as XYZ_MATERIAL
@@ -642,6 +642,7 @@ class Question:
         the choice is the first card, and then, if it goes on, another one with those picked shown (SELECT_UNSELECT_CARD)."""
         now, convert = self.now, self.convert
         rows, bounds = [k for k in range(len(self.ops)) if k not in (self.leave, self.finish)], now.data["selection"]
+        previous = self.places.copy() if now.data.get("fusion_size") else None
         if not convert.going:
             self.places.clear()
         if now.pendulum and not now.chosen and (now.pendulum == "hand" or "pendulum" in self.facts):
@@ -671,6 +672,8 @@ class Question:
         # follow the core's card_operation_sort. Their original MD indices
         # travel with them for the response and all later picks.
         rows, cards = self.ordered(rows, cards)
+        if previous is not None:
+            return fusion.materials(self, rows, cards, previous)
         if source := getattr(self,"resolution_source",None):
             if answer := source.question(self,rows,cards):
                 return answer

@@ -80,6 +80,46 @@ def target_and_tribute(game, cards):
             raise ValueError(f"unexpected SDK answers for seat {seat}")
 
 
+def fusion_evidence(game, case, cards):
+    from duelframe.md.seat import lookup
+    from duelframe.room import wire
+    spec = case["fusion"]
+    n = len(spec["moves"])
+    data = lookup()[0]
+    # Only the historical r3 fixture predates the shared operation.
+    # Missing output in a newly generated table must fail the test.
+    if data["source"]["scripts"] == "08d48c68492f94530dabca6f1ff1e971fa1d5ef15db1eb8e183b8de151fc05a8":
+        return
+    if data["system"].get(str(case["code"]),{}).get(str(spec["source"])) != 1169:
+        raise ValueError("missing shared fusion description")
+    for side, folder in enumerate("ab"):
+        journal, = (game.parent / folder).glob("*.jsonl.gz")
+        messages = [bytes.fromhex(m) for _, steps in record.parts(record.lines(journal))
+                    for step in steps for m in step.get("news", ())]
+        start = next(i for i,m in enumerate(messages)
+                     if m[0] == wire.CHAINING and int.from_bytes(m[1:5],"little") == case["code"])
+        stop = next(i for i,m in enumerate(messages[start:],start) if m[0] == wire.CHAIN_SOLVED)
+        batch = messages[start:stop]
+        if int.from_bytes(batch[0][-5:-1],"little") != 1169:
+            raise ValueError("wrong fusion activation description")
+        if not side:
+            questions = [m for m in batch if m[0] in (wire.SELECT_CARD,wire.SELECT_UNSELECT_CARD)]
+            if (len(questions) != n+1 or questions[0][0] != wire.SELECT_CARD
+                    or any(m[:7] != bytes([26,0,0,0,n,n,n-i]) or m[7+8*(n-i)] != i
+                           for i,m in enumerate(questions[1:]))):
+                raise ValueError("wrong native fusion questions or selected subset")
+        moves = [m for m in batch if m[0] == wire.MOVE and m[10] == wire.GRAVE]
+        visible = [m for m in batch if m[0] == wire.BECOME_TARGET]
+        reveals = [m for m in batch if m[0] == wire.CONFIRM_CARDS]
+        counts = [] if not side and spec.get("deck") else [spec["shown"]]
+        if ([int.from_bytes(m[1:5],"little") for m in moves] != spec["moves"]
+                or [m[3] for m in reveals] != counts or len(visible) != spec["visible"]
+                or any(batch.index(m) >= batch.index(moves[0]) for m in reveals+visible)
+                or not any(m[0] == wire.SPSUMMONING and int.from_bytes(m[1:5],"little") == spec["summon"]
+                           for m in batch)):
+            raise ValueError(f"incorrect material order or disclosure for seat {side}")
+
+
 def evidence(game, name, case, cards):
     if name == "target-and-tribute":
         return target_and_tribute(game, cards)
@@ -127,6 +167,8 @@ def evidence(game, name, case, cards):
                 moves = [r for r in rows if r[:3] == ["CardMove", 0, 30+player] and r[3] & 63 == 34+player]
                 if len(moves) != count or any(r[3] >> 14 or bool(r[4]) != (side == player) for r in moves):
                     raise ValueError(f"{name} seat {side}: incorrect hidden exits or visibility")
+    if "fusion" in case:
+        fusion_evidence(game, case, cards)
     if "native_banish" in case:
         from duelframe.room import wire
         from duelframe.room.scripts import scripts

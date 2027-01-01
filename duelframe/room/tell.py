@@ -16,7 +16,7 @@ from ..traits import INSPECT_EXTRA, NEGATE_ACTIVATION
 from ..md.request import ATTRIBUTES, LINK, RACES
 from ..md.seat import lookup
 from ..md.view import BANISHED, DECK, EXTRA_DECK, GRAVE, HAND, PENDULUM, TOKEN, place
-from . import wire
+from . import fusion, wire
 from .field import Card, Field, spot
 from .scripts import scripts
 from .selection import TopMenu, DeckSelector
@@ -89,6 +89,7 @@ class Teller:
         self.top_closed = False
         self.pending_shuffle = None
         self.deferred_decks = ()
+        self.fusion_proof = None
         self.deck_selector = None
         self.shown_hand = self.shown_selection = None
         self.before_search = None
@@ -148,6 +149,8 @@ class Teller:
             if self.closing and view != "HandShuffle" and not (view == "CardMove" and a >> 16 == RESOLVED):
                 self.close()
             if self.deck_selector and self.deck_selector.observe(self, k):
+                continue
+            if view == "CardMove" and a == 0 and fusion.payment(self, k):
                 continue
             if tell := getattr(self, view, None):
                 tell(k, a, b, c, card)
@@ -347,6 +350,7 @@ class Teller:
 
     def calm(self):
         """Nothing goes on into another phase."""
+        self.fusion_proof = None
         self.stop()
         self.arriving.clear()
         self.summon_source.clear()
@@ -1057,6 +1061,7 @@ class Teller:
         return self.cards.codes[text[0]] * 16 + text[1] - 2 if text and text[1] > 1 else 0
 
     def ChainSet(self, k, a, b, c, card):
+        self.fusion_proof = None
         self.attack_announced = False
         if c == 1:
             self.chain_cards.clear()
@@ -1136,6 +1141,7 @@ class Teller:
         self.over = c
 
     def ChainEnd(self, k, a, b, c, card):
+        self.fusion_proof = None
         self.flush_decks()
         self.before_search = None
         if k < len(self.rows) and getattr(self.rows[k], "public_return", None):
