@@ -408,10 +408,42 @@ class Question:
         # binding of each YGOPro response to the MD action and follow-up.
         return [row for _, row in sorted(zip(times, effects), key=lambda item: item[0])]
 
+    def by_location(self, op, rows):
+        """The core scans the hand for both sets, the field for turns,
+        and both in that order for normal summons. The MD display order
+        may differ from the sequence already reported on the wire.
+        """
+        t = self.tell
+        if len(rows) < 2 or t.conversion_version < 13:
+            return rows
+        addresses = []
+        for k, _, _ in rows:
+            code, slot = self.now.semantic[k][2:4]
+            if (not code or not slot or len(slot) != 3 or slot[0] != t.me
+                    or not all(type(v) is int and v >= 0 for v in slot)):
+                return rows
+            at = t.slots.get(tuple(slot))
+            if not at or at[0] != self.me:
+                return rows
+            p, zone, i, _ = at
+            if zone == wire.HAND and op in (SUMMON,SET,LAY) and slot[1] == HAND:
+                pile = t.field.piles[p,zone]
+                card = pile[i] if 0 <= i < len(pile) and slot[2] < len(pile) else None
+            elif zone == wire.MZONE and op in (SUMMON,TURN) and tuple(slot[1:]) == (i,0) and 0 <= i < 7:
+                card = t.field.zones.get((p,zone,i))
+            else:
+                return rows
+            if not card or card.code != self.base(code) or t.field.place(card) != at:
+                return rows
+            addresses.append((zone,i))
+        if len(set(addresses)) != len(rows):
+            return rows
+        return [row for _,row in sorted(zip(addresses,rows))]
+
     def idle(self):
         lists, effects, phases = [self.commands(op) for op in IDLE], self.idle_effects(), self.phases()
-        special = IDLE.index(SPECIAL)
-        lists[special] = self.by_registration(lists[special], summon=True)
+        for i,op in enumerate(IDLE):
+            lists[i] = self.by_registration(lists[i],summon=True) if op == SPECIAL else self.by_location(op,lists[i])
         self.say(wire.SELECT_IDLECMD, bytes([self.me]) + b"".join(map(self.listed, lists)) + self.listed(effects, "I", lambda k, text: (text,))
                  + bytes([BATTLE in phases, END in phases, 0]))
         return lambda r: self.command(r, [*lists, effects], {6: phases.get(BATTLE), 7: phases.get(END)})

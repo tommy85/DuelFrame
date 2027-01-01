@@ -9,7 +9,7 @@ from duelframe import Cards, catalog
 from duelframe.md.view import ACTIVATE
 from duelframe.md.request import SPECIAL
 from duelframe.room import record, wire
-from duelframe.room.ask import Question, Step
+from duelframe.room.ask import Question, Step, IDLE, SUMMON, TURN, SET, LAY
 from duelframe.room.field import Card, Field
 from duelframe.room.tell import Teller
 
@@ -46,6 +46,43 @@ class CommandOrder(unittest.TestCase):
         self.assertEqual(reply(struct.pack("<I",5)),(1,()))
         self.assertEqual(reply(struct.pack("<I",5 | 1<<16)),(0,()))
         self.assertEqual(reply(struct.pack("<I",7)),(2,()))
+
+    def test_native_hand_sequence_orders_commands_and_reverses_each_index(self):
+        for op in (SUMMON,SET,LAY):
+            with self.subTest(action=op):
+                q = self.make()
+                t = q.tell
+                hand = t.field.pile(t.me,13)
+                hand[:] = [Card(100),Card(101),Card(100)]
+                t.slots = {(1,13,i):t.field.place(hand[j]) for i,j in enumerate((2,0,1))}
+                q.ops = [op]*3
+                q.now.semantic = [(11,op,code,(1,13,i)) for i,code in enumerate((100,100,101))]
+                q.phases = lambda:{3:3}
+                answer = q.idle()
+                offset = 3 + IDLE.index(op)
+                self.assertEqual([struct.unpack_from("<I3B",q.messages[-1],offset+i*7) for i in range(3)],
+                                 [(100,0,2,0),(101,0,2,1),(100,0,2,2)])
+                for i,row in enumerate((1,2,0)):
+                    self.assertEqual(answer(struct.pack("<I",IDLE.index(op) | i<<16)),(row,()))
+                with patch.object(t,"conversion_version",12):
+                    self.assertEqual(q.idle()(struct.pack("<I",IDLE.index(op))),(0,()))
+                with patch.dict(t.slots,{(1,13,0):t.slots[1,13,1]}):
+                    self.assertEqual(q.by_location(op,q.commands(op)),q.commands(op))
+                hand[0].code = 99
+                self.assertEqual(q.by_location(op,q.commands(op)),q.commands(op))
+
+    def test_normal_summons_scan_hand_before_field_and_turns_only_scan_field(self):
+        q = self.make()
+        t = q.tell
+        for z in (3,1):
+            t.slots[1,z,0] = t.field.put(Card(100+z),1,z,1)
+        q.ops = [SUMMON]*3 + [TURN]*2
+        q.now.semantic = [(11,op,code,(1,z,0)) for op,(code,z) in zip(
+            q.ops,[(103,3),(101,1),(70368879,13),(103,3),(101,1)])]
+        answer = q.idle()
+        for op,expected in ((SUMMON,[2,1,0]),(TURN,[4,3])):
+            self.assertEqual([answer(struct.pack("<I",IDLE.index(op) | i<<16))[0]
+                              for i in range(len(expected))],expected)
 
     def test_steps_stay_with_each_effect_when_handlers_and_descriptions_reorder(self):
         q = self.make()
