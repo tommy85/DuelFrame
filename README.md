@@ -10,7 +10,7 @@ DuelFrame 把 Master Duel 中本方可见的对局转换为 YGOPro 的单席消�
 
 ## Windows 快速安装
 
-1. 在 [Releases](https://github.com/tommy85/DuelFrame/releases/latest) 下载 `DuelFrame-x64.msi`，双击安装后从桌面或开始菜单打开 DuelFrame。也可解压 `DuelFrame-Windows-x64.zip`，双击 `DuelFrame.exe`。请保留目录结构。
+1. 在 [Releases](https://github.com/tommy85/DuelFrame/releases/latest) 下载 `DuelFrame-x64.msi`，双击安装后从桌面或开始菜单打开 DuelFrame。`DuelFrame-Server.zip` 是部署推理服务用的源码包。
 2. 打开「连接设置」，填写推理服务地址，选择自己已有的离线规则引擎目录。该目录应包含 `masterduel_Data/Plugins/x86_64/duel.dll` 和配套的 `sim/Data/CardData`。程序会检查兼容版本。详情见[配置与构建](docs/windows.md)。
 3. 游戏中选好卡组。在 App 选择模式、先后攻和输出方式，检查连接，开始监听。确认就绪后手动进入第一局。鼠标模式在游戏退到后台时暂停，回到前台时自动接续。**按 F8 停止操作与后续匹配**，本局请手动接管。
 
@@ -51,7 +51,7 @@ python -c "import ladder_sdk, duelframe; print(ladder_sdk.__version__, duelframe
 
 SDK 1.9 系列保留卡号和原始效果描述编号。`MSG_MOVE` 固定长度的原因字置零，卡片查询移除 `QUERY_REASON` 和 `QUERY_REASON_CARD`。自行处理 YGOPro 训练录像时，先取得单席可见的消息，再用与推理端同一版本的 SDK 生成输入。1.9 使用 `public_message`。1.9.2 使用 `public_messages` 或每席独立的 `SeatHistory`，按输出重新计算标签位置。已经交给在线模型的消息无需再处理。
 
-SDK 1.9.2 的投影 5 按手牌格整理同批公开的手牌，保留每张卡的格号与重复次数。触发效果的 127 标志保留，普通连锁窗口的提示计数不影响响应行号。
+「投影 5」指 SDK 将单席消息整理成模型输入的第 5 版规则。SDK 1.9.2 默认使用这套规则，接入模型无需另开选项。它按手牌格整理同批公开的手牌，保留每张卡的格号与重复次数。触发效果的 127 标志保留，普通连锁窗口的提示计数不影响响应行号。
 
 首次接入时，用 [SDK 字段手册](https://github.com/tommy85/ygoagent-ladder/blob/sdk-v1.9.2/ladder_sdk/API.md) 核对输入、合法动作和返回格式。用 `python -m ladder_sdk check --offline --agent examples/sdk_policy.py` 验证单席录像，再按[接入指南](docs/ai-integration.md)检查各类决策。
 

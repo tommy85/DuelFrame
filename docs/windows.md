@@ -2,7 +2,7 @@
 
 ## Install the release
 
-Use a 64-bit Windows PC with .NET Framework 4.8. Download the [MSI or portable ZIP](https://github.com/tommy85/DuelFrame/releases/latest) and compare the file hash against the release checksums. Both formats include the 64-bit Python runtime and the local reader. The installer creates per-user desktop and Start menu shortcuts. It does not change PATH, install a service, modify the game or download packages at install time. A separate inference service runs the model. Agent Ladder and that service share [one SDK 1.9.2 release](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.2).
+Use a 64-bit Windows PC with .NET Framework 4.8. Download the [Windows MSI](https://github.com/tommy85/DuelFrame/releases/latest) and compare the file hash against the release checksums. The MSI includes the 64-bit Python runtime and the local reader. The installer creates per-user desktop and Start menu shortcuts. It does not change PATH, install a service, modify the game or download packages at install time. A separate inference service runs the model. Agent Ladder and that service share [one SDK 1.9.2 release](https://github.com/tommy85/ygoagent-ladder/releases/tag/sdk-v1.9.2).
 
 Close DuelFrame before upgrading. Run the newer MSI to replace an older installation. Windows Settings can uninstall the client. Logs, backups and user settings live separately under `%LOCALAPPDATA%\DuelFrame` by default.
 

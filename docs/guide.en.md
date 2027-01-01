@@ -35,7 +35,7 @@ Install the same SDK in the service, model, verification and export environments
 
 ## On Windows
 
-Download `DuelFrame-x64.msi` from the [latest release](https://github.com/tommy85/DuelFrame/releases/latest). Double-click to install for your Windows account and open DuelFrame from the desktop or Start menu. For portable use, extract the Windows ZIP and run `DuelFrame.exe`. Both packages include an isolated Python runtime, deck import, mouse controls and a read-only game reader. Keep the full folder together. The application starts the reader automatically. It needs no separate Python installation, Extra Hand checkout or MCP service.
+Download `DuelFrame-x64.msi` from the [latest release](https://github.com/tommy85/DuelFrame/releases/latest). Double-click to install for your Windows account and open DuelFrame from the desktop or Start menu. The installer includes an isolated Python runtime, deck import, mouse controls and a read-only game reader. The application starts the reader automatically. It needs no separate Python installation, Extra Hand checkout or MCP service.
 
 1. Select English in the app. Configure the local rule engine and the inference endpoint. Supply a compatible engine and matching card data locally. See the [build notes](windows.md).
 2. Select your deck in the game. Set the mode, preferred turn order and output method in the app. Check the connection before enabling input. The app transmits your main and extra deck for the game, without requiring an equivalent server-side YDK.
