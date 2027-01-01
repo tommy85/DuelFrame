@@ -109,7 +109,7 @@ def evidence(game, name, case, cards):
         if (chain != ([expected] * (1+repeats) if expected else [])
                 or chain != links("ChainEnd", case["code"])):
             raise ValueError(f"{name} seat {side}: wrong activation or resolution {chain}")
-        if name in ("highest-attack", "normal-only", "redirect-armor"):
+        if name in ("highest-attack", "normal-only", "redirect-armor", "redirect-with-target"):
             if not any(r[:3] == ["BattleAttack", 1, 0] for r in rows):
                 raise ValueError("attack declaration was not observed")
         if name in ("four-face-up", "five-face-up") and links("ChainSet", 14558127) != [2]:
@@ -122,6 +122,22 @@ def evidence(game, name, case, cards):
                 moves = [r for r in rows if r[:3] == ["CardMove", 0, 30+player] and r[3] & 63 == 34+player]
                 if len(moves) != count or any(r[3] >> 14 or bool(r[4]) != (side == player) for r in moves):
                     raise ValueError(f"{name} seat {side}: incorrect hidden exits or visibility")
+    if name in ("redirect-armor", "redirect-with-target"):
+        from duelframe.room import wire
+        from duelframe.room.scripts import scripts
+        with gzip.open(game) as f:
+            next(f)
+            widths = [len(r["frame"]["choices"]) for r in map(json.loads,f)
+                      if r.get("seat") == 0 and (r.get("facts") or {}).get("ask", [])[:2] == ["RunDialog", 6]]
+        if widths != [1 + int(name == "redirect-with-target")]:
+            raise ValueError("battle response menu did not match the fixture")
+        if str(case["code"]) in scripts().get("other_target", {}):
+            journal, = (game.parent / "b").glob("*.jsonl.gz")
+            messages = [bytes.fromhex(m) for _, steps in record.parts(record.lines(journal))
+                        for step in steps for m in step.get("news", ())]
+            hint = wire.say(wire.HINT, "2BI", wire.CHOSEN, 0, case["code"] * 16)
+            if messages.count(hint) != widths[0]-1:
+                raise ValueError("only a real battle option may be announced")
     if name == "four-face-up":
         journal, = (game.parent / "a").glob("*.jsonl.gz")
         expected = bytes.fromhex("0f00000101010000000001040001")

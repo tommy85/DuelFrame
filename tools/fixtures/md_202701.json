@@ -46,6 +46,11 @@
     "a": {"top":[3103067,69247929],"commands":[{"act":"SET","card":3103067},{"act":"SUMMON","card":69247929,"turn":3}],"yes":[{"card":3103067,"turn":2}],"options":[0]},
     "b": {"top":[43096270],"commands":[{"act":"SUMMON","card":43096270}],"battle":2}
   },
+  "redirect-with-target": {
+    "code": 3103067, "link": 1, "destruction": 1,
+    "a": {"top":[3103067,69247929],"commands":[{"act":"SET","card":3103067},{"act":"SUMMON","card":69247929,"turn":3}],"yes":[{"card":3103067,"turn":2}],"options":[0]},
+    "b": {"top":[10667321,89631139,43096270],"commands":[{"card":10667321},{"card":43096270,"act":"SUMMON"}],"picks":[89631139],"battle":2}
+  },
   "ancient": {
     "code": 30752324, "link": 1, "destruction": 0,
     "a": {"top":[30752324,43096270,69247929],"commands":[{"act":"SUMMON","card":69247929},{"card":30752324}],"options":[3],"yes":[{"msg":13}],"picks":[43096270]},

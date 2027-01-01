@@ -141,6 +141,11 @@ def _validate(blobs):
         and all(type(i) is int and 0 <= i < 16 for i in indices)
         and indices == sorted(set(indices)) for code, indices in deferred.items()),
         "invalid automatic shuffle metadata")
+    defaults = tables["room/asks.json"].get("other_target", {})
+    require(isinstance(defaults, dict) and all(
+        code.isascii() and code.isdecimal() and str(int(code)) == code and int(code) in codes
+        and type(index) is int and 0 <= index < 16 for code,index in defaults.items()),
+        "invalid battle option metadata")
     groups = tables["room/asks.json"].get("resolution_groups",{})
     require(isinstance(groups,dict), "invalid resolution group table")
     for code,entries in groups.items():

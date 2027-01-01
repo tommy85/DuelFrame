@@ -13,6 +13,8 @@ An addition is included only when the script publicly confirms that same complet
 "binary" links an operation's only SelectYesNo to the script's activation and question descriptions.
 "implicit_shuffle" identifies named operations which banish a group from the deck
 and leave the shuffle to the core when the operation returns.
+"other_target" identifies the default option of an attack response whose
+menu requires a target outside the pair of battling monsters.
 """
 
 from __future__ import annotations
@@ -321,6 +323,40 @@ def operation_body(script, path):
             return script[header.end():header.end()+token.start()]
 
 
+def other_target(code, script):
+    """A guarded SelectOption emits no hint if only the battling monsters exist."""
+    if "Duel.GetBattleMonster" not in script or "Duel.IsExistingTarget" not in script:
+        return None
+    clean = re.sub(r"--[^\n]*", "", script)
+    if (clean.count("SelectOption") != 1 or re.search(r"""["'\[\]{}]|SelectFromOptions|HINT_OPSELECTED""", clean)):
+        return None
+    found = [x for x in effects(clean) if ACTIVATABLE.search(x["Type"])]
+    if len(found) != 1 or found[0]["Code"] != "EVENT_ATTACK_ANNOUNCE":
+        return None
+    target = found[0]["Target"]
+    if not re.fullmatch(rf"(?:s|c{code})\.\w+", target):
+        return None
+    body = operation_body(clean, target)
+    if not body:
+        return None
+    # Check the data flow from the excluded pair to the guard. Do not
+    # treat a different filter, exclusion or fallback value as equivalent.
+    m = re.match(
+        r"\s*(?:if\s+chk\s*==\s*0\s+then\s+return\s+true\s+end\s+)?"
+        r"local\s+(?P<a>\w+),(?P<d>\w+)=Duel\.GetBattleMonster\([01]\)\s+"
+        r"local\s+(?P<g>\w+)=Group\.FromCards\((?P=a),(?P=d)\)\s+"
+        r"local\s+(?P<choice>\w+)=0\s+"
+        r"local\s+(?P<test>\w+)=Duel\.IsExistingTarget\(nil,tp,LOCATION_MZONE,LOCATION_MZONE,1,(?P=g)\)\s+"
+        r"if\s+(?P=test)\s+then\s+(?P=choice)=Duel\.SelectOption\(tp,aux\.Stringid\(id,(\d+)\),"
+        r"aux\.Stringid\(id,(\d+)\)\)\s+end\b",
+        re.sub(r"[ \t]*([,=])[ \t]*", r"\1", body))
+    if not m or len(set(m.groupdict().values())) != 5:
+        return None
+    first, second = map(int, m.groups()[-2:])
+    if first != second and max(first, second) < 16:
+        return first
+
+
 def implicit_shuffle(code, script):
     """Only direct group removals without scripted deck manipulation.
 
@@ -376,6 +412,7 @@ def main():
         named = {c: words for c, *words in db.execute("select id, " + ", ".join(f"str{k}" for k in range(1, 17)) + " from texts order by id")}
     table, words, counters, resolution, scripts = {}, {}, {}, {}, hashlib.sha256()
     binary_prompts, xyz, groups, deferred = {}, {}, {}, {}
+    other_targets = {}
     for path in sorted((a.project / "script").glob("c*.lua")):
         text = path.read_bytes()
         scripts.update(path.name.encode() + hashlib.sha256(text).digest())
@@ -388,6 +425,8 @@ def main():
             groups[int(code)] = group
         if code.isdigit() and (indices := implicit_shuffle(int(code),text)):
             deferred[int(code)] = indices
+        if code.isdigit() and (index := other_target(int(code),text)) is not None:
+            other_targets[int(code)] = index
         if code.isdigit() and (bounds := xyz_procedure(int(code),text)):
             xyz[int(code)] = bounds
         if code.isdigit() and (question := solving(int(code),text)):
@@ -403,8 +442,8 @@ def main():
                     words[text] = fits
     source = dict(cards=hashlib.sha256((a.project / "cards.cdb").read_bytes()).hexdigest(), scripts=scripts.hexdigest())
     lines = [",\n".join(f'  "{k}": {json.dumps(v)}' for k, v in sorted(rows.items()))
-             for rows in (table, words, counters, resolution, binary_prompts, xyz, groups, deferred)]
-    a.out.write_text('{"schema": "mirrorforce.room.asks/4",\n "source": %s,\n "asks": {\n%s\n },\n "words": {\n%s\n },\n "counters": {\n%s\n },\n "solving": {\n%s\n },\n "binary": {\n%s\n },\n "xyz": {\n%s\n },\n "resolution_groups": {\n%s\n },\n "implicit_shuffle": {\n%s\n }}\n'
+             for rows in (table, words, counters, resolution, binary_prompts, xyz, groups, deferred, other_targets)]
+    a.out.write_text('{"schema": "mirrorforce.room.asks/4",\n "source": %s,\n "asks": {\n%s\n },\n "words": {\n%s\n },\n "counters": {\n%s\n },\n "solving": {\n%s\n },\n "binary": {\n%s\n },\n "xyz": {\n%s\n },\n "resolution_groups": {\n%s\n },\n "implicit_shuffle": {\n%s\n },\n "other_target": {\n%s\n }}\n'
                      % (json.dumps(source), *lines), "utf8")
     print(len(table), "cards that ask,", sum(len({x[0] for x in v}) > 1 for v in table.values()), "with several strings,", len(words), "of them with words")
 

@@ -66,6 +66,7 @@ class Teller:
         self.arriving, self.summon_source = {}, {}
         self.closing = self.struck = False  # the chain has resolved, and its end is not told; in the damage step
         self.fight = ()  # the monsters that battle
+        self.attack_announced = False
         self.attached = set()  # the zones of materials told to be under the Xyz monster before Master Duel moves them
         self.over = 0  # the link that is over before Master Duel ends it
         self.skip = 0  # the row of the log up to which all is told
@@ -347,6 +348,7 @@ class Teller:
         self.extra_placing = None
         self.extra_group = self.extra_choice = None
         self.summoned, self.fight, self.resolving = 0, (), 0
+        self.attack_announced = False
 
     def concealed_exit(self, p, index, options):
         """A previously anonymous banished card is first revealed on
@@ -1050,6 +1052,7 @@ class Teller:
         return self.cards.codes[text[0]] * 16 + text[1] - 2 if text and text[1] > 1 else 0
 
     def ChainSet(self, k, a, b, c, card):
+        self.attack_announced = False
         if c == 1:
             self.chain_cards.clear()
             self.negated.clear()
@@ -2067,15 +2070,20 @@ class Teller:
 
     def BattleAttack(self, k, a, b, c, card):
         """c: the target's zone, 7 for none, -1 where it is still to be chosen."""
+        self.attack_announced = False
         attacker = self.field.on(a & 1, a >> 8)
         if c == -1 or not attacker:
             return
         self.stop()
         target = self.field.on(b, c) if c < 7 else None
         self.fight = attacker, target
+        self.attack_announced = (0 <= a >> 8 < 7 and b == 1-(a & 1)
+                                 and (c == 7 or 0 <= c < 7 and target is not None)
+                                 and target is not attacker)
         self.say(wire.ATTACK, "8B", *self.field.place(attacker), *(self.field.place(target) if target else (0, 0, 0, 0)))
 
     def strike(self):
+        self.attack_announced = False
         if not self.struck:
             self.say(wire.DAMAGE_STEP_START)
         self.struck = True
@@ -2181,6 +2189,26 @@ class Teller:
         if x and host:
             self.say(wire.EQUIP, "8B", *self.field.place(x), *self.field.place(host))
 
+    def forced_battle_option(self, k, owner, option, value):
+        """An attack response with no possible third monster has no
+        SelectOption in the native script. Keep the hint if uncertain."""
+        if (self.conversion_version < 10 or not self.attack_announced or not self.fight or self.struck or self.resolving
+                or self.phase != wire.PHASES[3]
+                or not self.pending_link or not 0 < k < len(self.rows)-1):
+            return False
+        p, zone, code, effect = self.pending_link
+        index = scripts().get("other_target", {}).get(str(code))
+        mid = option & 0xffff
+        if (index is None or value != code * 16 + index or p != owner or self.code(mid) != code
+                or not 7 <= zone < HAND):
+            return False
+        if (self.rows[k-1] != ["CardHappen", 1<<14 | zone<<1 | p, mid, effect<<16, mid]
+                or self.rows[k+1] != ["ChainSet", p*257, zone, 1, mid]):
+            return False
+        attacker, defender = self.fight
+        present = {x for (_, location, _), x in self.field.zones.items() if location == wire.MZONE}
+        return bool(attacker and present == ({attacker, defender} if defender else {attacker}))
+
     def RunDialog(self, k, a, b, c, card):
         """b: 4 an option was chosen, 5 a card declared, 6 a Type, 7 an Attribute. YGOPro tells it the other player alone."""
         if b == 5 and self.declaring and self.declaring[0] == a:
@@ -2190,6 +2218,8 @@ class Teller:
         kind, value = {4: (wire.CHOSEN, self.text(self.made[k])), 5: (wire.NAME, self.code(card)), 6: (wire.RACE, RACES.get(c, 0)),
                        7: (wire.ATTRIBUTE, ATTRIBUTES.get(c, 0))}.get(b, (0, 0))
         if value:
+            if b == 4 and self.forced_battle_option(k, a, c, value):
+                return
             self.say(wire.HINT, "2BI", kind, self.player(a), value)
 
     # The cards as they are ---------------------------------------------------------------------------------------------
