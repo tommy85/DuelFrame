@@ -1680,6 +1680,104 @@ import duelframe.shadow
             self.assertEqual(book.must(book.of[original]), None if resolved else kind)
             self.assertEqual(book.label(book.of[fresh[0]]), 21 if resolved else 0)
 
+    def test_full_mill_reserves_different_prior_exits_before_naming_the_group(self):
+        def scene():
+            s = Shadow.__new__(Shadow)
+            s.him, s.held, s.stay, s.released = 1,set(),{},{}
+            s.public = SimpleNamespace(shown={base.DECK: [{},{}]})
+            s.told,s.shown,s.stats = set(),{},collections.Counter()
+            s.card = s.real = lambda u: 33
+            s.name,s.reserved_order = Mock(),lambda: set()
+            s.pile = lambda *_: [5,7,9]
+            s.book = SimpleNamespace(card=lambda n:(33,1))
+            back = ["CardMove",0,33,31,33]
+            shuffle = ["DeckShuffle",1,0,0,0]
+            draw = ["CardMove",9<<16,31,27,0]
+            s.want = [back,shuffle,draw,back,back,shuffle,draw]
+            s.uids = [5,0,11,7,9,0,13]
+            s.cursor = len(s.want)
+            s.want.extend(["CardMove",0,31,16417+i*64,name] for i,name in enumerate((33,40,41)))
+            return s
+
+        for deck in ([5,7,9],[9,5,7],[7,9,5]):
+            s = scene()
+            s.exhausted_deck(deck,s.cursor,len(s.want))
+            self.assertEqual(s.released,{5:3,7:7})
+            self.assertEqual({call.args for call in s.name.call_args_list},{(5,base.MONSTER),(7,base.MONSTER)})
+        for issue in ("reused","released","missing","partial","position","shown","held","pin","owner","private"):
+            s = scene()
+            if issue=="reused": s.released[21] = 3
+            if issue=="released": s.released[5] = 1
+            if issue=="missing": s.uids[2] = 0
+            if issue=="partial": s.want.pop()
+            if issue=="position": s.want[-1][3] -= 64
+            if issue=="shown": s.shown[7] = 33
+            if issue=="held": s.held.add(7)
+            if issue=="pin": s.reserved_order = lambda: {9}
+            if issue=="owner": s.want[-1][2] = 30
+            if issue=="private": s.want[-1][4] = 0
+            before = s.released.copy()
+            s.exhausted_deck([5,7,9],s.cursor,len(s.want))
+            self.assertEqual(s.released,before,issue)
+            s.name.assert_not_called()
+
+    def test_stock_reusing_a_returned_instance_keeps_both_exits_consumed(self):
+        for full in (True,False):
+            s = Shadow.__new__(Shadow)
+            s.him,s.cursor,s.uids = 1,7,[7,5,0,11,5,0,13]
+            s.released,s.prior_exits = {5:4},{}
+            s.held,s.told,s.shown,s.stay,s.widened = set(),set(),{},{},set()
+            s.stats,s.reserved_order = collections.Counter(),lambda: set()
+            s.public = SimpleNamespace(shown={base.DECK:[{},{}],base.EXTRA:[{},{}]})
+            s.want = [["CardMove",0,33,31,33],["CardMove",0,33,31,33],
+                      ["DeckShuffle",1,0,0,0],["CardMove",0,31,33,33],
+                      ["CardMove",0,33,31,44],["DeckShuffle",1,0,0,0],
+                      ["CardMove",0,31,97,44],["CardMove",0,31,16417,40],
+                      ["CardMove",0,31,16481,33]]
+            s.book = SimpleNamespace(of=range(9),about=range(9),label=lambda n:s.want[n][4],
+                                     card=lambda n:(s.want[n][4],n))
+            cards = {7:33,5:44}
+            s.pile = lambda *_:[7,5]
+            s.card,s.name = cards.get,cards.__setitem__
+            s.real = lambda u: 33 if u==7 else (44 if s.released[u]==4 else 0)
+            s.stock(9 if full else 8)
+            self.assertEqual(cards,{7:33,5:40})
+            self.assertEqual(s.used_exits(),{4,7})
+            self.assertEqual([s.cutoff(5,n) for n in (3,4,6,7)],[0,4,4,7])
+            s.held.clear()
+            self.assertEqual(s.consumed_copies([7]),{})
+            self.assertFalse(s.available([7],base.DECK))
+
+    def test_post_exit_identity_does_not_rewrite_an_earlier_grave_slot(self):
+        import itertools
+        s = Shadow.__new__(Shadow)
+        work = ctypes.create_string_buffer(base.HIGH+1)
+        s.at, s.size = ctypes.addressof(work), ctypes.sizeof(work)
+        s.e,s.public,s.seat = SimpleNamespace(),SimpleNamespace(),SimpleNamespace()
+        s.names,s.stats,s.told,s.shown,s.held = [],collections.Counter(),set(),{},set()
+        s.serial,s.here,s.next,s.cursor,s.waiting,s.say = itertools.count(),0,0,1,None,None
+        s.uids,s.released = [5,5,0,11],{}
+        uid = 5
+        identity = base.IDS+8*uid
+        grave,deck = base.SLOTS[base.GRAVE][1],base.SLOTS[base.DECK][1]
+        s.forms = {i:(i.to_bytes(2,"little"),0) for i in (33,40,base.MONSTER)}
+        s.card = lambda u:int.from_bytes(work[base.IDS+8*u:base.IDS+8*u+2],"little")
+        work[identity:identity+2] = b"\x21\0"
+        work[grave:grave+4] = b"\x21\0\x01\x02"
+        early = s.keep()
+        work[deck:deck+4] = work[grave:grave+4]
+        work[grave:grave+4] = bytes(4)
+        s.cursor = 4
+        late = s.keep()
+        s.release(uid,4)
+        s.name(uid,base.MONSTER)
+        s.name(uid,40)
+        for _ in range(2):
+            s.back(early)
+            self.assertEqual((s.card(uid),work[grave:grave+4]),(33,b"\x21\0\x01\x02"))
+            s.back(late)
+            self.assertEqual((s.card(uid),work[deck:deck+4]),(40,b"\x28\0\x01\x02"))
+
     def test_an_empty_search_requires_a_distinct_observed_exit_for_each_returned_copy(self):
         s = Shadow.__new__(Shadow)
         s.him, s.held, s.stay, s.released = 1, set(), {}, {}

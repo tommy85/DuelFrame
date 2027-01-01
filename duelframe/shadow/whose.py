@@ -11,11 +11,27 @@ from .piles import current
 
 
 class Whose:
+    def cutoff(self, uid, n):
+        """The most recent hidden departure at or before this checkpoint."""
+        last = self.released.get(uid,0)
+        previous = getattr(self,"prior_exits",{}).get(uid,())
+        boundary = last if last <= n else 0
+        for row in previous:
+            if boundary < row <= n:
+                boundary = row
+        return boundary
+
+    def used_exits(self):
+        used = set(getattr(self,"released",{}).values())
+        for exits in getattr(self,"prior_exits",{}).values():
+            used.update(exits)
+        return used
+
     def way(self, uid, n=None):
         """The ledger's way that this card is on by the walk here, before row n: 0 if none."""
         n = self.cursor if n is None else n
-        cutoff = self.released.get(uid, 0)
-        row = max((r for r in self.binds[uid] if r < n and (n < cutoff or r >= cutoff) and self.uids[r] == uid), default=None)
+        cutoff = self.cutoff(uid,n)
+        row = max((r for r in self.binds[uid] if cutoff <= r < n and self.uids[r] == uid), default=None)
         return 0 if row is None else self.book.of[self.book.about[row]]
 
     def real(self, uid, n=None):
@@ -137,7 +153,7 @@ class Whose:
         deck = set(self.pile(*place_deck))
         if not deck.issuperset(cards):
             return {}
-        used = set(self.released.values())
+        used = self.used_exits()
         exits, returned, shuffled = {}, {}, -1
         for n in range(self.cursor):
             view, a, b, c, name = self.want[n]
@@ -167,6 +183,10 @@ class Whose:
     def release(self, uid, row):
         """End an old assignment in a hidden pile. The visible history up
         to the exit is immutable. Later observations name a new stay."""
+        old = self.released.get(uid)
+        if old and old != row:
+            self.prior_exits.setdefault(uid,set()).add(min(row,old))
+            row = max(row,old)
         self.released[uid] = row
         self.shown.pop(uid, None)
         self.told.discard(uid)
@@ -175,6 +195,44 @@ class Whose:
             self.held_by_row = {n:u for n,u in self.held_by_row.items() if u != uid}
         self.stats["copies already taken out of a hidden pile"] += 1
 
+    def exhausted_deck(self, deck, n, end):
+        """All remaining cards leave for the public graveyard together.
+
+        Reserve distinct exits for stale returns before allocating any
+        displayed row. The last return has the fewest possible later exits,
+        so retain it first. Never move an existing graveyard instance.
+        """
+        p = self.him
+        if len(deck)<2 or n+len(deck)>end:
+            return
+        rows = self.want[n:n+len(deck)]
+        start = place(rows[0][3])[2]
+        if any(r[:3]!=["CardMove",0,p | DECK<<1] or not r[4]
+               or r[3] != p | GRAVE<<1 | (start+i)<<6 | 1<<14 for i,r in enumerate(rows)):
+            return
+        if (len(set(deck))!=len(deck) or self.reserved_order() or self.public.shown[DECK][p]
+                or any(not u or u&1!=p or u in self.held or self.stay.get(u,-1)>=self.cursor
+                       or u in self.shown or not self.real(u) or self.real(u)!=self.card(u) for u in deck)
+                or any((r[0]=="CardMove" and any(place(a)[:2]==(p,DECK) for a in r[2:4]))
+                       or (r[0]=="DeckShuffle" and r[1]&1==p) for r in self.want[self.cursor:n])):
+            return
+        surplus = collections.Counter(map(self.card,deck))-collections.Counter(r[4] for r in rows)
+        if not surplus:
+            return
+        returns = {self.uids[i]:i for i in range(self.cursor) if self.want[i][0]=="CardMove"
+                   and place(self.want[i][3])[:2]==(p,DECK)}
+        stale = []
+        for name,count in surplus.items():
+            candidates = [u for u in deck if self.card(u)==name and u in returns
+                          and returns[u]>=self.released.get(u,0)]
+            if len(candidates)<count:
+                return
+            stale.extend(sorted(candidates,key=returns.get)[:count])
+        pairs = self.consumed_copies(stale)
+        for uid,exit_row in pairs.items():
+            self.release(uid,exit_row+1)
+            self.name(uid,MONSTER)
+
     def available(self, xs, zone, unseen=False):
         """When a required card is missing from a full pile, look for
         a returned copy that has since left under another UID. A card
@@ -182,6 +240,7 @@ class Whose:
         Deck cards are never interchangeable with those copies."""
         pile = self.him, zone
         possible = None
+        used = self.used_exits()
         for uid in xs:
             if uid in self.held or self.stay.get(uid, -1) >= self.cursor:
                 continue
@@ -194,7 +253,7 @@ class Whose:
                 view, _, src, _, cid = self.want[i]
                 if view != "CardMove" or place(src)[:2] != pile or self.uids[i] == uid or zone == EXTRA and src >> 14 & 1:
                     continue
-                if i + 1 in self.released.values():
+                if i + 1 in used:
                     continue
                 observed, w = self.book.card(i)
                 if (cid or observed) == card:
@@ -375,7 +434,7 @@ class Whose:
             n = first[w]
             if n >= self.cursor or not (uid := uids[n]) or uid & 1 != self.him:
                 continue
-            if n < self.released.get(uid, 0) <= self.cursor:
+            if n < self.cutoff(uid,self.cursor):
                 continue
             # A hidden exit may re-use a physical slot that once held a
             # known card. The old name ends at that exit, even if the new
@@ -511,6 +570,8 @@ class Whose:
                 continue
             if (p, z) not in piles:
                 piles[p, z] = [u for i, u in enumerate(self.pile(p, z)) if z != EXTRA or not self.e("DuelGetCardFace", p, z, i) & 255]
+                if z == DECK and view == "CardMove" and place(c)[:2] == (him,GRAVE):
+                    self.exhausted_deck(piles[p,z],n,end)
             # Both hidden piles assign an ordinal to each disclosure.
             # Another ordinal always needs a distinct instance, even
             # when an older copy of this name is in the same group.

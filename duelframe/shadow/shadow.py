@@ -115,6 +115,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         )  # the ledger; by row the unique id of its card here; the rows a card came with; cards that have their name by the log
         self.forms = {}  # by card how the memory has it
         self.released = {}  # UID -> last assignment before it left a hidden pile as an indistinguishable copy
+        self.prior_exits = {}  # earlier exits consumed by a UID that was returned again
         self.turned, self.stay = [], {}  # decks that were shuffled just now; cards that stay in his deck up to a row
         self.pushed = set()  # the rows of the log at which he is let use a card although the engine says no
         self.widened = set()  # those that tell of a card nobody knows, where the engine finds none: it may be any
@@ -216,8 +217,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         return p
 
     def back(self, p):
-        for uid, card in self.names[p.names :]:
-            self.rename(p.low, uid, card)
+        for uid, card, since in self.names[p.names :]:
+            if p.cursor >= since:
+                self.rename(p.low, uid, card)
         p.names = len(self.names)
         C.memmove(self.at, bytes(p.low), LOW)
         C.memmove(self.at + HIGH, p.high, len(p.high))
@@ -405,7 +407,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         if original is None and self.card(uid) == card:
             return
         self.stats["cards named"] += 1
-        self.names.append((uid, card))
+        # A UID reassigned after a hidden exit must still have its old
+        # identity in earlier snapshots, including public graveyard slots.
+        self.names.append((uid,card,self.cutoff(uid,self.cursor)))
         low = bytearray(C.string_at(self.at, LOW))
         self.rename(low, uid, card)
         C.memmove(self.at, bytes(low), LOW)

@@ -981,6 +981,7 @@ class Conditions(unittest.TestCase):
         s = self.s
         data = C.create_string_buffer(LOW)
         s.at, s.names, s.stats, s.say = C.addressof(data), [], Counter(), None
+        s.released,s.prior_exits = {},{}
         uid = 5
         s.forms = {mid: (mid.to_bytes(2, "little"), 0) for mid in (MONSTER, DISTINCT_MONSTER, TRAP)}
         s.card = lambda u: struct.unpack_from("<H", data, IDS + u * 8)[0]
@@ -992,7 +993,7 @@ class Conditions(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "after disclosure"):
                 checks.evaluate(s, {uid: DISTINCT_MONSTER}, reveal)
             self.assertEqual(s.card(uid), real)
-            self.assertEqual(s.names[-1], (uid, real))
+            self.assertEqual(s.names[-1], (uid, real, 0))
         struct.pack_into("<H", data, IDS + uid * 8, MONSTER)
         checks.evaluate(s, {uid: TRAP}, lambda: struct.pack_into("<H", data, IDS + uid * 8, DISTINCT_MONSTER))
         self.assertEqual(s.card(uid), DISTINCT_MONSTER)

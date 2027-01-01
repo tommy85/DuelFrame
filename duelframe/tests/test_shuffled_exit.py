@@ -66,6 +66,19 @@ class ShuffledExit(unittest.TestCase):
         self.assertEqual(s.released,{2:3})
         self.assertEqual(s.stats["hidden deck exits rebound after hand shuffle"],1)
 
+    def test_transferring_the_latest_exit_keeps_the_earlier_identity_boundary(self):
+        s = self.hand_history()
+        s.him, s.released, s.prior_exits = 0, {4:8}, {4:{3}}
+        s.want[4:8] = [["HandShuffle",0,0,0,0],["CardMove",0,26,30,0],
+                       ["DeckShuffle",0,0,0,0],["CardMove",9<<16,30,26,0]]
+        came = s.stack[-1].came
+        came[4:8] = [0,4,0,14]
+        s.rebound_release(4,2,4,came)
+        self.assertEqual(s.released,{2:8})
+        self.assertEqual(s.used_exits(),{3,8})
+        self.assertEqual([s.cutoff(4,n) for n in (2,3,6,8)],[0,3,3,3])
+        self.assertEqual([s.cutoff(2,n) for n in (6,8)],[0,8])
+
     def test_no_cutoff_transfer_without_a_hidden_return_and_separate_exit(self):
         for test in ("prior","future","zone","face","same","other","extra","collision","controller","later",
                      "wrong owner","not an exit","named","open hand"):
