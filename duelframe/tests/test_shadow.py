@@ -1189,6 +1189,7 @@ class Parts(unittest.TestCase):
     def test_a_tuner_has_to_be_both_disclosed_and_offered(self):
         s = Shadow.__new__(Shadow)
         s.him = 0
+        s.cursor, s.next, s.asked = 7, 0, [dict(end=10)]
         s.uid = lambda p, z, i: 44 if z == 4 else 22
         s.card = lambda u: u
         rows = [["CardMove", 0, 2, 32, 22], ["CardMove", 0, 8, 96, 44], ["CardMove", 3 << 16, 28, 2, 66]]
@@ -1197,6 +1198,11 @@ class Parts(unittest.TestCase):
             self.assertEqual(s.synchro_tuner(66, rows, choices), (0, 4, 0))
             self.assertIsNone(s.synchro_tuner(66, rows, choices[:1]))
             self.assertIsNone(s.synchro_tuner(66, rows[:-1], choices))
+            with patch.dict(s.asked[0], end=9):
+                self.assertIsNone(s.synchro_tuner(66, rows, choices))
+            s.next = 1
+            self.assertIsNone(s.synchro_tuner(66, rows, choices))
+            s.next = 0
             rows[0][4] = 44  # multiple printed Tuners
             self.assertIsNone(s.synchro_tuner(66, rows, choices))
 

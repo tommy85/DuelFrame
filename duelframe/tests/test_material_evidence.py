@@ -44,7 +44,32 @@ class Materials(unittest.TestCase):
 
     def synchro(self, zones, ends=()):
         with patch.object(rules, "SYNCHROS", {20}), patch.object(rules, "TUNERS", {21}):
-            return self.s.synchro_pair(20, self.pair, [(0, 2, 0), (0, 4, 0)], [(0, z, 0) for z in zones], list(ends))
+            return self.s.synchro_group(20, self.pair, [(0, 2, 0), (0, 4, 0)], [(0, z, 0) for z in zones], list(ends))
+
+    def test_synchro_roles_follow_live_tuners_and_the_complete_payment(self):
+        s = self.s
+        self.pair.insert(2, ["CardMove", 0, slot(4), slot(GRAVE, 4), 23])
+        def pick(z):
+            return [("DuelComDoCommand", 0, z, 0, 12)]
+        def menu(available, taken=()):
+            return s.synchro_group(20, self.pair, [(0,z,0) for z in available],
+                                    [(0,z,0) for z in taken], [])
+        with patch.object(rules, "SYNCHROS", {20}), patch.object(rules, "TUNERS", {22}):
+            s.e = lambda op,p,z: int(op == "DuelIsThisTunerMonster" and z in (0, 2))
+            self.assertEqual(menu([1, 2, 0]), [pick(0), pick(2)])
+            self.assertEqual(menu([0, 1]), [pick(0)])
+            self.assertEqual(menu([2, 3, 4], [0]), [pick(2)])
+            self.assertEqual(menu([4], [2, 0]), [pick(4)])
+            self.assertEqual(menu([1], [2]), [])
+            self.assertEqual(menu([3], [4, 2, 0]), [])
+            self.assertIsNone(menu([1], [1]))
+            with patch.dict(s.asked[0], end=5):
+                self.assertIsNone(menu([0, 1]))
+            self.pair[1][4] = 21
+            with patch.object(s, "card", lambda uid: 21 if uid in (2, 4) else 23):
+                self.assertEqual(menu([0, 2]), [pick(0), pick(2)])
+                with patch.dict(self.slots, {(0, 2, 0): 2}):
+                    self.assertIsNone(menu([0, 2]))
 
     def test_an_extra_material_cannot_appear_after_both_known_cards_were_selected(self):
         self.assertEqual(self.synchro([0]), [[("DuelComDoCommand", 0, 2, 0, 12)]])

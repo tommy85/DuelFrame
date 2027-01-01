@@ -3469,7 +3469,8 @@ class Rules:
         group = list(itertools.takewhile(lambda r: r[0] == "CardMove" and r[1] >> 16 & 255 == 0
                                          and r[4] and place(r[2])[1] < 7 and not place(r[2])[2]
                                          and place(r[3])[1] in (GRAVE, OUT), rows))
-        if len(group) < 2 or len(group) == len(rows):
+        if (len(group) < 2 or len(group) == len(rows) or self.next >= len(self.asked)
+                or self.cursor + len(group) >= self.asked[self.next]["end"]):
             return None
         summon = rows[len(group)]
         if (summon[0] != "CardMove" or summon[1] >> 16 & 255 != 3 or summon[4] != subject
@@ -3481,37 +3482,50 @@ class Rules:
             if slot in left and self.card(self.uid(*slot)) == tuners[0][4]:
                 return slot
 
-    def synchro_pair(self, subject, rows, left, taken, ends):
-        """Exactly two face-up materials left before this Synchro Summon.
-        A third monster cannot be paid to reconcile the same two exits.
+    def synchro_group(self, subject, rows, left, taken, ends):
+        """Use the public material exits and the current selection mask.
+
+        A monster may become a Tuner, or a printed Tuner may count as a
+        non-Tuner. Only the first selection assigns the Tuner role. Never
+        pay an unrelated monster to complete a publicly identified group.
         """
-        if (not subject or subject not in SYNCHROS or not 1 <= len(taken) <= 2 or len(rows) < 5
-                or self.next >= len(self.asked) or self.asked[self.next]["end"] < self.cursor + 5):
+        if (not subject or subject not in SYNCHROS or len(rows) < 5
+                or self.next >= len(self.asked)):
             return None
-        one, two, move, summon, success = rows[:5]
+        group = list(itertools.takewhile(lambda r: r[:2] == ["CardMove", 0], rows))
+        size = len(group)
+        if (not 2 <= size <= 7 or len(rows) < size + 3
+                or self.asked[self.next]["end"] < self.cursor + size + 3):
+            return None
+        move, summon, success = rows[size:size + 3]
         target, zone, depth = place(move[3])
         if (move[0] != "CardMove" or move[1] >> 16 & 255 != 3 or move[4] != subject
                 or place(move[2])[:2] != (self.him, EXTRA) or target != self.him or zone >= 7 or depth
                 or summon != ["RunSpSummon", move[3], 0, 0, subject]
                 or success[0] != "CutinSuccess" or success[1] & 1 != self.him or success[3:] != [0x805, subject]):
             return None
-        slots = set()
-        for r in (one, two):
+        slots = {}
+        for r in group:
             slot = place(r[2])
             p, z, i = slot
             if (r[0] != "CardMove" or r[1] or not r[4] or not r[2] >> 14 & 1
                     or p != self.him or z >= 7 or i or place(r[3])[1] not in (GRAVE, OUT)
                     or self.card(self.uid(*slot)) != r[4]):
                 return None
-            slots.add(slot)
-        if (len(slots) != 2 or len(set(taken)) != len(taken) or not set(taken) <= slots
-                or (one[4] in TUNERS) == (two[4] in TUNERS)):
+            slots[slot] = self.uid(*slot)
+        if (len(slots) != size or not all(slots.values()) or len(set(slots.values())) != size
+                or len(set(taken)) != len(taken) or not set(taken) <= slots.keys()):
             return None
-        if len(taken) == 2:
+        if len(taken) == size:
             return ends
-        slot = (slots - set(taken)).pop()
-        if slot in left:
-            return [[("DuelComDoCommand", *slot, 12)]]
+        available = [slot for slot in slots if slot in left and slot not in taken]
+        if not taken:
+            tuners = [slot for slot in available if self.e("DuelIsThisTunerMonster", *slot[:2]) & 255]
+            # Only a choice of roles can change which other materials
+            # remain eligible. Public movement order breaks ties.
+            if tuners:
+                return [[("DuelComDoCommand", *slot, 12)] for slot in tuners]
+        return [[("DuelComDoCommand", *slot, 12)] for slot in available[:1]]
 
     def ritual_pile(self, subject, rows, left, taken):
         """An Equip leaves with the Tributed monster. The remaining
@@ -5178,10 +5192,10 @@ class Rules:
                 return [do(*there[slot], 12)]
             if a == 8 and ends and self.paid_grave_group(rows, taken):
                 return ends
+            if a == 8 and (group := self.synchro_group(b, rows, left, taken, ends)) is not None:
+                return group
             if a == 8 and not taken and (tuner := self.synchro_tuner(b, rows, left)):
                 return [do(*there[tuner], 12)]
-            if a == 8 and (pair := self.synchro_pair(b, rows, left, taken, ends)) is not None:
-                return pair
             if a == 8 and (header := self.ritual_pile(b, rows, left, taken)):
                 return [do(*there[header], 12)]
             if a == 8 and (slot := self.tribute_member(rows, left, taken) or self.ritual_member(rows, left, b)):
