@@ -137,6 +137,95 @@ def promoted(s,start,at,source,targets):
     return not done or pile[-len(done):]==done
 
 
+def current_interval(s):
+    """Only use the log already delivered with this seat's current prompt."""
+    if s.next >= len(s.asked):
+        return None
+    q = s.asked[s.next]
+    end = q["end"]
+    if not q.get("said") or not 0 <= s.cursor < end <= len(s.want):
+        return None
+    packet = q["said"][0]
+    facts = packet["facts"]
+    start = facts.get("log_at")
+    if (type(start) is int and 0 <= start <= s.cursor and facts.get("log") == s.want[start:end]
+            and facts.get("ask") == q["ask"] and packet["frame"]["board"].get("my_player") == s.me):
+        return facts, end
+
+
+def grave_activation(s, item):
+    """The only offered trigger matches the published effect, grave arrival
+    and next link. Declining it would lose that trigger window."""
+    at,p = s.cursor,s.him
+    if (s.waiting != ("RunList",p,39,0,p) or s.e.waiting != s.waiting
+            or s.public.said != dict(text=403,mix=[]) or s.public.chain or s.public.resolving
+            or s.public.activating or s.public.locked or item[2]!=GRAVE
+            or not (proof := current_interval(s))):
+        return False
+    facts,end = proof
+    action = s.want[at]
+    slot = place(action[1])
+    mid,effect = item[0],(item[3]>>16)+1
+    if (not mid or item[3]&65535!=mid or effect<2 or slot[:2]!=(p,GRAVE) or action[1]>>14!=1
+            or action != ["CardHappen",action[1],mid,effect<<16,mid]):
+        return False
+    refs = []
+    source = member(s,at,slot,refs)
+    if (not source or source.uid!=item[1] or source.name!=mid
+            or [r for r in facts.get("pile_refs",()) if r[0]==at]!=refs):
+        return False
+    close,targets = at+1,[]
+    while close<end and s.want[close][0]=="CardLockon":
+        _,owner,z,kind,name = s.want[close]
+        if owner not in (0,1) or not 0<=z<HAND or kind or name:
+            return False
+        targets.append((owner,z,0))
+        close += 1
+    if (close>=end or s.want[close]!=["ChainSet",257*p,GRAVE,1,mid]
+            or not registered_slots(s,close,end,facts,slot,targets,effect)):
+        return False
+    # A completed link has its own public execution record. A live
+    # receipt must refer to the exact slot after activation. A later
+    # move or promotion requires more evidence than this prompt supplies.
+    if any(r[0]=="ChainEnd" and r[3]==1 for r in s.want[close+1:end]):
+        return True
+    return end==close+1 and facts["chain"][0].get("now")==list(slot)
+
+
+def highlighted_exit(s, offered):
+    """A single highlighted field card immediately destroyed during this
+    resolution identifies the choice before any later link is evaluated."""
+    at,p = s.cursor,s.him
+    if (s.public.activating or s.public.locked or not (link := resolving_link(s.public,p))
+            or s.waiting != ("WaitInput",9,link[3],-1,p) or s.e.waiting!=s.waiting
+            or s.public.said!=dict(text=1,mix=[[1,113],[8,1]])
+            or not (proof := current_interval(s)) or at+2>proof[1]):
+        return None
+    lock,move = s.want[at:at+2]
+    _,side,z,_,_ = lock
+    if (lock!=["CardLockon",side,z,1,0] or side not in (0,1) or not 0<=z<7
+            or move[:3]!=["CardMove",6<<16,1<<14 | side | z<<1]
+            or place(move[3])[:2]!=(side,GRAVE) or move[3]>>14!=1 or not move[4]):
+        return None
+    # The next ChainEnd must still belong to the resolving layer.
+    _,end = proof
+    close = next((r for r in s.want[at+2:end]
+                  if r[0] in ("ChainRun","ChainSet","ChainEnd","PhaseChange","TurnChange")),None)
+    if close != ["ChainEnd",*link]:
+        return None
+    slot = side,z,0
+    if (offered.get(slot)!=slot or not (uid:=s.uid(*slot)) or s.card(uid)!=move[4]
+            or not s.e("DuelGetCardFace",*slot)&255):
+        return None
+    # A controlled monster is sent to its owner's grave. A destination
+    # other than the next open slot cannot certify this instance.
+    owner = uid & 1
+    size = s.e("DuelGetCardNum",owner,GRAVE)
+    if owner!=side or not 0<=size<255 or place(move[3])!=(owner,GRAVE,size):
+        return None
+    return slot
+
+
 def optional_activation(s, uid, mix):
     """The card was activated from hand or flipped. Its own effect is optional.
     Public targets declared before this same link prove it was used.

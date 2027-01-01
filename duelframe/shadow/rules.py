@@ -5263,6 +5263,10 @@ class Rules:
                 if transfer := observed_values.paired_selection(self,there):
                     self.stats["level order from subsequent public materials"] += 1
                     return observed_values.ordered(self,transfer,[do(*slot,12) for slot in there.values()])
+            if (a==9 and c==-1 and not taken and rows and rows[0][0]=="CardLockon"
+                    and (slot:=declared.highlighted_exit(self,there))):
+                self.stats["resolution target bound by field exit"] += 1
+                return [do(*slot,12)]
             if a == 9 and not taken and (target := self.newly_negated(rows)) in there:
                 return [do(*there[target], 12)]
             if (a == 9 and not taken and rows and rows[0][0] == "CardMove"
@@ -5912,6 +5916,10 @@ class Rules:
                 None,
             )
             give = lambda k: d.submit(e, view, b, dict(api="list", args=[k]))
+            if (stop and b==39 and n==0 and k==0 and len(xs)==1 and low==high==1
+                    and declared.grave_activation(self,xs[0])):
+                self.stats["trigger bound by grave arrival and link"] += 1
+                return [give(0)]
             if self.public.said["text"] == 276:
                 # A copied effect is identified by its displayed effect
                 # text. Its physical source can be a different card.

@@ -8,6 +8,97 @@ from duelframe.shadow import engine as d, targets
 from duelframe.shadow.shadow import Shadow
 
 
+class PublicResolution(unittest.TestCase):
+    def scene(self, p=0, grave=True):
+        s = Shadow.__new__(Shadow)
+        s.him,s.me,s.next,s.cursor = p,1-p,0,0
+        self.slot = (1-p,2,0)
+        self.cards = {2+p:71,4+p:71,9-p:87}
+        s.card = self.cards.get
+        s.pile = lambda side,z:[2+p,4+p] if (side,z)==(p,16) else []
+        s.uid = lambda side,z,i: (s.pile(side,z)[i] if (side,z)==(p,16)
+                                  else 9-p if (side,z,i)==self.slot else 0)
+        s.e = Mock(side_effect=lambda fn,*args:2 if fn=="DuelGetCardNum" else 1)
+        s.seat = Obj(stays={2+p:(1,p,16,71),4+p:(2,p,16,71)})
+        s.arrivals = Obj(by_row={0:s.seat.stays[4+p]})
+        s.public = Obj(chain=[],locked=[],activating=None,resolving=None)
+        self.item = [71,4+p,16,71 | 11<<16,136,0]
+        if grave:
+            s.waiting = s.e.waiting = ("RunList",p,39,0,p)
+            s.public.said = dict(text=403,mix=[])
+            s.want = [["CardHappen",16480+p,71,12<<16,71],["CardLockon",1-p,2,0,0],
+                      ["ChainSet",257*p,16,1,71]]
+            chain = [dict(player=p,zone=16,number=1,card=71,effect=12,state=0,
+                          now=[p,16,1],targets=[list(self.slot)])]
+        else:
+            s.waiting = s.e.waiting = ("WaitInput",9,71,-1,p)
+            s.public.said = dict(text=1,mix=[[1,113],[8,1]])
+            s.public.chain = [dict(player=p,zone=13,number=1,card=71,effect=11,state=1)]
+            s.public.resolving = 1
+            s.want = [["CardLockon",1-p,2,1,0],["CardMove",6<<16,16388+1-p,16544+1-p,87],
+                      ["ChainEnd",257*p,13,1,71]]
+            chain = []
+        ask = ["RunDialog",4,1,3]
+        self.f = dict(log_at=0,log=s.want,ask=ask,chain=chain,pile_refs=[[0,2]] if grave else [])
+        self.b = dict(my_player=1-p)
+        s.asked = [dict(end=3,ask=ask,said=[dict(frame=dict(board=self.b),facts=self.f)])]
+        return s
+
+    def test_only_a_verified_trigger_removes_the_pass_from_the_real_menu(self):
+        s = self.scene()
+        s.whose,s.stats,s.stack = lambda n:0,Counter(),[]
+        s.e.list.return_value = dict(multi=False,min=1,max=1,items=[self.item])
+        s.items = lambda:[self.item]
+        choose = d.submit(s.e,"RunList",39,dict(api="list",args=[0]))
+        decline = d.submit(s.e,"RunList",39,dict(api="pass",args=[]))
+        self.assertEqual(s.ways(),[choose])
+        self.f["chain"][0]["now"] = [0,16,0]
+        self.assertEqual(s.ways(),[choose,decline])
+
+    def test_trigger_needs_this_arrival_and_link_not_another_copy(self):
+        for p in (0,1):
+            s = self.scene(p)
+            self.assertTrue(targets.grave_activation(s,self.item))
+            self.assertFalse(targets.grave_activation(s,[71,p+2,*self.item[2:]]))
+            self.assertFalse(targets.grave_activation(s,[*self.item[:3],71 | 12<<16,136,0]))
+            s.want.extend([["ChainRun",*s.want[2][1:]],["ChainEnd",*s.want[2][1:]]])
+            self.f["chain"] = []
+            s.asked[0]["end"] += 2
+            self.assertTrue(targets.grave_activation(s,self.item))
+            s.want[-1][-1] += 1
+            self.assertFalse(targets.grave_activation(s,self.item))
+
+    def test_unrelated_or_partial_trigger_retains_pass(self):
+        s = self.scene()
+        for obj,k,bad in ((self.f,"pile_refs",[]),(self.b,"my_player",0),(s.want[0],3,0),
+                          (s.want[1],3,1),(s.want[2],3,2),(self.f["chain"][0],"targets",[]),
+                          (self.f["chain"][0],"now",[0,16,0]),(self.f["chain"][0],"now",[0,16,90]),
+                          (s.asked[0],"end",2),(self.f,"log_at",1),(s.public.said,"text",402)):
+            old,obj[k] = obj[k],bad
+            self.assertFalse(targets.grave_activation(s,self.item),k)
+            obj[k] = old
+
+    def test_resolution_needs_same_highlight_exit_and_source(self):
+        for p in (0,1):
+            s = self.scene(p,grave=False)
+            offered = {self.slot:self.slot,(p,2,0):(p,2,0)}
+            self.assertEqual(targets.highlighted_exit(s,offered),self.slot)
+            for obj,k,bad in ((self.f,"log_at",1),(self.b,"my_player",p),(s.want[0],2,3),
+                              (s.want[0],3,0),(s.want[1],2,16390+1-p),(s.want[1],4,0),
+                              (s.want[1],1,0),(s.want[1],3,16416+1-p),(s.want[1],3,16544+p),
+                              (s.want[1],3,16416+1-p+(90<<6)),(s.want[2],3,2),(s.public.chain[0],"state",2),
+                              (s.public.said,"mix",[[1,113],[8,2]]),(s.asked[0],"end",2)):
+                old,obj[k] = obj[k],bad
+                self.assertIsNone(targets.highlighted_exit(s,offered),k)
+                obj[k] = old
+            self.assertIsNone(targets.highlighted_exit(s,{}))
+            self.cards[8+p] = 87
+            with patch.object(s,"uid",return_value=8+p):
+                self.assertIsNone(targets.highlighted_exit(s,offered))
+            self.cards[9-p] += 1
+            self.assertIsNone(targets.highlighted_exit(s,offered))
+
+
 class OptionalActivation(unittest.TestCase):
     def scene(self, p=0, flip=False, grave=False):
         s = Shadow.__new__(Shadow)
