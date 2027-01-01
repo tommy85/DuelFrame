@@ -777,6 +777,7 @@ class Seat(md.Seat):
             # Settling the final receipt can complete a sort before the tail.
             news += self.news() + closing
         else:
+            news += tell.take_deck_shuffles()
             news += self.final_time(tell, board)
         news += [wire.say(wire.LPUPDATE, "Bi", tell.player(p), lp)
                  for p, lp in enumerate(board.get("lp") or tell.lp) if lp != tell.lp[p]]

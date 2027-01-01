@@ -11,6 +11,8 @@ that ask with several. "counters" has YGOPro's number of the counters a card has
 An addition is included only when the script publicly confirms that same complete group.
 "xyz" holds the required level and the minimum and maximum material count of a standard Xyz procedure.
 "binary" links an operation's only SelectYesNo to the script's activation and question descriptions.
+"implicit_shuffle" identifies named operations which banish a group from the deck
+and leave the shuffle to the core when the operation returns.
 """
 
 from __future__ import annotations
@@ -299,6 +301,72 @@ def xyz_procedure(code, script):
         return [level, minimum, maximum]
 
 
+def operation_body(script, path):
+    """Accept only a named function with a plain header and nested if blocks."""
+    name = path.split(".")[-1]
+    if len(re.findall(rf"\bfunction\s+(?:\w+\.)?{name}\s*\(|\b{name}\s*=(?!=)", script)) != 1:
+        return None
+    header = re.search(rf"^function {re.escape(path)}\([\w, \t]*\)[ \t\r]*\n", script, re.M)
+    if not header:
+        return None
+    depth = 0
+    for token in re.finditer(r"\b(?:function|while|do|for|repeat|until|if|end)\b", script[header.end():]):
+        if token[0] == "if":
+            depth += 1
+        elif token[0] != "end":
+            return None
+        elif depth:
+            depth -= 1
+        else:
+            return script[header.end():header.end()+token.start()]
+
+
+def implicit_shuffle(code, script):
+    """Only direct group removals without scripted deck manipulation.
+
+    A script can request an immediate shuffle, disable the ordinary one,
+    or call another operation. Do not infer timing in those cases.
+    """
+    if "Duel.Remove(" not in script or "POS_FACEDOWN" not in script or re.search(r"\[=*\[", script):
+        return []
+    clean = re.sub(r"--[^\n]*", "", script)
+    if re.search(r"""["']|Shuffle|ReverseDeck|\bDuel\s*(?:=|\[)|\blocal\s+Duel\b|\bDuel\.\w+\s*=""", clean):
+        return []
+    found = [x for x in effects(clean) if ACTIVATABLE.search(x["Type"])]
+    out = []
+    for x in found:
+        index = x["string"]
+        op = re.fullmatch(rf"(s|c{code})\.(\w+)", x["Operation"])
+        if (not op or type(index) is not int or not 0 <= index < 16
+                or not re.fullmatch(r"aux\.Stringid\(id,\s*\d+\)", x["Description"])
+                or sum(e["string"] == index for e in found) != 1):
+            continue
+        body = operation_body(clean, op[0])
+        if not body:
+            continue
+        calls = set(re.findall(r"\b([\w.:]+)\s*\(", body))
+        for selected in re.findall(r"\blocal (\w+)\s*=\s*Duel\.SelectMatchingCard\(", body):
+            calls.discard(selected + ":GetFirst")
+        if (calls - {"Duel.GetTurnPlayer", "Duel.GetMatchingGroup", "Duel.Remove", "Duel.Destroy",
+                     "Duel.BreakEffect", "Duel.GetLocationCount", "Duel.IsExistingMatchingCard",
+                     "Duel.SelectYesNo", "Duel.SelectMatchingCard", "Duel.Hint", "Duel.HintSelection",
+                     "Duel.SpecialSummon", "aux.NecroValleyFilter", "aux.Stringid", "e:GetHandler",
+                     "if", "and", "or", "not"}
+                or re.search(r"[{}\[\]]|\)\s*\(", body)):
+            continue
+        groups = re.findall(r"\blocal (\w+)\s*=\s*Duel\.GetMatchingGroup\((?:Card\.\w+|nil),\s*\w+,"
+                            r"\s*LOCATION_DECK\s*,\s*0\s*,[^()\n]*\)", body)
+        removed = re.findall(r"\bDuel\.Remove\((\w+),\s*POS_FACEDOWN,\s*REASON_EFFECT(?:,\s*\w+)?\)", body)
+        if (not groups or sorted(groups) != sorted(removed) or len(set(groups)) != len(groups)
+                or body.count("LOCATION_DECK") != len(groups) or body.count("Duel.Remove") != len(removed)
+                or any(len(re.findall(rf"\b{v}\b", body)) != 2 + len(re.findall(rf"#\s*{v}\b", body))
+                       or body.index(f"Duel.Remove({v},") < re.search(rf"\blocal {v}\s*=", body).start()
+                       for v in groups)):
+            continue
+        out.append(index)
+    return sorted(out)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("project", type=Path)
@@ -307,7 +375,7 @@ def main():
     with sqlite3.connect(f"file:{a.project / 'cards.cdb'}?mode=ro&immutable=1", uri=True) as db:
         named = {c: words for c, *words in db.execute("select id, " + ", ".join(f"str{k}" for k in range(1, 17)) + " from texts order by id")}
     table, words, counters, resolution, scripts = {}, {}, {}, {}, hashlib.sha256()
-    binary_prompts, xyz, groups = {}, {}, {}
+    binary_prompts, xyz, groups, deferred = {}, {}, {}, {}
     for path in sorted((a.project / "script").glob("c*.lua")):
         text = path.read_bytes()
         scripts.update(path.name.encode() + hashlib.sha256(text).digest())
@@ -318,6 +386,8 @@ def main():
             counters[int(code)] = [x.pop() if len(x) == 1 else 0 for x in kinds]
         if code.isdigit() and (group := resolution_groups(int(code),text)):
             groups[int(code)] = group
+        if code.isdigit() and (indices := implicit_shuffle(int(code),text)):
+            deferred[int(code)] = indices
         if code.isdigit() and (bounds := xyz_procedure(int(code),text)):
             xyz[int(code)] = bounds
         if code.isdigit() and (question := solving(int(code),text)):
@@ -333,8 +403,8 @@ def main():
                     words[text] = fits
     source = dict(cards=hashlib.sha256((a.project / "cards.cdb").read_bytes()).hexdigest(), scripts=scripts.hexdigest())
     lines = [",\n".join(f'  "{k}": {json.dumps(v)}' for k, v in sorted(rows.items()))
-             for rows in (table, words, counters, resolution, binary_prompts, xyz, groups)]
-    a.out.write_text('{"schema": "mirrorforce.room.asks/4",\n "source": %s,\n "asks": {\n%s\n },\n "words": {\n%s\n },\n "counters": {\n%s\n },\n "solving": {\n%s\n },\n "binary": {\n%s\n },\n "xyz": {\n%s\n },\n "resolution_groups": {\n%s\n }}\n'
+             for rows in (table, words, counters, resolution, binary_prompts, xyz, groups, deferred)]
+    a.out.write_text('{"schema": "mirrorforce.room.asks/4",\n "source": %s,\n "asks": {\n%s\n },\n "words": {\n%s\n },\n "counters": {\n%s\n },\n "solving": {\n%s\n },\n "binary": {\n%s\n },\n "xyz": {\n%s\n },\n "resolution_groups": {\n%s\n },\n "implicit_shuffle": {\n%s\n }}\n'
                      % (json.dumps(source), *lines), "utf8")
     print(len(table), "cards that ask,", sum(len({x[0] for x in v}) > 1 for v in table.values()), "with several strings,", len(words), "of them with words")
 

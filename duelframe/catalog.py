@@ -134,6 +134,13 @@ def _validate(blobs):
         code in ranks and isinstance(bounds,list) and len(bounds)==3 and all(type(x) is int for x in bounds)
         and 0 < bounds[0] == ranks[code] and 2 <= bounds[1] <= 7 and bounds[1] <= bounds[2] <= 255
         for code,bounds in xyz.items()), "invalid standard Xyz procedure")
+    deferred = tables["room/asks.json"].get("implicit_shuffle", {})
+    require(isinstance(deferred, dict) and all(
+        code.isascii() and code.isdecimal() and str(int(code)) == code and int(code) in codes
+        and isinstance(indices, list) and 1 <= len(indices) <= 16
+        and all(type(i) is int and 0 <= i < 16 for i in indices)
+        and indices == sorted(set(indices)) for code, indices in deferred.items()),
+        "invalid automatic shuffle metadata")
     groups = tables["room/asks.json"].get("resolution_groups",{})
     require(isinstance(groups,dict), "invalid resolution group table")
     for code,entries in groups.items():

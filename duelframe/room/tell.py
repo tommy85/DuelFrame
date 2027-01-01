@@ -87,6 +87,7 @@ class Teller:
         self.top_menu = self.top_choice = self.repeated_top = None
         self.top_closed = False
         self.pending_shuffle = None
+        self.deferred_decks = ()
         self.shown_hand = self.shown_selection = None
         self.before_search = None
 
@@ -132,6 +133,8 @@ class Teller:
             if k < self.skip or k == emitted:
                 continue
             self.skip = k + 1
+            if self.deferred_decks and not self.before_shuffle_boundary(view, b, c):
+                self.flush_decks()
             if view not in ("Idle","CardLockon"):
                 self.shown_hand = None
                 self.top_menu = self.top_choice = None
@@ -144,6 +147,8 @@ class Teller:
                 self.close()
             if tell := getattr(self, view, None):
                 tell(k, a, b, c, card)
+        if final:
+            self.flush_decks()
         self.close()
         self.top_menu = self.top_choice = None  # only the interval immediately after the list
         self.top_closed = False
@@ -1123,6 +1128,7 @@ class Teller:
         self.over = c
 
     def ChainEnd(self, k, a, b, c, card):
+        self.flush_decks()
         self.before_search = None
         if k < len(self.rows) and getattr(self.rows[k], "public_return", None):
             from .deck_order import public_return
@@ -1936,6 +1942,8 @@ class Teller:
             rows = self.run(k, lambda row: row[3] == c and (c != 2 or row[1] == a)
                             and getattr(row,"blind_display",None) == display
                             and getattr(row,"selected_display",None) == selected)
+        if self.deferred_decks and any(row[2] & 255 == DECK for row in rows):
+            self.flush_decks()
         if c == 2 and len(rows) == 1 and prior and self.selected_after_hand(k,a,prior[0]):
             self.top_menu = self.top_choice = None
             hand,obj = prior
@@ -2103,7 +2111,67 @@ class Teller:
                 x.code = 0
         self.say(wire.SHUFFLE_HAND, f"2B{len(pile)}I", self.player(a), len(pile), *(x.code for x in pile))
 
+    def before_shuffle_boundary(self, view, source, dest):
+        """Only the remainder of this resolution may precede its automatic shuffle."""
+        if view == "CardMove":
+            return all(place(at)[1] != DECK for at in (source, dest))
+        if view == "CardLockon":
+            return source & 255 != DECK
+        return view in ("Idle", "RunDialog", "RunSpSummon", "CutinSuccess", "HandShuffle",
+                        "ChainEnd", "Ended")
+
+    def take_deck_shuffles(self):
+        # The core drains the two shuffle flags in engine seat order.
+        pending, self.deferred_decks = self.deferred_decks, ()
+        return [wire.say(wire.SHUFFLE_DECK, "B", seat) for seat in sorted(pending)]
+
+    def flush_decks(self):
+        if self.deferred_decks:
+            self.out.extend(self.take_deck_shuffles())
+
+    def implicit_deck_shuffle(self, k):
+        """A script's deck removal sets a flag in ocgcore. It is not
+        drained until the operation returns, even across a yes/no prompt.
+        Require both the script evidence and the observed face-down exits.
+        """
+        link = self.resolving
+        if (self.conversion_version < 9 or not link or link != self.applied_link
+                or link in self.disabled or link in self.negated or not self.running_link
+                or self.deferred_decks or not 0 < k < len(self.rows)
+                or self.rows[k-1][0] != "CardMove" or place(self.rows[k-1][2])[1] != DECK):
+            return ()
+        actor = self.chain_cards.get(link)
+        if not actor or len(actor) != 4 or actor[:3] != self.running_link or type(actor[3]) is not int:
+            return ()
+        code = str(actor[2])
+        allowed = scripts().get("implicit_shuffle", {}).get(code, ())
+        if not allowed or lookup()[0]["cards"].get(code, {}).get(str(actor[3])) not in allowed:
+            return ()
+        end = k
+        while end < len(self.rows) and self.rows[end][0] == "DeckShuffle":
+            end += 1
+        owners = [row[1] for row in self.rows[k:end]]
+        if (not owners or len(owners) != len(set(owners)) or any(p not in (0,1) for p in owners)
+                or any(row[2:] != [0,0,0] for row in self.rows[k:end])
+                or any(x.code or x.position & OPEN for p in owners for x in self.field.pile(p, DECK))):
+            return ()
+        moved = set()
+        for kind, reason, src, dst, _ in reversed(self.rows[:k]):
+            if kind != "CardMove" or place(src)[1] != DECK:
+                break
+            p = src & 1
+            if reason or src != p | DECK << 1 or place(dst)[:2] != (p,BANISHED) or dst >> 14:
+                return ()
+            moved.add(p)
+        return owners if moved == set(owners) else ()
+
     def DeckShuffle(self, k, a, b, c, card):
+        # Validate both seats before changing either pile. A known
+        # top card makes this entire batch ineligible for deferral.
+        if owners := self.implicit_deck_shuffle(k):
+            self.skip = k + len(owners)
+            self.deferred_decks = tuple(map(self.player, owners))
+            return
         for x in self.field.pile(a, DECK):
             x.code = 0
         self.say(wire.SHUFFLE_DECK, "B", self.player(a))
