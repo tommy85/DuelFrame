@@ -3470,6 +3470,89 @@ def concealed_alternative(s, u, board, end):
     return False
 
 
+def excess_exclusion(e, player, anonymous):
+    """Check one private engine step for an additional deck exclusion.
+    Do not retain the step or alter the current command or pending reply.
+    """
+    from . import pending
+    if e.events or e.waiting:
+        return False
+    with d.aside(e):
+        e.events = []
+        if (e.step() or e.waiting or any(d.VIEWS[x[0]]!="CardUpdate" for x in e.events)
+                or not pending.word(e.work,pending.LENGTH)):
+            return False
+        # The queued operation encodes the source pile, face-down flag
+        # and instance. Never suppress a departure of an identified card.
+        command = pending.word(e.work,pending.QUEUE)
+        data = pending.word(e.work,pending.QUEUE+4)
+        return (command == (0x40000032 | (2*DECK+player)<<15)
+                and data & 0xffff == 0x80 and data >> 16 in anonymous)
+
+
+def completed_exclusions(s, at, end):
+    """Stop a deck filter at the public end of a face-down banishment.
+
+    The simulator checks the remaining deck again after each departure.
+    A placeholder may still qualify despite both observed pile counts
+    and the next public event ruling out any further removals.
+    """
+    p = s.him
+
+    def departure(row):
+        return (row[:2] == ["CardMove",0] and row[2] >> 1 == DECK
+                and row[3] >> 14 == 0 and place(row[3])[:2] == (row[2]&1,OUT))
+
+    if s.want[at][0] != "DeckShuffle" and not departure(s.want[at]):
+        return {}
+    start = s.asked[s.next-1]["end"] if s.next else 0
+    first = stop = at
+    while first > start and departure(s.want[first-1]):
+        first -= 1
+    while stop < end and departure(s.want[stop]):
+        stop += 1
+    if first == stop or any(row[2]&1 == p for row in s.want[at:stop]):
+        return {}
+    group = s.want[first:stop]
+    owners = list(dict.fromkeys(row[2]&1 for row in group))
+    after = stop + len(owners)
+    if (after > end or s.want[stop:after] != [["DeckShuffle",owner,0,0,0] for owner in owners]
+            or after < end and s.want[after][0]=="DeckShuffle"):
+        return {}
+    link = piles.resolving_link(s.public,s.me) or piles.resolving_link(s.public,p)
+    if not link:
+        return {}
+    step = next((i for i in range(first-1,start-1,-1) if s.want[i][0] in
+                 ("ChainRun","ChainStep","ChainEnd","ChainSet")),start)
+    if step <= start or s.want[step-1:step+1] != [
+            ["ChainRun",*link],["ChainStep",link[0],link[1],0,link[3]]]:
+        return {}
+    packets = s.asked[s.next].get("said")
+    if not packets:
+        return {}
+    packet = packets[0]
+    board, facts = packet["frame"]["board"],packet["facts"]
+    if (board["my_player"] != s.me or facts.get("log_at") != start or facts.get("log") != s.want[start:end]
+            or any(r[0]=="CardMove" and any(place(x)[1] in (DECK,OUT) for x in r[2:4])
+                   for r in s.want[after:end])):
+        return {}
+    for side in (s.me,p):
+        counts = board["counts"][side]
+        pending = sum(r[2]&1 == side for r in s.want[at:stop])
+        if (s.e("DuelGetCardNum",side,DECK) != counts[DECK]+pending
+                or s.e("DuelGetCardNum",side,OUT) != counts[OUT]-pending):
+            return {}
+        exits = [r for r in group if r[2]&1 == side]
+        for j,r in enumerate(exits,counts[OUT]-len(exits)):
+            cells = [x for x in board["cards"] if (x["player"],x["locate"],x["index"])==(side,OUT,j)]
+            if (place(r[3])[2]!=j or len(cells)!=1 or cells[0]["face_up"]
+                    or cells[0]["card_id"]!=r[4] or bool(r[4])!=(side==s.me)):
+                return {}
+    roles = {u:TRAP for u in available(s,DECK,MONSTER) if u & 1 == p and not s.way(u)
+             and u not in s.seat.met and u not in s.seat.visible and u not in s.seat.stays and u not in s.told}
+    return roles if roles and excess_exclusion(s.e,p,roles) else {}
+
+
 def constraints(s):
     """Return local witness classes only for the current public event."""
     if s.next >= len(s.asked):
@@ -3500,6 +3583,8 @@ def constraints(s):
             return classes
 
     if s.public.resolving:
+        if role := completed_exclusions(s,at,end):
+            return role
         if s.want[at][:2] == ["CardMove",3<<16] and (role := unresolved_hand_candidate(s,at,end)):
             return role
         # The hand mask and the following deck list apply the same

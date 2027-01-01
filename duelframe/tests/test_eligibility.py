@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 from duelframe.cards import Cards
 from duelframe.shadow import eligibility as checks
 from duelframe.shadow.base import (
-    DECK, DISTINCT_MONSTER, EXTRA, FUSION_LEVELS, GRAVE, HAND, IDS, LARGE, LOW, MONSTER, SLOTS, TRAP,
+    DECK, DISTINCT_MONSTER, EXTRA, FUSION_LEVELS, GRAVE, HAND, IDS, LARGE, LOW, MONSTER, OUT, SLOTS, TRAP,
 )
 from duelframe.shadow.shadow import Shadow
 
@@ -42,6 +42,89 @@ class Conditions(unittest.TestCase):
     def trace(self, *rows):
         self.s.want = list(rows)
         self.s.asked = [dict(end=len(rows))]
+
+    def exclusions(self, count):
+        s = self.s
+        s.public.resolving = 1
+        s.public.chain = [dict(number=1,state=1,player=0,zone=9,card=450)]
+        s.public.shown[DECK][1][7] = 0
+        self.trace(["ChainRun",0,9,1,450],["ChainStep",0,9,0,450],
+                   ["CardMove",0,slot(0,DECK),slot(0,OUT),333],
+                   *[["CardMove",0,slot(1,DECK),slot(1,OUT,i),0] for i in range(count)],
+                   ["DeckShuffle",0,0,0,0])
+        if count:
+            s.want.append(["DeckShuffle",1,0,0,0])
+        s.cursor = 3+count
+        counts = [[0]*18 for _ in (0,1)]
+        counts[0][OUT] = 1
+        counts[1][DECK],counts[1][OUT] = 3,count
+        cards = [dict(player=0,locate=OUT,index=0,card_id=333,face_up=False)]
+        cards.extend(dict(player=1,locate=OUT,index=i,card_id=0,face_up=False) for i in range(count))
+        s.told = set()
+        s.seat = SimpleNamespace(met=set(),visible={},stays={})
+        board = dict(my_player=0,counts=counts,cards=cards)
+        facts = dict(log_at=0,log=list(s.want))
+        s.asked[0].update(end=len(s.want),said=[dict(frame=dict(board=board),facts=facts)])
+        s.e.side_effect = lambda fn,p,z: counts[p][z]
+        return s
+
+    def test_private_exclusion_probe_checks_source_instance_and_restores_state(self):
+        from duelframe.shadow import pending
+        for change in ("valid","other deck","known","visible","event","empty"):
+            e = SimpleNamespace(work=C.create_string_buffer(LOW),waiting=None,events=[],busy={})
+            def step():
+                e.busy["active"] = True
+                e.events.append((checks.d.VIEWS.index("CardMove" if change=="event" else "CardUpdate"),))
+                command = 0x400f0032 if change=="other deck" else 0x400f8032
+                data = (7 if change=="known" else 5)<<16 | (0 if change=="visible" else 128)
+                struct.pack_into("<II",e.work,pending.QUEUE,command,data)
+                struct.pack_into("<I",e.work,pending.LENGTH,int(change!="empty"))
+                return 0
+            e.step = step
+            self.assertEqual(checks.excess_exclusion(e,1,{5:TRAP}),change=="valid")
+            self.assertEqual((e.work.raw,e.events,e.busy),(bytes(LOW),[],{}))
+
+    @patch.object(checks,"excess_exclusion",return_value=True)
+    def test_filter_ends_at_the_confirmed_departure_count(self,excess):
+        for n in (0,1,4):
+            s = self.exclusions(n)
+            # Only the unrestricted placeholder may change during this evaluation.
+            self.assertEqual(checks.completed_exclusions(s,s.cursor,len(s.want)),{5:TRAP})
+            if n:
+                self.assertEqual(checks.completed_exclusions(s,s.cursor-1,len(s.want)),{})
+
+            for protected in (s.told,s.seat.met):
+                protected.add(5)
+                self.assertEqual(checks.completed_exclusions(s,s.cursor,len(s.want)),{})
+                protected.clear()
+
+    @patch.object(checks,"excess_exclusion",return_value=True)
+    def test_only_our_cards_left_the_deck(self,excess):
+        for issue in ("slot","name","link","extra","count","unrelated"):
+            s = self.exclusions(0)
+            board = s.asked[0]["said"][0]["frame"]["board"]
+            if issue=="slot": s.want[2][3] += 64
+            if issue=="name": s.want[2][4] += 1
+            if issue=="link": s.want[0][3] += 1
+            if issue=="extra":
+                s.want.append(s.want[-1])
+                s.asked[0]["said"][0]["facts"]["log"] = s.want[:]
+            if issue=="count": board["counts"][0][OUT] = 0
+            if issue=="unrelated": excess.return_value = False
+            self.assertEqual(checks.completed_exclusions(s,s.cursor,len(s.want)),{},issue)
+
+    @patch.object(checks,"excess_exclusion",return_value=True)
+    def test_filter_requires_the_whole_public_group(self,excess):
+        for issue in ("source","visible","slot","missing shuffle","snapshot","stale"):
+            s = self.exclusions(2)
+            said = s.asked[0]["said"][0]
+            if issue=="source": s.want[1][4] += 1
+            if issue=="visible": s.want[3][4] = 333
+            if issue=="slot": s.want[4][3] += 64
+            if issue=="missing shuffle": s.want[-1][1] = 0
+            if issue=="snapshot": said["frame"]["board"]["counts"][1][OUT] += 1
+            if issue=="stale": said["facts"]["log_at"] = 1
+            self.assertEqual(checks.completed_exclusions(s,s.cursor,len(s.want)),{},issue)
 
     def hand_replacement(self,lethal):
         s = self.s
