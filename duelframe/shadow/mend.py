@@ -164,15 +164,10 @@ class Mend:
         stay = seat.get("stays",{}).get(uid)
         if (not uid or uid==native or uid&1!=p or native&1!=p
                 or (link.get("player"),link.get("zone"),link.get("card"))!=(p,z,mid)
-                or not link.get("effect") or not stay or stay[1:]!=(p,z,mid)):
+                or not link.get("effect") or not 0 < point.cursor <= min(len(point.came),len(self.want))):
             return None
-        arrival = self.arrivals.entered.get(stay[0],0)-1
         start = self.begin(point.cursor)
-        if not 0<=arrival<start<point.cursor<=len(point.came):
-            return None
-        move = self.want[arrival]
-        if (move[0]!="CardMove" or place(move[3])[:2]!=(p,z) or not move[3]>>14&1
-                or move[4]!=mid or point.came[arrival]!=uid):
+        if start >= point.cursor:
             return None
         key = [257*p,z,level,mid]
         set_at = next((n for n in range(start,point.cursor) if self.want[n]==["ChainSet",*key]),None)
@@ -185,9 +180,35 @@ class Mend:
                 break
             if (row[0]=="CardHappen" and row[2:]==[mid,link["effect"]<<16,mid]
                     and place(row[1])[:2]==(p,z) and row[1]>>14&1
-                    and self.arrivals.by_row.get(n)==stay and point.came[n]==uid):
+                    and point.came[n]==uid):
+                source = self.arrivals.by_row.get(n)
+                if not source or source[1:]!=(p,z,mid):
+                    return None
+                if stay is None:
+                    if not self.departed_link_source(point,n,uid,source):
+                        return None
+                elif stay!=source:
+                    return None
+                arrival = self.arrivals.entered.get(source[0],0)-1
+                if not 0<=arrival<start:
+                    return None
+                move = self.want[arrival]
+                if (move[0]!="CardMove" or place(move[3])[:2]!=(p,z) or not move[3]>>14&1
+                        or move[4]!=mid or point.came[arrival]!=uid):
+                    return None
                 return self.begin(arrival)
         return None
+
+    def departed_link_source(self, point, activation, uid, source):
+        """The source can leave its pile before ChainEnd. Match its public
+        arrival number and its instance even if the pile was reordered."""
+        _,p,z,mid = source
+        exits = [i for i in range(activation+1,point.cursor)
+                 if self.want[i][0]=="CardMove" and point.came[i]==uid]
+        if len(exits)!=1 or self.arrivals.by_row.get(exits[0])!=source:
+            return False
+        _,_,slot,_,code = self.want[exits[0]]
+        return place(slot)[:2]==(p,z) and bool(slot>>14&1) and code==mid
 
     def entry_before(self, row):
         """A hand command can already own a pending zone prompt at

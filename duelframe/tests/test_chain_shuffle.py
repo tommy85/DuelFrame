@@ -42,6 +42,62 @@ class PendingSource(unittest.TestCase):
             struct.pack_into("<H",self.point.low,pending.LINKS+22,18)
             self.assertEqual(s.entry_before(12),3)
 
+    def exited(self,z=16):
+        s = self.saved_link(z)
+        point = self.point
+        public,seat = pickle.loads(point.mind)
+        receipt = seat["stays"].pop(18)
+        # Another copy left first. Both moves can use the same top address.
+        address = 1<<14 | z<<1
+        s.want[6][1] = address | (1<<6)
+        s.want[10:11] = [["CardMove",0,address,26,77],["CardMove",0,address,90,77]]
+        s.arrivals.by_row.update({10:(9,0,z,77),11:receipt})
+        point.came += [32,18]
+        point.cursor = 12
+        point.mind = pickle.dumps((public,seat))
+        return s
+
+    def test_source_exit_before_chain_end_rewinds_only_the_proven_instance(self):
+        for z in (16,17):
+            s = self.exited(z)
+            before = bytes(self.point.low),self.point.mind,list(self.point.came)
+            self.assertEqual(s.entry_before(13),1)
+            self.assertEqual(before,(bytes(self.point.low),self.point.mind,self.point.came))
+            struct.pack_into("<H",self.point.low,pending.LINKS+22,18)
+            self.assertEqual(s.entry_before(13),3)
+
+    def test_source_can_pay_its_own_exit_before_chain_set(self):
+        s = self.exited()
+        self.point.came[7:12] = [18,18,18,0,32]
+        s.want.insert(7,s.want.pop(11))
+        s.want[7][1] = 1<<24
+        s.want[7][3],s.want[11][3] = 26,90
+        refs = s.arrivals.by_row
+        refs[7] = refs.pop(11)
+        refs[11] = refs.pop(10)
+        self.assertEqual(s.entry_before(13),1)
+        refs[7] = refs[11]
+        self.assertEqual(s.entry_before(13),3)
+
+    def test_unproven_or_later_exit_cannot_rebind_a_link(self):
+        for why in ("copy","receipt","uid","face","zone","actor","name","duplicate","later","arrival","conflict"):
+            s = self.exited()
+            if why=="copy": s.arrivals.by_row[11] = s.arrivals.by_row[10]
+            if why=="receipt": del s.arrivals.by_row[11]
+            if why=="uid": self.point.came[11] = 32
+            if why=="face": s.want[11][2] &= ~(1<<14)
+            if why=="zone": s.want[11][2] += 2
+            if why=="actor": s.want[11][2] += 1
+            if why=="name": s.want[11][4] += 1
+            if why=="duplicate": self.point.came[10] = 18
+            if why=="later": self.point.cursor = 11
+            if why=="arrival": self.point.came[2] = 32
+            if why=="conflict":
+                public,seat = pickle.loads(self.point.mind)
+                seat["stays"][18] = s.arrivals.by_row[10]
+                self.point.mind = pickle.dumps((public,seat))
+            self.assertEqual(s.entry_before(13),3,why)
+
     def test_only_the_resolving_layer_can_rebind_a_same_name_source(self):
         s = self.saved_link()
         point = self.point
