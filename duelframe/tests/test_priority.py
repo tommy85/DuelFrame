@@ -1,11 +1,119 @@
 """Opposing responses must be justified by the current public interval."""
 from collections import Counter
 from contextlib import nullcontext
+import ctypes
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from duelframe.shadow.shadow import Shadow
+
+
+class MainWindow(unittest.TestCase):
+    def scene(self,p=1):
+        s = self.s = Shadow.__new__(Shadow)
+        s.him,s.me,s.next,s.cursor = p,1-p,0,2
+        s.stats,s.stack,s.battle_steps = Counter(),[],{}
+        s.public = SimpleNamespace(chain=[],activating=None,locked=[],resolving=None)
+        s.waiting = ("RunDialog",4,1,3,p)
+        uid,target = 10+p,20+1-p
+        s.uid = lambda *_:uid
+        s.card = {uid:55,target:66,41:66}.get
+        s.whose = lambda k:[uid,target,uid][k-2]
+        s.pile = lambda *_:[target,41]
+        proof = (17,s.me,16,66)
+        s.arrivals = SimpleNamespace(by_row={3:proof})
+        s.seat = SimpleNamespace(stays={target:proof,41:(18,s.me,16,66)})
+        spot = 16388+p
+        s.want = [["ChainEnd",257*p,9,1,33],["CardMove",12<<16,16402+p,32+p,33],
+                  ["CardHappen",spot,55,11<<16,55],["CardLockon",s.me,272,0,0],
+                  ["ChainSet",257*p,2,1,55]]
+        self.link = dict(player=p,zone=2,number=1,card=55,effect=11,state=0,now=[p,2,0],
+                         targets=[[s.me,16,1]])
+        ask = ["RunDialog",4,1,3]
+        self.facts = dict(ask=ask,asking=dict(mix=[[1,7],[5,55]]),log_at=0,
+                          log=s.want,pile_refs=[[3,17]],chain=[self.link])
+        s.asked=[dict(ask=ask,end=5,said=[dict(facts=self.facts,frame=dict(board=dict(my_player=s.me)))])]
+        self.act = ((p,2,0),(3,),55,0)
+        s.deed = lambda free:self.act
+        s.offered = lambda act:[("DuelComDoCommand",p,2,0,3)]
+        s.e = Mock()
+        s.e.waiting = s.waiting
+        s.e.work = (ctypes.c_ubyte*8)(9,8,7)
+        s.e.events = [("initial",3)]
+        s.e.busy = {"initial":42}
+        s.e.side_effect = lambda key,*args: dict(DuelGetCurrentPhase=2,DuelWhichTurnNow=p,
+                                                  DuelGetCardFace=1,DuelGetCardNum=2)[key]
+        s.e.list.return_value = dict(min=1,max=1,multi=0,items=[[66,41,16],[66,target,16]])
+        notice = ("RunDialog",2,1,p<<16|uid)
+        menu = ("RunList",p,6,0)
+        empty = ("RunDialog",4,1,0)
+        self.yes,self.no = [("DuelDlgSetResult",1)],[("DuelDlgSetResult",0)]
+        self.path = [
+            (self.yes,p,[("WaitInput",4,0,2)]),
+            (s.offered(self.act),0,[("CutinActivate",p,uid,0),("CardHappen",spot,55,11<<16|uid),notice]),
+            (self.yes,p,[("CardUpdate",0,0,0),("RunDialog",0,94,p),menu]),
+            ([("DuelListSetCardExData",1,1),("DuelListSetIndex",1)],s.me,
+             [("GraveTop",s.me,16,target),("CardLockon",s.me,272,0),("ChainSet",257*p,2,uid<<16|1),empty]),
+            (self.no,p,[empty]),(self.no,None,[("ChainRun",257*p,2,uid<<16|1)])]
+        return s
+
+    def run_window(self, fail_at=None):
+        steps = iter(self.path)
+        number = 0
+        def after(e,calls,events=None,*,stop_at=None):
+            nonlocal number
+            number += 1
+            e.work[0] = number
+            e.busy["progress"] = number
+            e.events = []
+            if number == fail_at:
+                raise ValueError("notice repeated")
+            want,side,rows = next(steps)
+            self.assertEqual(calls,want)
+            if events is not None:
+                events.extend(rows)
+            if side is None:
+                self.assertEqual(stop_at,"ChainRun")
+                return None
+            e.waiting = (*rows[-1],side)
+            return rows[-1]
+        with patch("duelframe.shadow.rules.d.after",side_effect=after):
+            return self.s.ways()
+
+    def test_only_the_confirmed_grave_instance_is_used(self):
+        for p in (0,1):
+            s = self.scene(p)
+            self.assertEqual(self.run_window(),[self.no])
+            self.assertEqual(s.waiting,("RunDialog",4,1,3,p))
+
+    def test_preview_failure_restores_the_pending_window_and_retains_both_answers(self):
+        for index in range(1,7):
+            with self.subTest(step=index):
+                s = self.scene()
+                before = s.waiting,bytes(s.e.work),s.e.events.copy(),s.e.busy.copy()
+                if index < 3:
+                    with self.assertRaisesRegex(ValueError,"notice repeated"):
+                        self.run_window(index)
+                else:
+                    self.assertEqual(self.run_window(index),[self.yes,self.no])
+                self.assertEqual((s.e.waiting,bytes(s.e.work),s.e.events,s.e.busy),before)
+                self.assertEqual(s.waiting,before[0])
+
+    def test_unproven_timing_keeps_the_general_response(self):
+        for issue in ("link","boundary","copy","window","receipt","earlier","prompt","initial","seat"):
+            with self.subTest(issue=issue):
+                s=self.scene()
+                if issue=="link":self.link["effect"]=12
+                if issue=="boundary":s.asked[0]["end"]-=1
+                if issue=="copy":s.e.list.return_value["items"][0][1]=s.pile()[0]
+                if issue=="window":self.path[3][2][-1]=("RunDialog",4,1,3)
+                if issue=="receipt":self.facts["pile_refs"]=[[3,18]]
+                if issue=="earlier":s.want[0][3]=2
+                if issue=="prompt":self.path[4][2][-1]=("WaitInput",5,0,2)
+                if issue=="initial":s.e.waiting=(*s.waiting[:-1],s.me)
+                if issue=="seat":self.path[0]=(self.yes,s.me,self.path[0][2])
+                self.assertIn(self.yes,self.run_window())
 
 
 class Priority(unittest.TestCase):

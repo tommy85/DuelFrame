@@ -27,6 +27,7 @@ ONLY = {
     497: (6,),
 }  # questions he says yes to where the log moves a card for one of these reasons next, and no to anywhere else
 SOME = 291, 321, 775  # those he says no to where the link ends
+LATER_COMMAND = object()
 
 
 class Rules:
@@ -1732,15 +1733,99 @@ class Rules:
             for k, x in sorted(enumerate(self.e.list()["items"]), key=lambda x: not (u and u in (x[1][1], x[1][5])))
         ]
 
+    def later_command(self, prompt, act, calls, seen):
+        """Reject an early response only when it cannot reach our recorded
+        priority window. Continue the isolated offer check with the one
+        already published target. Do not try another target or timing.
+        """
+        p,at,e = self.him,self.cursor,self.e
+        if (not at or self.waiting != ("RunDialog",4,1,3,p) or prompt != ("WaitInput",4,0,2,p)
+                or self.next >= len(self.asked) or self.public.chain or self.public.activating
+                or self.public.resolving or self.public.locked or e("DuelWhichTurnNow") != p
+                or e("DuelGetCurrentPhase") not in (2,4)):
+            return False
+        q = self.asked[self.next]
+        if (q["end"] != at+3 or q["end"] > len(self.want)
+                or q["ask"] != ["RunDialog",4,1,3] or not q.get("said")):
+            return False
+        packet = q["said"][0]
+        facts = packet["facts"]
+        start = facts.get("log_at")
+        if (type(start) is not int or not 0 <= start < at or facts.get("log") != self.want[start:at+3]
+                or self.next and self.asked[self.next-1]["end"] != start
+                or facts.get("ask") != q["ask"] or packet["frame"]["board"]["my_player"] != self.me):
+            return False
+        # Only an immediately preceding completed chain and its cleanup
+        # qualify. The turn player can open a new command after both pass.
+        k = at-1
+        while k >= start and self.want[k][:2] == ["CardMove",12<<16]:
+            k -= 1
+        if k < start or self.want[k][0] != "ChainEnd" or self.want[k][3] != 1:
+            return False
+        action,lock,link = self.want[at:at+3]
+        _,z,i = source = place(action[1])
+        mid,effect = action[4],action[3]>>16
+        if (not mid or not effect or z>=7 or i or act != (source,(3,),mid,0)
+                or action != ["CardHappen",p | z<<1 | 1<<14,mid,effect<<16,mid]
+                or calls != [("DuelComDoCommand",p,z,0,3)]
+                or link != ["ChainSet",257*p,z,1,mid]
+                or lock != ["CardLockon",self.me,lock[2],0,0] or lock[2]&255 != GRAVE
+                or not (uid:=self.uid(*source)) or self.card(uid)!=mid or not e("DuelGetCardFace",*source)&255):
+            return False
+        target = piles.current(self,at+1)
+        index = lock[2]>>8
+        proof = self.arrivals.by_row.get(at+1) if target else None
+        if (not proof or proof[1:3] != (self.me,GRAVE) or not 0 <= index == e("DuelGetCardNum",self.me,GRAVE)-1
+                or [x for x in facts.get("pile_refs",()) if x[0]==at+1] != [[at+1,proof[0]]]
+                or facts.get("chain") != [dict(player=p,zone=z,number=1,card=mid,effect=effect,state=0,
+                                               now=list(source),targets=[[self.me,GRAVE,index]])]
+                or (facts.get("asking") or {}).get("mix") != [[1,7],[d.INS_CARD,mid]]):
+            return False
+        notice = ("RunDialog",2,1,p<<16 | uid)
+        if (e.waiting != (*notice,0) or len(seen)!=3 or seen[0][:3]!=("CutinActivate",p,uid)
+                or seen[1:] != [("CardHappen",action[1],mid,effect<<16 | uid),notice]):
+            return False
+        events = []
+        menu = ("RunList",p,6,0)
+        if (d.after(e,[("DuelDlgSetResult",1)],events) != menu or e.waiting != (*menu,p)
+                or events != [("CardUpdate",0,0,0),("RunDialog",0,94,p),menu]):
+            return False
+        group=e.list()
+        rows=[j for j,x in enumerate(group["items"]) if x[1]==target]
+        if (group["multi"] or group["min"]!=1 or group["max"]!=1 or len(rows)!=1
+                or tuple(group["items"][rows[0]][:3])!=(proof[3],target,GRAVE)):
+            return False
+        empty = ("RunDialog",4,1,0)
+        events=[]
+        selected=[("DuelListSetCardExData",rows[0],1),("DuelListSetIndex",rows[0])]
+        if (d.after(e,selected,events)!=empty or e.waiting!=(*empty,self.me)
+                or events!=[("GraveTop",self.me,GRAVE,target),tuple(lock[:4]),
+                             ("ChainSet",257*p,z,uid<<16 | 1),empty]):
+            return False
+        # Neither empty window permits a response. If the link starts
+        # resolving here, this timing cannot produce our public question.
+        decline=[("DuelDlgSetResult",0)]
+        events=[]
+        if d.after(e,decline,events)!=empty or e.waiting!=(*empty,p) or events!=[empty]:
+            return False
+        events=[]
+        return (d.after(e,decline,events,stop_at="ChainRun") is None
+                and events==[("ChainRun",257*p,z,uid<<16 | 1)])
+
     def offers(self, act):
         """Whether the window he is asked about offers that act: looked up in the engine, which is put back."""
         was = self.waiting
         with d.aside(self.e):
+            same_window = self.e.waiting == was
             ask = d.after(self.e, [("DuelDlgSetResult", 1)])
             if not ask or ask[0] != "WaitInput" or ask[1] not in (4, 5):
                 return None
-            self.waiting = (*ask, self.him)
-            calls = self.offered(act)
+            prompt = self.waiting = (*ask, self.him)
+            verified_offer = same_window and self.e.waiting == prompt
+            try:
+                calls = self.offered(act)
+            finally:
+                self.waiting = was
             out = int(bool(calls))
             row = self.want[self.cursor + act[3]]
             if out and act[1] == (8, 3):
@@ -1748,6 +1833,14 @@ class Rules:
             if out and row[0] == "CardHappen" and row[3] >> 16:  # with a choice between its effects the log says which one
                 seen = []
                 then = d.after(self.e, calls, seen)
+                if verified_offer and then and then[:2] == ("RunDialog",2) and self.cursor:
+                    try:
+                        if self.later_command(prompt,act,calls,seen):
+                            return LATER_COMMAND
+                    except ValueError:
+                        # The isolated continuation did not establish a
+                        # timing conflict. Retain the ordinary offer check.
+                        pass
                 if (then and then[:3] == ("RunList", self.him, 39) and row[2] and row[4]
                         and self.first(row[2]) != self.first(row[4])):
                     # The same source offers its own quick effect and
@@ -1775,7 +1868,6 @@ class Rules:
                         and (first[3] >> 16 != row[3] >> 16
                              or act[3] and self.want[self.cursor][0] == "CardMove")):
                     out = 0
-        self.waiting = was
         if out:  # as I end a phase: if he does something at once I am asked whether I go on with it, and later I am not
             here = list(itertools.takewhile(lambda p: p.cursor == self.cursor, reversed(self.stack)))
             mine = next((k for k, p in enumerate(here) if p.why == "mine"), None)
@@ -5526,6 +5618,9 @@ class Rules:
                                 for x in self.items()):
                             return [say(1), say(0)]
                 if act and c & 3 and (sure := self.offers(act)) is not None:
+                    if sure is LATER_COMMAND:
+                        self.stats["priority resolved by public response window"] += 1
+                        return [say(0)]
                     return [say(sure), say(1 - sure)]
                 return [say(1), say(0)] if c & 3 and act else [say(0), say(1)] if act or c & 2 else [say(0)]
             if a == 4:
