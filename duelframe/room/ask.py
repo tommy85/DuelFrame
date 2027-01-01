@@ -16,7 +16,7 @@ from typing import NamedTuple
 
 from ..cards import declarations, previous_monster_names
 from ..md.request import CANCEL, DIRECT, DUE, HAND, LINK, POSITIONS, SPECIAL, XYZ
-from ..md.view import ACTIVATE, ATTACK, EXTRA_DECK, LIMITS, NUMBERED, PURPOSE, SPOKEN, UNUSED, words
+from ..md.view import ACTIVATE, ATTACK, EXTRA_DECK, LIMITS, NORMAL, NUMBERED, PURPOSE, SPOKEN, UNUSED, words
 from ..strings import FIRST, SYSTEM
 from ..traits import GROUP_HINT, TYPED
 from . import wire, xyz
@@ -587,6 +587,16 @@ class Question:
         if description := self.binary_description(texts):
             self.say(wire.SELECT_YESNO,wire.pack("<BI",self.me,description))
             return lambda r: (1-among(2,r), ())
+        # ocgcore offers the ordinary summon before the optional procedure.
+        # MD asks whether to use the procedure, so its Yes is the second
+        # YGOPro option. Do not change the order of any ordinary effect menu.
+        if (len(texts) == 2 and texts[1] == NORMAL and self.tell.conversion_version >= 8
+                and (fork := self.convert.fork) and fork[1] == NORMAL and isinstance(fork[0], tuple)
+                and texts[0] == self.tell.text(fork[0]) and texts[0] > NORMAL
+                and self.now.data["prompt"] == "RunDialog" and self.now.data["subtype"] == 3
+                and [(a["api"], list(a["args"])) for a in self.actions] == [("dialog", [1]), ("dialog", [0])]):
+            self.say(wire.SELECT_OPTION, wire.pack("<2B2I", self.me, 2, NORMAL, texts[0]))
+            return lambda r: (1 - among(2, r), ())
         self.say(wire.SELECT_OPTION, wire.pack(f"<2B{len(texts)}I", self.me, len(texts), *texts))
         return lambda r: (among(len(texts), r), ())
 

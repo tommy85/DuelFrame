@@ -71,7 +71,7 @@ def target_and_tribute(game, cards):
     # The SDK chooses the summon method once. The next binary dialog
     # confirms that cost in MD and must not create a second SDK decision.
     for seat, expected in (("a", [(target, ["0101"])]),
-                           ("b", [(b[dialogs[0][0]], ["01000000"]), (b[dialogs[1][0]], [])])):
+                           ("b", [(b[dialogs[0][0]], ["00000000"]), (b[dialogs[1][0]], [])])):
         journal, = (game.parent / seat).glob("*.jsonl.gz")
         replies = [(request["seq"], [step["response"] for step in steps if "response" in step])
                    for request, steps in record.parts(record.lines(journal))

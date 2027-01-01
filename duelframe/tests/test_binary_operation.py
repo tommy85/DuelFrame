@@ -47,6 +47,29 @@ class BinaryOperation(TestCase):
         with self.assertRaises(ValueError):
             accept(bytes([2]))
 
+    def test_ordinary_summon_first_in_protocol_and_original_answer_in_md(self):
+        from duelframe.strings import system
+        q = self.q
+        q.now.data["subtype"] = 3
+        q.actions = [dict(api="dialog", args=[v], text_id=1) for v in (1, 0)]
+        q.aux[1][2], q.aux[1][6] = system(1), 2
+        q.convert.fork = [(q.tell.cards.idx(self.code), 2), 1]
+        q.facts = dict(ask=["RunDialog", 3, 1, 7])
+        special = self.code * 16
+        for version, fork, expected in [(7, q.convert.fork, [special, 1]),
+                                        (8, None, [special, 1]),
+                                        (8, q.convert.fork, [1, special])]:
+            with patch.object(q.tell, "conversion_version", version), patch.object(q.convert, "fork", fork):
+                q.messages.clear()
+                read = q.option()
+                self.assertEqual(q.messages, [struct.pack("<3B2I", wire.SELECT_OPTION, 1, 2, *expected)])
+                for i, description in enumerate(expected):
+                    row, steps = read(struct.pack("<I", i))
+                    self.assertEqual(q.actions[row]["args"], [int(description == special)])
+                    self.assertFalse(steps)
+                with self.assertRaises(ValueError):
+                    read(bytes([2]))
+
     def test_option_stop_is_not_generally_a_no(self):
         q = self.q
         for target,fields in ((q.actions[0],dict(md_effect=1)),(q.actions[1],dict(text_id=418)),

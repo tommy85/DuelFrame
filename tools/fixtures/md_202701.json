@@ -12,7 +12,7 @@
       "extra": [6840573],
       "commands": [{"card":63854005},{"card":10667321},{"act":"SUMMON","card":82159583}],
       "places": [2,3,4],
-      "options": [1],
+      "options": [0],
       "picks": [6840573]
     }
   },
