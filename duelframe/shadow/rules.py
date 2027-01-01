@@ -5306,6 +5306,10 @@ class Rules:
                 # instead can change the following response window.
                 return [say(1)]
             if a == 3:
+                if (b == 1 and c and rows and rows[0][0] == "CardLockon"
+                        and declared.optional_activation(self,c,e.dialog()["mix"])):
+                    self.stats["optional effect confirmed by declared targets"] += 1
+                    return [say(1)]
                 if b==83 and rows and rows[0][0]=="CardMove" and continuation.finished_transfers(self):
                     self.stats["selection complete at published grave arrivals"] += 1
                     return [say(0)]

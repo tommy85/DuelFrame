@@ -105,6 +105,10 @@ def after_resolution(rows,chain):
 
 
 def registered(s,close,end,facts,source,targets,effect):
+    return registered_slots(s,close,end,facts,source.slot,[t.published for t in targets],effect)
+
+
+def registered_slots(s,close,end,facts,source,targets,effect):
     """Verify this link's own lifetime and any surviving public receipt."""
     _,_,z,number,_ = s.want[close]
     chain = facts.get("chain",())
@@ -118,9 +122,9 @@ def registered(s,close,end,facts,source,targets,effect):
     if live!=receipt(chain):
         return False
     link = chain[number-1]
-    addresses = [list(v) for v in dict.fromkeys(t.published for t in targets)]
+    addresses = [list(v) for v in dict.fromkeys(targets)]
     return (link.get("effect")==effect and link.get("targets")==addresses
-            and ((link.get("now") or [])[:2]==[s.him,GRAVE] if z==GRAVE else link.get("now")==list(source.slot)))
+            and ((link.get("now") or [])[:2]==[s.him,GRAVE] if z==GRAVE else link.get("now")==list(source)))
 
 
 def promoted(s,start,at,source,targets):
@@ -131,6 +135,55 @@ def promoted(s,start,at,source,targets):
     done = [t.uid for n,t in enumerate((source,*targets),start)
             if n<at and t.published[1:]==(GRAVE,len(pile)-1)]
     return not done or pile[-len(done):]==done
+
+
+def optional_activation(s, uid, mix):
+    """The card was activated from hand or flipped. Its own effect is optional.
+    Public targets declared before this same link prove it was used.
+    No identity is inferred for the targets from their published slots.
+    """
+    p, at = s.him, s.cursor
+    if (not mix or mix[0] != [1,226] or not 0 < uid < 65536
+            or s.waiting != ("RunDialog",3,1,uid,p) or getattr(s.e,"waiting",None) != s.waiting
+            or s.next >= len(s.asked) or not s.public.activating or s.public.locked
+            or s.public.resolving or s.public.chain):
+        return False
+    q = s.asked[s.next]
+    start = s.asked[s.next-1]["end"] if s.next else 0
+    end = q["end"]
+    if not (0 <= start <= at-2 and at+2 <= end <= len(s.want) and q.get("said")):
+        return False
+    move, action = s.want[at-2:at]
+    mid, effect = action[4], action[3] >> 16
+    slot = place(action[1])
+    zone = slot[1]
+    from_hand = (move == ["CardMove",4<<16,move[2],action[1],mid]
+                 and place(move[2])[:2] == (p,HAND) and not move[2] >> 14)
+    if (not from_hand and move != ["CardFlipTurn",action[1],1,0,mid]
+            or not mid or mix != [[1,226],[INS_CARD,mid]] or not 7 <= zone < HAND
+            or action != ["CardHappen",p | zone<<1 | 1<<14,mid,effect<<16,mid]
+            or s.uids[at-2:at] != [uid if from_hand else 0,uid]
+            or s.uid(*slot) != uid or s.card(uid) != mid
+            or not s.e("DuelGetCardFace",*slot) & 255
+            or s.public.activating != dict(player=p,zone=zone,uid=uid,card=mid,effect=effect)):
+        return False
+    close, targets = at, []
+    while close < end and s.want[close][0] == "CardLockon":
+        _, side, pos, kind, card = s.want[close]
+        z, i = pos & 255, pos >> 8
+        if (side not in (0,1) or kind or card or z not in (*range(7),GRAVE)
+                or i < 0 or z != GRAVE and i or i >= s.e("DuelGetCardNum",side,z)):
+            return False
+        targets.append((side,z,i))
+        close += 1
+    if not targets or close == end or s.want[close] != ["ChainSet",257*p,zone,1,mid]:
+        return False
+    packet = q["said"][0]
+    facts = packet["facts"]
+    base = facts.get("log_at")
+    return (type(base) is int and 0 <= base <= at-2 and facts.get("log") == s.want[base:end]
+            and packet["frame"]["board"].get("my_player") == s.me and facts.get("ask") == q["ask"]
+            and registered_slots(s,close,end,facts,slot,targets,effect))
 
 
 def observed(s):

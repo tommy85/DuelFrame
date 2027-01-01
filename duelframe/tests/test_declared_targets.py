@@ -8,6 +8,73 @@ from duelframe.shadow import engine as d, targets
 from duelframe.shadow.shadow import Shadow
 
 
+class OptionalActivation(unittest.TestCase):
+    def scene(self, p=0, flip=False, grave=False):
+        s = Shadow.__new__(Shadow)
+        s.me,s.him,s.cursor,s.next = 1-p,p,2,0
+        s.stats,s.whose = Counter(),lambda n:0
+        zone, effect = (9,11) if grave else (12,0)
+        uid = 100+p
+        s.waiting = ("RunDialog",3,1,uid,p)
+        self.mix = [[1,226],[5,709]]
+        s.e = Mock(waiting=s.waiting)
+        s.e.side_effect = lambda fn,owner,z,*args: 3 if z==16 else 1
+        s.e.dialog.return_value = dict(mix=self.mix)
+        s.uid = lambda side,z,i:uid if (side,z,i)==(p,zone,0) else 0
+        s.card = {uid:709}.get
+        active = dict(player=p,zone=zone,card=709,uid=uid,effect=effect)
+        s.public = Obj(chain=[],locked=[],activating=active,resolving=None)
+        loc = 16384 | zone<<1 | p
+        first = ["CardFlipTurn",loc,1,0,709] if flip else ["CardMove",4<<16,26+p,loc,709]
+        side,z,i = target = [p,16,2] if grave else [1-p,4,0]
+        s.want = [first,["CardHappen",loc,709,effect<<16,709],
+                  ["CardLockon",side,z | i<<8,0,0],["ChainSet",257*p,zone,1,709]]
+        s.uids = [0 if flip else uid,uid]
+        self.link = dict(player=p,zone=zone,number=1,card=709,effect=effect,
+                         state=0,now=[p,zone,0],targets=[target])
+        ask = ["RunDialog",4,1,1]
+        self.f = dict(log_at=0,log=s.want,ask=ask,chain=[self.link])
+        s.asked = [dict(end=4,ask=ask,said=[dict(frame=dict(board=dict(my_player=s.me)),facts=self.f)])]
+        return s
+
+    def test_the_declaration_only_confirms_use_and_does_not_choose_a_target(self):
+        for p in (0,1):
+            for flip in (False,True):
+                for grave in (False,True):
+                    s = self.scene(p,flip,grave)
+                    self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+                    self.assertEqual(s.cursor,2)
+                    self.assertFalse(s.public.locked)
+                    s.want.extend([["ChainRun",*s.want[3][1:]],["ChainEnd",*s.want[3][1:]]])
+                    s.asked[0]["end"] += 2
+                    self.f["chain"] = []
+                    self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+
+    def test_conflicting_source_receipt_or_incomplete_interval_cannot_confirm(self):
+        s = self.scene()
+        for obj,k,bad in ((s.want[0],2,28),(s.want[1],3,1),(s.uids,0,102),(s.uids,1,102),
+                          (s.want[2],3,1),(s.want[2],2,16 | 3<<8),(s.want[3],3,2),
+                          (s.want[3],4,710),(self.mix[1],1,710),(self.mix[0],1,270),
+                          (s.public.activating,"uid",102),(self.link,"targets",[]),
+                          (self.link,"effect",11),(self.f,"log_at",1),(s.asked[0],"end",3)):
+            with self.subTest(field=k,value=bad):
+                old,obj[k] = obj[k],bad
+                self.assertFalse(targets.optional_activation(s,100,self.mix))
+                obj[k] = old
+        s.uid = lambda *_:102
+        self.assertFalse(targets.optional_activation(s,100,self.mix))
+
+    def test_another_window_or_link_keeps_the_negative_answer_available(self):
+        s = self.scene()
+        decline = [("DuelDlgSetResult",0)]
+        for key,value in (("resolving",1),("chain",[self.link]),("locked",[[1,2,0]])):
+            with self.subTest(key=key), patch.object(s.public,key,value):
+                self.assertIn(decline,s.ways())
+        s.asked.insert(0,dict(end=1))
+        s.next = 1
+        self.assertIn(decline,s.ways())
+
+
 class DeclaredTargets(unittest.TestCase):
     def setUp(self):
         s = self.s = Shadow.__new__(Shadow)
