@@ -208,6 +208,55 @@ class LevelChanges(unittest.TestCase):
                     self.assertFalse(s.resolved_level(offered))
             self.assertEqual(run.call_count,3)
 
+    def test_numeric_level_uses_the_resolving_monster_not_the_largest_change(self):
+        s = Shadow.__new__(Shadow)
+        s.him,s.me,s.stats,s.room = 1,0,Counter(),True
+        s.want,s.cursor,s.next = [["ChainEnd",257,3,1,710]],0,0
+        target = dict(uid=15,slot=(1,3,0))
+        active = dict(number=1,state=1,card=710,uid=15,zone=3,player=1,targets=[target])
+        s.public = SimpleNamespace(chain=[active],resolving=1,locked=[],activating=None)
+        s.uid = lambda p,z,i:15 if (p,z,i)==(1,3,0) else 0
+        s.card = lambda uid:710
+        s.whose = lambda n:0
+        s.asked = [dict(end=1,level_changes={0:(1,3,1,710,4,3)})]
+        s.e = Mock(return_value=1)
+        s.waiting = s.e.waiting = ("RunDialog",13,362,0x211011b,1)
+        s.shown_ = Mock(return_value={(1,3):(4,3),(1,5):(8,6)})
+        def finish(engine,calls,seen):
+            self.assertEqual(calls,[("DuelDlgSetResult",1)])
+            seen.extend([("ChainEnd",257,3,15<<16 | 1),("RunDialog",4,1,0)])
+            return seen[-1]
+        with patch.object(d,"aside",return_value=nullcontext()),patch.object(d,"after",side_effect=finish) as run:
+            s.e.basic.side_effect = [[0]*9+[4],[0]*9+[3]]
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+            s.shown_.assert_not_called()
+            run.assert_called_once()
+            # A different instance, a non-self target and a stale range
+            # must not suppress the other numbers on the menu.
+            s.e.basic.side_effect = None
+            s.e.basic.return_value = [0]*9+[4]
+            for key,value in (("uid",23),("slot",(1,4,0))):
+                with patch.dict(target,{key:value}):
+                    self.assertFalse(s.resolved_level())
+            with patch.dict(active,targets=[target,target]):
+                self.assertFalse(s.resolved_level())
+            with patch.object(s.e,"waiting",None):
+                self.assertFalse(s.resolved_level())
+            with patch.dict(s.asked[0],level_changes={0:(1,3,1,710,4,1)}):
+                self.assertFalse(s.resolved_level())
+            run.assert_called_once()
+            # The verified action has to produce the actual final level.
+            self.assertFalse(s.resolved_level())
+            self.assertEqual(run.call_count,2)
+
+        s.tuned = Mock(return_value=0)
+        s.paid_count = Mock(return_value=0)
+        s.counter_quantity = Mock(return_value=None)
+        with patch.object(d,"aside",return_value=nullcontext()),patch.object(
+                d,"after",side_effect=ValueError("inconclusive")) as failed:
+            self.assertCountEqual(s.ways(),[[("DuelDlgSetResult",i)] for i in (1,2)])
+            failed.assert_called_once()
+
     def test_named_dialog_must_refer_to_the_resolving_instance(self):
         s = Shadow.__new__(Shadow)
         s.him,s.me,s.stats,s.room = 1,0,Counter(),True

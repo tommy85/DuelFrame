@@ -945,7 +945,19 @@ class Rules:
         if (any(active.get(k) != v for k,v in dict(player=p,zone=origin,number=number,
                 card=mid,uid=uid,state=1).items()) or not matches(-2)):
             return False
-        if offered is None:
+        numeric = not race and offered is None and self.waiting[:3]==("RunDialog",13,362)
+        if numeric:
+            # Other links can change other monsters before our next
+            # question. This receipt measures only the resolving source.
+            packed = self.waiting[3]
+            delta = abs(level[-2]-level[-1])
+            if (self.e.waiting!=self.waiting or self.waiting[-1]!=p or origin!=z
+                    or self.public.locked or self.public.activating or not delta
+                    or active.get("targets")!=[dict(slot=(p,z,0),uid=uid)]
+                    or delta not in range(packed>>16&15,(packed>>24&255)+1,packed>>20&15 or 1)):
+                return False
+            calls = [("DuelDlgSetResult",delta)]
+        elif offered is None:
             wording = 724 if race else 463
             if self.waiting == ("RunDialog",3,1,uid,p):
                 if (self.e.waiting != self.waiting
@@ -971,7 +983,13 @@ class Rules:
             calls = [("DuelComDoCommand",*source,12)]
         with d.aside(self.e):
             seen = []
-            ask = d.after(self.e,calls,seen)
+            try:
+                ask = d.after(self.e,calls,seen)
+            except ValueError:
+                if not numeric:
+                    raise
+                # An inconclusive preview cannot eliminate legal numbers.
+                return False
             if not ask or not seen or seen[-1] != ask or ask[:3] != ("RunDialog",4,1):
                 return False
             rows = [x for x in seen[:-1] if x[0] != "CardUpdate"]
@@ -5690,6 +5708,9 @@ class Rules:
             if a == 9:
                 return [say(1 << k) for k in sorted((k for k in range(1, 8) if c >> 16 + k & 1), key=lambda k: (k not in told, k))]
             if a == 13:
+                if (b==362 and rows and rows[0][0]=="ChainEnd" and (change:=self.resolved_level())):
+                    self.stats["numeric choice verified by source level"] += 1
+                    return [change]
                 if b==301 and rows and rows[0][0]=="LifeDamage" and (amount:=payments.lp_units(self)):
                     self.stats["numeric LP cost confirmed by debit"] += 1
                     return [say(amount)]
