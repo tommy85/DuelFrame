@@ -50,7 +50,8 @@ def choose(s):
         if s.phase == 512 and all(a.spec.startswith("h") for a in s.actions):
             return 0
         for card in plan.get("picks", []):
-            index = first(lambda i, a: s.public_code(i) == card and not a.finish and a.act.name != "CANCEL")
+            index = first(lambda i, a: (a.spec == card if isinstance(card, str) else s.public_code(i) == card)
+                          and not a.finish and a.act.name != "CANCEL")
             if index is not None:
                 plan["picks"].remove(card)
                 return index
@@ -60,6 +61,11 @@ def choose(s):
         if all(a.spec.startswith("om") for a in s.actions):
             return 0
     if s.msg == 18:
+        for place in plan.get("places", []):
+            index = first(lambda _, a: a.place == place)
+            if index is not None:
+                plan["places"].remove(place)
+                return index
         return 0
     if s.msg == 19:
         return first(lambda _, a: a.position == 1) or 0

@@ -20,6 +20,7 @@ def prepare(root, case, cards):
     for key in "ab":
         plan = dict(case[key])
         top = list(plan.pop("top"))
+        extra = plan.pop("extra", [])
         while len(top) < 6:
             top.append(next(c for c in FILL if c not in top))
         deck = top[:]
@@ -28,7 +29,8 @@ def prepare(root, case, cards):
         if len(deck) != 40:
             raise ValueError("invalid fixture size")
         path = root / (key + ".ydk")
-        path.write_text("#main\n" + "\n".join(map(str, deck)) + "\n#extra\n!side\n", "ascii")
+        path.write_text("#main\n" + "\n".join(map(str, deck)) + "\n#extra\n"
+                        + "".join(f"{card}\n" for card in extra) + "!side\n", "ascii")
         check_deck(load_recipe(path, cards)[0], cards)
         paths.append(path)
         hands.append(top)
@@ -37,7 +39,50 @@ def prepare(root, case, cards):
     opening.prepare(root / "case", paths, hands, [None, None], None, 330, True)
 
 
+def target_and_tribute(game, cards):
+    """Check both output rows and the visible consequences of their selection."""
+    by_seat = [[], []]
+    with gzip.open(game) as source:
+        for item in map(json.loads, source):
+            if isinstance(item.get("facts"), dict) and item["facts"].get("ask"):
+                by_seat[item["seat"]].append(item)
+    a, b = by_seat
+    targets = [r for r in a if r["facts"]["ask"] == ["WaitInput", 9, 59, 0]]
+    if len(targets) != 1:
+        raise ValueError("missing unique equip request")
+    target = targets[0]
+    choices = target["frame"]["choices"]
+    if ([(c["api"], c["args"], cards.md.get(c["card_id"])) for c in choices] != [
+            ("target", [0, 0, 0, 12], 89631139), ("target", [0, 3, 0, 12], 89631139)]
+            or target["row"] != 1):
+        raise ValueError("expected the second copy in monster zone four")
+    if not any([[0, 7, 0], [0, 3, 0]] in r["facts"].get("equips", [])
+               for r in a if r["seq"] > target["seq"]):
+        raise ValueError("equipment did not attach to the selected instance")
+    dialogs = [(i, (r["facts"].get("asking") or {}).get("mix"), r["frame"]["choices"][r["row"]]["args"])
+               for i, r in enumerate(b) if r["facts"]["ask"][:3] == ["RunDialog", 3, 1]]
+    if (len(dialogs) != 2 or dialogs[1][0] != dialogs[0][0] + 1
+            or not dialogs[0][1] or dialogs[0][1][0] != [1, 501] or dialogs[0][2] != [0]
+            or dialogs[1][1:] != ([[1, 336], [8, 2]], [1])):
+        raise ValueError("expected consecutive single-tribute No and two-tribute Yes")
+    if not any(event[0] == "RunSummon" and cards.md.get(event[4]) == 82159583
+               for r in b[dialogs[1][0]+1:] for event in r["facts"]["log"]):
+        raise ValueError("missing tribute summon")
+    # The SDK chooses the summon method once. The next binary dialog
+    # confirms that cost in MD and must not create a second SDK decision.
+    for seat, expected in (("a", [(target, ["0101"])]),
+                           ("b", [(b[dialogs[0][0]], ["01000000"]), (b[dialogs[1][0]], [])])):
+        journal, = (game.parent / seat).glob("*.jsonl.gz")
+        replies = [(request["seq"], [step["response"] for step in steps if "response" in step])
+                   for request, steps in record.parts(record.lines(journal))
+                   if request and any(request["seq"] == q["seq"] for q, _ in expected)]
+        if replies != [(q["seq"], responses) for q, responses in expected]:
+            raise ValueError(f"unexpected SDK answers for seat {seat}")
+
+
 def evidence(game, name, case, cards):
+    if name == "target-and-tribute":
+        return target_and_tribute(game, cards)
     events = [[], []]
     with gzip.open(game) as f:
         next(f)  # Recording header, including the facts format version.
