@@ -5,11 +5,54 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from duelframe.live.focus import Suspended
-from duelframe.windows.actuator import MasterDuelActuator, _hand_point
+from duelframe.windows.actuator import MasterDuelActuator, _hand_point, _inside_card, _hud_rectangles
+from duelframe.windows.il2cpp import OwnedRef
 
 
 class HandGeometry(unittest.TestCase):
     right = [(1060.5, 61.5), (1015.8, -89.3), (1119.3, -120.0), (1164.0, 30.9)]
+    outer = [(969, 101), (932, -59), (1042, -84), (1079, 76)]
+    neighbor = [(876, 98), (849, -56), (954, -74), (982, 80)]
+    toggle = (1011, 13, 1067, 69)
+
+    def test_outer_hand_card_center_behind_live_chain_toggle(self):
+        hud, panel, button = (Mock(spec=OwnedRef) for _ in range(3))
+        hud.try_get.side_effect = {"activateToggle": panel}.get
+        panel.try_get.side_effect = {"button": button}.get
+        with patch("duelframe.windows.actuator._vp_points", return_value=[
+                (1011, 13), (1011, 69), (1067, 69), (1067, 13)]):
+            self.assertEqual(_hud_rectangles(hud), (self.toggle,))
+        for scale in (0.75, 1, 1.5, 2):
+            w, h = int(1280 * scale), int(720 * scale)
+            card = [(x * scale, y * scale) for x, y in self.outer]
+            other = [(x * scale, y * scale) for x, y in self.neighbor]
+            box = tuple(scale * v for v in self.toggle)
+            x, y = _hand_point(card, w, h)
+            self.assertTrue(box[0] <= x <= box[2] and box[1] <= y <= box[3])
+            x, y = _hand_point(card, w, h, (box,))
+            for dx in range(-2, 3):
+                for dy in range(-2, 3):
+                    self.assertLess(x + dx, box[0])
+                    self.assertTrue(_inside_card(card, w, h, x + dx, y + dy))
+                    self.assertFalse(_inside_card(other, w, h, x + dx, y + dy))
+            self.assertEqual(_hand_point(card[::-1], w, h, (box,)), (x, y))
+
+    def test_two_controls_can_cover_the_whole_visible_card(self):
+        boxes = [(900, 0, 1015, 120), (1015, 0, 1100, 120)]
+        self.assertIsNone(_hand_point(self.outer, 1280, 720, boxes))
+        self.assertEqual(_hand_point(self.outer, 1280, 720, [(20, 20, 80, 80)]),
+                         _hand_point(self.outer, 1280, 720))
+
+    def test_offset_and_last_moment_recheck_exclude_the_hud(self):
+        with patch.object(self, "right", self.outer):
+            with patch("duelframe.windows.actuator._hud_rectangles", return_value=(self.toggle,)):
+                self.press(offset=lambda: (30, 0))
+                x, y = _hand_point(self.outer, 1280, 720, (self.toggle,))
+                self.assertEqual(self.sent, [(50 + x, 30 + 719 - y)])
+            with patch("duelframe.windows.actuator._hud_rectangles", side_effect=[(), (), (self.toggle,)]):
+                with self.assertRaises(Suspended):
+                    self.press()
+                self.assertFalse(self.sent)
 
     def test_clipped_rotated_cards_on_each_side(self):
         self.assertLess(sum(y for x, y in self.right), 0)

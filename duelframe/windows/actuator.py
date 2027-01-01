@@ -174,28 +174,85 @@ def _vp_center(btn: Any) -> Optional[Tuple[float, float]]:
     )
 
 
-def _hand_point(points, width, height):
-    """Clip the tilted card quad to the client, then pick a pixel strictly inside it."""
+def _clip_edge(polygon, axis, edge, direction):
+    clipped = []
+    prev = polygon[-1]
+    for curr in polygon:
+        a, b = direction * (prev[axis] - edge), direction * (curr[axis] - edge)
+        if (a < 0) != (b < 0):
+            t = a / (a - b)
+            clipped.append(tuple(p + t * (q - p) for p, q in zip(prev, curr)))
+        if b >= 0:
+            clipped.append(curr)
+        prev = curr
+    return clipped
+
+
+def _hud_rectangles(hud):
+    """Use the actual Unity bounds of controls drawn over the hand fan."""
+    if not isinstance(hud, OwnedRef):
+        return ()
+    boxes = []
+    for name, field in (("activateToggle", "button"), ("duellog", "m_DuelLogButton")):
+        panel = hud.try_get(name)
+        button = panel.try_get(field) if isinstance(panel, OwnedRef) else None
+        if not isinstance(button, OwnedRef):
+            continue
+        quad = _vp_points(button)
+        if len(quad) == 4 and all(math.isfinite(v) for p in quad for v in p):
+            xs, ys = zip(*quad)
+            if min(xs) < max(xs) and min(ys) < max(ys):
+                boxes.append((min(xs), min(ys), max(xs), max(ys)))
+    return tuple(boxes)
+
+
+def _covered(boxes, x, y):
+    return any(left <= x <= right and bottom <= y <= top for left, bottom, right, top in boxes)
+
+
+def _hand_point(points, width, height, boxes=()):
+    """Choose a pixel in the visible card, outside overlapping HUD controls."""
     if len(points) != 4 or not all(math.isfinite(v) for p in points for v in p):
         return None
     polygon = points
     for axis, edge, direction in ((0, 0, 1), (1, 0, 1), (0, width - 1, -1), (1, height - 1, -1)):
-        clipped = []
-        prev = polygon[-1]
-        for curr in polygon:
-            a, b = direction * (prev[axis] - edge), direction * (curr[axis] - edge)
-            if (a < 0) != (b < 0):
-                t = a / (a - b)
-                clipped.append(tuple(p + t * (q - p) for p, q in zip(prev, curr)))
-            if b >= 0:
-                clipped.append(curr)
-            prev = curr
-        if len(clipped) < 3:
+        polygon = _clip_edge(polygon, axis, edge, direction)
+        if len(polygon) < 3:
             return None
-        polygon = clipped
-    x, y = (round(sum(values) / len(polygon)) for values in zip(*polygon))
-    if _inside_card(points, width, height, x, y):
-        return x, y
+    def interior(part):
+        x, y = (round(sum(values) / len(part)) for values in zip(*part))
+        if _inside_card(points, width, height, x, y) and not _covered(boxes, x, y):
+            return x, y
+        return None
+
+    center = interior(polygon)
+    if center is not None or not boxes:
+        return center
+
+    # The complement of each rectangle is the union of four half-planes.
+    # Compare the clipped areas geometrically, without probing the screen.
+    parts = [polygon]
+    for left, bottom, right, top in boxes:
+        edges = ((0, left, -1), (0, right, 1), (1, bottom, -1), (1, top, 1))
+        pieces = []
+        for part in parts:
+            if any(all(direction * (p[axis] - edge) > 0 for p in part)
+                   for axis, edge, direction in edges):
+                pieces.append(part)
+            else:
+                for edge in edges:
+                    clipped = _clip_edge(part, *edge)
+                    if len(clipped) >= 3:
+                        pieces.append(clipped)
+        parts = pieces
+
+    def area(part):
+        return abs(sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(part, part[1:] + part[:1])))
+
+    for part in sorted(parts, key=area, reverse=True):
+        point = interior(part)
+        if point is not None:
+            return point
     return None
 
 
@@ -498,18 +555,21 @@ class MasterDuelActuator:
 
         sample = getattr(self, "card_offset", None) if (hand is not None or card) and strict_hover else None
         offset = sample() if sample else None
+        hand_hud = self._get_live_roots()[2] if hand is not None else None
 
         def position():
             if hand is None and offset is None:
                 return _vp_center(btn)
             points = _vp_points(btn)
-            point = _hand_point(points, cw, ch)
+            boxes = _hud_rectangles(hand_hud)
+            point = _hand_point(points, cw, ch, boxes)
             if point is None or offset is None:
                 return point
             # Reuse the same offset while following an animated button.
             # On a clipped or narrow card only a proven interior pixel is valid.
             x, y = round(point[0]), round(point[1])
-            if _inside_card(points, cw, ch, x + offset[0], y + offset[1]):
+            if (_inside_card(points, cw, ch, x + offset[0], y + offset[1])
+                    and not _covered(boxes, x + offset[0], y + offset[1])):
                 return x + offset[0], y + offset[1]
             return (x, y) if _inside_card(points, cw, ch, x, y) else None
 
@@ -580,14 +640,15 @@ class MasterDuelActuator:
             def still_targeted():
                 if check:
                     check()
-                if hand is not None:
-                    self._check_hand_card(hand, btn)
+                current_hud = self._check_hand_card(hand, btn) if hand is not None else None
                 if self._get_pointed_addr() != btn.a:
                     raise RuntimeError(tr("act.prompt_changed"))
                 if hand is not None or offset is not None:
                     left, top, width, height = self.win.get_client_geometry(hwnd)
                     px, py = self.win.cursor_position()
-                    if not _inside_card(_vp_points(btn), width, height, px - left, height - 1 - (py - top)):
+                    x, y = px - left, height - 1 - (py - top)
+                    if (not _inside_card(_vp_points(btn), width, height, x, y)
+                            or _covered(_hud_rectangles(current_hud), x, y)):
                         raise Suspended(tr("act.prompt_changed"))
             self.win.left_click(check=still_targeted)
             act_name = "click"
@@ -703,9 +764,10 @@ class MasterDuelActuator:
         if (not snap.in_duel or snap.duel_over or len(cards) != 1 or opt.uid <= 0 or opt.cid <= 0
                 or (cards[0].uid, cards[0].cid) != (opt.uid, opt.cid)):
             raise RuntimeError(tr("act.prompt_changed"))
-        dc, _, _, df = self._get_live_roots()
+        dc, _, hud, df = self._get_live_roots()
         if getattr(self._find_hand_button(dc, df, opt.slot_index), "a", None) != button.a:
             raise RuntimeError(tr("act.prompt_changed"))
+        return hud
 
     def _wait_input_ready(self, timeout_sec: float = 4.0) -> None:
         deadline = time.monotonic() + timeout_sec
