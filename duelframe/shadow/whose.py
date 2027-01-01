@@ -1223,8 +1223,39 @@ class Whose:
             if ordered:
                 tried[key] += 1
             return ordered
-        full_extra = (len(items) == self.e("DuelGetCardNum", self.him, EXTRA) == sum(left.values())
+        full_extra = (items and len(items) == self.e("DuelGetCardNum", self.him, EXTRA)
                       and all(x[2] == EXTRA and x[1] > 0 and x[1] & 1 == self.him for x in items))
+        if full_extra:
+            # A full list proves multiplicities, not the identities of its
+            # hidden slots. Account for confirmed returns before a filler
+            # with the same name can consume their only matching entry.
+            frame, size = q["frame"],len(items)
+            board, menu = frame["board"],frame.get("selection") or {}
+            offers = [a for a in frame["choices"] if a["api"] in ("pick","list")]
+            if (board["my_player"]!=self.me or board["counts"][self.him][EXTRA]!=size
+                    or frame.get("window")!="RunList" or frame.get("subtype")!=self.waiting[2]
+                    or menu.get("count")!=size or menu.get("picked")!=[] or len(offers)!=size
+                    or any(type(a["card_id"]) is not int or a["card_id"]<=0 or a.get("own_deck_candidate")
+                           or a.get("args")!=[i] or a.get("candidate_slot") is not None or "material_slot" in a
+                           or a.get("candidate_pile") not in (None,[self.him,EXTRA])
+                           for i,a in enumerate(offers))):
+                return False
+            pile = self.pile(self.him,EXTRA)
+            if len(set(pile))!=len(items) or {x[1] for x in items}!=set(pile):
+                return False
+            fixed = {u for i,u in enumerate(pile)
+                     if self.real(u) or u in self.shown or u in self.held
+                     or u in self.public.shown[EXTRA][self.him]
+                     or self.e("DuelGetCardFace",self.him,EXTRA,i)&255}
+            for uid in pile:
+                if uid not in fixed:
+                    continue
+                mid = self.card(uid)
+                if (self.real(uid) not in (0,mid) or self.shown.get(uid,mid)!=mid
+                        or not (left[mid] or left[self.first(mid)])):
+                    return False
+                left[mid if left[mid] else self.first(mid)] -= 1
+            items = [x for x in items if x[1] not in fixed]
         for card, uid, *_ in items:
             if not left[card] and left[self.first(card)]:
                 card = self.first(card)
@@ -1234,10 +1265,10 @@ class Whose:
             elif uid > 0 and uid & 1 == self.him and (full_extra or self.free(uid) or uid in self.shown and not self.real(uid)):
                 new.append(uid)
         for uid, card in zip(new, left.elements()):
-            if full_extra and self.real(uid):
-                self.release(uid, self.cursor)
             self.shown[uid] = card
             self.name(uid, card)
+        if full_extra:
+            self.shown.update((u,self.card(u)) for u in fixed)
         if not new or not +left:
             return False
         tried[key] += 1

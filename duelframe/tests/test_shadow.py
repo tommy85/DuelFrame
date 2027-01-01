@@ -2103,6 +2103,51 @@ import duelframe.shadow
         picked = s.chosen(candidates, s.want, [0])
         self.assertEqual(s.copies(candidates, picked), [1])
 
+    def test_complete_extra_menu_reserves_the_proved_copy_before_a_placeholder(self):
+        for order in ([3,5,7],[7,3,5],[5,7,3]):
+            for proof in ("return","shown","held","display","face"):
+                s = Shadow.__new__(Shadow)
+                s.me,s.him,s.waiting = 0,1,("RunList",1,7,0,1)
+                s.public = SimpleNamespace(shown={base.EXTRA:[{},{5:0} if proof=="display" else {}]})
+                s.shown = {5:22} if proof=="shown" else {}
+                s.held = {5} if proof=="held" else set()
+                s.real = lambda u:22 if u==5 and proof=="return" else 0
+                s.e = lambda name,p,z,*args:3 if name=="DuelGetCardNum" else int(proof=="face" and args[0]==1)
+                s.pile = lambda *_:[3,5,7]
+                s.ordered_top = lambda *_:None
+                names = {3:22,5:22,7:44}
+                s.card,s.name,s.first = names.get,names.__setitem__,lambda mid:mid
+                menu = [[names[u],u,base.EXTRA] for u in order]
+                s.items = lambda:menu
+                def packet(codes):
+                    counts = [[0]*18 for _ in range(2)]
+                    counts[1][base.EXTRA] = 3
+                    return dict(seq=7,frame=dict(window="RunList",subtype=7,board=dict(my_player=0,counts=counts),
+                                selection=dict(count=len(codes),picked=[]),
+                                choices=[dict(api="pick",args=[i],card_id=m) for i,m in enumerate(codes)]))
+                for change in ("extra","seat","taken","slot","pile","deck","hidden","index","material"):
+                    q = packet([22,33,44,0] if change=="extra" else [22,33,44])
+                    frame = q["frame"]
+                    row = frame["choices"][1]
+                    if change=="seat": frame["board"]["my_player"] = 1
+                    if change=="taken": frame["selection"]["picked"] = [0]
+                    if change=="slot": row["candidate_slot"] = [0,base.HAND,0]
+                    if change=="material": row["material_slot"] = [1,3,1]
+                    if change=="pile": row["candidate_pile"] = [1,base.DECK]
+                    if change=="deck": row["own_deck_candidate"] = True
+                    if change=="hidden": row["card_id"] = 0
+                    if change=="index": row["args"] = [0]
+                    before = s.shown.copy()
+                    self.assertFalse(s.listed(q,collections.Counter()),change)
+                    self.assertEqual(s.shown,before)
+                    self.assertEqual(names,{3:22,5:22,7:44})
+                self.assertFalse(s.listed(packet([33,33,44]),collections.Counter()))
+                self.assertEqual(names,{3:22,5:22,7:44})
+                self.assertTrue(s.listed(packet([22,33,44]),collections.Counter()))
+                self.assertEqual(names,{3:33,5:22,7:44})
+                self.assertEqual([r[1] for r in menu],order)
+                self.assertEqual(s.shown,names)
+
     def test_new_extra_deck_index_cannot_use_the_previously_shown_copy(self):
         s = Shadow.__new__(Shadow)
         s.cursor, s.him, s.widened, s.held = 0, 1, set(), set()
