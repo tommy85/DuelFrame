@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from duelframe.md.request import FUSED
 from duelframe.room import fusion, wire
+from duelframe.room.ask import Question
 from duelframe.room.field import Card, Field
 from duelframe.room.tell import Teller
 
@@ -59,6 +60,36 @@ class FusionSteps(unittest.TestCase):
         for slot,expect in (((0,14,0),0),((1,14,0),None),((0,13,0),None),(None,None)):
             self.now.semantic = [(15,0,101,None,slot,"list",(0,))]
             self.assertEqual(fusion.step(self.t,self.reader,self.now,self.facts),expect)
+
+    def test_other_players_field_is_eligible_only_when_public(self):
+        seen = Card(103,1)
+        self.t.field.zones[1,wire.MZONE,3] = seen
+        self.now.semantic = [(15,0,103,None,(1,3,0),"target",(1,3,0,12))]
+        self.assertEqual(fusion.step(self.t,self.reader,self.now,self.facts),2)
+        seen.position = 8
+        self.assertIsNone(fusion.step(self.t,self.reader,self.now,self.facts))
+        self.now.semantic = [(15,0,103,None,(1,13,0),"target",(1,13,0,12))]
+        self.assertIsNone(fusion.step(self.t,self.reader,self.now,self.facts))
+
+    def test_public_opposing_monster_uses_native_seat_and_masked_code(self):
+        for first in (0,1):
+            t = self.t
+            t.field = Field(first)
+            q = Question.__new__(Question)
+            q.me, q.tell, q.messages = t.player(0), t, []
+            q.leave = q.finish = None
+            q.now = Obj(data={"fusion_size":2},chosen=[])
+            p = t.player(1)
+            t.field.zones[p,wire.MZONE,3] = Card(103,1)
+            t.field.zones[q.me,wire.MZONE,3] = Card(102,1)
+            items = [(103,p,wire.MZONE,3,1),(102,q.me,wire.MZONE,3,1)]
+            answer = fusion.materials(q,[1,0],items,{})
+            self.assertEqual(q.messages[-1],bytes([26,q.me,0,0,2,2,2]) +
+                             wire.pack("I4B",0,p,wire.MZONE,3,1) +
+                             wire.pack("I4B",102,q.me,wire.MZONE,3,1) + b"\0")
+            self.assertEqual(answer(b"\x01\x00"),(1,()))
+            with self.assertRaises(ValueError):
+                fusion.materials(q,[1,0],[items[0],items[0]],{})
 
     def test_payment_checks_every_card_and_preserves_public_arrival(self):
         t = self.t

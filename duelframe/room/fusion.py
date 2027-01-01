@@ -93,10 +93,15 @@ def step(t, reader, now, facts):
         if slot is None:
             if not action.get("own_deck_candidate"):
                 return None
-        elif (slot[0] != player or slot[1] != HAND and (slot[1] >= 7 or slot[2])
+        elif (slot[0] not in (0,1) or slot[1] == HAND and slot[0] != player
+              or slot[1] != HAND and (not 0 <= slot[1] < 7 or slot[2])
               or tuple(slot) in seen):
             return None
         else:
+            if slot[0] != player:
+                obj = t.field.on(*slot[:2])
+                if not obj or not obj.position & wire.OPEN or obj.code != code:
+                    return None
             seen.add(tuple(slot))
     return size
 
@@ -117,16 +122,17 @@ def materials(question, rows, cards, previous):
         shown.append((q.base(code), *at))
     seen = set()
     for code,p,z,i,pos in [*cards,*shown]:
-        if p != q.me or not code:
+        if p not in (0,1) or not code or p != q.me and z != wire.MZONE:
             raise ValueError("unknown fusion material")
         if z == wire.DECK:
             continue
-        if z not in (wire.HAND,wire.MZONE) or (z,i) in seen:
+        if z not in (wire.HAND,wire.MZONE) or (p,z,i) in seen:
             raise ValueError("conflicting fusion material addresses")
-        obj = q.tell.field.find(q.tell.me,HAND,i,code) if z == wire.HAND else q.tell.field.on(q.tell.me,i)
-        if not obj or obj.code != code or q.tell.field.place(obj) != (p,z,i,pos):
+        obj = q.tell.field.find(q.tell.me,HAND,i,code) if z == wire.HAND else q.tell.field.on(q.tell.player(p),i)
+        if (not obj or obj.code != code or q.tell.field.place(obj) != (p,z,i,pos)
+                or p != q.me and not obj.position & wire.OPEN):
             raise ValueError("fusion material changed")
-        seen.add((z,i))
+        seen.add((p,z,i))
     if len(shown) > 1 and all(x[1:3] == (q.me,wire.HAND) for x in shown):
         # The original opening hand is dealt from the end of the
         # engine's registration order. A shuffled hand loses that proof.
