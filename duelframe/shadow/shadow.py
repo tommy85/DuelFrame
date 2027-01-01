@@ -116,6 +116,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         self.forms = {}  # by card how the memory has it
         self.released = {}  # UID -> last assignment before it left a hidden pile as an indistinguishable copy
         self.prior_exits = {}  # earlier exits consumed by a UID that was returned again
+        self.reinspected = set()
         self.turned, self.stay = [], {}  # decks that were shuffled just now; cards that stay in his deck up to a row
         self.pushed = set()  # the rows of the log at which he is let use a card although the engine says no
         self.widened = set()  # those that tell of a card nobody knows, where the engine finds none: it may be any
@@ -228,6 +229,11 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             x.__dict__.update(kept)
         self.cursor, self.waiting, self.next, self.here = p.cursor, p.waiting, p.next, p.here
         self.uids[: p.cursor] = p.came  # the cards of the rows on the way there, not of one gone since
+        # Inspection names follow the same effective row as the engine
+        # assignment. A later release may have retired the name entirely.
+        for uid in getattr(self,"reinspected",()):
+            if uid in self.shown:
+                self.shown[uid] = self.card(uid)
 
     def announced_phase(self):
         """An opponent's phase exit can open our timing dialog
@@ -400,7 +406,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         for p in card_slots(low, uid, old):
             low[p : p + 2] = new
 
-    def name(self, uid, card):
+    def name(self, uid, card, *, since=0):
         """Names a card in the engine, and in the states kept as they are gone back to."""
         temporary = getattr(self, "temporary", None)
         original = temporary.pop(uid) if temporary and uid in temporary else None
@@ -409,7 +415,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
         self.stats["cards named"] += 1
         # A UID reassigned after a hidden exit must still have its old
         # identity in earlier snapshots, including public graveyard slots.
-        self.names.append((uid,card,self.cutoff(uid,self.cursor)))
+        self.names.append((uid,card,max(since,self.cutoff(uid,self.cursor))))
         low = bytearray(C.string_at(self.at, LOW))
         self.rename(low, uid, card)
         C.memmove(self.at, bytes(low), LOW)

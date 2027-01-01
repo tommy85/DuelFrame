@@ -2148,6 +2148,43 @@ import duelframe.shadow
                 self.assertEqual([r[1] for r in menu],order)
                 self.assertEqual(s.shown,names)
 
+    def test_extra_reveal_and_exit_share_a_reservation_but_two_exits_never_do(self):
+        for known in ((),(5,),(5,7)):
+            s = Shadow.__new__(Shadow)
+            s.him,s.cursor,s.widened,s.held = 1,0,set(),set()
+            s.public = SimpleNamespace(shown={base.DECK:[{},{}],base.EXTRA:[{},{7:0}]})
+            s.pile = lambda p,z:[5,7]
+            s.e = lambda *_:0
+            s.card = lambda u:44
+            s.free = lambda u:u not in known
+            s.book = SimpleNamespace(of=[0,1,2],about=[0,1,2],label=lambda w:44)
+            s.want = [["CardLockon",1,base.EXTRA,2,44],
+                      ["CardMove",0,29,16417,44],["CardMove",0,29,16481,44]]
+            s.stock(3)
+            self.assertEqual([s.held_by_row[i] for i in (1,2)],[5,7] if known else [7,5])
+
+    def test_only_anonymous_exact_extra_matches_use_the_reveal(self):
+        for fresh,code in ((True,44),(False,55)):
+            s = Shadow.__new__(Shadow)
+            s.him,s.cursor,s.widened,s.held = 1,0,set(),set()
+            prior = {} if fresh else {7:0}
+            s.public = SimpleNamespace(shown={base.DECK:[{},{}],base.EXTRA:[{},prior]})
+            s.pile = lambda *_:[5,7]
+            s.e = lambda *args:0
+            names = {5:base.LARGE if fresh else 44,7:44}
+            s.card,s.name,s.first = names.get,names.__setitem__,lambda x:x
+            s.free = lambda u:True
+            s.loose = lambda u:u not in s.held
+            s.book = SimpleNamespace(of=[0,1],about=[0,1],label=lambda w:code)
+            s.want = [["CardLockon",1,base.EXTRA,2,44],["CardMove",0,29,16417,code]]
+            with patch("duelframe.shadow.whose.EXTRA_MONSTERS",{44}):
+                s.stock(2)
+            if fresh:
+                self.assertEqual(s.held_by_row,{0:7,1:7})
+            else:
+                self.assertEqual(s.held_by_row,{1:5})
+                self.assertEqual(names,{5:55,7:44})
+
     def test_new_extra_deck_index_cannot_use_the_previously_shown_copy(self):
         s = Shadow.__new__(Shadow)
         s.cursor, s.him, s.widened, s.held = 0, 1, set(), set()

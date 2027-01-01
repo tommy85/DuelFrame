@@ -530,12 +530,15 @@ class Whose:
             set(),
         )  # back: the cards that will have gone back there by then; series: those shown one after another are several
         exposed = {z: {i: u for u, i in self.public.shown[z][him].items()} for z in (DECK, EXTRA)}
+        extra_disclosures = set(exposed[EXTRA].values())
         pinned = self.reserved_order()
         for n in range(self.cursor, end):
             view, a, b, c, card = self.want[n]
             if view == "DeckShuffle" and a & 1 == him:
                 exposed[DECK].clear()
             if view == "CardMove":
+                if place(c)[:2]==(him,EXTRA):
+                    extra_disclosures.clear()
                 for player, zone, _ in (place(b), place(c)):
                     if player == him and zone in exposed:
                         exposed[zone].clear()
@@ -586,6 +589,11 @@ class Whose:
                 # disclosure when the entire hidden pile leaves together.
                 xs.sort(key=self.free)
             uid = next((u for u in xs if self.card(u) == card), 0)
+            if uid and z==EXTRA and view=="CardMove" and self.free(uid):
+                # Prefer an earlier disclosure only among anonymous
+                # exact matches. Never reorder other fallback candidates.
+                uid = next((u for u in xs if u in extra_disclosures and self.free(u)
+                            and self.card(u)==card),uid)
             if not uid and z == EXTRA and view in ("CardMove", "CardLockon") and self.first(card) != card:
                 # A displayed list may use the common name for every
                 # illustration. A reveal or exit fixes the artwork of
@@ -601,6 +609,8 @@ class Whose:
                     # Nothing below may rename or release it.
                     xs = [u for u in xs if u not in pinned]
                 uid = next((u for u in xs if self.loose(u) and self.card(u) in FILLERS), 0) or next((u for u in xs if self.loose(u)), 0)
+                if not uid and z==EXTRA and view=="CardMove" and self.restored_extra(n):
+                    uid = next((u for u in xs if u not in self.held and self.card(u)==card),0)
                 if not uid:
                     uid = self.available(xs, z, unseen=True)
                 if not uid and z == DECK:  # one that a list once showed there may have left it unseen since
@@ -627,8 +637,14 @@ class Whose:
             series.add(uid)
             if view == "CardLockon":
                 revealed[b >> 8] = uid
+                if z == EXTRA:
+                    if len(revealed)==1:
+                        extra_disclosures.clear()
+                    extra_disclosures.add(uid)
             if view == "CardMove":
                 piles[p, z].remove(uid)
+                if z==EXTRA:
+                    extra_disclosures.discard(uid)
 
     def repeated_display_order(self, items):
         """Two adjacent links can show the same prefix, with an order
@@ -1210,6 +1226,147 @@ class Whose:
         self.stats["opposing deck prefix bound by ordered display"] += 1
         return True
 
+    def complete_extra(self, frame, size, kind):
+        """All rows of one Extra Deck must be explicitly disclosed."""
+        board, menu = frame["board"],frame.get("selection") or {}
+        offers = [a for a in frame["choices"] if a["api"] in ("pick","list")]
+        if (board["my_player"]!=self.me or board["counts"][self.him][EXTRA]!=size
+                or frame.get("window")!="RunList" or frame.get("subtype")!=kind
+                or menu.get("count")!=size or menu.get("picked")!=[] or len(offers)!=size
+                or any(type(a["card_id"]) is not int or a["card_id"]<=0 or a.get("own_deck_candidate")
+                       or a.get("args")!=[i] or a.get("candidate_slot") is not None or "material_slot" in a
+                       or a.get("candidate_pile") not in (None,[self.him,EXTRA])
+                       for i,a in enumerate(offers))):
+            return None
+        return collections.Counter(a["card_id"] for a in offers)
+
+    def prior_extra(self, pile, backs, start, end):
+        """The previous public list minus observed named exits must
+        account for every card just before the anonymous removal."""
+        expected = collections.Counter(self.card(u) for u in pile+backs)
+        p = self.him
+        for q in reversed(self.asked[:self.next]):
+            if q["end"]>start or not q.get("said") or q["ask"][:2]!=["RunList",self.me]:
+                continue
+            frame = q["said"][0]["frame"]
+            size = frame["board"]["counts"][p][EXTRA]
+            names = self.complete_extra(frame,size,q["ask"][2])
+            if not names:
+                continue
+            for i in range(q["end"],self.cursor):
+                if start<=i<end:
+                    continue
+                view,_,src,dst,mid = self.want[i]
+                if view!="CardMove":
+                    continue
+                if place(dst)[:2]==(p,EXTRA):
+                    if not mid or not dst>>14 & 1 or self.uids[i] not in pile or self.real(self.uids[i])!=mid:
+                        return False
+                    names[mid] += 1
+                if place(src)[:2]==(p,EXTRA):
+                    if not mid or names[mid]<=0:
+                        return False
+                    names[mid] -= 1
+            # Public Pendulum arrivals may have enlarged the Extra Deck
+            # since the previous inspection. Compare only after replaying them.
+            return +names == expected
+        return False
+
+    def restored_extra(self, n):
+        """Resolve an already recorded complete menu before reserving
+        its confirmed selections. No other Extra Deck change may intervene."""
+        if not getattr(self,"stack",None) or not getattr(self,"asked",None):
+            return False
+        p = self.him
+        if any(r[0]=="CardMove" and any(place(v)[:2]==(p,EXTRA) for v in r[2:4])
+               or r[0]=="CardLockon" and r[1]&1==p and r[2]&255==EXTRA for r in self.want[self.cursor:n]):
+            return False
+        for q in self.asked[self.next:]:
+            if q["end"]>n:
+                break
+            if q["end"]!=n or not q.get("said") or q["ask"][:2]!=["RunList",self.me]:
+                continue
+            pile = self.pile(p,EXTRA)
+            frame = q["said"][0]["frame"]
+            names = self.complete_extra(frame,len(pile),q["ask"][2])
+            move = self.want[n]
+            if (names and move[0]=="CardMove" and move[2]==p | EXTRA<<1 and names[move[4]]
+                    and all(u and u&1==p for u in pile)
+                    and all(a["api"] in ("pick","list","multi","pass") for a in frame["choices"])):
+                fixed = {u for i,u in enumerate(pile) if self.e("DuelGetCardFace",p,EXTRA,i)&255}
+                return self.remaining_extra(pile,names,fixed)
+        return False
+
+    def remaining_extra(self, pile, left, fixed):
+        """A second complete inspection can establish which names left
+        in an anonymous batch. It cannot establish which back is which.
+        Keep the public slots, arrival numbers and earlier snapshots intact.
+        """
+        p = self.him
+        if (not getattr(self,"stack",None)
+                or not all(self.shown.get(u,self.real(u))==self.card(u) for u in pile)
+                or any(self.real(u) not in (0,self.card(u)) for u in pile)):
+            return False
+        def hidden(row):
+            return (row[:3]==["CardMove",1<<24,p | EXTRA<<1] and row[4]==0
+                    and row[3] >> 14==0 and place(row[3])[:2]==(p,OUT))
+        end = next((i+1 for i in range(self.cursor-1,-1,-1) if hidden(self.want[i])),0)
+        if not end or self.stack[-1].cursor<end:
+            return False
+        start = end
+        while start and hidden(self.want[start-1]):
+            start -= 1
+        if start==end:
+            return False
+        first = place(self.want[start][3])[2]
+        out = self.pile(p,OUT)
+        backs = self.uids[start:end]
+        if (len(set(backs+pile))!=len(backs)+len(pile) or not all(backs)
+                or any(u&1!=p or self.shown.get(u)!=self.card(u) for u in backs)
+                or not self.prior_extra(pile,backs,start,end)):
+            return False
+        for offset,u in enumerate(backs):
+            n = start+offset
+            if (place(self.want[n][3])[2]!=first+offset or self.seat.backs.get(u)!=(n+1,p)
+                    or out.count(u)!=1 or self.up(p,out.index(u))):
+                return False
+
+        def movable(u):
+            return (not self.real(u) and u not in self.told and u not in self.held
+                    and u not in self.seat.stays and u not in self.seat.visible
+                    and u not in self.public.shown[EXTRA][p] and self.stay.get(u,-1)<self.cursor
+                    and (self.cursor,u) not in self.excluded and u not in self.uids[end:self.cursor])
+
+        known = [u for u in pile if u in fixed or not movable(u)]
+        needed, surplus = left.copy(),[]
+        for u in sorted(pile,key=lambda uid:uid not in known):
+            mid = self.card(u)
+            if needed[mid]:
+                needed[mid] -= 1
+            elif u in known:
+                return False
+            else:
+                surplus.append(u)
+        if not surplus:
+            return False
+        available = [u for u in backs if movable(u)]
+        pairs = []
+        for u,mid in zip(surplus,needed.elements()):
+            v = next((x for x in available if self.shown[x]==mid),None)
+            if not v:
+                return False
+            available.remove(v)
+            pairs.append((u,v))
+        if len(pairs)!=len(surplus):
+            return False
+        for u,v in pairs:
+            self.reinspected.update((u,v))
+            self.shown[u],self.shown[v] = self.shown[v],self.shown[u]
+            self.name(u,self.shown[u],since=end)
+            self.name(v,self.shown[v],since=end)
+        self.stats["extra membership derived from consecutive inspections"] += 1
+        return True
+
     def listed(self, q, tried):
         """The names of his cards that a list shows me: whether one was not known so."""
         if self.waiting[0] != "RunList":
@@ -1230,23 +1387,20 @@ class Whose:
             # hidden slots. Account for confirmed returns before a filler
             # with the same name can consume their only matching entry.
             frame, size = q["frame"],len(items)
-            board, menu = frame["board"],frame.get("selection") or {}
-            offers = [a for a in frame["choices"] if a["api"] in ("pick","list")]
-            if (board["my_player"]!=self.me or board["counts"][self.him][EXTRA]!=size
-                    or frame.get("window")!="RunList" or frame.get("subtype")!=self.waiting[2]
-                    or menu.get("count")!=size or menu.get("picked")!=[] or len(offers)!=size
-                    or any(type(a["card_id"]) is not int or a["card_id"]<=0 or a.get("own_deck_candidate")
-                           or a.get("args")!=[i] or a.get("candidate_slot") is not None or "material_slot" in a
-                           or a.get("candidate_pile") not in (None,[self.him,EXTRA])
-                           for i,a in enumerate(offers))):
+            if self.complete_extra(frame,size,self.waiting[2])!=left:
                 return False
             pile = self.pile(self.him,EXTRA)
             if len(set(pile))!=len(items) or {x[1] for x in items}!=set(pile):
                 return False
             fixed = {u for i,u in enumerate(pile)
-                     if self.real(u) or u in self.shown or u in self.held
+                     if self.real(u) or u in self.held
                      or u in self.public.shown[EXTRA][self.him]
                      or self.e("DuelGetCardFace",self.him,EXTRA,i)&255}
+            if (all(u in self.shown or self.real(u) for u in pile) and collections.Counter(map(self.card,pile))!=left
+                    and self.remaining_extra(pile,left,fixed)):
+                tried[key] += 1
+                return True
+            fixed.update(u for u in pile if u in self.shown)
             for uid in pile:
                 if uid not in fixed:
                     continue
