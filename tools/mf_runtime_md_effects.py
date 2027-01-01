@@ -248,6 +248,33 @@ FROM_HAND = re.compile(r"if c:IsLocation\(LOCATION_HAND\) then return c:IsType\(
 FROM_FIELD = re.compile(r"c:IsFaceup\(\) and c:IsAbleToGraveAsCost\(\) and c:IsHasEffect\((\d+),tp\)")
 
 
+def fusion_scope(prefix, name, after):
+    """Limit analysis to the registered local. Accept a completed setup
+    guard and a second trigger that only changes the event on a clone.
+    """
+    control = r"\b(?:if|while|for|repeat|return|function|do|goto)\b"
+    guard = re.compile(r"(?m)^[ \t]*if not \w+\.\w+ then[ \t]*\n(.*?)^[ \t]*end[ \t]*$", re.S)
+    prefix = guard.sub(lambda m: m[0] if re.search(control, m[1]) else "", prefix)
+    if re.search(control, prefix):
+        return None
+    if not name:
+        return after
+    # A new local shadows the registered object for the rest of this body.
+    full_suffix = after
+    redeclare = re.search(rf"^[ \t]*local\s+{name}\s*=\s*Effect\.CreateEffect\(c\)\s*$",after,re.M)
+    if redeclare and not re.search(control, after[:redeclare.start()]):
+        after = after[:redeclare.start()]
+    clone = re.search(rf"^[ \t]*local\s+(\w+)\s*=\s*{name}:Clone\(\)\s*\n"
+                      r"\s*\1:SetCode\(EVENT_\w+\)\s*\n\s*c:RegisterEffect\(\1\)[ \t]*$",after,re.M)
+    if (clone and clone[1] != name and len(re.findall(rf"\b{clone[1]}\b", full_suffix)) == 3
+            and not re.search(control, after[:clone.start()])
+            and re.search(rf"^[ \t]*c:RegisterEffect\({name}\)[ \t]*$", after[:clone.start()], re.M)):
+        # Only the registration check elides the copy. created() still
+        # records both triggers, including their common description.
+        after = after[:clone.start()] + after[clone.end():]
+    return after
+
+
 def fusion_registrations(body):
     """Recognize registered helper calls, including multiline option tables.
     Reject ambiguous rewrites and chained calls rather than guessing the label.
@@ -260,8 +287,6 @@ def fusion_registrations(body):
                r"FusionSpell\.(Create|Register)SummonEffect\((?=c\s*[,\)])")
     for call in re.finditer(pattern, clean, re.M):
         name, kind = call.groups()
-        if re.search(r"\b(?:if|while|for|repeat|return)\b", clean[:call.start()]):
-            continue
         if not name and kind == "Create":
             continue
         depth = 1
@@ -271,13 +296,13 @@ def fusion_registrations(body):
                 break
         if depth:
             continue
-        after = clean[stop+1:]
-        if (after.partition("\n")[0].strip() or re.match(r"\s*[:.\[(]", after)
+        after = fusion_scope(clean[:call.start()],name,clean[stop+1:])
+        if (after is None or after.partition("\n")[0].strip() or re.match(r"\s*[:.\[(]", after)
                 or not name and clean[:call.start()].rstrip().endswith("=")):
             continue
         if name:
             setters = re.findall(rf"\b{name}\s*:\s*SetDescription\b", after)
-            if (len(re.findall(rf"\b{name}\s*=(?!=)", clean)) != 1
+            if (len(re.findall(rf"\b{name}\s*=(?!=)", clean[:stop+1]+after)) != 1
                     or re.search(rf"\bEffect\s*\.\s*SetDescription\s*\(\s*{name}\b", after)
                     or len(setters) > 1
                     or setters and not re.search(rf"\b{name}:SetDescription\(aux\.Stringid\(\w+,[ \t]*\d+\)\)", after)):
@@ -530,7 +555,7 @@ def system_descriptions(script, desc, helpers, fusion=None):
         # A card-specific description set after construction takes priority.
         # Require one unambiguous printed summon and one active registration.
         created_here = effects(script)
-        choices = [i for i,x in enumerate(created_here) if x.get("fusion_helper") and ACTIVATABLE.search(x["Type"])]
+        choices = sorted({x["root"] for x in created_here if x.get("fusion_helper") and ACTIVATABLE.search(x["Type"])})
         lines = [n for _, group in printed(desc) for n, text in group if "融合召唤" in text]
         if (len(choices) == len(lines) == 1 and not created_here[choices[0]]["Description"]
                 and strings(script,desc)[3].get(lines[0]) == choices[0]):

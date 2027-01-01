@@ -45,6 +45,32 @@ end"""
         self.assertEqual(strings(card,self.text)[0],{11:0,12:3})
         self.assertEqual(effects(card)[1]["Range"],"LOCATION_MZONE")
 
+    def test_same_effect_registered_for_two_trigger_events(self):
+        clone = " local copy=b:Clone()\n copy:SetCode(EVENT_SPSUMMON_SUCCESS)\n c:RegisterEffect(copy)"
+        card = self.card.replace(" c:RegisterEffect(b)", " b:SetCode(EVENT_SUMMON_SUCCESS)\n c:RegisterEffect(b)\n"+clone)
+        self.assertEqual(system_descriptions(card,self.text,{},1169),{12:1169})
+        named = card.replace(" b:SetType", " b:SetDescription(aux.Stringid(id,1))\n b:SetType")
+        self.assertEqual(strings(named,self.text)[0],{11:0,12:1})
+        self.assertEqual(system_descriptions(named,self.text,{},1169),{})
+        self.assertEqual([x["string"] for x in effects(named)],[0,1,1])
+        for invalid in (clone.replace("copy:SetCode","copy:SetDescription"),
+                        clone + "\n local b=Effect.CreateEffect(c)\n adjust(copy)",
+                        clone + "\n adjust(copy)", clone + "\n b=other"):
+            self.assertEqual(system_descriptions(card.replace(clone,invalid),self.text,{},1169),{})
+
+    def test_completed_setup_guard_and_later_local_do_not_replace_the_effect(self):
+        setup = " if not s.ready then\n  s.ready=true\n end\n"
+        card = self.card.replace(" local b=",setup+" local b=")
+        later = (" local b=Effect.CreateEffect(c)\n b:SetType(EFFECT_TYPE_IGNITION)\n"
+                 " b:SetDescription(aux.Stringid(id,2))\n c:RegisterEffect(b)")
+        text = self.text+"③：可以发动。从卡组抽一张卡。"
+        card = card.replace("\nend","\n"+later+"\nend")
+        self.assertEqual(strings(card,text)[0],{11:0,12:None,13:2})
+        self.assertEqual(system_descriptions(card,text,{},1169),{12:1169})
+        for guard in (setup.replace("s.ready=true","return"),setup.replace(" end",""),
+                      setup.replace("s.ready=true","if skip then return end")):
+            self.assertFalse(any(x.get("fusion_helper") for x in effects(card.replace(setup,guard))))
+
     def test_unproven_default_is_not_emitted(self):
         for bad in (self.library.replace("return action","return another"),
                     self.library.replace("FusionSpell.","Other."),
