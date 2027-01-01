@@ -45,7 +45,9 @@ def current(room, markers, ask, api, indices):
         raise OutOfSync("different material list or selection bounds")
     for i,p,z,depth,mid in markers:
         if (type(ids[i]) is not int or ids[i] <= 0 or ids.count(ids[i]) != 1
-                or not room.DuelGetCardFace(p,z,0) or not room.DuelGetCardFace(p,z,depth)
+                or not room.DuelGetCardFace(p,z,depth)
+                or (not room.DuelGetCardFace(p,z,0) and (p!=room.me
+                    or len(panel.get("itemIds") or ())!=count or panel["itemIds"][i]!=mid))
                 or depth > room.DuelGetThisCardOverlayNum(p,z)
                 or room.at(p,z,depth) != ids[i] or room.card(ids[i]) != mid):
             raise OutOfSync("selected material no longer matches the current list")

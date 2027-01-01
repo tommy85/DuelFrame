@@ -135,7 +135,9 @@ class Direct:
         # confirmation as mouse output and await its real receipt.
         if self.hand.pending_display is not None:
             return self.hand.do(ask,rows,plan,want)
-        if materials.selected(plan) and not self.material_slots:
+        marks = materials.selected(plan)
+        if marks and (not self.material_slots or any(
+                not self.room.DuelGetCardFace(p,z,0) for _,p,z,_,_ in marks)):
             # Old plugins de-duplicate a material list before matching it.
             # Only use the independently verified foreground controls.
             self.say("material mouse")

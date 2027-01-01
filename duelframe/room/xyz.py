@@ -129,7 +129,15 @@ def material_place(teller, facts, row, code):
     if player not in (0,1) or not 0 <= zone < 7 or not 1 <= depth <= 255:
         raise ValueError("invalid material position")
     host = teller.field.on(player,zone)
-    stacks = [r["under"] for r in facts["field"] if r["at"] == [player,zone]]
+    stacks = [r.get("under") for r in facts["field"] if r["at"] == [player,zone]]
+    if (host and not host.position & wire.OPEN and player==teller.me
+            and stacks==[None] and (facts.get("ask") or [])[:2]==["RunList",player]
+            and depth<=len(host.under)):
+        # A set host retains its material objects. Bind only an explicitly
+        # named row at its original address in this seat's list.
+        material=host.materials()[depth-1]
+        if material.code==code and material.position & wire.OPEN:
+            return teller.field.place(material)
     if (not host or not host.position & wire.OPEN or len(stacks) != 1 or not isinstance(stacks[0],list)
             or not depth <= len(stacks[0]) == len(host.under)
             or stacks[0][depth-1] != row["card_id"]):

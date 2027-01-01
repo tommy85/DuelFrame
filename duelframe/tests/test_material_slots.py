@@ -159,9 +159,39 @@ class MaterialPositions(unittest.TestCase):
         self.engine.visible[0]=False
         original=self.engine.card
         self.engine.card=lambda uid: original(uid) if uid==self.engine.ids[0] else self.fail("hidden carrier")
-        self.assertTrue(all(r["card_id"]==0 for r in self.menu()[0]))
+        self.assertEqual([r["card_id"] for r in self.menu()[0]],[0,13])
         self.assertEqual(self.seat.public_stack(1,6,3),[0,0,0])
         self.assertFalse(self.seat.under)
+
+    def test_set_host_has_only_explicitly_listed_face_up_materials(self):
+        self.engine.visible[0]=False
+        self.engine.order=(3,2)
+        options,_=self.menu()
+        self.assertEqual([r["card_id"] for r in options],[13,13])
+        self.assertEqual([r["material_slot"] for r in options],[[1,6,3],[1,6,2]])
+        self.assertFalse(self.seat.under)
+        self.assertEqual(self.seat.public_stack(1,6,3),[0,0,0])
+        self.seat.material_disclosure(dict(choices=[dict(options[0],args=[1],card_id=0,material_slot=None),
+                                                    dict(options[1],args=[0])]))
+        replay,_=self.menu()
+        self.assertEqual([r["card_id"] for r in replay],[0,13])
+        self.assertIsNone(replay[0]["material_slot"])
+        self.assertEqual(replay[1],options[1])
+        self.seat.material_disclosure(dict(choices=[],selection={"picked":[1]}))
+        self.seat.picks=[0]
+        self.seat.met.clear()
+        self.menu()
+        self.assertNotIn(self.engine.ids[3],self.seat.met)
+        host=self.t.field.on(1,6)
+        host.position=8
+        for c in host.under:
+            c.position=wire.OPEN
+        del self.facts["field"][0]["under"]
+        for r,i in zip(options,(2,1)):
+            self.assertEqual(xyz.material_place(self.t,self.facts,r,113),(0,132,6,i))
+        self.t.me=0
+        with self.assertRaises(ValueError):
+            xyz.material_place(self.t,self.facts,options[0],113)
 
     def test_partial_name_only_and_explicit_rows_never_share_a_position(self):
         for order in ((2,3),(3,2)):

@@ -1341,7 +1341,7 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             self.public.activating = None
             self.stats["closed activation windows"] += 1
         if q["frame"].get("window") == "RunList":
-            self.seat.legacy_materials = not any("material_slot" in r for r in q["frame"]["choices"])
+            self.seat.material_disclosure(q["frame"])
         piles, open_ = collections.defaultdict(dict), collections.defaultdict(dict)
         for c in q["frame"]["board"]["cards"]:
             if c["locate"] in (OUT, HAND, EXTRA):

@@ -634,6 +634,7 @@ class Seat:
         self.battle_steps = []
         self.copies = None
         self.material_places, self.hidden_materials = {}, set()
+        self.set_host_slots = {}
         self.pile_serial, self.pile_entry = 0, {}
         self.pile_prints = {}
         self.pile_refs = []
@@ -957,6 +958,7 @@ class Seat:
         counts = [[e("DuelGetCardNum", p, z) for z in range(18)] for p in (0, 1)]
         cards, self.visible, self.under, self.face_types = [], {}, {}, {}
         self.material_places, self.hidden_materials = {}, set()
+        self.set_host_slots = {}
         for p in (0, 1):
             for z, n in enumerate(counts[p]):
                 if z == DECK or (p != me and z in (HAND, EXTRA)):
@@ -990,7 +992,13 @@ class Seat:
                         continue
                     if uid in self.material_places or uid in self.hidden_materials:
                         raise ValueError("repeated material instance")
-                    # A hidden host or material is never a source of names.
+                    # A set monster may still have face-up materials. Save
+                    # only local addresses here. A name has to come from
+                    # this seat's actual selection list, never the host.
+                    if (p==me and not card["face_up"] and card["card_id"]
+                            and i<=e("DuelGetThisCardOverlayNum",p,z)
+                            and e("DuelGetCardFace",p,z,i)&255):
+                        self.set_host_slots[uid] = p,z,i
                     if (not card["face_up"] or i > card.get("overlay",0)
                             or not e("DuelGetCardFace", p, z, i) & 255):
                         self.hidden_materials.add(uid)
@@ -1163,6 +1171,16 @@ class Seat:
             for v in (0, 1):
                 add("dialog", (v,), value=v)
 
+    def material_disclosure(self, frame):
+        """Journal menus may permute rows or omit a pick on subsequent frames."""
+        if (frame.get("selection") or {}).get("picked"):
+            return
+        rows = frame["choices"]
+        self.legacy_materials = not any("material_slot" in r for r in rows)
+        self.disclosed_materials = None if self.legacy_materials else {
+            tuple(r["material_slot"]) for r in rows if r.get("material_slot") and r.get("card_id")
+        }
+
     def list(self, kind, add):
         self.copies = None
         # A search box can retain a physical selector from an earlier
@@ -1196,19 +1214,28 @@ class Seat:
             at = self.visible.get(uid)
             deck = at is None and flags & 0x803F == 4
             under = self.under.get(uid, 0) if at is None and not deck else 0
+            own_offer = self.set_host_slots.get(uid)
+            allowed = getattr(self,"disclosed_materials",None)
+            if (own_offer and (allowed is None or own_offer in allowed)
+                    and not deck and at is None and card>0 and origin==own_offer[1]
+                    and not flags & 0x8000 and tuple(self.prompt[:3])==("RunList",self.me,kind)
+                    and sum(item[1]==uid for item in items["items"])==1):
+                under = card
+            else:
+                own_offer = None
             card = at["card_id"] if at else under or max(0, card)  # the list shows a card it has the number of
-            if uid in self.hidden_materials:
+            if uid in self.hidden_materials and not own_offer:
                 card = 0
             slot = [at["player"], at["locate"], at["index"]] if at else None
             if card:
                 self.met.add(uid)
             pile = {} if card else dict(candidate_pile=[self.me ^ (flags >> 15 & 1), origin])  # shown by its back
-            if uid in self.hidden_materials:
+            if uid in self.hidden_materials and not own_offer:
                 # The host address alone is not the address of a material.
                 # In particular it must not resolve to a face-down monster.
                 pile = {"material_slot": None}
             if under and not getattr(self,"legacy_materials",False):
-                place = self.material_places.get(uid)
+                place = own_offer or self.material_places.get(uid)
                 if place is not None:
                     pile["material_slot"] = list(place)
             rows.append(("pick" if multi else "list", i, card, text, slot, deck and card > 0, pile)), material.append(under > 0)

@@ -40,6 +40,19 @@ class Binding(unittest.TestCase):
         self.assertEqual(self.click(self.multi),dict(indices=[0,2]))
         self.options[0].uid=9103
         self.assertIsNone(self.click(self.multi))
+
+    def test_set_host_needs_a_named_row_bound_to_our_visible_material(self):
+        self.room.DuelGetCardFace=lambda p,z,i:int(i>0)
+        with self.assertRaises(OutOfSync):
+            self.click(self.rows[:1])
+        self.room.names["itemIds"]=[26,25,26]
+        self.assertEqual(self.click(self.rows[:1]),dict(indices=[2]))
+        self.room.names["itemIds"][0]=25
+        with self.assertRaises(OutOfSync):
+            self.click(self.rows[:1])
+
+    def test_material_position_conflict_rejects_click(self):
+        self.select_many()
         self.options[0].uid=9102
         self.options[0].meta["field_at"]=(1,0,3)
         self.assertIsNone(self.click(self.multi))
