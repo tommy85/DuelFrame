@@ -248,8 +248,60 @@ FROM_HAND = re.compile(r"if c:IsLocation\(LOCATION_HAND\) then return c:IsType\(
 FROM_FIELD = re.compile(r"c:IsFaceup\(\) and c:IsAbleToGraveAsCost\(\) and c:IsHasEffect\((\d+),tp\)")
 
 
+def fusion_registrations(body):
+    """Recognize registered helper calls, including multiline option tables.
+    Reject ambiguous rewrites and chained calls rather than guessing the label.
+    """
+    if "FusionSpell." not in body or re.search(r"""["']|\[=*\[|\blocal\s+FusionSpell\b|\bFusionSpell\s*=""", body):
+        return {}
+    clean = re.sub(r"--[^\n]*", "", body)
+    registrations = {}
+    pattern = (r"^[ \t]*(?:local[ \t]+(\w+)[ \t]*=[ \t]*)?"
+               r"FusionSpell\.(Create|Register)SummonEffect\((?=c\s*[,\)])")
+    for call in re.finditer(pattern, clean, re.M):
+        name, kind = call.groups()
+        if re.search(r"\b(?:if|while|for|repeat|return)\b", clean[:call.start()]):
+            continue
+        if not name and kind == "Create":
+            continue
+        depth = 1
+        for stop in range(call.end(), len(clean)):
+            depth += (clean[stop] == "(") - (clean[stop] == ")")
+            if not depth:
+                break
+        if depth:
+            continue
+        after = clean[stop+1:]
+        if (after.partition("\n")[0].strip() or re.match(r"\s*[:.\[(]", after)
+                or not name and clean[:call.start()].rstrip().endswith("=")):
+            continue
+        if name:
+            setters = re.findall(rf"\b{name}\s*:\s*SetDescription\b", after)
+            if (len(re.findall(rf"\b{name}\s*=(?!=)", clean)) != 1
+                    or re.search(rf"\bEffect\s*\.\s*SetDescription\s*\(\s*{name}\b", after)
+                    or len(setters) > 1
+                    or setters and not re.search(rf"\b{name}:SetDescription\(aux\.Stringid\(\w+,[ \t]*\d+\)\)", after)):
+                continue
+            uses = [line.strip() for line in after.splitlines() if re.search(rf"\b{name}\b", line)]
+            if any(not re.fullmatch(rf"(?:c:RegisterEffect\(\s*{name}\s*\)|"
+                                     rf"{name}:Set\w+\(.*\)|\w+:SetLabelObject\(\s*{name}\s*\))", line)
+                   or len(re.findall(rf"\b{name}\b", line)) != 1 for line in uses):
+                continue
+            register = re.findall(rf"^[ \t]*c:RegisterEffect\(\s*{name}\s*\)[ \t\r]*$", after, re.M)
+            if len(register) != int(kind == "Create"):
+                continue
+            if kind == "Create" and re.search(r"\b(?:if|while|repeat|for|return)\b",after[:after.index(register[0])]):
+                continue
+        registrations[clean.count("\n", 0, call.start())] = name
+    return registrations
+
+
 def effects(script):
     """The effects initial_effect creates, in order; clones name the effect they copy."""
+    if "FusionSpell." in script:
+        script = re.sub(r"--\[(=*)\[.*?\]\1\]", "", script, flags=re.S)
+        if re.search(r"\blocal\s+FusionSpell\b|\bFusionSpell\s*=", script):
+            script = script.replace("FusionSpell.", "unresolved.")
     body = re.search(r"function \w+\.initial_effect\(c\)(.*?)\n(?:end|function )", script, re.S)
     return created(body[1] if body else "")
 
@@ -258,9 +310,17 @@ def created(body):
     """The effects a function's body creates. A text of a card named in figures is another card's, and has its code."""
     out, by = [], {}
     blank = dict.fromkeys(("Description", "Type", "Range", "Code", "Category", "Property", "LabelObject", "Condition", "Cost", "Target", "Operation"), "")
-    for line in body.split("\n"):
+    registrations = fusion_registrations(body)
+    for lineno, line in enumerate(body.split("\n")):
         line = line.split("--")[0]
-        if m := re.search(r"(\w+)\s*=\s*Effect\.CreateEffect\(", line):
+        if lineno in registrations:
+            effect = dict(clone=False, root=len(out), fusion_helper=True, **blank)
+            effect.update(Type="EFFECT_TYPE_ACTIVATE", Code="EVENT_FREE_CHAIN",
+                          Category="CATEGORY_SPECIAL_SUMMON+CATEGORY_FUSION_SUMMON")
+            out.append(effect)
+            if variable := registrations[lineno]:
+                by[variable] = effect
+        elif m := re.search(r"(\w+)\s*=\s*Effect\.CreateEffect\(", line):
             by[m[1]] = dict(clone=False, root=len(out), **blank)
             out.append(by[m[1]])
         elif m := re.search(r"(\w+)\s*=\s*aux\.AddRitualProc", line):
@@ -443,9 +503,38 @@ def single_description(script, found):
     return {number: effect["string"]}
 
 
-def system_descriptions(script, desc, helpers):
+def fusion_default(procedure):
+    """Read the shared Lua description only from the returned effect."""
+    clean = re.sub(r"--\[(=*)\[.*?\]\1\]|--[^\n]*", "", procedure, flags=re.S)
+    create = re.findall(r"^function FusionSpell\.CreateSummonEffect\(c,opts\)\s*\n(.*?)^end\b", clean, re.M | re.S)
+    if len(create) != 1:
+        return None
+    body, = create
+    match = re.search(r"(\w+):SetDescription\(\s*(\d+)\s*\)\s+return\s+\1\s*$", body)
+    if (not match or body.count("SetDescription") != 1
+            or not re.search(rf"\blocal\s+{match[1]}\s*=\s*Effect\.CreateEffect\(c\)", body)
+            or not re.search(rf"\b{match[1]}:SetType\(EFFECT_TYPE_ACTIVATE\)", body)):
+        return None
+    register = re.findall(r"^function FusionSpell\.RegisterSummonEffect\(c,opts\)\s*\n(.*?)^end\b", clean, re.M | re.S)
+    if len(register) != 1 or not re.fullmatch(
+            r"\s*local\s+(\w+)\s*=\s*FusionSpell\.CreateSummonEffect\(c,opts\)\s+"
+            r"Card\.RegisterEffect\(c,\s*\1\)\s+return\s+\1\s*", register[0]):
+        return None
+    return int(match[2])
+
+
+def system_descriptions(script, desc, helpers, fusion=None):
     """The helper, the printed trigger and the Lua number must all agree."""
     out = {}
+    if fusion and "FusionSpell." in script and not re.search(r"\[=*\[|\blocal\s+FusionSpell\b|\bFusionSpell\s*=",script):
+        # A card-specific description set after construction takes priority.
+        # Require one unambiguous printed summon and one active registration.
+        created_here = effects(script)
+        choices = [i for i,x in enumerate(created_here) if x.get("fusion_helper") and ACTIVATABLE.search(x["Type"])]
+        lines = [n for _, group in printed(desc) for n, text in group if "融合召唤" in text]
+        if (len(choices) == len(lines) == 1 and not created_here[choices[0]]["Description"]
+                and strings(script,desc)[3].get(lines[0]) == choices[0]):
+            out[lines[0]] = fusion
     for call, procedure, meaning in (
         ("EnableBESRemove", "EnableBESRemove", r"伤害步骤(?:结束|终了).*指示物"),
         ("EnableSpiritReturn", "SpiritReturnReg", r"结束阶段.*回到(?:持有者)?手卡"),
@@ -965,6 +1054,13 @@ def purposes(script, helpers, hints, numbers={}):
 
     def of(x, *fields, option=None):
         found = []
+        if x.get("fusion_helper") and "Operation" in fields and not x["Operation"]:
+            operation = helpers.get("GetSummonOperation", "")
+            select = re.search(r"Duel\.Hint\(HINT_SELECTMSG,tp,HINTMSG_SPSUMMON\)\s+"
+                               r"\w+\s*=\s*\w+:Select\(tp,1,1,nil\)", operation)
+            if (select and "HINTMSG_SPSUMMON" in hints
+                    and "Duel.SelectFusionMaterial(" in operation[select.end():]):
+                return [hints["HINTMSG_SPSUMMON"], CORE["SelectFusionMaterial"]]
         for body in bodies(x, *fields):
             at = runs(body)
             found += asked(body[:at], known, hints, **(dict(holds=chosen(body, *option)) if option else {}))[0]
@@ -1022,6 +1118,7 @@ def main():
         types = {k: int(v, 0) for k, v in re.findall(r"^(TYPE_\w+)\s*=\s*(0x[0-9a-fA-F]+|\d+)", constants, re.M)}
         sets = {c: (kind, value) for c, kind, value in db.execute("select id, type, setcode from datas")}
         equip = unlabelled_equip((a.project / "script/utility.lua").read_text("utf8"))
+        fusion = fusion_default((a.project / "script/procedure.lua").read_text("utf8"))
         helpers = {k: v for name in ("utility", "procedure") for k, v in functions((a.project / f"script/{name}.lua").read_text("utf8")).items()}
         texts = {c: (name, desc) for c, name, desc in db.execute("select id, name, desc from texts order by id")}
         named = {c: words for c, *words in db.execute("select id, " + ", ".join(f"str{k}" for k in range(1, 17)) + " from texts")}
@@ -1085,7 +1182,7 @@ def main():
             if found:
                 table[code] = dict(sorted(found.items()))
         found = numbered(text) if text else {}
-        if text and (raw := system_descriptions(text, desc, helpers)):
+        if text and (raw := system_descriptions(text, desc, helpers, fusion)):
             system[code] = raw
         if text and (raw := contextual_descriptions(code, text, desc, helpers)):
             contextual[code] = raw
