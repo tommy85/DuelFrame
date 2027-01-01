@@ -5,7 +5,7 @@ import struct
 import unittest
 from unittest.mock import patch
 
-from duelframe.shadow import engine,extra,pending as queue
+from duelframe.shadow import engine,extra,pending as queue,targets
 from duelframe.shadow.base import EXTRA,LOW
 from duelframe.shadow.rules import Rules
 
@@ -92,6 +92,32 @@ class Single(unittest.TestCase):
         self.assertEqual(s.pile(1,14),[5,7,9,11])
         self.assertFalse(s.e.events)
         self.assertFalse(extra.displays(s,2))
+
+    def test_reveal_below_a_completed_link_preserves_its_receipt(self):
+        s = self.scene()
+        higher = dict(player=1,zone=4,card=95,number=2,state=2,uid=15)
+        s.public.chain.append(higher)
+        struct.pack_into("<I",s.e.work,queue.LINKED,2)
+        self.assertTrue(extra.displays(s,2))
+        self.assertEqual(higher["state"],2)
+
+    def test_partial_chain_excludes_only_the_finished_suffix(self):
+        links = [dict(player=0,zone=i,number=i,card=100+i,state=state)
+                 for i,state in enumerate((0,1,2,2),1)]
+        close = ["ChainEnd",0,2,2,102]
+        run = ["ChainRun",0,1,1,101]
+        live = targets.receipt(links)
+        live[1][-1],live[0][-1] = 2,1
+        self.assertEqual(targets.snapshot([close,run],links),live)
+        self.assertEqual(targets.snapshot([run], [dict(x,state=2) if x["number"]==2 else x for x in links]),live)
+        for row in (run,["ChainEnd",0,4,4,104],["ChainSet",0,5,5,105],["ChainEnd",0,2,2,999]):
+            self.assertIsNone(targets.snapshot([row],links))
+        for index,state in ((0,2),(0,1),(2,0)):
+            bad = [x.copy() for x in links]
+            bad[index]["state"] = state
+            self.assertIsNone(targets.snapshot([close],bad))
+        self.assertIsNone(targets.snapshot([close],links[:3]+[dict(links[3],number=3)]))
+        self.assertEqual([x["state"] for x in links],[0,1,2,2])
 
     def test_public_board_and_active_engine_link_must_agree(self):
         for issue in ("stale","shown","ordinal","ambiguous","named","queue","partial","grave","position",

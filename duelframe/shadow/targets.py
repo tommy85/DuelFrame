@@ -63,6 +63,14 @@ def snapshot(rows,initial=()):
     link one ends. A snapshot cannot span a second chain."""
     live = [[c["player"],c["zone"],c["number"],c["card"],c["state"]] for c in initial]
     level = len(live)
+    # Higher links remain visible after resolving. Only the unresolved
+    # prefix participates in the remaining ChainRun / ChainEnd callbacks.
+    while level and live[level-1][-1] == 2:
+        level -= 1
+    if live and (not level or live[level-1][-1] not in (0,1)
+                 or any(row[-1] for row in live[:level-1])
+                 or any(row[2] != i for i,row in enumerate(live,1))):
+        return None
     for k,(view,p,z,n,card) in enumerate(rows):
         if view=="ChainSet":
             if n!=len(live)+1 or not card or live and live[-1][-1]:
