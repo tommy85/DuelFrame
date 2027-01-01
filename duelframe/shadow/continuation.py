@@ -2,7 +2,7 @@
 
 from . import engine as d
 from .base import DECK, GRAVE, HAND, OUT
-from .piles import resolving_link
+from .piles import current, resolving_link
 from .ledger import place
 
 
@@ -229,6 +229,162 @@ def confirmed(s, uid, mix):
 def face(s, p, z, index, instance, card):
     return bool(instance and card and s.uid(p, z, index) == instance
                 and s.e("DuelGetCardFace", p, z, index) & 255 and s.card(instance) == card)
+
+
+def placement_copy(s, at, uid, card):
+    """The deck reservation is local. A displayed identity or known
+    position takes precedence. A second unpinned copy of the publicly
+    arriving name can prove use without changing either instance.
+    """
+    p = s.him
+    reserved = s.held_by_row.get(at)
+    deck = s.pile(p,DECK)
+    if (uid & 1 != p or not reserved or reserved & 1 != p or uid not in deck
+            or reserved not in deck or s.whose(at) not in (0,uid)):
+        return False
+    if uid == reserved:
+        return True
+    pins = s.reserved_order()
+    return all(u not in pins and u not in s.shown and u not in s.public.shown[DECK][p] and s.card(u) == card
+               and s.real(u) in (0,card) for u in (uid,reserved))
+
+
+def visible_origin(s, at):
+    """MD may display the selected stay at the top of a public pile.
+    Never substitute the local top for a missing or contradictory stay.
+    """
+    _,_,src,_,name = s.want[at]
+    p,z,i = place(src)
+    if (not name or src >> 14 != 1 or p != s.him or z not in (GRAVE,OUT)
+            or i >= s.e("DuelGetCardNum",p,z)):
+        return False
+    if getattr(s,"arrivals",None) and (proof := s.arrivals.by_row.get(at)):
+        if proof[1:] != (p,z,name) or not (uid := current(s,at)):
+            return False
+        pile = s.pile(p,z)
+        if (len(pile) != s.e("DuelGetCardNum",p,z) or pile.count(uid) != 1
+                or i != len(pile)-1 and pile[i] != uid):
+            return False
+        i = pile.index(uid)
+    else:
+        uid = s.uid(p,z,i)
+    return face(s,p,z,i,uid,name)
+
+
+def placement_declined(s):
+    """A confirmed return to hand ends the link without a placement."""
+    p, at = s.him,s.cursor
+    if (s.waiting != ("RunDialog",3,784,0,p) or s.e.waiting != s.waiting
+            or s.next >= len(s.asked) or s.public.activating or s.public.locked):
+        return False
+    start = s.asked[s.next-1]["end"] if s.next else 0
+    end = s.asked[s.next]["end"]
+    source = resolving_link(s.public,p)
+    if (not source or not (actor := s.public.chain[source[2]-1].get("uid"))
+            or not 0 <= start < at <= len(s.uids) or not at+3 <= end <= len(s.want)
+            or not same_link(s,at,start,source,actor)):
+        return False
+    move, show, finish = s.want[at:at+3]
+    if move[:2] != ["CardMove",0] or place(move[3])[:2] != (p,HAND):
+        return False
+    index = s.e("DuelGetCardNum",p,HAND)
+    return (move == ["CardMove",0,move[2],p | HAND<<1 | index<<6,move[4]]
+            and show == ["CardLockon",p,HAND | index<<8,2,move[4]]
+            and finish == ["ChainEnd",*source] and visible_origin(s,at))
+
+
+def field_placement(s, uid, mix):
+    """The mixed dialog names an incoming Field Spell. Plain 784 instead
+    asks before the card is selected and also covers other Spell/Trap
+    Zones. Only a public movement identifies that incoming card.
+    """
+    p, at = s.him, s.cursor
+    named = mix is not None
+    if named:
+        if (not 0 < uid < 65536 or s.waiting != ("RunDialog",3,1,uid,p)
+                or len(mix) != 2 or mix[0] != [1,784]):
+            return False
+    elif uid or s.waiting != ("RunDialog",3,784,0,p):
+        return False
+    if (s.e.waiting != s.waiting or s.next >= len(s.asked)
+            or s.public.activating or s.public.locked):
+        return False
+    source = resolving_link(s.public,p)
+    if not source or not (actor := s.public.chain[source[2]-1].get("uid")) or uid == actor:
+        return False
+    start = s.asked[s.next-1]["end"] if s.next else 0
+    end = s.asked[s.next]["end"]
+    if not (0 <= start < at <= len(s.uids) and at+2 <= end <= len(s.want)):
+        return False
+    close = at + int(s.want[at][:2] == ["CardMove",0])
+    if close+2 > end:
+        return False
+    move = s.want[close]
+    side,zone,_ = place(move[3])
+    slot = side | zone << 1 | 1 << 14
+    card = move[4]
+    if (not card or not 7 <= zone < HAND or zone != 12 and (named or close != at)
+            or move != ["CardMove",13<<16,move[2],slot,card]):
+        return False
+    origin = place(move[2])
+    if origin[0] != p or origin[1] not in (DECK,HAND,GRAVE,OUT):
+        return False
+    if origin[1] == DECK:
+        if move[2] != p | DECK<<1 or not s.e("DuelGetCardNum",p,DECK):
+            return False
+    elif named or origin[2] >= s.e("DuelGetCardNum",*origin[:2]):
+        return False
+    elif origin[1] == HAND:
+        if move[2] >> 14:
+            return False
+    elif not visible_origin(s,close):
+        return False
+    begin = at
+    if origin[1] == HAND and s.want[at-1] == ["HandShuffle",p,0,0,0]:
+        # A public return to hand can include a reveal. Its index is
+        # valid only until the shuffle. The placement has its own index.
+        begin -= 1
+        if begin > start and s.want[begin-1][0] == "CardLockon":
+            begin -= 1
+        if begin <= start:
+            return False
+        returned = s.want[begin-1]
+        who, pile, i = place(returned[3])
+        if (returned[:2] != ["CardMove",0] or (who,pile) != (p,HAND)
+                or not returned[4] or returned[3] >> 14 or i >= s.e("DuelGetCardNum",p,HAND)
+                or begin != at-1 and s.want[begin] != ["CardLockon",p,HAND | i<<8,2,returned[4]]):
+            return False
+    while begin > start and s.want[begin-1][0] == "CardMove":
+        begin -= 1
+    if not same_link(s,begin,start,source,actor):
+        return False
+    finish = close+1
+    if origin[1] == DECK or s.want[finish][0] == "DeckShuffle":
+        if s.want[finish] != ["DeckShuffle",p,0,0,0]:
+            return False
+        finish += 1
+    if finish >= end or s.want[finish] != ["ChainEnd",*source]:
+        return False
+    if named and (mix[1] != [d.INS_CARD,card] or not placement_copy(s,close,uid,card)):
+        return False
+    count = s.e("DuelGetCardNum",side,zone)
+    if close == at:
+        return count == 0
+    old = s.want[at]
+    if count != 1 or old[2] != slot:
+        return False
+    prior = s.uid(side,12,0)
+    if not prior:
+        return False
+    # A player may have put their Field Spell on the other side.
+    # Its owner receives the departure, regardless of its controller.
+    owner = prior & 1
+    pile = place(old[3])[1]
+    if pile not in (GRAVE,OUT):
+        return False
+    size = s.e("DuelGetCardNum",owner,pile)
+    return (prior != uid and face(s,side,12,0,prior,old[4])
+            and old == ["CardMove",0,slot,owner | pile<<1 | size<<6 | 1<<14,old[4]])
 
 
 def paid_before_response(s, source, index, effect):

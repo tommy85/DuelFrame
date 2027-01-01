@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from duelframe.shadow import continuation
-from duelframe.shadow.base import DECK, GRAVE, HAND
+from duelframe.shadow.base import DECK, GRAVE, HAND, OUT
 from duelframe.shadow.rules import Rules
 
 
@@ -30,6 +30,189 @@ class Engine:
 
     def dialog(self):
         return dict(mix=self.mix)
+
+
+class FieldPlacement(unittest.TestCase):
+    def scene(self, p=0, side=0, replace=True, owner=None):
+        if owner is None:
+            owner = side
+        s = Rules()
+        s.me,s.him,s.next,s.stats,s.whose = 1-p,p,1,Counter(),lambda k:0
+        self.mix = [[1,784],[5,99]]
+        s.e = Engine(self.mix,p)
+        s.shown_draw_slot = lambda:None
+        s.e.counts[1-side,12] = 0
+        s.e.counts[side,12] = int(replace)
+        s.e.counts[owner,GRAVE] = 4
+        s.e.faces[side,12,0] = 1
+        actor,old,chosen = 8+p,22+owner,40+p
+        s.pile = lambda who,z:[chosen] if (who,z)==(p,DECK) else []
+        s.held_by_row = {2+int(replace):chosen}
+        s.uid = lambda x,y,z:old if (x,y,z) == (side,12,0) else 0
+        s.card = {actor:80,old:99}.__getitem__
+        s.waiting = s.e.waiting = ("RunDialog",3,1,chosen,p)
+        link = dict(number=1,player=p,zone=3,uid=actor,card=80,effect=11,state=1)
+        s.public = SimpleNamespace(activating=None,locked=[],chain=[link],resolving=1)
+        s.want = [["ChainRun",257*p,3,1,80],["ChainStep",257*p,3,0,80]]
+        s.uids,s.cursor = [actor,0],2
+        slot = 16384 | side | 24
+        if replace:
+            s.want.append(["CardMove",0,slot,16384 | 4<<6 | GRAVE<<1 | owner,99])
+        s.want.extend([["CardMove",13<<16,30+p,slot,99],["DeckShuffle",p,0,0,0],
+                       ["ChainEnd",257*p,3,1,80]])
+        s.asked = [dict(end=0),dict(end=len(s.want))]
+        return s
+
+    def test_either_field_zone_with_or_without_an_existing_copy(self):
+        for p in (0,1):
+            for side in (0,1):
+                for replace in (True,False):
+                    s = self.scene(p,side,replace)
+                    self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+                    self.assertEqual(s.stats["placement confirmed by public field arrival"],1)
+
+    def test_old_field_spell_goes_to_its_owner(self):
+        s = self.scene(side=1,owner=0)
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+        s.want[2][3] |= 1
+        self.assertIn([("DuelDlgSetResult",0)],s.ways())
+        s.want[2][3] = 16384 | 3<<6 | OUT<<1
+        s.e.counts[0,OUT] = 3
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+
+    def test_plain_question_precedes_selection_and_has_no_named_deck_slot(self):
+        for replace in (True,False):
+            s = self.scene(replace=replace)
+            s.waiting = s.e.waiting = ("RunDialog",3,784,0,0)
+            s.held_by_row = {}
+            s.e.mix = [[1,784],[5,123]]  # stale parts from an earlier dialog
+            if not replace:
+                s.e.counts[0,9] = 0
+                s.want[2][3] = 16384 | 9<<1
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+            s.asked[1]["end"] -= 1
+            self.assertIn([("DuelDlgSetResult",0)],s.ways())
+
+    def test_plain_placement_from_hand_does_not_assume_a_deck_shuffle(self):
+        s = self.scene(replace=False)
+        s.waiting = s.e.waiting = ("RunDialog",3,784,0,0)
+        s.want[2][2] = HAND<<1
+        s.e.counts[0,HAND] = 1
+        del s.want[3]
+        s.asked[1]["end"] = len(s.want)
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+        s.want[2][2] |= 1
+        self.assertIn([("DuelDlgSetResult",0)],s.ways())
+
+    def test_reveal_index_is_not_carried_across_a_hand_shuffle(self):
+        s = self.scene(replace=False)
+        s.waiting = s.e.waiting = ("RunDialog",3,784,0,0)
+        s.e.counts[0,HAND] = 2
+        s.want[2:4] = [["CardMove",0,16416,90,85],["CardLockon",0,269,2,85],
+                       ["HandShuffle",0,0,0,0],["CardMove",13<<16,26,16408,99]]
+        s.uids.extend([56,56,0])
+        s.cursor = 5
+        s.asked[1]["end"] = len(s.want)
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+        s.want[3][2] = HAND
+        self.assertIn([("DuelDlgSetResult",0)],s.ways())
+        del s.want[3],s.uids[3]
+        s.cursor -= 1
+        s.asked[1]["end"] -= 1
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+
+    def test_plain_placement_from_a_public_pile_checks_the_slot(self):
+        for z in (GRAVE,OUT):
+            s = self.scene(replace=False)
+            s.waiting = s.e.waiting = ("RunDialog",3,784,0,0)
+            s.want[2][2] = 16384 | z<<1
+            s.uid = lambda owner,zone,index:22 if (owner,zone,index)==(0,z,0) else 0
+            s.e.counts[0,z] = 1
+            s.e.faces[0,z,0] = 1
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+            s.e.faces[0,z,0] = 0
+            self.assertIn([("DuelDlgSetResult",0)],s.ways())
+            s.e.faces[0,z,0] = 1
+            s.want[2][4] = 98
+            self.assertIn([("DuelDlgSetResult",0)],s.ways())
+
+    def test_published_top_slot_belongs_to_the_observed_stay(self):
+        for z in (GRAVE,OUT):
+            s = self.scene(replace=False)
+            s.waiting = s.e.waiting = ("RunDialog",3,784,0,0)
+            s.want[2][2] = 16384 | z<<1 | 2<<6
+            s.e.counts[0,z] = 3
+            s.e.faces[0,z,0] = 1
+            s.uid = lambda p,zone,i:[22,24,26][i]
+            s.card = {22:99,24:99,26:98}.__getitem__
+            s.pile = lambda p,zone:[22,24,26]
+            s.up = lambda p,i:True
+            s.seat = SimpleNamespace(stays={22:(10,0,z,99),24:(11,0,z,99),26:(12,0,z,98)})
+            s.arrivals = SimpleNamespace(by_row={2:s.seat.stays[22]})
+            self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+            s.arrivals.by_row[2] = (9,0,z,99)
+            # A matching name at the physical top must not substitute
+            # for a stay missing from the arrival history.
+            s.card = {22:99,24:99,26:99}.__getitem__
+            s.seat.stays[26] = (12,0,z,99)
+            s.e.faces[0,z,2] = 1
+            self.assertIn([("DuelDlgSetResult",0)],s.ways())
+            s.arrivals.by_row[2] = s.seat.stays[22]
+            s.want[2][2] -= 1<<6
+            self.assertIn([("DuelDlgSetResult",0)],s.ways())
+
+    def test_exclusive_hand_return_closes_without_a_placement(self):
+        s = self.scene(replace=False)
+        s.waiting = s.e.waiting = ("RunDialog",3,784,0,0)
+        s.want[2:4] = [["CardMove",0,16416,90,99],["CardLockon",0,269,2,99]]
+        s.e.counts[0,HAND] = 1
+        s.e.faces[0,GRAVE,0] = 1
+        s.uid = lambda p,z,i:22 if (p,z,i)==(0,GRAVE,0) else 0
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",0)]])
+        for row,k,bad in ((s.want[3],2,13),(s.want[3],4,98),(s.want[4],3,2),(s.asked[1],"end",4)):
+            old,row[k] = row[k],bad
+            self.assertIn([("DuelDlgSetResult",1)],s.ways())
+            row[k] = old
+
+    def test_a_local_deck_reservation_cannot_identify_a_hidden_copy(self):
+        s = self.scene(replace=False)
+        s.pile = lambda *_:[40,42]
+        s.card = {40:99,42:99}.__getitem__
+        s.held_by_row = {2:42,12:40}
+        s.shown = {}
+        s.public.shown = {DECK:({},{})}
+        s.real = lambda u:0
+        s.reserved_order = lambda:set()
+        self.assertEqual(s.ways(),[[("DuelDlgSetResult",1)]])
+        self.assertEqual(s.held_by_row,{2:42,12:40})
+        for u in (40,42):
+            with patch.dict(s.shown,{u:98}):
+                self.assertIn([("DuelDlgSetResult",0)],s.ways())
+        for key,fn in (("reserved_order",lambda:{42}),("real",lambda u:98),
+                       ("card",lambda u:99 if u==42 else 98),("whose",lambda n:42)):
+            with patch.object(s,key,fn):
+                self.assertIn([("DuelDlgSetResult",0)],s.ways())
+        s.public.shown[DECK][0][40] = 1
+        self.assertIn([("DuelDlgSetResult",0)],s.ways())
+
+    def test_only_a_complete_same_link_replacement_is_evidence(self):
+        s = self.scene()
+        for data,k,bad in ((s.asked[0],"end",1),(s.asked[1],"end",5),(s.uids,0,22),
+                           (s.e.faces,(0,12,0),0),(s.e.counts,(0,GRAVE),3),
+                           (s.want[2],2,16385),(s.want[3],2,31),(s.want[3],3,16409),
+                           (s.want[3],4,98),(s.want[4],1,1),(s.want[5],3,2),(self.mix[1],1,0)):
+            with self.subTest(key=k,value=bad):
+                old,data[k] = data[k],bad
+                self.assertIn([("DuelDlgSetResult",0)],s.ways())
+                data[k] = old
+        s = self.scene(replace=False)
+        for data,k,bad in ((s.e.counts,(0,12),1),(s.held_by_row,2,42),
+                           (s.asked[1],"end",s.cursor),(s.want[3],1,1)):
+            old,data[k] = data[k],bad
+            self.assertIn([("DuelDlgSetResult",0)],s.ways())
+            data[k] = old
+        s.pile = lambda *_:[42]
+        self.assertIn([("DuelDlgSetResult",0)],s.ways())
 
 
 class DeckTransfers(unittest.TestCase):

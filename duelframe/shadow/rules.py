@@ -461,7 +461,7 @@ class Rules:
     def public_transfer(self, text, rows):
         """For an optional transfer, the next public destination can
         settle the question before the opponent is asked for a name."""
-        if not rows or text not in (9, 28, 57, 191, 208, 350, 784):
+        if not rows or text not in (9, 28, 57, 191, 208, 350):
             return None
         view, reason, before, after, _ = rows[0]
         if view == "DeckShuffle" and reason == self.him and text in (28, 208, 350):
@@ -477,8 +477,8 @@ class Rules:
         if (text in (28, 208, 350) and to[:2] == (self.him, HAND)
                 and ((frm[1] == DECK and why == 11) or (text == 208 and frm[1] in (GRAVE, EXTRA) and why == 0))):
             return 1
-        if text in (191, 784):  # activate or Set a Field Spell
-            if (text == 191 and len(rows) >= 3 and why == 0 and frm[:2] == (self.him, 12)
+        if text == 191:  # activate a Field Spell
+            if (len(rows) >= 3 and why == 0 and frm[:2] == (self.him, 12)
                     and to[1] == GRAVE and rows[1][0] == "CardMove"):
                 # Moving the prior Field Spell out of the way is part
                 # of the activation. Match the subsequent face-up move.
@@ -486,9 +486,7 @@ class Rules:
                 to, why, rows = place(after), reason >> 16 & 255, rows[1:]
             if to[:2] == (self.him, HAND):
                 return 0
-            if text == 784 and to[:2] == (self.him, 12) and why == 13:
-                return 1
-            if (text == 191 and why == 0 and to[:2] == (self.him, 12) and after >> 14 & 1
+            if (why == 0 and to[:2] == (self.him, 12) and after >> 14 & 1
                     and len(rows) > 1 and rows[1][:2] == ["CardHappen", after]):
                 return 1
         return None
@@ -5371,6 +5369,14 @@ class Rules:
                 if b==1 and words==[191] and self.deck_activation(c):
                     self.stats["activation at published spell or trap position"] += 1
                     return [say(1)]
+                if words == [784]:
+                    if b == 784 and continuation.placement_declined(self):
+                        self.stats["placement declined by public return to hand"] += 1
+                        return [say(0)]
+                    if continuation.field_placement(self,c,e.dialog()["mix"] if b == 1 else None):
+                        self.stats["placement confirmed by public field arrival"] += 1
+                        return [say(1)]
+                    return [say(0), say(1)]
                 if b == 1 and c and words == [463] and (change := self.summoned_level(c,rows)):
                     self.stats["summoned level confirmed by public materials"] += 1
                     # A later activation can change a new material's
