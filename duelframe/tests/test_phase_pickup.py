@@ -53,6 +53,33 @@ class PhasePickup(unittest.TestCase):
         self.items.append([*self.items[0]])
         self.assertIsNone(piles.phase_activation(s))
 
+    def test_our_draw_prompt_cannot_follow_their_completed_draw(self):
+        self.s.asked[0]["ask"] = self.facts["ask"] = ["WaitInput",1,0,-1]
+        self.frame.update(window="WaitInput",subtype=1)
+        self.assertIsNone(piles.phase_activation(self.s))
+
+    def test_our_draw_prompt_precedes_the_draw_after_their_end_phase(self):
+        s = self.s
+        s.want[8:10] = [["TurnChange",0,0,0,0],["PhaseChange",0,0,0,0]]
+        s.asked[0]["end"] = 10
+        s.asked[0]["ask"] = self.facts["ask"] = ["WaitInput",1,0,-1]
+        self.frame.update(window="WaitInput",subtype=1)
+        self.board.update(turn_player=0)
+        counts = self.board["counts"][1]
+        counts[d.HAND],counts[d.DECK] = 2,11
+        read = s.e
+        self.assertIsNone(piles.phase_activation(s))
+        s.e = lambda op,*args: 1 if op=="DuelWhichTurnNow" else read(op,*args)
+        self.assertEqual(piles.phase_activation(s),[("DuelComDoCommand",1,d.NOWHERE,1,3)])
+        for obj,change in ((s.asked[0],dict(end=11)),(self.board,dict(turn_player=1)),
+                           (self.frame,dict(subtype=4)),(self.facts,dict(pile_refs=[[0,1],[4,2]]))):
+            with patch.dict(obj,change):
+                self.assertIsNone(piles.phase_activation(s))
+        for z in (d.HAND,d.DECK):
+            counts[z] += 1
+            self.assertIsNone(piles.phase_activation(s))
+            counts[z] -= 1
+
     def test_a_current_turn_receipt_is_valid_without_reading_the_next_turn(self):
         s = self.s
         s.asked[0]["end"] = 8

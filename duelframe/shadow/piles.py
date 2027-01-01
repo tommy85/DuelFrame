@@ -3398,8 +3398,15 @@ def resolved_pickup(s):
             or not visible_order(s,packet,p,z,[u for u in pile if u != uid])):
         return None
     suffix = s.want[at+8:q["end"]]
+    # When the opponent ends their own turn, our draw prompt stops
+    # the log before the draw. Only an opponent's completed draw
+    # changes the size of their deck and adds a second card in hand.
+    before_draw = q.get("ask") == ["WaitInput",1,0,-1]
+    if before_draw and suffix != [["TurnChange",s.me,0,0,0],["PhaseChange",s.me,0,0,0]]:
+        return None
+    drew = bool(suffix) and not before_draw
     deck = board["counts"][p][DECK]
-    if type(deck) is not int or deck < 0 or deck+int(bool(suffix)) != s.e("DuelGetCardNum",p,DECK):
+    if type(deck) is not int or deck < 0 or deck+int(drew) != s.e("DuelGetCardNum",p,DECK):
         return None
     timing = getattr(s,"battle_steps",{}).get(at)
     if s.e("DuelGetCurrentPhase") == 3:
@@ -3408,10 +3415,11 @@ def resolved_pickup(s):
     elif timing is not None:
         return None
     if suffix:
-        if (suffix != [["TurnChange",p,0,0,0],["PhaseChange",p,0,0,0],
-                       ["CardMove",9<<16,p | DECK<<1,p | HAND<<1 | (size+1)<<6,0]]
-                or s.e("DuelWhichTurnNow") != s.me or s.e("DuelGetCurrentPhase") != 5
-                or board.get("turn") != s.e("DuelGetTurnNum")+1 or board.get("turn_player") != p
+        if drew and suffix != [["TurnChange",p,0,0,0],["PhaseChange",p,0,0,0],
+                               ["CardMove",9<<16,p | DECK<<1,p | HAND<<1 | (size+1)<<6,0]]:
+            return None
+        if (s.e("DuelWhichTurnNow") != (p if before_draw else s.me) or s.e("DuelGetCurrentPhase") != 5
+                or board.get("turn") != s.e("DuelGetTurnNum")+1 or board.get("turn_player") != (s.me if before_draw else p)
                 or board.get("phase") != 0 or facts.get("happened") != []):
             return None
     elif (board.get("turn") != s.e("DuelGetTurnNum") or board.get("turn_player") != s.e("DuelWhichTurnNow")
@@ -3420,7 +3428,7 @@ def resolved_pickup(s):
         return None
     if (q.get("ask") != facts.get("ask") or not q.get("ask")
             or q["ask"][:2] != [frame.get("window"),frame.get("subtype")]
-            or facts.get("hand") != [] or board["counts"][p][HAND] != size+1+int(bool(suffix))):
+            or facts.get("hand") != [] or board["counts"][p][HAND] != size+1+int(drew)):
         return None
     return uid,mid,z,effect
 
