@@ -1308,7 +1308,7 @@ class Whose:
                 or any(self.real(u) not in (0,self.card(u)) for u in pile)):
             return False
         def hidden(row):
-            return (row[:3]==["CardMove",1<<24,p | EXTRA<<1] and row[4]==0
+            return (row[0]=="CardMove" and row[1] in (0,1<<24) and row[2]==p | EXTRA<<1 and row[4]==0
                     and row[3] >> 14==0 and place(row[3])[:2]==(p,OUT))
         end = next((i+1 for i in range(self.cursor-1,-1,-1) if hidden(self.want[i])),0)
         if not end or self.stack[-1].cursor<end:
@@ -1367,6 +1367,27 @@ class Whose:
         self.stats["extra membership derived from consecutive inspections"] += 1
         return True
 
+    def pending_extra(self, uid, pile):
+        """A tentative departure is no longer evidence for a remaining
+        anonymous slot once the engine actually moved a different copy."""
+        if uid not in self.held:
+            return False
+        planned = [n for n,u in getattr(self,"held_by_row",{}).items() if u==uid]
+        # Building this very menu already adds every provisional UID to
+        # seat.met. Only the earlier journal can establish a prior stay.
+        if (not planned or uid in self.told or uid in self.seat.stays or uid in self.shown
+                or uid in self.uids[:self.cursor] or self.way(uid)):
+            return True
+        for n in planned:
+            if n>=self.cursor or n>=len(self.uids):
+                return True
+            moved = self.uids[n]
+            event,_,src,_,mid = self.want[n]
+            if (event!="CardMove" or src!=self.him | EXTRA<<1 or not mid or mid!=self.card(uid)
+                    or not moved or moved&1!=self.him or moved in pile or self.card(moved)!=mid):
+                return True
+        return False
+
     def listed(self, q, tried):
         """The names of his cards that a list shows me: whether one was not known so."""
         if self.waiting[0] != "RunList":
@@ -1393,7 +1414,7 @@ class Whose:
             if len(set(pile))!=len(items) or {x[1] for x in items}!=set(pile):
                 return False
             fixed = {u for i,u in enumerate(pile)
-                     if self.real(u) or u in self.held
+                     if self.real(u) or self.pending_extra(u,pile)
                      or u in self.public.shown[EXTRA][self.him]
                      or self.e("DuelGetCardFace",self.him,EXTRA,i)&255}
             if (all(u in self.shown or self.real(u) for u in pile) and collections.Counter(map(self.card,pile))!=left

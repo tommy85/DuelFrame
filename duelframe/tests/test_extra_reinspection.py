@@ -57,6 +57,37 @@ class Reinspection(unittest.TestCase):
         self.assertEqual(self.piles,{EXTRA:[3,5,7],OUT:[13,9,11]})
         self.assertEqual([k for _,_,k in self.edits],[4]*4)
 
+    def test_cost_and_effect_can_both_remove_a_hidden_group(self):
+        for flags in (0,1<<24,3<<16):
+            s = self.scene()
+            for row in s.want[2:4]:
+                row[1] = flags
+            valid = flags != 3<<16
+            self.assertEqual(s.remaining_extra(self.piles[EXTRA],Counter([41,43,44]),{5}),valid)
+            self.assertEqual(bool(self.edits),valid)
+
+    def test_a_provisional_copy_is_free_only_after_the_actual_same_name_exit(self):
+        for issue in ("valid","later","prior","actual","held twice","still here","wrong name",
+                      "different source","published","bound","visible"):
+            s = self.scene()
+            s.held,s.held_by_row = {3},{1:3}
+            s.seat.met = {3}
+            s.shown.pop(3)
+            s.way = lambda u:0
+            self.engine[13] = 41
+            s.want[1] = ["CardMove",0,29,16417,41]
+            if issue=="later": s.cursor = 1
+            if issue=="prior": s.uids[0] = 3
+            if issue=="actual": s.uids[1] = 3
+            if issue=="held twice": s.held_by_row[7] = 3
+            if issue=="still here": s.uids[1] = 5
+            if issue=="wrong name": s.want[1][4] = 42
+            if issue=="different source": s.want[1][2] = 31
+            if issue=="published": s.shown[3] = 41
+            if issue=="bound": s.way = lambda u:1
+            if issue=="visible": s.seat.stays[3] = (3,1,EXTRA,41)
+            self.assertEqual(s.pending_extra(3,self.piles[EXTRA]),issue!="valid",issue)
+
     def test_later_named_exit_is_subtracted_from_the_same_inspected_group(self):
         s = self.scene()
         self.frame["choices"].append(dict(api="pick",card_id=46,args=[6]))
