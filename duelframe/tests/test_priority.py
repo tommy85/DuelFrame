@@ -116,6 +116,118 @@ class MainWindow(unittest.TestCase):
                 self.assertIn(self.yes,self.run_window())
 
 
+    def test_response_window_for_a_target_in_the_turn_players_own_grave(self):
+        for p in (0,1):
+            s = self.scene(p)
+            s.waiting = s.e.waiting = ("RunDialog",4,1,1,p)
+            s.want[3][1] = self.link["targets"][0][0] = p
+            uid = 30+p
+            proof = (17,p,16,66)
+            s.pile = lambda *_:[uid,40+p]
+            s.seat.stays = {uid:proof}
+            s.arrivals.by_row[3] = proof
+            s.card = {uid:66,40+p:66,10+p:55}.get
+            s.e.list.return_value["items"] = [[66,uid,16],[66,40+p,16]]
+            self.path[2][2][1] = ("RunDialog",0,94,1-p)
+            self.path[3][0][0] = ("DuelListSetCardExData",0,1)
+            self.path[3][0][1] = ("DuelListSetIndex",0)
+            self.path[3][2][:2] = [("GraveTop",p,16,uid),("CardLockon",p,272,0)]
+            self.assertEqual(self.run_window(),[self.no])
+            self.path[3][2][0] = ("GraveTop",1-p,16,uid)
+            self.assertIn(self.yes,self.run_window())
+            self.path[3][2][0] = ("GraveTop",p,16,uid)
+            s.waiting = s.e.waiting = ("RunDialog",4,1,2,p)
+            self.assertIn(self.yes,self.run_window())
+
+
+class PublicLink(unittest.TestCase):
+    def setup_link(self,p,*,protection=False):
+        s = Shadow.__new__(Shadow)
+        s.him,s.me,s.cursor,s.next = p,1-p,0,0
+        top = dict(player=p,zone=3,card=55,number=1,uid=10+p,effect=11,state=int(protection),targets=[])
+        s.public = SimpleNamespace(chain=[top],locked=[],activating=None,resolving=1 if protection else None)
+        s.e = Mock(return_value=1)
+        s.waiting = s.e.waiting = ("RunDialog",3,353,0,p) if protection else ("RunDialog",4,1,2,p)
+        s.e.work = (ctypes.c_ubyte*5)(9,8,7)
+        s.e.events,s.e.busy = [],{}
+        self.by_slot = {(1-p,9,0):23-p,(p,2,0):14+p,(1-p,5,0):43-p}
+        s.uid = lambda *slot:self.by_slot.get(slot)
+        s.card = lambda uid:66
+        self.act = ((p,2,0),(3,),66,0)
+        self.upper = dict(player=p,zone=2,card=66,number=2,effect=12,state=0,targets=[],now=[p,2,0])
+        if protection:
+            top["targets"] = [dict(slot=(1-p,5,0),uid=43-p)]
+            s.want = [["CardHappen",18+1-p,66,0,66],["ChainEnd",257*p,3,1,55]]
+        else:
+            s.want = [["CardHappen",16388+p,66,12<<16,66],["ChainSet",257*p,2,2,66]]
+        ask = ["RunDialog",4,1,3]
+        self.f = dict(ask=ask,log_at=0,log=s.want,chain=[] if protection else [top.copy(),self.upper],
+                      asking=dict(mix=[[1,7],[5,66]]))
+        s.asked = [dict(end=2,ask=ask,said=[dict(frame=dict(board=dict(my_player=1-p)),facts=self.f)])]
+        self.event = ("ChainEnd" if protection else "ChainRun",257*p,3,(10+p)<<16 | 1)
+        return s
+
+    def after(self,e,calls,seen,*,stop_at):
+        self.assertEqual(calls,[("DuelDlgSetResult",0)])
+        self.assertEqual(stop_at,self.event[0])
+        e.work[0] = 42
+        seen.extend([("WaitFrame",30,0,0),self.event])
+
+    def test_only_a_verified_pass_to_the_current_link_excludes_the_pass(self):
+        with patch("duelframe.shadow.rules.d.after",side_effect=self.after):
+            for p in (0,1):
+                s = self.setup_link(p)
+                self.assertTrue(s.disclosed_continuation(self.act))
+                self.assertEqual(s.e.work[0],9)
+                for data,k,bad in ((self.upper,"now",[p,3,0]),(self.upper,"effect",11),
+                                   (self.f["chain"][0],"card",66),(s.want[1],3,3),
+                                   (self.f,"log_at",1),(s.asked[0],"end",1)):
+                    old,data[k] = data[k],bad
+                    self.assertFalse(s.disclosed_continuation(self.act))
+                    data[k] = old
+                self.event = (*self.event[:3],1)
+                self.assertFalse(s.disclosed_continuation(self.act))
+
+    def test_protection_requires_the_same_target_and_matching_chain_end(self):
+        with patch("duelframe.shadow.rules.d.after",side_effect=self.after):
+            for p in (0,1):
+                s = self.setup_link(p,protection=True)
+                self.assertTrue(s.replacement_before_close())
+                self.assertEqual(s.e.work[0],9)
+                for data,k,bad in ((s.want[0],3,11<<16),(s.want[1],4,66),(s.want[0],4,0),
+                                   (self.by_slot,(1-p,5,0),88),(s.asked[0],"end",1)):
+                    old,data[k] = data[k],bad
+                    self.assertFalse(s.replacement_before_close())
+                    data[k] = old
+                self.event = (*self.event[:3],1)
+                self.assertFalse(s.replacement_before_close())
+
+    def test_only_public_protection_without_a_competing_event_commits_the_menu(self):
+        s = self.setup_link(1,protection=True)
+        s.stats,s.whose,s.room = Counter(),lambda n:0,True
+        s.stack,s.public.said = [],dict(text=210,mix=[])
+        s.newly_negated = Mock(return_value=None)
+        yes,no = [("DuelDlgSetResult",1)],[("DuelDlgSetResult",0)]
+        with patch("duelframe.shadow.rules.d.after",side_effect=self.after):
+            self.assertEqual(s.ways(),[yes])
+            with patch.object(s,"card",return_value=77):
+                self.assertCountEqual(s.ways(),[yes,no])
+            s.e.return_value = 0
+            self.assertCountEqual(s.ways(),[yes,no])
+            s.e.return_value = 1
+        def competing(e,calls,seen,*,stop_at):
+            seen.extend([("CardHappen",18,66,22),self.event])
+        with patch("duelframe.shadow.rules.d.after",side_effect=competing):
+            self.assertCountEqual(s.ways(),[yes,no])
+
+    def test_inconclusive_pass_does_not_bind_an_answer(self):
+        for effect in (ValueError("unconfirmed"), lambda *a,**k: ("RunDialog",4,1,1)):
+            with patch("duelframe.shadow.rules.d.after",side_effect=effect):
+                s = self.setup_link(0)
+                self.assertFalse(s.disclosed_continuation(self.act))
+                self.assertFalse(self.setup_link(0,protection=True).replacement_before_close())
+
+
 class Priority(unittest.TestCase):
     def setUp(self):
         s = self.s = Shadow.__new__(Shadow)

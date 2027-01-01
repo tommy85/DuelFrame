@@ -1751,13 +1751,89 @@ class Rules:
             for k, x in sorted(enumerate(self.e.list()["items"]), key=lambda x: not (u and u in (x[1][1], x[1][5])))
         ]
 
+    def pass_advances_link(self, event):
+        """Use an isolated pass only to rule out an immediate public
+        contradiction. A different prompt leaves the decision open."""
+        with d.aside(self.e):
+            seen = []
+            try:
+                ask = d.after(self.e,[("DuelDlgSetResult",0)],seen,stop_at=event[0])
+            except ValueError:
+                return False
+            return ask is None and [r for r in seen if r[0] not in ("CardUpdate","WaitFrame")]==[event]
+
+    def disclosed_continuation(self, act):
+        """An extra visible link followed by our response rules out a pass.
+        The first preview can lack an offer when a private cost is unknown.
+        """
+        p,at,chain = self.him,self.cursor,self.public.chain
+        if (not chain or self.waiting!=("RunDialog",4,1,2,p)
+                or getattr(self.e,"waiting",None)!=self.waiting
+                or self.public.activating or self.public.resolving or self.public.locked
+                or not (proof:=declared.current_interval(self))):
+            return False
+        facts,end = proof
+        if (end!=at+2 or facts.get("ask")!=["RunDialog",4,1,3]
+                or facts.get("log_at")!=at or chain[-1].get("player")!=p
+                or not chain[-1].get("uid")):
+            return False
+        action,link = self.want[at:end]
+        source,_,mid,_ = act
+        _,z,_ = source
+        effect = action[3]>>16
+        if (not mid or not effect or act!=(source,(3,),mid,0) or source!=(p,z,0) or not 0<=z<7
+                or action!=["CardHappen",1<<14 | z<<1 | p,mid,effect<<16,mid]
+                or link!=["ChainSet",257*p,z,len(chain)+1,mid]
+                or not (uid:=self.uid(p,z,0)) or self.card(uid)!=mid
+                or not self.e("DuelGetCardFace",p,z,0)&255):
+            return False
+        published = facts.get("chain",[])
+        if (len(published)!=len(chain)+1
+                or (facts.get("asking") or {}).get("mix")!=[[1,7],[d.INS_CARD,mid]]
+                or published[-1]!=dict(number=len(chain)+1,player=p,zone=z,card=mid,
+                                      effect=effect,state=0,targets=[],now=list(source))):
+            return False
+        if not all(old.get("state")==0 and old.get("number")==j
+                   and all(old.get(k)==new.get(k) for k in ("player","zone","card","effect","number","state"))
+                   for j,(old,new) in enumerate(zip(chain,published),1)):
+            return False
+        top = chain[-1]
+        return self.pass_advances_link(("ChainRun",p*257,top["zone"],top["uid"]<<16 | len(chain)))
+
+    def replacement_before_close(self):
+        """A face-up protection effect was published before resolution
+        ended. Declining cannot be right if it immediately closes this link.
+        """
+        at,p,e = self.cursor,self.him,self.e
+        if (self.waiting!=("RunDialog",3,353,0,p) or getattr(e,"waiting",None)!=self.waiting
+                or self.public.activating or self.public.locked
+                or not (link:=piles.resolving_link(self.public,p))
+                or not (proof:=declared.current_interval(self)) or at+2>proof[1]):
+            return False
+        active = self.public.chain[link[2]-1]
+        targets = active.get("targets",())
+        if len(targets)!=1 or not active.get("uid"):
+            return False
+        target = targets[0]
+        owner,zone,i = target["slot"]
+        row,close = self.want[at:at+2]
+        side,z,offset = place(row[1])
+        if (owner!=self.me or not 0<=zone<7 or i or not target.get("uid")
+                or self.uid(owner,zone,0)!=target["uid"]
+                or side!=owner or not 7<=z<HAND or offset or not row[4]
+                or row!=["CardHappen",side | z<<1,row[4],0,row[4]] or close!=["ChainEnd",*link]
+                or not (uid:=self.uid(side,z,0)) or self.card(uid)!=row[4]
+                or not e("DuelGetCardFace",side,z,0)&255):
+            return False
+        return self.pass_advances_link(("ChainEnd",*link[:2],active["uid"]<<16 | link[2]))
+
     def later_command(self, prompt, act, calls, seen):
         """Reject an early response only when it cannot reach our recorded
         priority window. Continue the isolated offer check with the one
         already published target. Do not try another target or timing.
         """
         p,at,e = self.him,self.cursor,self.e
-        if (not at or self.waiting != ("RunDialog",4,1,3,p) or prompt != ("WaitInput",4,0,2,p)
+        if (not at or self.waiting not in (("RunDialog",4,1,1,p),("RunDialog",4,1,3,p)) or prompt != ("WaitInput",4,0,2,p)
                 or self.next >= len(self.asked) or self.public.chain or self.public.activating
                 or self.public.resolving or self.public.locked or e("DuelWhichTurnNow") != p
                 or e("DuelGetCurrentPhase") not in (2,4)):
@@ -1781,22 +1857,23 @@ class Rules:
         if k < start or self.want[k][0] != "ChainEnd" or self.want[k][3] != 1:
             return False
         action,lock,link = self.want[at:at+3]
+        owner = lock[1]
         _,z,i = source = place(action[1])
         mid,effect = action[4],action[3]>>16
         if (not mid or not effect or z>=7 or i or act != (source,(3,),mid,0)
                 or action != ["CardHappen",p | z<<1 | 1<<14,mid,effect<<16,mid]
                 or calls != [("DuelComDoCommand",p,z,0,3)]
                 or link != ["ChainSet",257*p,z,1,mid]
-                or lock != ["CardLockon",self.me,lock[2],0,0] or lock[2]&255 != GRAVE
+                or owner not in (0,1) or lock != ["CardLockon",owner,lock[2],0,0] or lock[2]&255 != GRAVE
                 or not (uid:=self.uid(*source)) or self.card(uid)!=mid or not e("DuelGetCardFace",*source)&255):
             return False
         target = piles.current(self,at+1)
         index = lock[2]>>8
         proof = self.arrivals.by_row.get(at+1) if target else None
-        if (not proof or proof[1:3] != (self.me,GRAVE) or not 0 <= index == e("DuelGetCardNum",self.me,GRAVE)-1
+        if (not proof or proof[1:3] != (owner,GRAVE) or not 0 <= index == e("DuelGetCardNum",owner,GRAVE)-1
                 or [x for x in facts.get("pile_refs",()) if x[0]==at+1] != [[at+1,proof[0]]]
                 or facts.get("chain") != [dict(player=p,zone=z,number=1,card=mid,effect=effect,state=0,
-                                               now=list(source),targets=[[self.me,GRAVE,index]])]
+                                               now=list(source),targets=[[owner,GRAVE,index]])]
                 or (facts.get("asking") or {}).get("mix") != [[1,7],[d.INS_CARD,mid]]):
             return False
         notice = ("RunDialog",2,1,p<<16 | uid)
@@ -1806,7 +1883,7 @@ class Rules:
         events = []
         menu = ("RunList",p,6,0)
         if (d.after(e,[("DuelDlgSetResult",1)],events) != menu or e.waiting != (*menu,p)
-                or events != [("CardUpdate",0,0,0),("RunDialog",0,94,p),menu]):
+                or events != [("CardUpdate",0,0,0),("RunDialog",0,94,1-owner),menu]):
             return False
         group=e.list()
         rows=[j for j,x in enumerate(group["items"]) if x[1]==target]
@@ -1817,7 +1894,7 @@ class Rules:
         events=[]
         selected=[("DuelListSetCardExData",rows[0],1),("DuelListSetIndex",rows[0])]
         if (d.after(e,selected,events)!=empty or e.waiting!=(*empty,self.me)
-                or events!=[("GraveTop",self.me,GRAVE,target),tuple(lock[:4]),
+                or events!=[("GraveTop",owner,GRAVE,target),tuple(lock[:4]),
                              ("ChainSet",257*p,z,uid<<16 | 1),empty]):
             return False
         # Neither empty window permits a response. If the link starts
@@ -5418,6 +5495,10 @@ class Rules:
                 # instead can change the following response window.
                 return [say(1)]
             if a == 3:
+                if (b==353 and not c and rows and rows[0][0]=="CardHappen"
+                        and self.replacement_before_close()):
+                    self.stats["replacement confirmed by public protection"] += 1
+                    return [say(1)]
                 if (b == 1 and c and rows and rows[0][0] == "CardLockon"
                         and declared.optional_activation(self,c,e.dialog()["mix"])):
                     self.stats["optional effect confirmed by declared targets"] += 1
@@ -5614,6 +5695,10 @@ class Rules:
                         and self.visible_activation(self.cursor, self.public.chain[-1]["number"] + 1, same_zone=True)):
                     # The opponent's set card has already opened the
                     # next link in this response window.
+                    return [say(1)]
+                if (c==2 and act and not act[3] and rows[0][0]=="CardHappen"
+                        and self.disclosed_continuation(act)):
+                    self.stats["continuation proved by next chain link"] += 1
                     return [say(1)]
                 if (c == 3 and act and not act[3] and self.public.chain and not self.public.resolving
                         and rows[0][0] == "CardHappen"
