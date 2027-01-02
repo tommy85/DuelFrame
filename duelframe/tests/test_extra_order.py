@@ -144,6 +144,50 @@ class WholePile(unittest.TestCase):
                 s.name.assert_not_called()
                 s.exchange.assert_not_called()
 
+    def partial(self):
+        s = self.s
+        # One of three anonymous cards departs. The simulated first exit
+        # uses index 2, which was reserved for a later public summon.
+        s.want = [s.want[0],["CardMove",0,29,163,self.names[5]],s.want[4],s.want[-1]]
+        s.asked[0]["end"] = 4
+        s.real,s.free = lambda u:0, lambda u:True
+        s.held_by_row = {2:4,7:6}
+        s.held = {4,6}
+        return s
+
+    def test_a_partial_random_removal_preserves_the_later_summon(self):
+        s = self.partial()
+        extra.align(s,2)
+        self.assertEqual(s.e.moves,1)
+        self.assertEqual(self.pile,[2,6,4])
+        self.assertEqual(s.held_by_row,{2:4,7:6})
+        s.name.assert_not_called()
+        self.assertEqual(s.stats["extra exits bound to reserved instances"],1)
+
+    def test_a_partial_removal_cannot_use_a_conflicting_reservation(self):
+        for conflict in ("absent","overlap","name","shown","prior","entry","excluded","missing"):
+            self.setUp()
+            s = self.partial()
+            if conflict=="absent":
+                del s.held_by_row[2]
+            elif conflict=="overlap":
+                s.held_by_row[7] = 4
+            elif conflict=="name":
+                self.names[4] = self.names[2]
+            elif conflict=="shown":
+                s.shown[6] = self.names[6]
+            elif conflict=="prior":
+                s.free = lambda u:u!=6
+            elif conflict=="entry":
+                s.stay[6] = 3
+            elif conflict=="excluded":
+                s.excluded[2,4] = {self.names[4]}
+            else:
+                s.asked[0]["end"] -= 1
+            extra.align(s,2)
+            s.name.assert_not_called()
+            s.exchange.assert_not_called()
+
     def test_a_prompt_or_repeated_state_never_invokes_another_command(self):
         s = self.s
         s.e.step = Mock(return_value=0)

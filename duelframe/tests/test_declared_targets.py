@@ -95,6 +95,17 @@ class PublicResolution(unittest.TestCase):
             self.b["counts"][p][16] = 3
             self.assertIsNone(targets.phase_grave(s))
             self.b["counts"][p][16] = 2
+            self.b.update(turn_player=p,phase=0)
+            s.want.extend([["TurnChange",p,0,0,0],["PhaseChange",p,0,0,0],
+                           ["CardHappen",36+p,81,0,0],["CardMove",9<<16,30+p,90+p,0]])
+            s.asked[0]["end"] += 4
+            self.assertEqual(targets.phase_grave(s),0)
+            for row,col,value in ((-2,4,81),(-2,1,100+p),(-3,2,2),(-1,1,0),(-4,1,1-p)):
+                old,s.want[row][col] = s.want[row][col],value
+                self.assertIsNone(targets.phase_grave(s))
+                s.want[row][col] = old
+            del s.want[-4:]
+            s.asked[0]["end"] -= 4
             s.battle_steps = {0:(3,1)}
             self.assertIsNone(targets.phase_grave(s))
             s.battle_steps.clear()

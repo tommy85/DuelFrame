@@ -366,7 +366,7 @@ def paired_selection(s, calls):
 
 def disclosed(s, at):
     """The same link removes one group face-down from our Extra Deck
-    and publicly removes the entire other pile. All exits must be in
+    and publicly removes a matching group from the other pile. All exits must be in
     this seat's current interval before any identity may be bound."""
     if not s.public.resolving or s.next >= len(s.asked):
         return None
@@ -374,8 +374,11 @@ def disclosed(s, at):
     if at >= end or end > len(s.want) or s.want[at][:3] != ["CardMove", 0, 2*EXTRA+s.him]:
         return None
     pile = s.pile(s.him, EXTRA)
-    n = len(pile)
-    if (n < 2 or at <= n or at+n >= end or not all(pile) or len(set(pile)) != n
+    n = 1
+    while at+n < end and s.want[at+n][:3] == ["CardMove",0,2*EXTRA+s.him]:
+        n += 1
+    if (len(pile) < 2 or n>len(pile) or at <= n or at+n >= end
+            or not all(pile) or len(set(pile)) != len(pile)
             or s.public.shown[EXTRA][s.him] or any(u & 1 != s.him for u in pile)):
         return None
     start, stop = s.want[at-n-1], s.want[at+n]
@@ -387,7 +390,7 @@ def disclosed(s, at):
         return None
     paid = s.e("DuelGetCardNum", s.me, OUT) - n
     first = s.e("DuelGetCardNum", s.him, OUT)
-    if paid < 0 or any(s.e("DuelGetCardFace", s.him, EXTRA, i) & 255 for i in range(n)):
+    if paid < 0 or any(s.e("DuelGetCardFace", s.him, EXTRA, i) & 255 for i in range(len(pile))):
         return None
     available = s.e("DuelGetCardNum", s.me, EXTRA)
     for i, (v, reason, src, dest, mid) in enumerate(s.want[at-n:at]):
@@ -412,7 +415,7 @@ def order(e, pile, owner, rows):
         return None
     with engine.aside(e):
         e.events = []
-        while len(moved) < len(pile):
+        while len(moved) < len(rows):
             state = len(moved), engine.question_state(e)
             if state in seen:
                 return None
@@ -422,7 +425,7 @@ def order(e, pile, owner, rows):
             for k, a, b, c, *_ in e.events:
                 view = engine.VIEWS[k]
                 if view == "CardMove":
-                    if (len(moved) >= len(pile) or a >> 16 or place(b)[:2] != (owner, EXTRA)
+                    if (len(moved) >= len(rows) or a >> 16 or place(b)[:2] != (owner, EXTRA)
                             or c != rows[len(moved)][3] or a not in pile or a in moved):
                         return None
                     moved.append(a)
@@ -437,6 +440,28 @@ def align(s, at):
     if proof is None:
         return
     pile, names = proof
+    if len(names)<len(pile):
+        # Keep the remaining anonymous slots and future reservations intact.
+        # The simulator chooses positions; the disclosed names fix only the
+        # departing objects. A missing or conflicting reservation is not proof.
+        planned = getattr(s,"held_by_row",{})
+        leaving = [planned.get(i) for i in range(at,at+len(names))]
+        if (len(set(leaving))!=len(names) or any(u not in pile or u not in s.held
+                or s.card(u)!=name for u,name in zip(leaving,names))
+                or any(not s.free(u) or s.stay.get(u,-1)>=at or u in s.shown
+                       or any((j,u) in s.excluded for j in range(at,at+len(names))) for u in pile)
+                or any(u in leaving and not at<=j<at+len(names) for j,u in planned.items())):
+            return
+        source = order(s.e,pile,s.him,s.want[at:at+len(names)])
+        if source is None:
+            return
+        for i,uid in zip(source,leaving):
+            j = pile.index(uid)
+            if i != j:
+                s.exchange(s.him,EXTRA,i,j)
+                pile[i],pile[j] = pile[j],pile[i]
+        s.stats["extra exits bound to reserved instances"] += 1
+        return
     source = order(s.e, pile, s.him, s.want[at:at+len(pile)])
     if source is None:
         return

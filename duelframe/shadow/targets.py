@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from .base import (DECK, EXTRA, GRAVE, HAND, LARGE, OUT, PRINTED, SERIES, SYNCHROS, TUNERS,
                    XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS)
-from .engine import INS_CARD
+from .engine import INS_CARD, NOWHERE
 from .ledger import place
 from .piles import current, resolving_link, top_arrival, visible_order
 
@@ -216,8 +216,20 @@ def phase_grave(s):
             or ["ChainEnd",257*p,z,1,mid] not in s.want[at+3:end]
             or not top_arrival(s,s.asked[s.next]["said"][0],at,p,z,i,uid,mid)):
         return None
-    for view,owner,src,dst,_ in s.want[at+3:end]:
-        if (view in ("ChainSet","ChainRun","CardHappen")
+    for n in range(at+3,end):
+        view,owner,src,dst,name = s.want[n]
+        if view=="CardHappen":
+            # A draw modifier can appear between the turn boundary
+            # and the first draws. No card instance activated here.
+            board = s.asked[s.next]["said"][0]["frame"]["board"]
+            if (owner != NOWHERE<<1 | p or not src or dst or name or n+1>=end
+                    or s.want[n-3:n] != [["ChainEnd",257*p,z,1,mid],["TurnChange",p,0,0,0],
+                                         ["PhaseChange",p,0,0,0]]
+                    or board.get("turn_player")!=p or board.get("phase")!=0
+                    or any(r[:3]!=["CardMove",9<<16,DECK<<1 | p] or place(r[3])[:2]!=(p,HAND)
+                           for r in s.want[n+1:end])):
+                return None
+        if (view in ("ChainSet","ChainRun")
                 or view=="CardLockon" and owner==p and src&255==z
                 or view=="CardMove" and (p,z) in (place(src)[:2],place(dst)[:2])):
             return None
