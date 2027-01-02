@@ -296,6 +296,12 @@ class Ledger:
         shuffle on that allows it: one that is known to be that card, else one of which nothing is known. That is said once and not gone back on;
         where no such card is there, the cards are put as they lie at the next free choice (land.py)."""
         stays = self.ways[w]
+        # The shadow may receive the choice after the ledger has already
+        # processed multiple shuffles. Prefer the matching public exit to
+        # an anonymous continuation at a more recent shuffle. Both sides
+        # must remain consistent with all disclosures and exclusions.
+        exact = self.confirmed_names.get(stays[0]) if after is not None and stays[0] in self.confirmed_prints else None
+        fallback = None
         for i in range(len(stays) - 1, 0, -1):
             m = self.mixed[stays[i]]
             if after is not None and m is not None and self.shuffles[m][0] <= after:
@@ -308,12 +314,19 @@ class Ledger:
                 other = self.ways[x]
                 if self.sound(stays[:i] + other[j:]) and self.sound(other[:j] + stays[i:]):
                     past, now = {self.name[y] for y in other[:j]} - {0}, {self.name[y] for y in stays[i:]} - {0}
+                    if exact and not past and any(self.name[y] == exact for y in other[j:]):
+                        self.swap(m, w, x)
+                        return True
                     rank = 0 if past and past == now else 1 if not past else 2
                     if best is None or rank < best[0]:
                         best = rank, x
             if best:
-                self.swap(m, w, best[1])
-                return True
+                fallback = fallback or (m, w, best[1])
+                if not exact:
+                    break
+        if fallback:
+            self.swap(*fallback)
+            return True
         plan = self.assignment(w)
         if after is not None and any(self.shuffles[m][0] <= after for m,_,_ in plan):
             return False

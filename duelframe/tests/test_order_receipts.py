@@ -77,6 +77,49 @@ class OrderReceipts(unittest.TestCase):
         self.assertIs(single.confirm_hand_entry(0,71),False)
         self.assertEqual(single.confirmed_names,{})
 
+    def test_disclosed_entry_can_leave_before_a_later_anonymous_shuffle(self):
+        for exact,excluded in ((True,False),(False,False),(True,True)):
+            book = Ledger(lambda *_:True)
+            old,entry,unknown = [book.new(i) for i in range(3)]
+            book.about = [old,entry,unknown]
+            played,held,other = book.mix(3,[old,entry,unknown])
+            book.learn(played,71)
+            wrong,anonymous = book.mix(4,[held,other])
+            book.learn(wrong,72)
+            if excluded:
+                book.excluded[played] = {entry}
+            changes = book.confirm_hand_entry(1,71,exact=exact)
+            if exact and not excluded:
+                self.assertEqual(changes,((3,2,1),))
+                self.assertEqual(book.of[entry],book.of[played])
+                # A second visible selection of the same printing can
+                # now be reconciled without rewriting the first entry.
+                second = book.new(5)
+                book.about.extend([0,0,second])
+                a,b = book.mix(6,[anonymous,second])
+                book.learn(a,71)
+                book.learn(b,73)
+                self.assertEqual(book.confirm_hand_entry(5,71,exact=True),((6,4,3),))
+                self.assertEqual(book.of[second],book.of[a])
+                self.assertEqual(book.of[entry],book.of[played])
+            else:
+                self.assertEqual(changes,((4,2,3),))
+                self.assertEqual(book.of[entry],book.of[anonymous])
+            self.assertEqual(book.crossed,[])
+
+    def test_matching_exit_cannot_displace_another_confirmed_print(self):
+        book = Ledger(lambda *_:True)
+        old,entry,unknown = [book.new(i) for i in range(3)]
+        book.about = [old,entry,unknown]
+        self.assertEqual(book.confirm_hand_entry(0,71,exact=True),())
+        played,held,other = book.mix(3,[old,entry,unknown])
+        book.learn(played,71)
+        wrong,anonymous = book.mix(4,[held,other])
+        book.learn(wrong,72)
+        self.assertEqual(book.confirm_hand_entry(1,71,exact=True),((4,2,3),))
+        self.assertEqual(book.of[old],book.of[played])
+        self.assertEqual(book.of[entry],book.of[anonymous])
+
     def example(self,n,below=False):
         s = Shadow.__new__(Shadow)
         s.me,s.him,s.cursor,s.next = 1,0,4,1
