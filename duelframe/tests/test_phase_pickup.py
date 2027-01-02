@@ -121,6 +121,54 @@ class PhasePickup(unittest.TestCase):
                 self.assertIsNone(piles.phase_activation(s),(n,i,j))
                 block[i][j] ^= 1
 
+    def test_hand_limit_discards_are_new_grave_stays_after_shuffle(self):
+        s = self.s
+        s.asked[0]["ask"] = self.facts["ask"] = ["WaitInput",1,0,-1]
+        self.frame.update(window="WaitInput",subtype=1)
+        self.board.update(turn_player=0)
+        read = s.e
+        s.e = lambda op,*args:1 if op=="DuelWhichTurnNow" else read(op,*args)
+        counts = self.board["counts"][1]
+        counts[d.DECK],counts[d.HAND] = 11,6
+        s.shown,s.real = {},lambda u:0
+        s.seat.pile_entry = {3:1,5:2,7:3}
+        for n in (1,3):
+            self.zones[d.HAND] = [9+2*i for i in range(5+n)]
+            s.want[4][3] = 27 | (5+n)<<6
+            s.want[5][2] = 13 | (5+n)<<8
+            s.want[8:] = [["CardMove",10<<16,27 | 5<<6,1<<14 | (2+i)<<6 | 33,90+i] for i in range(n)]
+            s.want.extend([["TurnChange",0,0,0,0],["PhaseChange",0,0,0,0]])
+            s.arrivals.entered = {4+i:9+i for i in range(n)}
+            s.arrivals.movement = {4+i:4+i for i in range(n)}
+            s.asked[0]["end"] = len(s.want)
+            counts[d.GRAVE] = 2+n
+            self.cells[2:] = [dict(player=1,locate=d.GRAVE,index=2+i,face_up=True,card_id=90+i)
+                              for i in range(n)]
+            self.facts.update(log_at=0,log=s.want,pile_names=[[1,d.GRAVE,2,90,91,4]])
+            self.assertEqual(piles.phase_activation(s),[("DuelComDoCommand",1,d.NOWHERE,1,3)])
+            with patch.object(s,"real",lambda u:72):
+                if n==1:
+                    s.want[8][4] = self.cells[2]["card_id"] = 91
+                    with patch.dict(self.facts,pile_names=[]):
+                        self.assertIsNone(piles.phase_activation(s))
+                    s.want[8][4] = self.cells[2]["card_id"] = 90
+                else:
+                    with patch.dict(s.shown,{9:92,11:91}):
+                        self.assertIsNotNone(piles.phase_activation(s))
+                    s.want[9][4] = self.cells[3]["card_id"] = 90
+                    with patch.dict(s.shown,{9:92}):
+                        self.assertIsNone(piles.phase_activation(s))
+                    with patch.dict(s.shown,{9:92}),patch.object(s,"real",lambda u:0 if u==11 else 72):
+                        self.assertIsNotNone(piles.phase_activation(s))
+                    s.want[9][4] = self.cells[3]["card_id"] = 91
+            with patch.dict(self.facts,pile_names=[[1,d.GRAVE,2,90,91,2]]):
+                self.assertIsNone(piles.phase_activation(s))
+            for key,bad in ((1,8<<16),(2,27 | 7<<6),(3,1<<14 | 33),(4,99)):
+                row = s.want[-3]
+                old,row[key] = row[key],bad
+                self.assertIsNone(piles.phase_activation(s),(n,key))
+                row[key] = old
+
     def test_temporary_banishment_can_expire_after_the_pickup_before_draw(self):
         s = self.s
         s.want[8:] = [["CardHappen",37,91,0,91],["CardMove",0,16483,16387,91],

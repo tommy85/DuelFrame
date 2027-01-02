@@ -1,5 +1,6 @@
 """Public arrival numbers for the lifetime of an exposed pile card."""
 
+from collections import Counter
 import pickle
 
 from . import engine as d
@@ -3532,6 +3533,7 @@ def resolved_pickup(s):
     before_draw = q.get("ask") == ["WaitInput",1,0,-1]
     refs = [[at,proof[0]],[at+4,proof[0]]]
     remaining = [u for u in pile if u != uid]
+    recovered = [mid]
     # Several independent effects may return their own sources before
     # our draw prompt. Each one starts from the new top and shows the
     # newly appended hand slot before shuffling it.
@@ -3544,9 +3546,10 @@ def resolved_pickup(s):
         serial = s.arrivals.by_row[k][0]
         refs.extend([[k,serial],[k+4,serial]])
         remaining.remove(following[0])
+        recovered.append(following[1])
         size += 1
         suffix = suffix[8:]
-    if before_draw and z==GRAVE and len(suffix)==4:
+    if before_draw and z==GRAVE and len(suffix)==4 and suffix[0][0]=="CardHappen":
         start = facts.get("log_at")
         if (type(start) is not int or not 0<=start<=at or facts.get("log")!=s.want[start:q["end"]]
                 or not (returned:=return_before_draw(s,packet,q["end"]-4))
@@ -3556,8 +3559,30 @@ def resolved_pickup(s):
         suffix = suffix[2:]
     if (facts.get("chain") != [] or facts.get("locked") != []
             or facts.get("activating") is not None or facts.get("resolving") is not None
-            or [x for x in facts.get("pile_refs",()) if at <= x[0] < q["end"]] != refs
-            or not visible_order(s,packet,p,z,remaining)):
+            or [x for x in facts.get("pile_refs",()) if at <= x[0] < q["end"]] != refs):
+        return None
+    if before_draw and z == GRAVE and len(suffix)>2 and suffix[0][:2]==["CardMove",10<<16]:
+        # After HandShuffle the discards disclose their own printings.
+        # The indices count down with the hand and no longer identify
+        # which pre-shuffle copy was discarded.
+        start = facts.get("log_at")
+        # The shuffle preserves the multiset. Never use simulated
+        # placeholder names as evidence for an unobserved hand card.
+        known = Counter(recovered)
+        known.update(s.shown.get(u) or s.real(u) or 0 for u in hand)
+        discarded = Counter(row[4] for row in suffix[:-2])
+        if (type(start) is not int or not 0<=start<=at or facts.get("log")!=s.want[start:q["end"]]
+                or sum((discarded-known).values()) > known[0]
+                or any(view!="CardMove" or reason!=10<<16 or not name or old>>14 not in (0,1)
+                       or place(old)[:2]!=(p,HAND) or place(old)[2]>=size+1-i
+                       or new!=1<<14 | (len(remaining)+i)<<6 | GRAVE<<1 | p
+                       for i,(view,reason,old,new,name) in enumerate(suffix[:-2]))
+                or not after_return_draw(s,packet,q["end"]-len(suffix),q["end"]-2,
+                                         size+1,s.e("DuelGetCardNum",p,DECK),remaining)):
+            return None
+        size -= len(suffix)-2
+        suffix = suffix[-2:]
+    elif not visible_order(s,packet,p,z,remaining):
         return None
     # When the opponent ends their own turn, our draw prompt stops
     # the log before the draw. Only an opponent's completed draw
