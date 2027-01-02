@@ -61,6 +61,78 @@ class Operation(TestCase):
         q.convert = Item(listed=lambda c,e:3,aim=((600,"3",1,1),2 if deck else 1,hint),going=False)
         return q
 
+    def test_selected_material_keeps_its_own_address_across_renumbered_lists(self):
+        initial = self.window((8,9,8),order=[3])
+        initial.now.data["subtype"] = initial.facts["ask"][2] = 6
+        initial.now.chosen = []
+        proof = g.MaterialPrefix.accepted(initial.now,initial.facts,self.t)
+        self.assertIsNotNone(proof)
+        q = self.window((8,9,8),order=[1,2])
+        q.now.chosen,q.now.before = [(0,None,80)],1
+        q.finish = 2
+        self.t.cards = Item(art={})
+        rows = [0,1]
+        cards = [(80,0,132,2,0),(90,0,132,2,1)]
+        q.places = {(0,None,80):cards[0][1:]}
+        q.material_prefix = proof
+        with patch.object(g.xyz,"material_place",return_value=(0,132,2,2)):
+            q.another(rows,cards,q.now.data["selection"],2)
+            self.assertEqual(q.messages[-1][-9:],bytes((1,80,0,0,0,0,132,2,2)))
+            with self.assertRaisesRegex(ValueError,"still selectable"):
+                proof.place(q,rows,[cards[0],(80,0,132,2,2)])
+            for obj,change in ((q.facts,dict(log_at=8)),(q.facts,dict(log=[["ChainEnd",257,2,1,60]])),
+                               (q.facts["chain"][0],dict(effect=8)),(q.facts["field"][0],dict(under=[9,8,8])),
+                               (q.actions[0],dict(material_slot=[1,3,1]))):
+                with patch.dict(obj,change):
+                    self.assertIsNone(proof.place(q,rows,cards))
+        self.assertTrue(q.used_material_prefix)
+        q.material_prefix = None
+        with self.assertRaisesRegex(ValueError,"confirmed material"):
+            q.another(rows,cards,q.now.data["selection"],2)
+        initial.now.chosen = [(0,None,80)]
+        self.assertIsNone(g.MaterialPrefix.accepted(initial.now,initial.facts,self.t))
+
+    def test_submitted_second_material_keeps_its_first_list_index(self):
+        initial = self.window((8,9,8),order=[1,3])
+        initial.now.data["subtype"] = initial.facts["ask"][2] = 6
+        initial.now.chosen = []
+        proof = g.MaterialPrefix.accepted(initial.now,initial.facts,self.t,1)
+        self.assertIsNotNone(proof)
+        self.assertIsNone(g.MaterialPrefix.accepted(initial.now,initial.facts,self.t,2))
+        q = self.window((8,9,8),order=[1,2])
+        q.now.chosen,q.now.before = [(1,None,80)],1
+        q.finish = 2
+        self.t.cards = Item(art={})
+        rows,cards = [0,1],[(80,0,132,2,0),(90,0,132,2,1)]
+        q.places = {(1,None,80):(0,132,2,2)}
+        with patch.object(g.xyz,"material_place",return_value=(0,132,2,2)):
+            self.assertEqual(proof.place(q,rows,cards),(80,0,132,2,2))
+        q.another(rows,cards,q.now.data["selection"],2)
+        self.assertEqual(q.messages[-1][-9:],bytes((1,80,0,0,0,0,132,2,2)))
+
+    def test_forced_material_needs_a_submitted_row_and_survives_exact_reoffer(self):
+        q = self.window((8,9,8),order=[3])
+        q.now.data["subtype"] = q.facts["ask"][2] = 6
+        q.now.chosen = []
+        for version,event,ok in ((14,"Submitted",False),(15,"ManualInput",False),(15,"Submitted",True)):
+            seat = Seat(Cards.load(),[],[])
+            seat.teller.conversion_version = version
+            seat.teller.me,seat.teller.code = self.t.me,self.t.code
+            seat.seq,seat.given,seat.open = 10,(9,0),seat.stand()
+            seat.now,seat.facts = q.now,q.facts
+            seat.said = dict(seq=9,frame=dict(choices=q.actions),facts=q.facts)
+            with patch("duelframe.room.seat.fusion.accepted"),patch("duelframe.room.seat.xyz_materials.summon_command"):
+                seat.settle([dict(name=event,request=9,choice=0)])
+            self.assertEqual(bool(seat.material_prefix),ok)
+        seat.said = dict(seq=10,duel="xyz",armed=True,events=[],facts=q.facts,
+                         frame=dict(window="RunList",choices=q.actions))
+        seat.given,seat.used_material_prefix = (10,0),True
+        again = dict(seat.said,seq=11,events=[dict(name="RunList")])
+        self.assertEqual(seat.hear(again),0)
+        self.assertEqual(seat.given,(11,0))
+        self.assertIsNotNone(seat.material_prefix)
+        self.assertEqual(seat.news(),[])
+
     def opened(self, stack=(8,8,9)):
         q = self.window(stack,at=4,moves=[["ChainStep",257,2,0,60]])
         start = g.Host.first(q.now,q.facts,self.t)

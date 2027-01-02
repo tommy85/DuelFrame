@@ -9,7 +9,7 @@ from typing import NamedTuple
 
 from ..md.request import BANISHED, DECK, DETACHED, GRAVE, HAND, XYZ
 from ..md.view import DETACH, place
-from . import wire
+from . import wire, xyz
 from .scripts import scripts
 from .selection import deck_sequences
 from .tell import ADDED
@@ -113,6 +113,45 @@ def list_items(now, f, t, subtype):
                 or now.semantic[i]!=(wire.SELECT_CARD,0,code,None,None,"list",(i,))):
             return None
     return rows
+
+
+class MaterialPrefix(NamedTuple):
+    """An accepted list row keeps its position when a later list restarts at zero."""
+    effect: Effect
+    next_row: int
+    hint: dict
+    stack: tuple
+    row: dict
+    code: int
+
+    @classmethod
+    def accepted(cls, now, facts, t, selected=0):
+        data = now.data
+        menu = data.get("actions",())
+        if (type(selected) is not int or not 0<=selected<len(menu) or not menu[selected].get("material_slot") or now.chosen
+                or not (effect:=Effect.current(facts,t.me)) or not list_items(now,facts,t,6)):
+            return None
+        row = menu[selected]
+        stack = effect.stack(data,facts)
+        if not stack or row["material_slot"][:2]!=[t.me,effect.zone]:
+            return None
+        return cls(effect,facts["log_at"]+len(facts["log"]),facts.get("said"),stack,row,
+                   now.semantic[selected][2])
+
+    def place(self, q, rows, cards):
+        t,f,now = q.tell,q.facts,q.now
+        if (now.before!=1 or now.chosen!=[(self.row["args"][0],None,self.code)] or f.get("log")!=[]
+                or f.get("log_at")!=self.next_row or f.get("said")!=self.hint
+                or f.get("ask")!=["RunList",t.me,39,0] or Effect.current(f,t.me)!=self.effect
+                or self.effect.stack(now.data,f)!=self.stack
+                or not rows or q.finish is None or q.leave is not None
+                or any((q.actions[k].get("material_slot") or [])[:2]!=self.row["material_slot"][:2]
+                       for k in rows)):
+            return None
+        at = xyz.material_place(t,f,self.row,self.code)
+        if any(c[1:]==at for c in cards):
+            raise ValueError("previous material is still selectable")
+        return (self.code,*at)
 
 
 def public_counts(data):

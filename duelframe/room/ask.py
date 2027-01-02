@@ -137,12 +137,13 @@ def typed_group(data, facts, cards):
 
 class Question:
     def __init__(self, teller, converter, now, frame, facts, places, *, choose_host=False, xyz_source=None,
-                 resolution_source=None):
+                 resolution_source=None, material_prefix=None):
         """places: YGOPro's of the cards offered since a choice began, by Master Duel's place and the name; kept by the caller."""
         self.tell, self.convert, self.now, self.frame, self.facts, self.places = teller, converter, now, frame, facts, places
         self.me, self.actions, self.menu, self.aux = teller.player(teller.me), now.data["actions"], now.menu, frame["menu_aux"]
         self.choose_host, self.xyz_source = choose_host, xyz_source
         self.resolution_source = resolution_source
+        self.material_prefix = material_prefix
         self.ops = [row[1] for row in now.semantic]
         self.leave = next((k for k, op in enumerate(self.ops) if op == CANCEL), None)
         self.finish = next((k for k, x in enumerate(now.menu) if x[5]), None)
@@ -813,6 +814,18 @@ class Question:
         before = now.chosen if now.data["prompt"] == "RunList" else [(None,slot,code) for _,code,slot in self.convert.picks]
         shown = [(self.base(code), *(self.places.get((index,slot,code)) or self.places.get((slot,code))
                                      or self.at(slot,code))) for index,slot,code in before]
+        if (before and now.data["prompt"]=="RunList" and getattr(now,"before",0) and getattr(self.tell,"conversion_version",0)>=15
+                and any(self.actions[k].get("material_slot") for k in rows)
+                and any(slot is None for _,slot,_ in before)):
+            prefix = getattr(self,"material_prefix",None)
+            if prefix:
+                if not (material:=prefix.place(self,rows,cards)):
+                    raise ValueError("missing confirmed material position")
+                shown = [material]
+                self.used_material_prefix = True
+            elif (any(not x[2] or any(x[1:]==c[1:] for c in cards) for x in shown)
+                  or len({x[1:] for x in shown})!=len(shown)):
+                raise ValueError("missing confirmed material position")
         if size is not None:
             low = high = size
             addresses = {x[1:4] for x in (*cards, *shown)}

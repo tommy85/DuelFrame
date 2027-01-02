@@ -675,6 +675,7 @@ class Seat(md.Seat):
         self.deck_order = self.confirmed_order = None
         self.detach_request = self.detach_confirmed = None
         self.xyz_source = None
+        self.material_prefix = None
         self.top_request = None
         self.waiting = []  # messages for the player
         self.asked = None  # the open question
@@ -805,11 +806,13 @@ class Seat(md.Seat):
         same open operation. Advancing the reader again would duplicate
         updates even if it happened to choose the same row.
         """
-        if (self.given and getattr(self.standing,"resolution",None)
+        if (self.given and (getattr(self.standing,"resolution",None)
+                            or getattr(self,"used_material_prefix",False))
                 and resolution.repeated(self.said,said,self.given)):
             self.said,self.seq = said,said["seq"]
             self.given = self.seq,self.given[1]
             return self.given[1]
+        self.used_material_prefix = False
         return super().hear(said)
 
     def settle(self, events):
@@ -817,6 +820,11 @@ class Seat(md.Seat):
         given = self.given and self.open
         super().settle(events)
         accepted = given is not None and self.standing is given
+        self.material_prefix = None
+        if answer and self.now is not None and getattr(self.teller,"conversion_version",0)>=15:
+            controls = [e for e in events if e["name"] in (*md.TAKEN,*md.OTHER,"Gap","Stalled")]
+            if self.submitted(answer,accepted,controls):
+                self.material_prefix = resolution.MaterialPrefix.accepted(self.now,self.facts,self.teller,answer[1])
         if self.deck_order or self.confirmed_order:
             controls = [e for e in events if e["name"] in (*md.TAKEN, *md.OTHER, "Gap", "Stalled")]
             if controls:
@@ -1021,7 +1029,8 @@ class Seat(md.Seat):
                 break
         self.open.plan = ()
         question = Question(self.teller, convert, now, frame, self.facts, self.open.places,
-                            choose_host=host, xyz_source=xyz_source, resolution_source=source)
+                            choose_host=host, xyz_source=xyz_source, resolution_source=source,
+                            material_prefix=getattr(self,"material_prefix",None))
         before = self.asked
         if msg==wire.SELECT_CARD and not self.again and (group:=mandatory_disclosure(question)):
             # Clients still confirm each pick. Only a validated prefix
@@ -1070,6 +1079,8 @@ class Seat(md.Seat):
         self.open.material_plan = getattr(question, "material_plan", None)
         self.open.resolution = getattr(question, "resolution", None)
         result = self.take(k)
+        self.used_material_prefix = bool(getattr(question,"used_material_prefix",False)
+                                         and type(result) is int and self.given==(self.said["seq"],result))
         detach = getattr(question,"detach",None)
         if (detach and type(result) is int and self.given == (self.said["seq"], result)
                 and question.actions[k].get("api") == "dialog" and question.actions[k].get("args") == [1]):

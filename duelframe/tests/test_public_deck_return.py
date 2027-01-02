@@ -79,6 +79,25 @@ class PublicReturn(unittest.TestCase):
                 self.assertTrue(all(not c.code and c not in self.group for c in pile[:3]))
                 self.assertFalse(set(engine.service_frame({"facts":self.facts})["facts"]) & {"deck_resets"})
 
+    def test_mixed_closed_positions_do_not_disclose_the_sort_order(self):
+        for p in (0,1):
+            expected = None
+            for index in range(3):
+                self.sample(p)
+                self.group[index].position = wire.CLOSED
+                self.t.ChainEnd(9,*self.log[9][1:])
+                moves = [m for m in self.t.out if m[0]==wire.MOVE]
+                self.assertEqual(len(moves),6)
+                self.assertTrue(all(m[1:5]==bytes(4) and m[8]==m[12]==8 for m in moves))
+                if expected is not None:
+                    self.assertEqual(moves,expected)
+                expected = moves
+            self.sample(p)
+            self.t.conversion_version = 14
+            self.group[0].position = wire.CLOSED
+            with self.assertRaisesRegex(ValueError,"inconsistent public deck return"):
+                self.t.ChainEnd(9,*self.log[9][1:])
+
     def test_local_shape_or_one_sided_evidence_alone_never_creates_a_marker(self):
         self.sample()
         s = self.shadow

@@ -162,13 +162,17 @@ def public_return(t, k, actor):
     prefix = pile[-n:]
     codes = Counter(t.code(mid) for mid in shown)
     codes.subtract(t.code(mid) for mid in moved)
+    mixed = len({x.position for x in prefix}) > 1
     if (owner != 1-t.me or actor != t.running_link or actor != t.chain_cards.get(link, ())[:3]
             or link != t.applied_link or link != t.resolving or link in t.disabled | t.negated
             or not 2 <= n < len(pile) == size or not all(t.code(mid) for mid in (*shown,*moved))
             or Counter(x.code for x in prefix) != codes or len(set(prefix)) != n
-            or len({x.position for x in prefix}) != 1 or prefix[0].position not in (8, wire.CLOSED)):
+            or any(x.position not in (8,wire.CLOSED) for x in prefix)
+            or mixed and t.conversion_version<15):
         raise ValueError("inconsistent public deck return")
-    player, pos = t.player(owner), prefix[0].position
+    # Returned cards may carry CLOSED while original deck cards carry 8.
+    # Every card is face down. Never encode their private relative order.
+    player, pos = t.player(owner), 8 if mixed else prefix[0].position
     for index in range(size-1, size-n-1, -1):
         address = player, wire.DECK, index, pos
         t.say(wire.MOVE, "I4B4BI", 0, *address, *address, 0)
