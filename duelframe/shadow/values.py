@@ -294,7 +294,7 @@ def target_level(s, bounds):
         return False
 
 
-def material_rank(s,slot,mid,rows):
+def material_rank(s,slot,mid,rows,*,allow_activation=False):
     """Only a direct material departure during this continuous stay
     can suggest a Rank. Ignore a card paid for a different summon."""
     p = s.him
@@ -314,7 +314,7 @@ def material_rank(s,slot,mid,rows):
             return False
         start,_,_,host,materials = group
         if len(materials)<2 or any(start>s.cursor+i and (
-                r[0]=="CardHappen" and place(r[1])==slot or
+                r[0]=="CardHappen" and place(r[1])==slot and (not allow_activation or r[4]!=mid) or
                 r[0]=="CardLockon" and r[1]==p and r[2]==slot[1] or
                 q.get("level_changes",{}).get(s.cursor+i,())[:2]==slot[:2])
                 for i,r in enumerate(rows[1:k],1)):

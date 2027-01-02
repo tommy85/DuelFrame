@@ -738,8 +738,8 @@ class Rules:
         return self.resolved_change(offered, race=False)
 
     def summoned_level(self, uid, rows, *, rank=False):
-        """The resolving effect just summoned its own source. The level
-        prompt refers to the monster while the link keeps the old zone.
+        """A resolving effect just summoned a monster. The level prompt
+        refers to the monster while the link keeps the source's zone.
         A later Synchro group can include a new arrival, whose printed
         Level must not be attributed to another earlier occupant.
         """
@@ -753,16 +753,26 @@ class Rules:
         move,summon,success = self.want[at-3:at]
         printed,dst = move[4],move[3]
         slot = place(dst)
-        if (not link or not 7 <= link[1] <= HAND or link[3] != printed or not printed
+        if not link or not printed:
+            return None
+        source = self.public.chain[link[2]-1]["uid"]
+        from_grave = (rank and at>=5 and link[1]==GRAVE and source and source!=uid
+                      and self.card(source)==link[3] and self.uids[at-5]==source
+                      and self.want[at-5:at-3]==[["ChainRun",*link],["ChainStep",257*p,GRAVE,0,link[3]]]
+                      and place(move[2])[:2]==(p,HAND) and not move[2]>>14
+                      and success==["CutinSuccess",p,0,132,printed])
+        own = (7<=link[1]<=HAND and link[3]==printed and source==uid
+               and place(move[2])[:2]==(p,link[1]) and success==["CutinSuccess",p,0,4,printed]
+               and (link[1]==HAND or move[2]==(1<<14 | link[1]<<1 | p)))
+        if (not (own or from_grave)
                 or slot[0] != p or slot[1] >= 7 or slot[2]
-                or self.public.chain[link[2]-1]["uid"] != uid or self.uids[at-3:at] != [uid]*3
+                or self.uids[at-3:at] != [uid]*3
                 or rows[0] != ["ChainEnd",*link] or self.e.dialog()["mix"] != [[1,463],[5,printed]]
-                or move[:2] != ["CardMove",3<<16] or place(move[2])[:2] != (p,link[1]) or not dst>>14&1
-                or link[1] != HAND and move[2] != (1<<14 | link[1]<<1 | p)
-                or summon != ["RunSpSummon",dst,0,0,printed] or success != ["CutinSuccess",p,0,4,printed]
+                or move[:2] != ["CardMove",3<<16] or not dst>>14&1
+                or summon != ["RunSpSummon",dst,0,0,printed]
                 or self.uid(*slot) != uid or self.card(uid) != printed or not self.e("DuelGetCardFace",*slot)&255):
             return None
-        total = (observed_values.material_rank(self,slot,printed,rows) if rank
+        total = (observed_values.material_rank(self,slot,printed,rows,allow_activation=from_grave) if rank
                  else self.public_synchro_gap(rows,slot,printed))
         if not total:
             return None
@@ -773,7 +783,7 @@ class Rules:
         with d.aside(self.e):
             seen = []
             d.after(self.e,calls,seen,stop_at="ChainEnd")
-            close = ("ChainEnd",257*p,link[1],uid<<16 | link[2])
+            close = ("ChainEnd",257*p,link[1],source<<16 | link[2])
             if ([v for v in seen if v[0]!="CardUpdate"] != [close]
                     or self.uid(*slot) != uid or self.card(uid) != printed
                     or not self.e("DuelGetCardFace",*slot)&255 or self.e.basic(*slot)[9] != total):

@@ -95,6 +95,32 @@ class LevelChanges(unittest.TestCase):
                     sh.observed_levels(rows,[sample])
                 rows[i][k] = prior
 
+    def test_grave_effect_can_change_the_level_of_a_different_summoned_monster(self):
+        sh = Shadow.__new__(Shadow)
+        sh.him,sh.me,sh.next,sh.cursor = 1,0,0,5
+        sh.want = [["ChainRun",257,d.GRAVE,1,71],["ChainStep",257,d.GRAVE,0,71],
+                   ["CardMove",3<<16,27,49161,73],["RunSpSummon",49161,0,0,73],
+                   ["CutinSuccess",1,0,132,73],["ChainEnd",257,d.GRAVE,1,71]]
+        sh.uids = [19,0,17,17,17]
+        sh.asked = [dict(end=6)]
+        link = dict(uid=19,player=1,zone=d.GRAVE,number=1,state=1,card=71)
+        sh.public = SimpleNamespace(resolving=1,chain=[link])
+        sh.card = {17:73,19:71}.get
+        sh.uid = lambda p,z,i:17 if (p,z,i)==(1,4,0) else 0
+        sh.e = Mock(return_value=1)
+        sh.e.waiting = sh.waiting = ("RunDialog",3,1,17,1)
+        sh.e.dialog.return_value = dict(mix=[[1,463],[5,73]])
+        sh.e.basic.return_value = [0]*9+[4]
+        def apply(engine,calls,seen,*,stop_at):
+            seen.append(("ChainEnd",257,d.GRAVE,19<<16|1))
+        with patch.object(d,"aside",return_value=nullcontext()),patch.object(d,"after",side_effect=apply), \
+                patch.object(values,"material_rank",return_value=4):
+            self.assertEqual(sh.summoned_level(17,sh.want[5:],rank=True),[("DuelDlgSetResult",1)])
+            self.assertIsNone(sh.summoned_level(17,sh.want[5:]))
+            for i in (0,2,3,4):
+                with patch.object(sh,"uids",sh.uids[:i]+[77]+sh.uids[i+1:]):
+                    self.assertIsNone(sh.summoned_level(17,sh.want[5:],rank=True))
+
     def test_moved_source_checks_all_three_local_summon_ids_and_the_original_link(self):
         self.summon(27)
         sh = Shadow.__new__(Shadow)

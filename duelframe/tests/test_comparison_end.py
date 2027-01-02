@@ -42,7 +42,7 @@ class EndOfInspection(unittest.TestCase):
         menu = e.list.return_value = dict(min=1,max=1,multi=0,items=[[43,5,DECK,0,0,0]])
         def role():
             e.waiting = None
-            return el.closed_selection(s,4,6)
+            return el.closed_selection(s,s.cursor,q["end"])
         with patch.object(el.d,"aside",return_value=nullcontext()),patch.object(el.d,"after",side_effect=after):
             self.assertEqual(role(),{5:TRAP})
             for key,v in (("min",0),("max",2),("multi",1),("items",[[43,5,GRAVE]]),("items",[[64,5,DECK]])):
@@ -75,6 +75,46 @@ class EndOfInspection(unittest.TestCase):
                     self.assertFalse(role())
                 e.commands.return_value = [(0,el.HAND,0,el.d.TARGET)]
                 self.assertFalse(role())
+            # The same instance can activate again on a higher link.
+            # Check the currently resolving number and the immediately
+            # preceding close, even when the lower link belongs to us.
+            public.resolving = 2
+            chain[:] = [dict(player=0,zone=2,card=80,number=1,state=0),
+                        dict(chain[0],number=2),dict(chain[1],number=3),
+                        dict(chain[0],number=4,state=2)]
+            rows[3][3],rows[5][3] = 2,2
+            rows[:3] = [["ChainRun",257,9,4,72],["ChainStep",257,9,0,72],
+                        ["CardMove",3<<16,27,16385,64],["RunSpSummon",16385,0,0,64],
+                        ["CutinSuccess",1,0,132,64],["ChainEnd",257,9,4,72],
+                        ["ChainRun",0,7,3,64],["ChainStep",0,7,0,64],["ChainEnd",0,7,3,64]]
+            s.cursor,q["end"] = 10,len(rows)
+            s.uids = [3,0,7,7,7,3,8,0,8,3]
+            def repeated(engine,calls,seen):
+                seen.append(("WaitInput",8,72,0))
+                engine.waiting = (*seen[0],1)
+                return seen[0]
+            e.commands.return_value = [(1,el.HAND,0,el.d.TARGET)]
+            with patch.object(el.d,"after",side_effect=repeated):
+                self.assertEqual(role(),{5:TRAP})
+                for key,v in (("uid",7),("effect",12),("card",73)):
+                    with patch.dict(chain[3],{key:v}):
+                        self.assertFalse(role())
+                rows[8][3] = 2
+                self.assertFalse(role())
+                rows[8][3] = 3
+                for i,replacement in ((1,["CardDisable",0,0,4,72]),(2,["Idle",0,0,0,0]),
+                                      (4,["CutinSuccess",1,0,132,43])):
+                    old,rows[i] = rows[i],replacement
+                    self.assertFalse(role())
+                    rows[i] = old
+                def late():
+                    e.waiting = ("RunDialog",0,286,1,1)
+                    e.events = [(el.d.VIEWS.index("RunDialog"),0,286,1)]
+                e.step.side_effect = late
+                s.cursor = 11
+                self.assertEqual(role(),{5:TRAP})
+                with patch.dict(s.shown,{5:43}):
+                    self.assertFalse(role())
 
     def example(self,damage=True,both=True):
         link = dict(player=0,zone=11,number=1,state=1,card=71,uid=8,targets=[])

@@ -3844,34 +3844,68 @@ def negated_rank_target(s, at, end):
     return anonymous_products(s,xyz_options(s,mid,s.card(target),z))
 
 
+def prior_hand_summon(s, active, at):
+    """Only a resolved higher use of this instance can establish that
+    a card actually left the hand before this selection."""
+    p = s.him
+    for n in range(at-2,-1,-1):
+        row = s.want[n]
+        if row[0] in ("TurnChange","PhaseChange","ChainSet") or row[0]=="ChainEnd" and row[3]==1:
+            break
+        if row[0]!="ChainRun" or not active["number"]<row[3]<=len(s.public.chain) or n+6>at-1:
+            continue
+        x = s.public.chain[row[3]-1]
+        if (any(x.get(k)!=active.get(k) for k in ("uid","card","effect","player","zone"))
+                or x.get("state")!=2 or s.uids[n]!=active["uid"]
+                or row!=["ChainRun",p*257,x["zone"],x["number"],x["card"]]):
+            continue
+        step,move,summon,success,close = s.want[n+1:n+6]
+        src,dst,mid = move[2:]
+        if (step==["ChainStep",p*257,x["zone"],0,x["card"]]
+                and move[:2]==["CardMove",3<<16] and place(src)[:2]==(p,HAND) and not src>>14
+                and mid and place(dst)[0]==p and place(dst)[1]<7 and not place(dst)[2] and dst>>14 in (1,3)
+                and summon==["RunSpSummon",dst,0,0,mid] and success==["CutinSuccess",p,0,132,mid]
+                and close==["ChainEnd",*row[1:]] and s.uids[n+5]==active["uid"]
+                and s.uids[n+2] and s.uids[n+2:n+5]==[s.uids[n+2]]*3):
+            return True
+    return False
+
+
 def closed_selection(s, at, end):
     """An opponent's spell/trap finished without a selection. Look at
     the private query that would be emitted by the simulator, not a
     guessed recipe. Keep the ledger, real names and displayed cards
     intact; only eligibility for this single engine step can change."""
-    if (at<1 or at+2>end or s.want[at][0]!="ChainStep" or s.public.resolving!=1
+    # The engine may post the selection notice in a separate batch
+    # immediately after ChainStep. Use exactly that batch's evidence.
+    delayed = s.want[at][0]=="ChainEnd"
+    if delayed:
+        if not s.public.resolving or s.public.resolving<=1:
+            return {}
+        at -= 1
+    if (at<1 or at+2>end or s.want[at][0]!="ChainStep" or not s.public.resolving
             or getattr(s.public,"locked",None)!=[] or s.public.activating or not (link:=piles.resolving_link(s.public,s.him))
-            or not 7<=link[1]<HAND or s.public.chain[0].get("targets")!=[]
+            or not 7<=link[1]<HAND or s.public.chain[link[2]-1].get("targets")!=[]
             or s.want[at-1:at+2]!=[["ChainRun",*link],["ChainStep",link[0],link[1],0,link[3]],["ChainEnd",*link]]
             or not (interval:=targets.current_interval(s)) or interval[1]!=end
             or interval[0]["log_at"]>at-1):
         return {}
     p,z,mid = s.him,link[1],link[3]
-    active = s.public.chain[0]
+    active = s.public.chain[link[2]-1]
     uid = active.get("uid")
     if (not uid or uid&1!=p or not active.get("effect") or s.uid(p,z,0)!=uid or s.uids[at-1]!=uid or s.card(uid)!=mid
             or not s.e("DuelGetCardFace",p,z,0)&255 or s.e.waiting is not None):
         return {}
     # Only a confirmed declaration, or intervening links which changed
     # the pool between activation and resolution, justify this check.
-    declared = (at>=4 and s.want[at-2]==["ChainSet",*link]
+    declared = (link[2]==1 and at>=4 and s.want[at-2]==["ChainSet",*link]
                 and s.want[at-3][:4]==["RunDialog",p,5,0] and s.want[at-3][4]
                 and s.want[at-4]==["CardHappen",1<<14|z<<1|p,mid,active["effect"]<<16,mid])
     if not declared:
-        if len(s.public.chain)<2 or at<2:
+        if len(s.public.chain)<=link[2] or at<2:
             return {}
-        higher = s.public.chain[1]
-        if (s.want[at-2]!=["ChainEnd",257*higher["player"],higher["zone"],2,higher["card"]]
+        higher = s.public.chain[link[2]]
+        if (s.want[at-2]!=["ChainEnd",257*higher["player"],higher["zone"],link[2]+1,higher["card"]]
                 or interval[0]["log_at"]>at-2):
             return {}
     try:
@@ -3883,14 +3917,15 @@ def closed_selection(s, at, end):
             # A notice alone is not a conflict. Require a forced menu
             # with no other public event before the decision.
             ask = e.waiting
-            if (ask[:2]!=("RunDialog",0) or ask[-1]!=p or ask[2] not in (51,285)
-                    or [(d.VIEWS[v],a,b,c) for v,a,b,c,*_ in e.events]!=[tuple(s.want[at][:3]+[mid]),ask[:4]]):
+            expected = [] if delayed else [tuple(s.want[at][:3]+[mid])]
+            if (ask[:2]!=("RunDialog",0) or ask[-1]!=p or ask[2] not in (51,285,286)
+                    or [(d.VIEWS[v],a,b,c) for v,a,b,c,*_ in e.events]!=expected+[ask[:4]]):
                 return {}
             seen = []
             menu = d.after(e,d.acknowledge(*ask[:3]),seen)
             if not menu or e.waiting!=(*menu,p) or seen!=[menu]:
                 return {}
-            if menu==("RunList",p,6,0):
+            if menu==("RunList",p,6,0) and link[2]==1 and ask[2] in (51,285):
                 choice = e.list()
                 if choice["min"]!=1 or choice["max"]!=1 or choice["multi"]:
                     return {}
@@ -3899,7 +3934,10 @@ def closed_selection(s, at, end):
                 if (len(offered)!=len(choice["items"]) or not offered
                         or declared and any(m!=s.want[at-3][4] for m,_ in offered)):
                     return {}
-            elif menu==("WaitInput",8,48,0) and not declared and PRINTED.get(mid,(0,))[0]&0x82==0x82:
+            elif not declared and (
+                    link[2]==1 and ask[2]==285 and menu==("WaitInput",8,48,0) and PRINTED.get(mid,(0,))[0]&0x82==0x82
+                    or link[2]>1 and ask[2] in (285,286) and menu==("WaitInput",8,mid,0)
+                    and prior_hand_summon(s,active,at)):
                 slots = [(who,loc,i) for who,loc,i,mask in e.commands() if mask&d.TARGET]
                 zone = HAND
                 if (not slots or any((who,loc)!=(p,zone) or not 0<=i<len(s.pile(p,HAND))
