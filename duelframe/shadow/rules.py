@@ -737,7 +737,7 @@ class Rules:
     def resolved_level(self, offered=None):
         return self.resolved_change(offered, race=False)
 
-    def summoned_level(self, uid, rows):
+    def summoned_level(self, uid, rows, *, rank=False):
         """The resolving effect just summoned its own source. The level
         prompt refers to the monster while the link keeps the old zone.
         A later Synchro group can include a new arrival, whose printed
@@ -762,7 +762,8 @@ class Rules:
                 or summon != ["RunSpSummon",dst,0,0,printed] or success != ["CutinSuccess",p,0,4,printed]
                 or self.uid(*slot) != uid or self.card(uid) != printed or not self.e("DuelGetCardFace",*slot)&255):
             return None
-        total = self.public_synchro_gap(rows,slot,printed)
+        total = (observed_values.material_rank(self,slot,printed,rows) if rank
+                 else self.public_synchro_gap(rows,slot,printed))
         if not total:
             return None
         # The public materials require a specific level, not a general
@@ -5692,6 +5693,9 @@ class Rules:
                     # printed Level. Retain the other answer in that case.
                     before = itertools.takewhile(lambda r:r[:3]!=["CardMove",3<<16,him|EXTRA<<1],rows)
                     return [change,say(0)] if any(r[0]=="ChainSet" for r in before) else [change]
+                if b==1 and c and words==[463] and (change:=self.summoned_level(c,rows,rank=True)):
+                    # Alternate Xyz procedures can waive the ordinary level requirement.
+                    return [change,say(0)]
                 if b == 96 and self.end_step_announced():
                     return [say(0)]
                 if b == 125 and self.stack and self.stack[-1].cursor == self.cursor:
@@ -5907,6 +5911,9 @@ class Rules:
             if a == 9:
                 return [say(1 << k) for k in sorted((k for k in range(1, 8) if c >> 16 + k & 1), key=lambda k: (k not in told, k))]
             if a == 13:
+                if b==218 and (change:=observed_values.target_level(self,c)):
+                    return observed_values.ordered(self,change,[say(k) for k in range(
+                        c>>16&15,(c>>24&255)+1,c>>20&15 or 1)])
                 if (b==362 and rows and rows[0][0]=="ChainEnd" and (change:=self.resolved_level())):
                     self.stats["numeric choice verified by source level"] += 1
                     return [change]

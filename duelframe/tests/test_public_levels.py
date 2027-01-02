@@ -6,11 +6,40 @@ import unittest
 from unittest.mock import Mock,patch
 
 from duelframe.shadow import engine as d
+from duelframe.shadow import values
 from duelframe.live.player import Frames
 from duelframe.shadow.shadow import Shadow
 
 
 class LevelChanges(unittest.TestCase):
+    def test_repeated_level_changes_need_the_same_target_and_a_unique_delta(self):
+        s = Shadow.__new__(Shadow)
+        bounds = 3<<24 | 1<<20 | 1<<16
+        s.him,s.me,s.next = 0,1,0
+        s.waiting = ("RunDialog",13,218,bounds,0)
+        s.asked = [dict(ask=["WaitInput",1,0,-1])]
+        s.public = SimpleNamespace(resolving=1)
+        s.e = Mock(return_value=1)
+        s.e.waiting = s.waiting
+        s.e.basic.return_value = [0]*9+[5]
+        s.uid,s.card = lambda *slot:15,lambda u:91
+        card = dict(player=1,locate=5,index=0,card_id=91,face_up=True,level=11)
+        board = dict(turn_player=1,phase=0,cards=[card])
+        link = dict(player=0,card=71,effect=11,targets=[dict(slot=(1,5,0),uid=15)])
+        rows = [["ChainEnd",0,3,1,71],["CardHappen",16388,71,11<<16,71],
+                ["CardLockon",1,5,0,0],["ChainSet",0,2,1,71],["ChainRun",0,2,1,71],
+                ["ChainStep",0,2,0,71],["ChainEnd",0,2,1,71],
+                ["TurnChange",1,0,0,0],["PhaseChange",1,0,0,0]]
+        with patch.object(values,"receipt",return_value=(link,board,rows)), \
+                patch.object(values,"verified",side_effect=lambda s,l,c,x:c):
+            self.assertEqual(values.target_level(s,bounds),[("DuelDlgSetResult",3)])
+            with patch.dict(card,level=9):
+                self.assertFalse(values.target_level(s,bounds))
+            with patch.dict(card,level=7):
+                self.assertEqual(values.target_level(s,bounds),[("DuelDlgSetResult",1)])
+            rows[2][2] = 4
+            self.assertFalse(values.target_level(s,bounds))
+
     def setUp(self):
         e = Mock(return_value=1)
         e.card.return_value = 710

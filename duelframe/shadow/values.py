@@ -247,6 +247,53 @@ def increase(s,uid,*,delayed=False):
     return verified(s,link,[("DuelDlgSetResult",1)],[(slot,uid,mid,{2:a,3:b})])
 
 
+def target_level(s, bounds):
+    """An unchanged target can prove an increase. For successive
+    identical effects use only a uniquely determined common extreme."""
+    if (not s.public.resolving or not (info:=receipt(s))):
+        return False
+    link,board,rows = info
+    if (not draw_boundary(s,board,rows) or len(link.get("targets",()))!=1
+            or s.waiting!=("RunDialog",13,218,bounds,s.him) or s.e.waiting!=s.waiting):
+        return False
+    target, = link["targets"]
+    slot,uid = target["slot"],target["uid"]
+    p,z,i = slot
+    if (not uid or not 0<=z<7 or i or s.uid(*slot)!=uid or not s.e("DuelGetCardFace",*slot)&255
+            or not s.same_monster(rows,slot[:2])):
+        return False
+    cells = [x for x in board["cards"] if (x["player"],x["locate"],x["index"])==slot]
+    if (len(cells)!=1 or cells[0].get("face_up") is not True or cells[0]["card_id"]!=s.card(uid)
+            or not cells[0].get("level") or cells[0].get("rank")):
+        return False
+    total = cells[0]["level"]-s.e.basic(*slot)[9]
+    choices = range(bounds>>16&15,(bounds>>24&255)+1,bounds>>20&15 or 1)
+    count = 1
+    while len(rows)>=7 and rows[1][0]=="CardHappen":
+        action,lock,begin,run,step,close = rows[1:7]
+        owner,zone,index = place(action[1])
+        mid = link["card"]
+        if (owner!=s.him or zone>=7 or index or action[1]>>14 not in (1,3)
+                or action[2:]!=[mid,link["effect"]<<16,mid]
+                or lock!=["CardLockon",p,z,0,0] or begin!=["ChainSet",257*owner,zone,1,mid]
+                or run!=["ChainRun",*begin[1:]] or step!=["ChainStep",257*owner,zone,0,mid]
+                or close!=["ChainEnd",*begin[1:]]):
+            break
+        count += 1
+        rows = rows[6:]
+    if (slot[:2] in later_targets(rows) or not choices or total%count
+            or count>1 and total//count not in (choices[0],choices[-1])):
+        return False
+    amount = total//count
+    if amount not in choices:
+        return False
+    level = s.e.basic(*slot)[9]+amount
+    try:
+        return verified(s,link,[("DuelDlgSetResult",amount)],[(slot,uid,s.card(uid),{9:level})])
+    except ValueError:
+        return False
+
+
 def material_rank(s,slot,mid,rows):
     """Only a direct material departure during this continuous stay
     can suggest a Rank. Ignore a card paid for a different summon."""
