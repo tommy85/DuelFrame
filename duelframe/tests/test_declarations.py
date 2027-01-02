@@ -212,8 +212,13 @@ class Declare(unittest.TestCase):
                     accept(struct.pack("<I",code))
                 i,_ = accept(struct.pack("<I",cards.name_code(4370)))
                 self.assertEqual(rows[i]["card_id"],4370)
+                with patch.dict(q.facts,players=[[p,20535,0x4013,3801]]):
+                    self.assertEqual(q.active_declarations(link),(code,))
+                    with self.assertRaises(ValueError):
+                        q.name()(struct.pack("<I",code))
                 for evidence in ([],[[1-p,20535,0x4003,3801]],[[p,20535,0x4003,4370]],
-                                 [[p,20535,0x400,3801]],[[p,4968,0x4003,3801]]):
+                                 [[p,20535,0x400,3801]],[[p,4968,0x4003,3801]],
+                                 [[1-p,20535,0x4013,3801]],[[p,20535,0x4012,3801]]):
                     with patch.dict(q.facts,players=evidence):
                         self.assertEqual(q.active_declarations(link),())
                 t.conversion_version = 14

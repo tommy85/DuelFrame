@@ -929,8 +929,10 @@ class Question:
         source,effect = t.code(link.get("card")),link.get("effect")
         if not source or not effect or t.pending_link!=(t.me,link.get("zone"),source,effect):
             return ()
+        # Both forms occur on the declaring player, including a
+        # declaration made during the other player's turn.
         active = {t.code(mid) for p,origin,kind,mid in self.facts.get("players",())
-                  if p==t.me and kind==0x4003 and t.code(origin)==source and mid}
+                  if p==t.me and kind in (0x4003,0x4013) and t.code(origin)==source and mid}
         return tuple(dict.fromkeys(code for code in t.applied_names.get((source,effect),()) if code in active))
 
     def name(self):
