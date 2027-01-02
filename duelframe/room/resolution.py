@@ -69,12 +69,12 @@ class Effect(NamedTuple):
         return next((size for k,kind,size in scripts().get("resolution_groups",{}).get(str(code),())
                      if k==index and kind==hint),None)
 
-    def stack(self, data, f):
-        """The only host on our side must show every material."""
+    def stack(self, data, f, *, explicit_host=False):
+        """Without a direct material address, only one host may carry materials."""
         shown = [x for x in data["cards"] if x["player"]==self.me and x["locate"]<7
-                 and (x["locate"]==self.zone or x.get("overlay"))]
+                 and (x["locate"]==self.zone or not explicit_host and x.get("overlay"))]
         stacks = [x for x in f["field"] if x["at"][0]==self.me and x["at"][1]<7
-                  and (x["at"][1]==self.zone or x.get("under"))]
+                  and (x["at"][1]==self.zone or not explicit_host and x.get("under"))]
         if len(shown)!=1 or len(stacks)!=1:
             return None
         c,s = shown[0],stacks[0]
@@ -132,7 +132,7 @@ class MaterialPrefix(NamedTuple):
                 or not (effect:=Effect.current(facts,t.me)) or not list_items(now,facts,t,6)):
             return None
         row = menu[selected]
-        stack = effect.stack(data,facts)
+        stack = effect.stack(data,facts,explicit_host=True)
         if not stack or row["material_slot"][:2]!=[t.me,effect.zone]:
             return None
         return cls(effect,facts["log_at"]+len(facts["log"]),facts.get("said"),stack,row,
@@ -143,7 +143,7 @@ class MaterialPrefix(NamedTuple):
         if (now.before!=1 or now.chosen!=[(self.row["args"][0],None,self.code)] or f.get("log")!=[]
                 or f.get("log_at")!=self.next_row or f.get("said")!=self.hint
                 or f.get("ask")!=["RunList",t.me,39,0] or Effect.current(f,t.me)!=self.effect
-                or self.effect.stack(now.data,f)!=self.stack
+                or self.effect.stack(now.data,f,explicit_host=True)!=self.stack
                 or not rows or q.finish is None or q.leave is not None
                 or any((q.actions[k].get("material_slot") or [])[:2]!=self.row["material_slot"][:2]
                        for k in rows)):

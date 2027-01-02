@@ -92,6 +92,18 @@ class Operation(TestCase):
         initial.now.chosen = [(0,None,80)]
         self.assertIsNone(g.MaterialPrefix.accepted(initial.now,initial.facts,self.t))
 
+    def test_explicit_material_identifies_the_host_among_other_stacks(self):
+        q = self.window((8,9),order=[1])
+        q.now.data["subtype"] = q.facts["ask"][2] = 6
+        q.now.chosen = []
+        q.now.data["cards"].append(dict(q.now.data["cards"][0],locate=4))
+        q.facts["field"].append(dict(q.facts["field"][0],at=[1,4]))
+        effect = g.Effect.current(q.facts,1)
+        self.assertIsNone(effect.stack(q.now.data,q.facts))
+        self.assertIsNotNone(g.MaterialPrefix.accepted(q.now,q.facts,self.t))
+        q.actions[0]["material_slot"][1] = 4
+        self.assertIsNone(g.MaterialPrefix.accepted(q.now,q.facts,self.t))
+
     def test_submitted_second_material_keeps_its_first_list_index(self):
         initial = self.window((8,9,8),order=[1,3])
         initial.now.data["subtype"] = initial.facts["ask"][2] = 6

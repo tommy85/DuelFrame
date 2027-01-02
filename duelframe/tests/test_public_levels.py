@@ -341,6 +341,17 @@ class LevelChanges(unittest.TestCase):
         with patch.object(d,"aside",return_value=nullcontext()), patch.object(d,"after",side_effect=apply):
             sh.e.basic.side_effect = [[0]*6+[25],[0]*6+[18]]
             self.assertEqual(sh.ways(),[[("DuelDlgSetResult",1)]])
+            def next_trigger(engine,calls,seen):
+                seen.extend([("ChainEnd",257,3,15<<16 | 1),("CardUpdate",0,0,0),
+                             ("RunDialog",5,0,0),("RunDialog",0,403,1),("RunList",1,39,0)])
+                return seen[-1]
+            with patch.object(d,"after",side_effect=next_trigger):
+                sh.e.waiting = ("RunList",1,39,0,1)
+                sh.e.basic.side_effect = [[0]*6+[25],[0]*6+[18]]
+                self.assertEqual(sh.ways(),[[("DuelDlgSetResult",1)]])
+                sh.e.waiting = ("RunList",1,39,0,0)
+                sh.e.basic.side_effect = [[0]*6+[25],[0]*6+[18]]
+                self.assertFalse(sh.resolved_change(race=True))
             sh.e.basic.side_effect = [[0]*6+[25],[0]*6+[19]]
             self.assertFalse(sh.resolved_change(race=True))
             sh.asked[0]["level_changes"] = {12:(1,3,1,710,4,8)}

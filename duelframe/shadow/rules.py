@@ -990,9 +990,16 @@ class Rules:
                     raise
                 # An inconclusive preview cannot eliminate legal numbers.
                 return False
-            if not ask or not seen or seen[-1] != ask or ask[:3] != ("RunDialog",4,1):
+            if not ask or not seen or seen[-1] != ask:
                 return False
             rows = [x for x in seen[:-1] if x[0] != "CardUpdate"]
+            if (race and ask==("RunList",p,39,0) and self.e.waiting==(*ask,p)
+                    and rows[-2:]==[("RunDialog",5,0,0),("RunDialog",0,403,p)]):
+                # The engine already opened a trigger list. The two notices
+                # carry no game event or answer. Check the old link only.
+                rows = rows[:-2]
+            elif ask[:3] != ("RunDialog",4,1):
+                return False
             if (not rows or rows[0] != ("ChainEnd",p*257,origin,uid<<16 | number)
                     or self.cursor+len(rows) > q["end"]):
                 return False
