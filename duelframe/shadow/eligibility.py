@@ -3844,6 +3844,85 @@ def negated_rank_target(s, at, end):
     return anonymous_products(s,xyz_options(s,mid,s.card(target),z))
 
 
+def closed_selection(s, at, end):
+    """An opponent's spell/trap finished without a selection. Look at
+    the private query that would be emitted by the simulator, not a
+    guessed recipe. Keep the ledger, real names and displayed cards
+    intact; only eligibility for this single engine step can change."""
+    if (at<1 or at+2>end or s.want[at][0]!="ChainStep" or s.public.resolving!=1
+            or getattr(s.public,"locked",None)!=[] or s.public.activating or not (link:=piles.resolving_link(s.public,s.him))
+            or not 7<=link[1]<HAND or s.public.chain[0].get("targets")!=[]
+            or s.want[at-1:at+2]!=[["ChainRun",*link],["ChainStep",link[0],link[1],0,link[3]],["ChainEnd",*link]]
+            or not (interval:=targets.current_interval(s)) or interval[1]!=end
+            or interval[0]["log_at"]>at-1):
+        return {}
+    p,z,mid = s.him,link[1],link[3]
+    active = s.public.chain[0]
+    uid = active.get("uid")
+    if (not uid or uid&1!=p or not active.get("effect") or s.uid(p,z,0)!=uid or s.uids[at-1]!=uid or s.card(uid)!=mid
+            or not s.e("DuelGetCardFace",p,z,0)&255 or s.e.waiting is not None):
+        return {}
+    # Only a confirmed declaration, or intervening links which changed
+    # the pool between activation and resolution, justify this check.
+    declared = (at>=4 and s.want[at-2]==["ChainSet",*link]
+                and s.want[at-3][:4]==["RunDialog",p,5,0] and s.want[at-3][4]
+                and s.want[at-4]==["CardHappen",1<<14|z<<1|p,mid,active["effect"]<<16,mid])
+    if not declared:
+        if len(s.public.chain)<2 or at<2:
+            return {}
+        higher = s.public.chain[1]
+        if (s.want[at-2]!=["ChainEnd",257*higher["player"],higher["zone"],2,higher["card"]]
+                or interval[0]["log_at"]>at-2):
+            return {}
+    try:
+        with d.aside(s.e):
+            e = s.e
+            e.events = []
+            if e.step() or not e.waiting:
+                return {}
+            # A notice alone is not a conflict. Require a forced menu
+            # with no other public event before the decision.
+            ask = e.waiting
+            if (ask[:2]!=("RunDialog",0) or ask[-1]!=p or ask[2] not in (51,285)
+                    or [(d.VIEWS[v],a,b,c) for v,a,b,c,*_ in e.events]!=[tuple(s.want[at][:3]+[mid]),ask[:4]]):
+                return {}
+            seen = []
+            menu = d.after(e,d.acknowledge(*ask[:3]),seen)
+            if not menu or e.waiting!=(*menu,p) or seen!=[menu]:
+                return {}
+            if menu==("RunList",p,6,0):
+                choice = e.list()
+                if choice["min"]!=1 or choice["max"]!=1 or choice["multi"]:
+                    return {}
+                zone = DECK
+                offered = [(m,u) for m,u,loc,*_ in choice["items"] if loc==zone]
+                if (len(offered)!=len(choice["items"]) or not offered
+                        or declared and any(m!=s.want[at-3][4] for m,_ in offered)):
+                    return {}
+            elif menu==("WaitInput",8,48,0) and not declared and PRINTED.get(mid,(0,))[0]&0x82==0x82:
+                slots = [(who,loc,i) for who,loc,i,mask in e.commands() if mask&d.TARGET]
+                zone = HAND
+                if (not slots or any((who,loc)!=(p,zone) or not 0<=i<len(s.pile(p,HAND))
+                                     or e("DuelGetHandCardOpen",p,i)&255 for who,loc,i in slots)):
+                    return {}
+                offered = [(s.card(u),u) for u in (s.uid(*slot) for slot in slots)]
+            else:
+                return {}
+        pile = s.pile(p,zone)
+        protected = {u for n,(u,_) in s.seat.known_hand_entries.items()
+                     if s.cutoff(u,at)<=n<at}
+        if (not all(pile) or len(set(pile))!=len(pile) or len(pile)!=s.e("DuelGetCardNum",p,zone)
+                or len({u for _,u in offered})!=len(offered)
+                or any(u not in pile or u&1!=p or s.card(u)!=m or CARD_TYPES.get(m)!=1
+                       or u in protected or u in s.shown or u in s.seat.met or u in s.seat.visible
+                       or u in s.public.shown.get(zone,[{},{}])[p] or u in s.seat.order_pins
+                       for m,u in offered)):
+            return {}
+        return {u:TRAP for _,u in offered}
+    except (ValueError,OSError):
+        return {}
+
+
 def constraints(s):
     """Return local witness classes only for the current public event."""
     if s.next >= len(s.asked):
@@ -3892,7 +3971,7 @@ def constraints(s):
             # A default monster cannot start another mandatory comparison.
             return dict.fromkeys(unobserved_monsters(s),TRAP)
         if s.want[at][0] in ("ChainStep","ChainEnd"):
-            return empty_grave_resolution(s,at,end) or empty_deck_check(s,at,end)
+            return empty_grave_resolution(s,at,end) or empty_deck_check(s,at,end) or closed_selection(s,at,end)
         return {}
     if s.want[at][0] == "ManaSet" and (amount := s.counter_quantity(offered=False)):
         # The number can be limited by the Level of an eligible

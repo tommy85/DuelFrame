@@ -1,11 +1,13 @@
 """The observed end of a private comparison must not add another question."""
 from copy import deepcopy
+from contextlib import nullcontext
 from types import SimpleNamespace as Obj
 import unittest
 from unittest.mock import Mock, patch
 
 from duelframe.shadow.base import CARD_TYPES,DECK,GRAVE,MONSTER,TRAP
 from duelframe.shadow.eligibility import absent_nomination, comparison_over, empty_deck_check
+from duelframe.shadow import eligibility as el
 
 
 class EndOfInspection(unittest.TestCase):
@@ -13,6 +15,66 @@ class EndOfInspection(unittest.TestCase):
         table = patch.dict(CARD_TYPES,{43:1,64:1,72:2})
         table.start()
         self.addCleanup(table.stop)
+
+    def test_only_a_private_mandatory_selection_can_conflict_with_an_observed_empty_link(self):
+        action = ["CardHappen",16403,72,11<<16,72]
+        rows = [action,["RunDialog",1,5,0,43],["ChainSet",257,9,1,72],["ChainRun",257,9,1,72],
+                ["ChainStep",257,9,0,72],["ChainEnd",257,9,1,72]]
+        chain = [dict(player=1,zone=9,card=72,effect=11,number=1,state=1,targets=[],uid=3)]
+        public = Obj(chain=chain,locked=[],resolving=1,activating=None,shown={DECK:[{},{}]})
+        e = Mock(return_value=1,waiting=None)
+        ask = ["WaitInput",2,0,2]
+        packet = dict(facts=dict(ask=ask,log_at=0,log=rows),frame=dict(board=dict(my_player=0)))
+        q = dict(ask=ask,end=6,said=[packet])
+        s = Obj(me=0,him=1,cursor=4,next=0,asked=[q],want=rows,public=public,e=e,
+                seat=Obj(order_pins=set(),met=set(),known_hand_entries={},visible={}),shown={},
+                cutoff=lambda u,at:0,uids=[3,0,3,3],uid=lambda p,z,i:5 if z==el.HAND else 3,
+                pile=lambda p,z:[5],card={3:72,5:43}.get)
+        def step():
+            e.waiting = ("RunDialog",0,285,1,1)
+            e.events = [(el.d.VIEWS.index("ChainStep"),257,9,72),
+                        (el.d.VIEWS.index("RunDialog"),0,285,1)]
+        def after(engine,calls,seen):
+            seen.append(("RunList",1,6,0))
+            engine.waiting = (*seen[0],1)
+            return seen[0]
+        e.step.side_effect = step
+        menu = e.list.return_value = dict(min=1,max=1,multi=0,items=[[43,5,DECK,0,0,0]])
+        def role():
+            e.waiting = None
+            return el.closed_selection(s,4,6)
+        with patch.object(el.d,"aside",return_value=nullcontext()),patch.object(el.d,"after",side_effect=after):
+            self.assertEqual(role(),{5:TRAP})
+            for key,v in (("min",0),("max",2),("multi",1),("items",[[43,5,GRAVE]]),("items",[[64,5,DECK]])):
+                with patch.dict(menu,{key:v}):
+                    self.assertFalse(role())
+            with patch.dict(q,end=5):
+                self.assertFalse(role())
+            with patch.dict(public.shown[DECK][1],{5:0}):
+                self.assertFalse(role())
+            s.seat.order_pins.add(5)
+            self.assertFalse(role())
+            s.seat.order_pins.clear()
+            with patch.dict(s.shown,{5:43}):
+                self.assertFalse(role())
+            s.seat.met.add(5)
+            self.assertFalse(role())
+            s.seat.met.clear()
+            rows[2] = ["ChainEnd",0,7,2,64]
+            chain.append(dict(player=0,zone=7,card=64,number=2,state=2))
+            self.assertEqual(role(),{5:TRAP})
+            def ritual(engine,calls,seen):
+                seen.append(("WaitInput",8,48,0))
+                engine.waiting = (*seen[0],1)
+                return seen[0]
+            with patch.object(el.d,"after",side_effect=ritual),patch.dict(el.PRINTED,{72:(0x82,0,0,0)}):
+                e.commands.return_value = [(1,el.HAND,0,el.d.TARGET)]
+                e.side_effect = lambda fn,*a:int(fn!="DuelGetHandCardOpen")
+                self.assertEqual(role(),{5:TRAP})
+                with patch.dict(s.seat.known_hand_entries,{1:(5,43)}):
+                    self.assertFalse(role())
+                e.commands.return_value = [(0,el.HAND,0,el.d.TARGET)]
+                self.assertFalse(role())
 
     def example(self,damage=True,both=True):
         link = dict(player=0,zone=11,number=1,state=1,card=71,uid=8,targets=[])

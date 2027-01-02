@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "duelframe"
-version = "1.9.22"
+version = "1.9.23"
 description = "Single-seat Master Duel adapter for YGOPro agents using Agent Ladder SDK 1.9"
 readme = "README.md"
 requires-python = ">=3.10"
