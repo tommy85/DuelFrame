@@ -214,6 +214,40 @@ class SequentialReveals(unittest.TestCase):
         after["facts"]["pile_names"].pop()
         self.assertIsNone(reveal_indices(s,self.cards,3))
 
+    def test_terminal_reveal_without_labels_needs_numbered_copies_and_the_exact_exit(self):
+        before,after = self.observed_top(summon=True)
+        s = self.s
+        del after["facts"]["pile_names"]
+        self.assertIsNone(reveal_indices(s,self.cards,3))
+        s.want.append(["DuelEnd",2,1,0,0])
+        s.asked[-1].update(end=len(s.want),ask=s.want[-1][:4])
+        self.assertEqual(reveal_indices(s,self.cards,3),[2,1,0])
+        with patch.dict(s.arrivals.by_row,{8:(2,1,GRAVE,91)}):
+            self.assertIsNone(reveal_indices(s,self.cards,3))
+        with patch.dict(after["frame"]["board"]["cards"][0],card_id=92):
+            self.assertIsNone(reveal_indices(s,self.cards,3))
+        with patch.dict(after["facts"],pile_names=[]):
+            self.assertIsNone(reveal_indices(s,self.cards,3))
+        labels = before["facts"]["pile_names"]
+        for i in range(3):
+            with patch.dict(before["facts"],pile_names=labels[:i]+labels[i+1:]):
+                self.assertIsNone(reveal_indices(s,self.cards,3))
+        with patch.dict(before["facts"],pile_names=[labels[0][:-1]+[32],labels[1][:-1]+[31],labels[2]]):
+            self.assertIsNone(reveal_indices(s,self.cards,3))
+        board = after["frame"]["board"]
+        s.want.insert(-1,["CardMove",0,31,16545,91])
+        s.asked[-1]["end"] += 1
+        board["counts"][1][GRAVE] += 1
+        board["cards"].append(dict(player=1,locate=GRAVE,index=2,face_up=True,card_id=91))
+        self.assertIsNone(reveal_indices(s,self.cards,3))
+        s.want.pop(-2)
+        s.asked[-1]["end"] -= 1
+        board["counts"][1][GRAVE] -= 1
+        board["cards"].pop()
+        self.assertEqual(reveal_indices(s,self.cards,3),[2,1,0])
+        del s.arrivals.raised[6]
+        self.assertIsNone(reveal_indices(s,self.cards,3))
+
     def test_the_destination_must_be_empty_even_if_its_occupant_has_the_same_name(self):
         before,_ = self.observed_top(summon=True)
         s,board = self.s,before["frame"]["board"]

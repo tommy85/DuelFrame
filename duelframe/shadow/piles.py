@@ -748,6 +748,18 @@ def verified_reveal_order(s, pile, order, after, stop):
             return False
     if board["counts"][p][GRAVE]!=len(names):
         return False
+    # End packets carry promotion and exit receipts, but no pile_names.
+    # The preceding prompt must have numbered every selected copy. The
+    # top's exact departure was checked above, and _revealed_stays has
+    # matched each other promotion to its own numbered stay.
+    if (left and not appended and stop == len(s.want) and s.want[-1][0] == "DuelEnd"
+            and q.get("ask") == s.want[-1][:4] and "pile_names" not in packet["facts"]):
+        if not s.next or s.asked[s.next-1]["end"] != s.cursor-2:
+            return False
+        before = s.asked[s.next-1]["said"][-1]
+        numbered = s.arrival_board(before,p,GRAVE,len(pile))
+        return bool(numbered and all(i in numbered[1] for i,u in enumerate(pile) if u in order)
+                    and visible_order(s,packet,p,GRAVE,expected))
     shown = s.arrival_board(packet,p,GRAVE,len(names))
     if not shown:
         return False
