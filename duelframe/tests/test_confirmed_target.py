@@ -168,6 +168,58 @@ class Confirmed(unittest.TestCase):
             self.assertFalse(pending.grave_target(s))
             self.assertEqual(self.work,expected)
 
+    def test_paid_grave_chain_requires_all_earlier_links_and_receipts(self):
+        for bad in (None,"state","source","targets","payment","slot","cut","sequence","ask","now","absent","shifted","instance"):
+            with self.subTest(bad=bad):
+                s = self.observed()
+                q = s.asked[0]
+                q["ask"] = ["RunDialog",4,1,3]
+                prior = dict(player=1,zone=10,number=1,card=80,effect=12,state=0,now=[1,10,0])
+                board = q["said"][0]["frame"]["board"]
+                board["counts"][1][10] = 1
+                board["counts"][1][GRAVE] = 2
+                board["cards"].extend(dict(player=1,locate=z,index=i,face_up=True,card_id=name)
+                                      for z,i,name in ((10,0,80),(GRAVE,0,84),(GRAVE,1,81)))
+                card,uid = s.card,s.uid
+                s.card = lambda u: {43:80,17:81}[u] if u in (43,17) else card(u)
+                s.uid = lambda p,z,i: {(1,10,0):43,(1,GRAVE,1):17,(0,GRAVE,1):8}.get((p,z,i),uid(p,z,i))
+                s.e.side_effect = lambda fn,*a: board["counts"][a[0]][a[1]] if fn=="DuelGetCardNum" else 1
+                s.public.chain = [dict(prior,uid=43,targets=[dict(slot=(1,GRAVE,1),uid=17)])]
+                prior["targets"] = [[1,GRAVE,1]]
+                self.link["number"] = s.want[-1][3] = 2
+                f = q["said"][0]["facts"]
+                f.update(chain=[prior,self.link],ask=q["ask"],log=[row[:] for row in s.want],
+                         log_at=0,pile_refs=[[0,10],[1,10],[4,8]])
+                if bad=="now":
+                    prior["now"][1] = 9
+                elif bad=="absent":
+                    board["counts"][1][GRAVE] = 0
+                elif bad=="instance":
+                    s.public.chain[0]["targets"][0]["uid"] = 13
+                elif bad=="shifted":
+                    prior["targets"] = [[0,GRAVE,1]]
+                    s.public.chain[0]["targets"] = [dict(slot=(0,GRAVE,1),uid=8)]
+                elif bad=="state":
+                    prior["state"] = 1
+                elif bad=="source":
+                    prior["card"] += 1
+                elif bad=="targets":
+                    prior["targets"][0][2] += 1
+                elif bad=="payment":
+                    f["pile_refs"][1][1] = 11
+                elif bad=="slot":
+                    f["pile_refs"][2][1] = 4
+                elif bad=="cut":
+                    f["log"].pop()
+                elif bad=="sequence":
+                    self.link["number"] = 1
+                elif bad=="ask":
+                    f["ask"] = ["RunDialog",4,1,0]
+                before = self.work.copy()
+                self.assertEqual(pending.grave_target(s),bad is None)
+                if bad:
+                    self.assertEqual(before,self.work)
+
     def test_conflicting_source_target_or_list_keeps_the_full_snapshot(self):
         for issue in ("wrong_uid","target","source","tick","candidate","unrelated","stage"):
             with self.subTest(issue=issue):

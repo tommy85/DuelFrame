@@ -35,8 +35,46 @@ def target_source(s, active, now, lp):
     field_lp = lp and active["zone"] != GRAVE
     before = n-(3 if field_lp else 4)
     if (before < 0 or s.next and s.asked[s.next-1]["end"] > before
-            or s.public.said != dict(text=94,mix=[]) or s.public.chain):
+            or s.public.said != dict(text=94,mix=[])):
         return False
+    if s.public.chain:
+        # An earlier link can still be waiting for this response. Only
+        # accept the complete public chain, activation and payment.
+        from .targets import current_interval
+        q = s.asked[s.next]
+        if (not lp or active["zone"]!=GRAVE or not q.get("ask")
+                or not (proof:=current_interval(s))):
+            return False
+        facts,end = proof
+        chain = facts.get("chain") or []
+        if (facts["log_at"]>before or len(chain)!=len(s.public.chain)+1
+                or end!=n+2 or chain[-1].get("number")!=len(chain)):
+            return False
+        from .eligibility import visible_object
+        from .piles import current
+        board = q["said"][0]["frame"]["board"]
+        target = current(s,n)
+        if not target:
+            return False
+        grave = s.pile(p,GRAVE)
+        promoted = [u for u in grave if u!=target]+[target]
+        def preserved(slot,u):
+            # A promoted item changes every subsequent grave address.
+            # Do not infer which older targets the client would retain.
+            return (visible_object(s,board,slot,u)
+                    and (tuple(slot[:2])!=(p,GRAVE) or promoted[slot[2]]==u))
+        for number,(old,new) in enumerate(zip(s.public.chain,chain),1):
+            if (old.get("number")!=number or old.get("state")!=0
+                    or any(k not in old or old[k]!=new.get(k)
+                           for k in ("number","player","zone","card","effect","state"))
+                    or not preserved(new.get("now"),old.get("uid"))
+                    or s.card(old["uid"])!=old["card"]
+                    or [list(t["slot"]) for t in old["targets"]]!=new.get("targets")
+                    or any(not preserved(t["slot"],t["uid"]) for t in old["targets"])):
+                return False
+        refs = [[i,s.arrivals.by_row[i][0]] for i in (before,before+1,n) if i in s.arrivals.by_row]
+        if len(refs)!=3 or [r for r in facts.get("pile_refs",()) if before<=r[0]<end]!=refs:
+            return False
     uid,z,name,effect = (active[k] for k in ("uid","zone","card","effect"))
     if uid & 1 != p:
         return False
