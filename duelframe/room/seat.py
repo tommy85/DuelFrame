@@ -331,30 +331,54 @@ def grave_highlights(rows, facts, counts):
             continue
         size = n
         appended, raised, left = [], {}, {}
+        added = set()
         for move in rows[k+1:]:
             event,addr,old,new,mid = move
             if event == "CardMove":
                 if place(old)[:2] == (p,GRAVE):
                     entry = getattr(move,"entry",0)
-                    if (not entry or not mid or raised.get(entry) != mid
-                            or old>>14 != 1 or place(old)[2] != size-1):
+                    if not entry or not mid or old>>14 != 1 or place(old)[2] != size-1:
                         break
-                    left[entry] = raised.pop(entry)
+                    if entry in added:
+                        if not appended or appended[-1] != (mid,entry):
+                            break
+                        appended.pop()
+                    elif raised.get(entry) == mid:
+                        left[entry] = raised.pop(entry)
+                    else:
+                        break
                     size -= 1
                 if place(new)[:2] == (p,GRAVE):
-                    if new>>14 != 1 or place(new)[2] != size or not mid:
+                    entry = getattr(move,"arrival",0)
+                    if (new>>14 != 1 or place(new)[2] != size or not mid
+                            or entry and (entry in added or entry in left or entry in raised)):
                         break
-                    appended.append((mid,getattr(move,"arrival",0)))
+                    if entry:
+                        added.add(entry)
+                    appended.append((mid,entry))
                     size += 1
-            elif event == "CardHappen" and place(addr)[:2] == (p,GRAVE):
-                entry = getattr(move,"source_entry",0)
-                if (not entry or not mid or entry in left or entry in raised
-                        or addr>>14 != 1 or place(addr)[2] != size-1
-                        or any(serial == entry for _,serial in appended)):
+            elif (event == "CardHappen" and place(addr)[:2] == (p,GRAVE)
+                  or event == "CardLockon" and (addr & 1,old & 255)==(p,GRAVE)):
+                if event == "CardHappen":
+                    if addr>>14 != 1 or place(addr)[2] != size-1:
+                        break
+                    entry = getattr(move,"source_entry",0)
+                else:
+                    if new or old>>8 != size-1 or mid and mid != getattr(move,"prior_card",0):
+                        break
+                    entry,mid = getattr(move,"target_entry",0),getattr(move,"prior_card",0)
+                if not entry or not mid or entry in left or entry in raised:
                     break
-                raised[entry] = mid
-            elif (event == "CardLockon" and (addr & 1,old & 255)==(p,GRAVE)
-                  or event in ("Begins","CardFlipTurn") and place(addr)[:2]==(p,GRAVE)):
+                if entry in added:
+                    # These objects arrived after the unnamed highlight.
+                    # Replay their exact promotions in the appended suffix.
+                    if (mid,entry) not in appended:
+                        break
+                    appended.remove((mid,entry))
+                    appended.append((mid,entry))
+                else:
+                    raised[entry] = mid
+            elif event in ("Begins","CardFlipTurn") and place(addr)[:2]==(p,GRAVE):
                 break
         else:
             kept = n-len(left)

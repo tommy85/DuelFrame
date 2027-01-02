@@ -119,6 +119,36 @@ class DeferredPromotion(unittest.TestCase):
                         trial.hear(dict(facts, **bad))
                         self.assertFalse(getattr(trial.convert.log[5],"grave_order",None))
 
+    def test_targeted_exit_then_a_new_deposit_activates_and_leaves(self):
+        def grave(i):
+            return 1<<14 | GRAVE<<1 | i<<6
+        def convert(refs,tail=11,top=3):
+            state = Standing(Cards.load())
+            state.hear(dict(log_at=0,log=[["DuelStart",0,0,0,0]] + [
+                ["CardMove",0,30,grave(i),v] for i,v in enumerate(self.names)]))
+            rows = [self.mark,["CardLockon",0,GRAVE | top<<8,0,0],
+                    ["CardMove",0,grave(3),30,11],
+                    ["CardMove",0,30,grave(3),14],["CardMove",0,30,grave(4),11],
+                    ["CardHappen",grave(4),14,12<<16,14],["CardMove",0,grave(4),26,14]]
+            facts = dict(log_at=5,log=rows,pile_refs=refs,
+                         pile_names=[[0,GRAVE,i,v,v] for i,v in enumerate([11,13,12,tail])])
+            state.hear(facts)
+            state.hear(facts)
+            return state.convert.log
+        refs = [[6,1],[7,1],[10,5],[11,5]]
+        t = self.t
+        t.rows,t.skip = convert(refs),6
+        self.assertEqual(t.rows[5].grave_exits,((1,11),))
+        self.assertEqual(t.rows[5].grave_order,((11,0),(13,0),(12,0)))
+        t.CardLockon(5,*self.mark[1:])
+        self.assertEqual([x.arrival for x in t.observed_order(0,GRAVE)],[1,3,4,2])
+        self.assertEqual([x.arrival for x in self.pile],[1,2,3,4])
+        self.assertEqual(t.out,[])
+        for bad in (refs[1:],refs[:2]+refs[3:],refs[:-1],[[6,3],*refs[1:]]):
+            self.assertFalse(getattr(convert(bad)[5],"grave_order",None))
+        self.assertFalse(getattr(convert(refs,tail=14)[5],"grave_order",None))
+        self.assertFalse(getattr(convert(refs,top=2)[5],"grave_order",None))
+
     def test_departure_alone_cannot_identify_the_highlight(self):
         for survivor,exits in (
             (((12,0),(11,0),(13,0)), ((1,11),)),  # remaining order never changed
