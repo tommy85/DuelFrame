@@ -226,7 +226,7 @@ BATTLE_EXIT_FLAG, BATTLE_DESTINATION = 15468, 15516  # pending exit at the end o
 TIMES, PLUS = 0x343FD, 0x269EC3  # the next one: so many times that state and so much more
 
 PLACES = 2 * 3548  # so far the memory holds what lies where, for one player after the other
-AHEAD = "opens", "forced", "pendulum"  # what the real duel does not say before a choice has begun
+AHEAD = "opens", "forced", "pendulum", "cost_slots"  # what the real duel does not say before a choice has begun
 
 
 def card_slots(low, uid, identity):
@@ -382,7 +382,7 @@ def plain(said, room=True):
             f["choices"] = [r for r in f["choices"] if r["card_id"] in legal]
             f["selection"]["count"] = len(f["choices"])
             x["texts"] = [[0, 0]] * len(f["choices"])
-    [x.pop(k, None) for k in ("log", "throws", "damage_steps", "battle_steps", "pile_refs", "back_refs", "inspections",
+    [x.pop(k, None) for k in ("log", "cost_prompt", "throws", "damage_steps", "battle_steps", "pile_refs", "back_refs", "inspections",
                               "level_changes", "race_changes", "coin_marks", "grave_marks", "deck_resets", *AHEAD)]
     if f.get("selection"):
         f["selection"]["picked"] = len(f["selection"].get("picked") or ())

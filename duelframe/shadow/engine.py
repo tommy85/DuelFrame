@@ -219,6 +219,58 @@ def resolution_zone(rows, at, p, zone, number, mid):
     return source
 
 
+def cost_prompt(frame, facts):
+    """A field source offers an alternative while our own cost is pending."""
+    if (frame.get("window"),frame.get("subtype"))!=("RunDialog",3):
+        return False
+    asking,active = facts.get("asking") or {},facts.get("activating") or {}
+    me,mid = frame["board"]["my_player"],asking.get("card")
+    slot = asking.get("at")
+    if (not mid or asking.get("effect")!=0 or asking.get("text")!=1
+            or asking.get("mix")!=[[1,226],[INS_CARD,mid]]
+            or not slot or tuple(slot)!=(me,12,0) or active.get("player")!=me
+            or not active.get("effect") or not active.get("card")
+            or facts.get("resolving") or facts.get("locked")
+            or len(frame["choices"])!=2 or any(r["api"]!="dialog" for r in frame["choices"])
+            or sorted(r["args"] for r in frame["choices"])!=[[0],[1]]):
+        return False
+    own = [c for c in frame["board"]["cards"] if c["player"]==me and c["face_up"]]
+    return ([(c["index"],c["card_id"]) for c in own if c["locate"]==12]==[(0,mid)]
+            and any(7<=c["locate"]<12 for c in own))
+
+
+def cost_slots(e, me, frame, facts):
+    """Observe the normal payment branch in isolation. Only transmit
+    addresses of this seat's own visible candidates, never a card UID."""
+    if (not cost_prompt(frame,facts) or frame["board"]["my_player"]!=me
+            or not e.waiting or e.waiting[:3]!=("RunDialog",3,1) or e.waiting[-1]!=me
+            or e.dialog()["mix"]!=facts["asking"]["mix"]
+            or e("DuelGetCardUniqueID",me,12,0)!=e.waiting[3]&65535
+            or e.card(e.waiting[3]&65535)!=facts["asking"]["card"]):
+        return None
+    with aside(e):
+        seen = []
+        try:
+            ask = after(e,[("DuelDlgSetResult",0)],seen)
+        except ValueError:
+            # This optional preview cannot invalidate the live prompt.
+            return None
+        if (ask!=("WaitInput",8,32,0) or e.waiting!=(*ask,me)
+                or [r for r in seen if r[0]!="CardUpdate"]!=[("RunDialog",0,347,1),ask]):
+            return None
+        offered = {(p,z,i) for p,z,i in e.slots() if e("DuelComGetCommandMask",p,z,i)&TARGET}
+        visible = {(me,c["locate"],c["index"]):c["card_id"] for c in frame["board"]["cards"]
+                   if c["player"]==me and (c["locate"]==HAND or 7<=c["locate"]<12 and c["face_up"])}
+        # Never use an incomplete menu. Only look up identities after
+        # every target has been matched to a visible own address.
+        if not offered or not offered<=visible.keys():
+            return None
+        for slot in offered:
+            if not visible[slot] or e.card(e("DuelGetCardUniqueID",*slot))!=visible[slot]:
+                return None
+        return sorted([z,i] for _,z,i in offered)
+
+
 def service_frame(said):
     """Timing evidence for the follower stays in its private journal.
     Keep the source request intact for answer acknowledgement and replay."""
@@ -1403,6 +1455,9 @@ class Seat:
         activated; "pendulum", as the first list of a Pendulum Summon is open, the cards of the second and how many of them may be
         chosen after none, one, two ... of the first one's."""
         e, rows, kind = self.e, frame["choices"], frame["subtype"]
+        if facts.get("cost_prompt") is True:
+            slots = cost_slots(e,self.me,frame,facts)
+            return {"cost_slots":slots} if slots else {}
         if frame["window"] == "WaitInput" and kind <= 5:
             opens = {
                 str(k): lines
@@ -1604,6 +1659,8 @@ class Seat:
                 out["facts"]["grave_marks"], self.grave_marks = self.grave_marks,[]
             self.coin_source = self.awaiting_coin = None
             self.coin_prefix,self.coin_throw = [],None
+            if cost_prompt(frame,out["facts"]):
+                out["facts"]["cost_prompt"] = True
             out["facts"].update(self.ahead(frame, out["facts"]))
             self.told, self.log = self.told + len(self.log), []
         return out

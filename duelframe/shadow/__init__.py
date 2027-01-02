@@ -1,11 +1,11 @@
 """What Master Duel shows a player only once a choice has begun, known before it: an engine of our own follows the duel one seat sees.
 
     f = Follower(root, deck, me, first, counts)   # root: the game's directory, whose duel.dll is the user's own copy; deck: by Master Duel's numbers
-    f.question(request)                           # {"ahead": {"opens", "forced", "pendulum"}}, or {"behind": why} where the duel is not followed
+    f.question(request)                           # {"ahead": {"opens", "forced", "pendulum", "cost_slots"}}, or {"behind": why} where the duel is not followed
     f.answer(request)                             # what was answered: its "row", or "unoffered" and "calls", or "copies"
     f.finish()                                    # apply the tail of the log and check that no question is pending
 
-needs() tells which of the three a request leaves open. As a process of its own (python -m duelframe.shadow <game dir>) it takes lines of JSON and
+needs() tells which of these a request leaves open. As a process of its own (python -m duelframe.shadow <game dir>) it takes lines of JSON and
 answers each question with a line. It needs Windows or Wine and the standard library alone; it writes to no other process and has no network.
 """
 
@@ -51,9 +51,11 @@ def visible_board(board, me):
 
 def needs(q, scales=False):
     """What a request leaves unsaid that YGOPro says at once: the effects of a card that has several, by the lack of a text; which effects of this
-    time have to be activated; the second list of a Pendulum Summon (scales: one has just been commanded)."""
+    time have to be activated; the second list of a Pendulum Summon (scales: one has just been commanded); the ordinary payment slots behind an alternative cost."""
     frame, facts = q["frame"], q["facts"]
     rows, out = frame["choices"], []
+    if facts.get("cost_prompt") is True and d.cost_prompt(frame,facts):
+        out.append("cost_slots")
     if frame["window"] == "WaitInput" and frame["subtype"] <= 5:
         if any(
             r["api"] == "command" and r["args"][3] == 3 and not facts["texts"][k][0] and (r["args"][1] not in d.PILES or r["args"][2])

@@ -599,6 +599,19 @@ class Reader(State):
             lies = 7 <= s[1] < HAND and x["face_up"] and code in entry["field"] and self.spent.get(code) != self.turn
             if s[0] == me and (held or lies):
                 there[s] = x["card_id"], code
+        if facts.get("cost_prompt") is True and "cost_slots" not in facts:
+            # No exact preview. Keep the original dialog and let its
+            # actual follow-up supply the ordinary or replacement menu.
+            return None
+        if "cost_slots" in facts:
+            # A card's printed ability to pay a cost is not sufficient.
+            # The private rules engine must also offer its actual slot.
+            slots = facts["cost_slots"]
+            need(facts.get("cost_prompt") is True and isinstance(slots,list) and slots
+                 and all(isinstance(x,list) and len(x)==2 and all(type(v) is int for v in x)
+                         and (me,*x) in there for x in slots)
+                 and len({tuple(x) for x in slots})==len(slots), "the current cost menu")
+            there = {(me,*x):there[(me,*x)] for x in slots}
         left = Counter(main)
         mine = [code for s, code in board.codes.items() if s[0] == me] + list(board.down.values())
         mine += [self.cards.md.get(cid, 0) for f in facts.get("field", ()) if f["at"][0] == me for cid in f.get("under", ())]
