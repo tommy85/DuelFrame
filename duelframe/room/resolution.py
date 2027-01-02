@@ -116,6 +116,24 @@ def list_items(now, f, t, subtype, *, player=None):
     return rows
 
 
+def deck_reveal(now,facts,t,selected):
+    """Bind an accepted own-deck reveal to the immediately following log."""
+    if (facts.get("said") != dict(text=59,mix=[]) or not facts.get("resolving")
+            or now.data.get("subtype") != 6 or not t.running_link or not t.running_link[2]
+            or not facts["resolving"] == t.resolving == t.applied_link
+            or not (rows := list_items(now,facts,t,6)) or not 0<=selected<len(rows)
+            or any(x.get("own_deck_candidate") is not True for x in rows)):
+        return None
+    active = [x for x in facts.get("chain",()) if x.get("number")==t.resolving]
+    if len(active)!=1 or active[0].get("state")!=1:
+        return None
+    link = active[0]
+    source = link["player"],link["zone"],t.code(link["card"]),link["effect"]
+    if source[:3]!=t.running_link or t.chain_cards.get(t.resolving)!=source:
+        return None
+    return facts["log_at"]+len(facts["log"]),t.resolving,t.running_link,rows[selected]["card_id"]
+
+
 def first_deck_pick(now, facts, t, selected):
     """A compulsory first list may have been handled without an SDK
     request. Its deck address is synthetic, as for an ordinary listing.

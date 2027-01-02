@@ -2037,12 +2037,60 @@ class Teller:
                 and close == ["ChainEnd",257*p,self.running_link[1],self.resolving,close[4]]
                 and self.code(close[4]) == self.running_link[2])
 
+    def compared_decks(self,k,receipt):
+        """Each player selected and showed a deck card. One is added
+        and the other destroyed. Neither selection establishes a top."""
+        link,source,own = receipt
+        if (not link or not self.resolving==link==self.applied_link or self.running_link!=source
+                or not source or source[0] not in (0,1) or not source[2]
+                or self.chain_cards.get(link,())[:3]!=source or link in self.disabled|self.negated
+                or k+4>len(self.rows)):
+            return False
+        first,second,add,destroy = self.rows[k:k+4]
+        p = source[0]
+        names = {}
+        for r,owner in ((first,p),(second,1-p)):
+            if (r != ["CardLockon",owner,DECK,2,r[4]] or not self.code(r[4])
+                    or getattr(r,"blind_display",None) or getattr(r,"selected_display",None)
+                    or not self.field.pile(owner,DECK)):
+                return False
+            names[owner] = r[4]
+        winner = add[2]&1
+        loser = 1-winner
+        hand = len(self.field.pile(winner,HAND))
+        grave = len(self.field.pile(loser,GRAVE))
+        if (names[self.me]!=own or add!=["CardMove",ADDED<<16,1<<14 | DECK<<1 | winner,
+                hand<<6 | HAND<<1 | winner,names[winner] if winner==self.me else 0]
+                or destroy!=["CardMove",DESTROYED<<16,1<<14 | DECK<<1 | loser,
+                    1<<14 | grave<<6 | GRAVE<<1 | loser,names[loser]]):
+            return False
+        candidates = {q:self.field.find(q,DECK,0,self.code(mid)) for q,mid in names.items()}
+        if any(not obj or obj.code not in (0,self.code(names[q])) for q,obj in candidates.items()):
+            return False
+        other = 1-self.me
+        code = self.code(names[other])
+        self.top_menu = self.top_choice = None
+        if self.deferred_decks:
+            self.flush_decks()
+        self.say(wire.CONFIRM_CARDS,"3BI3B",self.player(self.me),0,1,code,self.player(other),wire.DECK,0)
+        self.skip = k+4
+        self.CardMove(k+2,*add[1:],top=candidates[winner])
+        if winner==other:
+            obj = self.field.pile(winner,HAND)[-1]
+            obj.code = code
+            self.hand_order.setdefault(winner,{})[hand] = obj
+            self.say(wire.CONFIRM_CARDS,"3BI3B",self.player(self.me),0,1,code,self.player(other),wire.HAND,hand)
+        self.CardMove(k+3,*destroy[1:],top=candidates[loser])
+        return True
+
     def CardLockon(self, k, a, b, c, card):
         """c: 0 a card that is aimed at, or chosen by an effect, 2 one both players are shown."""
         display = getattr(self.rows[k],"blind_display",None)
         selected = getattr(self.rows[k],"selected_display",None)
         prior,self.shown_hand = self.shown_hand,None
         self.extra_group = self.extra_choice = None
+        if (receipt:=getattr(self.rows[k],"deck_reveal",None)) and self.compared_decks(k,receipt):
+            return
         if selected and getattr(self.rows[k],"grave_display",False):
             self.top_menu = self.top_choice = None
             return self.confirm_grave_group(selected,k)

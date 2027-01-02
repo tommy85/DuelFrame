@@ -409,6 +409,7 @@ class Standing(md.Standing):
         self.resolution = None
         self.departures, self.received_departures = {}, {}
         self.covered_pick = None
+        self.deck_reveal = None
 
     def hear(self, facts):
         """Bind visible target callbacks before the converter can
@@ -663,6 +664,13 @@ class Standing(md.Standing):
                 item = PublicMove(rows[0])
                 item.covered_pick = pick
                 rows[0] = item
+        if getattr(self,"deck_reveal",None) and rows:
+            (at,link,source,mid),self.deck_reveal = self.deck_reveal,None
+            if first==at and rows[0][0]=="CardLockon":
+                rows = list(rows)
+                item = PublicMove(rows[0])
+                item.deck_reveal = link,source,mid
+                rows[0] = item
         if self.departures:
             rows = list(rows)
             for at, entry in self.departures.items():
@@ -845,13 +853,15 @@ class Seat(md.Seat):
         super().settle(events)
         accepted = given is not None and self.standing is given
         self.material_prefix = self.deck_prefix = None
+        controls = [e for e in events if e["name"] in (*md.TAKEN,*md.OTHER,"Gap","Stalled")]
+        if (answer or controls or not self.said or self.said.get("seq") != self.seq-1):
+            self.standing.deck_reveal = None
         if answer and self.now is not None and getattr(self.teller,"conversion_version",0)>=15:
-            controls = [e for e in events if e["name"] in (*md.TAKEN,*md.OTHER,"Gap","Stalled")]
             if self.submitted(answer,accepted,controls):
+                self.standing.deck_reveal = resolution.deck_reveal(self.now,self.facts,self.teller,answer[1])
                 self.deck_prefix = resolution.first_deck_pick(self.now,self.facts,self.teller,answer[1])
                 self.material_prefix = resolution.MaterialPrefix.accepted(self.now,self.facts,self.teller,answer[1])
         if self.deck_order or self.confirmed_order:
-            controls = [e for e in events if e["name"] in (*md.TAKEN, *md.OTHER, "Gap", "Stalled")]
             if controls:
                 self.confirmed_order = None
             pending, self.deck_order = self.deck_order, None
@@ -864,7 +874,6 @@ class Seat(md.Seat):
                     raise ValueError("duplicate deck return")
                 proved.bottom(self, markers[0])
         if answer or events:
-            controls = [e for e in events if e["name"] in (*md.TAKEN,*md.OTHER,"Gap","Stalled")]
             if (answer or controls) and getattr(self.teller, "conversion_version", 0) >= 12:
                 self.teller.fusion_proof = (
                     fusion.accepted(self.teller, self.now, self.standing.reader, self.facts)
