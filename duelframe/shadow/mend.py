@@ -88,7 +88,7 @@ class Mend:
             return None
         following = rows[end+1:min(end+3,self.asked[ask]["end"])]
         grave_uid = 0
-        if paid:=paid_hand_action(rows[end],self.him,following):
+        if paid:=paid_hand_action(rows[end],self.him,following,question=self.asked[ask],history=rows):
             src,dst,action = paid
         elif grave:=piles.paid_grave_action(self,end,self.asked[ask]):
             loc,dst,grave_uid = grave

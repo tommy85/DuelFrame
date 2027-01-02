@@ -80,6 +80,33 @@ class PhasePickup(unittest.TestCase):
             self.assertIsNone(piles.phase_activation(s))
             counts[z] -= 1
 
+    def test_temporary_banishment_can_expire_after_the_pickup_before_draw(self):
+        s = self.s
+        s.want[8:] = [["CardHappen",37,91,0,91],["CardMove",0,16483,16387,91],
+                      ["TurnChange",0,0,0,0],["PhaseChange",0,0,0,0]]
+        s.asked[0]["end"] = 12
+        s.asked[0]["ask"] = self.facts["ask"] = ["WaitInput",1,0,-1]
+        self.facts.update(log_at=0,log=s.want,pile_refs=[[0,2],[4,2],[9,4]])
+        self.frame.update(window="WaitInput",subtype=1)
+        self.board.update(turn_player=0)
+        counts = self.board["counts"][1]
+        counts[d.HAND],counts[d.DECK],counts[d.BANISHED],counts[1] = 2,11,1,1
+        self.cells.extend([dict(player=1,locate=1,index=0,face_up=True,card_id=91),
+                           dict(player=1,locate=d.BANISHED,index=0,face_up=True,card_id=92)])
+        self.zones.update({d.BANISHED:[11,13],1:[]})
+        s.seat.stays[11] = s.arrivals.by_row[9] = (4,1,d.BANISHED,91)
+        s.card = lambda u:{11:91,13:92}.get(u,90)
+        s.up = lambda *_:True
+        read = s.e
+        s.e = lambda op,*args:1 if op=="DuelWhichTurnNow" else read(op,*args)
+        self.assertEqual(piles.phase_activation(s),[("DuelComDoCommand",1,d.NOWHERE,1,3)])
+        for obj,k,bad in ((self.cells[-1],"card_id",91),(self.cells[-2],"face_up",False),
+                          (self.cells[-2],"locate",2),(s.want[9],4,92),(s.want[8],4,92),
+                          (self.facts["pile_refs"][-1],1,2),(self.facts,"log_at",1)):
+            old,obj[k] = obj[k],bad
+            self.assertIsNone(piles.phase_activation(s),k)
+            obj[k] = old
+
     def test_a_current_turn_receipt_is_valid_without_reading_the_next_turn(self):
         s = self.s
         s.asked[0]["end"] = 8

@@ -101,6 +101,62 @@ class PendingSummon(unittest.TestCase):
             s.run([("DuelComDoCommand",1,3,0,12)])
         s.e.respond.assert_not_called()
 
+    def test_paid_normal_summon_to_other_field_waits_for_the_summon_response(self):
+        s = self.scenario()
+        s.want[1:4] = [["CardMove",8<<16,16385,16417,43],
+                      ["CardMove",8<<16,16391,16481,44],
+                      ["CardMove",8<<16,16393,16545,45],
+                      ["CardMove",2<<16,218,16391,55],["RunSummon",16391,0,0,55]]
+        s.stack[3:] = [point(1,("WaitInput",8,31,2,0),("DuelComDoCommand",1,z,0,12))
+                      for z in (0,3,4)]
+        s.stack.append(point(4,s.waiting,("DuelComDoCommand",1,3,0,12)))
+        s.cursor = 4
+        s.e.slots.return_value = [(0,3,0),(1,3,0)]
+        ask = ["RunDialog",4,1,3]
+        cell = dict(player=1,locate=3,index=0,face_up=True,card_id=55)
+        board = dict(my_player=1,turn_player=0,phase=2,counts=[[0]*18 for _ in range(2)],cards=[cell])
+        board["counts"][1][3] = 1
+        facts = dict(ask=ask,log_at=1,log=[r[:] for r in s.want[1:]],chain=[],locked=[],
+                     asking=dict(text=1,mix=[[1,170],[2,0],[1,269]]))
+        frame = dict(window="RunDialog",subtype=4,board=board)
+        s.asked = [dict(end=6,ask=ask,said=[dict(facts=facts,frame=frame)])]
+        self.assertEqual(s.entry_before(4),1)
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",1,3,0,12)]])
+        for obj,k,bad in ((cell,"card_id",56),(cell,"locate",2),(cell,"face_up",False),
+                          (board,"my_player",0),(board,"turn_player",1),(board,"phase",3),
+                          (facts,"log_at",0),(facts,"log",facts["log"][:-1]),(facts,"chain",[{}]),
+                          (facts["asking"],"mix",[[1,174],[2,0],[1,269]]),(facts,"ask",["RunDialog",4,1,1])):
+            old,obj[k] = obj[k],bad
+            self.assertEqual(s.ways(),[],k)
+            obj[k] = old
+        full = facts["log"]
+        for start in (2,3):
+            facts.update(log_at=start,log=s.want[start:6])
+            self.assertEqual(s.ways(),[])
+            self.assertNotEqual(s.entry_before(4),1)
+        facts.update(log_at=1,log=full)
+        # A future success or negation is outside the current observation.
+        s.want.append(["CutinSuccess",1,0,16,56])
+        self.assertEqual(s.entry_before(4),1)
+        self.assertEqual(s.ways(),[[("DuelComDoCommand",1,3,0,12)]])
+
+    def test_either_seat_gets_the_same_summon_confirmation_text(self):
+        from duelframe.shadow.ledger import paid_hand_action
+        for side in (0,1):
+            me = 1-side
+            move = ["CardMove",2<<16,26+side,16388+me,55]
+            summon = ["RunSummon",16388+me,0,0,55]
+            log = [["CardMove",8<<16,16388+me,16416+me,42],move,summon]
+            ask = ["RunDialog",4,1,3]
+            cell = dict(player=me,locate=2,index=0,face_up=True,card_id=55)
+            board = dict(my_player=me,turn_player=side,phase=4,counts=[[0]*18 for _ in range(2)],cards=[cell])
+            board["counts"][me][2] = 1
+            facts = dict(log=log,log_at=0,ask=ask,chain=[],locked=[],
+                         asking=dict(text=1,mix=[[1,170],[2,0],[1,269]]))
+            q = dict(ask=ask,end=3,said=[dict(frame=dict(window="RunDialog",subtype=4,board=board),facts=facts)])
+            self.assertEqual(paid_hand_action(move,side,[summon],question=q,history=log),
+                             ((side,13,0),(me,2,0),4))
+
     def grave(self):
         s = self.scenario()
         s.want = [["CardMove",0,26,16416,55],["CardMove",8<<16,16384,16480,43],

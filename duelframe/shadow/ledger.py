@@ -10,10 +10,10 @@ HAND, EXTRA, DECK, GRAVE, OUT = 13, 14, 15, 16, 17
 place = lambda v: (v & 1, v >> 1 & 31, v >> 6 & 255)
 
 
-def paid_hand_action(row,player,following=()):
+def paid_hand_action(row,player,following=(),*,question=None,history=None):
     """The original command and both addresses after Tributing.
     The hand owner and receiving field can differ on a Normal Summon
-    too. Its own public summon and success must identify the same card.
+    too. Require a matching success or an intervening summon response.
     None is an unrelated event, False contradicts the hand command."""
     event,flags,old,new,name = row
     action = {2<<16:4,3<<16:2,5<<16:6}.get(flags)
@@ -25,10 +25,41 @@ def paid_hand_action(row,player,following=()):
             or action==6 and new>>14!=2):
         return False
     if action==4 and dst[0]!=player:
-        if (len(following)!=2 or following[0]!=["RunSummon",new,0,0,name]
-                or following[1]!=["CutinSuccess",player,0,16,name]):
+        if not following or following[0]!=["RunSummon",new,0,0,name]:
+            return False
+        if len(following)==1:
+            if not pending_normal(question,history,player,row,following[0]):
+                return False
+        elif len(following)!=2 or following[1]!=["CutinSuccess",player,0,16,name]:
             return False
     return src,dst,action
+
+
+def pending_normal(q,history,player,move,summon):
+    """A response to the opponent's attempted Normal Summon can precede
+    its success or negation. Check only this seat's received interval."""
+    if (not q or not q.get("said") or q.get("ask")!=["RunDialog",4,1,3] or not history):
+        return False
+    packet = q["said"][0]
+    f,frame = packet["facts"],packet["frame"]
+    board = frame["board"]
+    me,z,_ = place(move[3])
+    start,end = f.get("log_at"),q["end"]
+    if type(start) is not int or not 0<=start<=end-3 or end>len(history):
+        return False
+    first = end-2
+    while first and history[first-1][:2]==["CardMove",8<<16]:
+        first -= 1
+    return (start<=first<end-2 and history[end-2:end]==[move,summon]
+            and f.get("log")==history[start:end] and f.get("ask")==q["ask"]
+            and (frame.get("window"),frame.get("subtype"))==("RunDialog",4)
+            and (f.get("asking") or {}).get("mix")==[[1,170],[2,0],[1,269]]
+            and (f.get("asking") or {}).get("text")==1 and not f.get("activating")
+            and not f.get("resolving") and f.get("chain")==[] and f.get("locked")==[]
+            and board.get("my_player")==me==1-player and board.get("turn_player")==player
+            and board.get("phase") in (2,4) and board["counts"][me][z]==1
+            and [(x["index"],x["card_id"],x["face_up"]) for x in board["cards"]
+                 if (x["player"],x["locate"])==(me,z)]==[(0,move[4],True)])
 
 
 def returned_top(rows):

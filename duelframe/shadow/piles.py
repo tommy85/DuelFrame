@@ -3353,6 +3353,32 @@ def just_banished(s):
     return 0
 
 
+def return_before_draw(s, packet, at):
+    """Verify a separate temporary banishment ending between a grave
+    pickup and the turn boundary. The two arrivals are independent."""
+    p = s.him
+    event,move = s.want[at:at+2]
+    _,_,old,new,mid = move
+    owner,z,index = place(new)
+    if (not mid or event!=["CardHappen",2*d.NOWHERE+p,mid,0,mid]
+            or move!=["CardMove",0,old,new,mid] or place(old)[:2]!=(p,OUT)
+            or old>>14!=1 or owner!=p or not 0<=z<7 or index or new>>14 not in (1,3)
+            or s.e("DuelGetCardNum",p,z) or not (uid:=current(s,at+1))):
+        return None
+    pile = s.pile(p,OUT)
+    proof = s.arrivals.by_row[at+1]
+    board = packet["frame"]["board"]
+    if (proof[1:]!=(p,OUT,mid) or uid not in pile or uid&1!=p or not all(pile)
+            or len(pile)!=len(set(pile)) or len(pile)!=s.e("DuelGetCardNum",p,OUT)
+            or place(old)[2] not in (pile.index(uid),len(pile)-1)
+            or board["counts"][p][z]!=1 or [(x["index"],x["card_id"],x["face_up"])
+                for x in board["cards"] if (x["player"],x["locate"])==(p,z)]!=[(0,mid,True)]):
+        return None
+    backs = {u for i,u in enumerate(pile) if u!=uid and not s.up(p,i)}
+    if visible_order(s,packet,p,OUT,[u for u in pile if u!=uid],backs=backs):
+        return [at+1,proof[0]]
+
+
 def resolved_pickup(s):
     """A phase response can finish a link and reveal its own source in
     hand before the next prompt. Bind it by its two matching receipts,
@@ -3391,17 +3417,24 @@ def resolved_pickup(s):
     packet = q["said"][0]
     facts,frame = packet["facts"],packet["frame"]
     board = frame["board"]
+    suffix = s.want[at+8:q["end"]]
+    before_draw = q.get("ask") == ["WaitInput",1,0,-1]
+    refs = [[at,proof[0]],[at+4,proof[0]]]
+    if before_draw and z==GRAVE and len(suffix)==4:
+        start = facts.get("log_at")
+        if (type(start) is not int or not 0<=start<=at or facts.get("log")!=s.want[start:q["end"]]
+                or not (returned:=return_before_draw(s,packet,at+8)) or returned[1]==proof[0]):
+            return None
+        refs.append(returned)
+        suffix = suffix[2:]
     if (facts.get("chain") != [] or facts.get("locked") != []
             or facts.get("activating") is not None or facts.get("resolving") is not None
-            or [x for x in facts.get("pile_refs",()) if at <= x[0] < q["end"]] !=
-               [[at,proof[0]],[at+4,proof[0]]]
+            or [x for x in facts.get("pile_refs",()) if at <= x[0] < q["end"]] != refs
             or not visible_order(s,packet,p,z,[u for u in pile if u != uid])):
         return None
-    suffix = s.want[at+8:q["end"]]
     # When the opponent ends their own turn, our draw prompt stops
     # the log before the draw. Only an opponent's completed draw
     # changes the size of their deck and adds a second card in hand.
-    before_draw = q.get("ask") == ["WaitInput",1,0,-1]
     if before_draw and suffix != [["TurnChange",s.me,0,0,0],["PhaseChange",s.me,0,0,0]]:
         return None
     drew = bool(suffix) and not before_draw

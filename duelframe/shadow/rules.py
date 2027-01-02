@@ -3569,7 +3569,7 @@ class Rules:
         if self.next>=len(self.asked) or not at<self.asked[self.next]["end"]<=len(self.want):
             return False
         following = self.want[at+1:min(at+3,self.asked[self.next]["end"])]
-        paid = paid_hand_action(self.want[at],p,following)
+        paid = paid_hand_action(self.want[at],p,following,question=self.asked[self.next],history=self.want)
         if paid is None:
             grave = piles.paid_grave_action(self,at,self.asked[self.next])
             if not grave:
