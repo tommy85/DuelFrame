@@ -95,12 +95,13 @@ class Effect(NamedTuple):
                     (wire.SELECT_CARD,0,t.code(self.mid),None,tuple(args[:3]),"target",tuple(args))])
 
 
-def list_items(now, f, t, subtype):
+def list_items(now, f, t, subtype, *, player=None):
     """Check one compulsory list and the bijection to its original rows."""
     data = now.data
     rows = data["actions"]
     n = len(rows)
-    if (not 1<=n<=255 or f["ask"]!=["RunList",t.me,subtype,0] or data["me"]!=t.me
+    player = t.me if player is None else player
+    if (not 1<=n<=255 or f["ask"]!=["RunList",player,subtype,0] or data["me"]!=player
             or (data["prompt"],data["subtype"])!=("RunList",subtype)
             or data["selection"]!=dict(min=1,max=1,count=n,multi=False,picked=[])
             or data.get("typed_group") or data.get("joined") or now.seen!=list(range(n))
@@ -113,6 +114,33 @@ def list_items(now, f, t, subtype):
                 or now.semantic[i]!=(wire.SELECT_CARD,0,code,None,None,"list",(i,))):
             return None
     return rows
+
+
+def first_deck_pick(now, facts, t, selected):
+    """A compulsory first list may have been handled without an SDK
+    request. Its deck address is synthetic, as for an ordinary listing.
+    The next SelectUnselect renumbers the selected suffix independently."""
+    if (selected!=0 or len(now.data.get("actions",()))!=1 or now.chosen
+            or not now.data["actions"][0].get("own_deck_candidate")):
+        return None
+    player = now.data.get("me")
+    if type(player) is not int or player not in (0,1):
+        return None
+    rows = list_items(now,facts,t,6,player=player)
+    if not rows or rows[0].get("material_slot") or rows[0].get("own_deck_candidate") is not True:
+        return None
+    return player,now.semantic[0][2],facts["log_at"]+len(facts["log"])
+
+
+def deck_pick_address(prefix,now,facts,t):
+    """Map the confirmed MD seat only after the SDK opening is available."""
+    if prefix is None or not t.field:
+        return None
+    player,code,at = prefix
+    if (now.data.get("prompt")=="RunList" and now.data.get("me")==t.me==player
+            and now.before==1 and now.chosen==[(0,None,code)] and facts.get("log_at")==at
+            and facts.get("log")==[]):
+        return (0,None,code),(t.player(player),wire.DECK,0,8)
 
 
 class MaterialPrefix(NamedTuple):

@@ -820,10 +820,11 @@ class Seat(md.Seat):
         given = self.given and self.open
         super().settle(events)
         accepted = given is not None and self.standing is given
-        self.material_prefix = None
+        self.material_prefix = self.deck_prefix = None
         if answer and self.now is not None and getattr(self.teller,"conversion_version",0)>=15:
             controls = [e for e in events if e["name"] in (*md.TAKEN,*md.OTHER,"Gap","Stalled")]
             if self.submitted(answer,accepted,controls):
+                self.deck_prefix = resolution.first_deck_pick(self.now,self.facts,self.teller,answer[1])
                 self.material_prefix = resolution.MaterialPrefix.accepted(self.now,self.facts,self.teller,answer[1])
         if self.deck_order or self.confirmed_order:
             controls = [e for e in events if e["name"] in (*md.TAKEN, *md.OTHER, "Gap", "Stalled")]
@@ -1028,9 +1029,15 @@ class Seat(md.Seat):
             if step.kind != "end":
                 break
         self.open.plan = ()
+        address = convert.going and resolution.deck_pick_address(
+            getattr(self,"deck_prefix",None),now,self.facts,self.teller)
+        if address:
+            key,slot = address
+            self.open.places[key] = slot
         question = Question(self.teller, convert, now, frame, self.facts, self.open.places,
                             choose_host=host, xyz_source=xyz_source, resolution_source=source,
                             material_prefix=getattr(self,"material_prefix",None))
+        question.used_deck_prefix = bool(address)
         before = self.asked
         if msg==wire.SELECT_CARD and not self.again and (group:=mandatory_disclosure(question)):
             # Clients still confirm each pick. Only a validated prefix
@@ -1079,7 +1086,8 @@ class Seat(md.Seat):
         self.open.material_plan = getattr(question, "material_plan", None)
         self.open.resolution = getattr(question, "resolution", None)
         result = self.take(k)
-        self.used_material_prefix = bool(getattr(question,"used_material_prefix",False)
+        self.used_material_prefix = bool((getattr(question,"used_material_prefix",False)
+                                          or getattr(question,"used_deck_prefix",False))
                                          and type(result) is int and self.given==(self.said["seq"],result))
         detach = getattr(question,"detach",None)
         if (detach and type(result) is int and self.given == (self.said["seq"], result)

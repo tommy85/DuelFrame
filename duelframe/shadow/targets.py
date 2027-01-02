@@ -195,31 +195,52 @@ def grave_activation(s, item):
     return end==close+1 and facts["chain"][0].get("now")==list(slot)
 
 
-def phase_revival(s, at, end, facts, uid):
+def phase_departure(s, at, end, facts, uid):
     """The same visible grave stay activated, then left for the field.
     Later actions can move that monster again before the next prompt."""
-    if at+8>end or s.e("DuelGetCurrentPhase")!=5:
+    if at+7>end or s.e("DuelGetCurrentPhase")!=5:
         return False
     p = s.him
-    action,_,_,step,move,summon,success,close = s.want[at:at+8]
-    mid = action[4]
-    spot = move[3]
+    action,_,_,step,move = s.want[at:at+5]
+    mid,spot = action[4],move[3]
     owner,z,i = place(spot)
     proof = s.arrivals.by_row[at]
-    if (step!=["ChainStep",257*p,GRAVE,0,mid] or owner!=p or not 0<=z<7 or i
-            or spot>>14 not in (1,3) or s.e("DuelGetCardNum",p,z)
-            or move!=["CardMove",3<<16,action[1],spot,mid]
-            or summon!=["RunSpSummon",spot,0,0,mid]
-            or success[:3]!=["CutinSuccess",p,0] or success[3]&~0x4880 not in (4,5)
-            or success[4]!=mid or close!=["ChainEnd",257*p,GRAVE,1,mid]
-            or s.arrivals.by_row.get(at+4)!=proof or current(s,at+4)!=uid):
-        return False
-    refs = [r for r in facts.get("pile_refs",()) if at<=r[0]<at+8]
-    if refs!=[[at,proof[0]],[at+4,proof[0]]]:
+    setting = 7<=z<12
+    stop = at+(7 if setting else 8)
+    refs = [r for r in facts.get("pile_refs",()) if at<=r[0]<stop]
+    if (stop>end or step!=["ChainStep",257*p,GRAVE,0,mid] or owner!=p or not 0<=z<12 or i
+            or s.e("DuelGetCardNum",p,z) or s.want[stop-1]!=["ChainEnd",257*p,GRAVE,1,mid]
+            or s.arrivals.by_row.get(at+4)!=proof or current(s,at+4)!=uid
+            or refs!=[[at,proof[0]],[at+4,proof[0]]]):
         return False
     packet = s.asked[s.next]["said"][0]
     board = packet["frame"]["board"]
     pile = [u for u in s.pile(p,GRAVE) if u!=uid]
+    cells = [(x["index"],x["card_id"],x["face_up"]) for x in board["cards"]
+             if (x["player"],x["locate"])==(p,z)]
+    if setting:
+        # A disclosed grave departure can end in an anonymous set slot.
+        # The destination remains unnamed in the public view.
+        suffix = s.want[stop:end]
+        if suffix:
+            if (suffix!=[["TurnChange",s.me,0,0,0],["PhaseChange",s.me,0,0,0]]
+                    or facts.get("ask")!=["WaitInput",1,0,-1] or board.get("turn_player")!=s.me
+                    or board.get("phase")!=0 or board.get("turn")!=s.e("DuelGetTurnNum")+1
+                    or s.e("DuelWhichTurnNow")!=p):
+                return False
+        elif (board.get("turn")!=s.e("DuelGetTurnNum") or board.get("phase")!=5
+              or board.get("turn_player")!=s.e("DuelWhichTurnNow")
+              or facts.get("ask",[])[:2]==["WaitInput",1]):
+            return False
+        return (spot==z<<1|p and move==["CardMove",11<<16,action[1],spot,mid]
+                and s.want[at+5]==["CardSet",p,z,0,0] and board["counts"][p][z]==1
+                and cells==[(0,0,False)] and visible_order(s,packet,p,GRAVE,pile))
+    summon,success = s.want[at+5:at+7]
+    if (spot>>14 not in (1,3) or move!=["CardMove",3<<16,action[1],spot,mid]
+            or summon!=["RunSpSummon",spot,0,0,mid]
+            or success[:3]!=["CutinSuccess",p,0] or success[3]&~0x4880 not in (4,5)
+            or success[4]!=mid):
+        return False
     # A later effect can pay with the revived monster. That creates a
     # new stay, never a second use of the activation's arrival number.
     returned = None
@@ -235,8 +256,6 @@ def phase_revival(s, at, end, facts, uid):
               or view=="CardHappen" and place(a)[:2]==(p,GRAVE)
               or view=="CardLockon" and a==p and b&255==GRAVE):
             return False
-    cells = [(x["index"],x["card_id"],x["face_up"]) for x in board["cards"]
-             if (x["player"],x["locate"])==(p,z)]
     if returned is None:
         return (board["counts"][p][z]==1 and cells==[(0,mid,True)]
                 and visible_order(s,packet,p,GRAVE,pile))
@@ -268,7 +287,7 @@ def phase_grave(s):
             or s.want[at+1:at+3] != [["ChainSet",257*p,z,1,mid],["ChainRun",257*p,z,1,mid]]
             or ["ChainEnd",257*p,z,1,mid] not in s.want[at+3:end]):
         return None
-    if not phase_revival(s,at,end,facts,uid):
+    if not phase_departure(s,at,end,facts,uid):
         if not top_arrival(s,s.asked[s.next]["said"][0],at,p,z,i,uid,mid):
             return None
         for n in range(at+3,end):

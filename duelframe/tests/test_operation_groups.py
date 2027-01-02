@@ -61,6 +61,54 @@ class Operation(TestCase):
         q.convert = Item(listed=lambda c,e:3,aim=((600,"3",1,1),2 if deck else 1,hint),going=False)
         return q
 
+    def test_submitted_singleton_in_own_deck_keeps_a_deck_address(self):
+        first = self.window((),deck=(7,))
+        first.now.chosen = []
+        for player in (0,1):
+            first.now.data["me"] = first.facts["ask"][1] = player
+            for version,receipt,ok in ((14,"Submitted",False),(15,"ManualInput",False),(15,"Submitted",True)):
+                seat = Seat(Cards.load(),[],[])
+                seat.teller.conversion_version = version
+                seat.teller.code = self.t.code
+                self.assertIsNone(seat.teller.field)
+                seat.seq,seat.given,seat.open = 10,(9,0),seat.stand()
+                seat.now,seat.facts = first.now,first.facts
+                seat.said = dict(seq=9,frame=dict(choices=first.actions),facts=first.facts)
+                with patch("duelframe.room.seat.fusion.accepted"),patch("duelframe.room.seat.xyz_materials.summon_command"):
+                    seat.settle([dict(name=receipt,request=9,choice=0)])
+                self.assertEqual(bool(seat.deck_prefix),ok)
+            q = self.window((),deck=(8,9))
+            self.t.cards = Item(art={})
+            q.now.data["me"] = player
+            q.now.chosen,q.now.before = [(0,None,70)],1
+            self.assertIsNone(g.deck_pick_address(seat.deck_prefix,q.now,q.facts,seat.teller))
+            seat.teller.field = Item(first=player)
+            seat.teller.me = player
+            address = g.deck_pick_address(seat.deck_prefix,q.now,q.facts,seat.teller)
+            self.assertEqual(address,((0,None,70),(0,wire.DECK,0,8)))
+            with patch.dict(q.facts,log_at=7):
+                self.assertIsNone(g.deck_pick_address(seat.deck_prefix,q.now,q.facts,seat.teller))
+            q.places = {(None,70):(0,132,2,2)}
+            q.places.update([address])
+        q.another([0,1],[(80,0,1,0,8),(90,0,1,1,8)],q.now.data["selection"],None)
+        self.assertEqual(q.messages[-1][-9:],bytes((1,70,0,0,0,0,wire.DECK,2,8)))
+        seat.said = dict(seq=10,duel="deck",armed=True,events=[],facts=q.facts,
+                         frame=dict(window="RunList",choices=q.actions))
+        seat.asked,seat.replies = q,[]
+        q.read = lambda response:(0,())
+        q.used_deck_prefix = True
+        seat.open = seat.stand()
+        def take(i):
+            seat.given = (10,i)
+            return i
+        with patch.object(seat,"take",take):
+            self.assertEqual(seat.answered(bytes([1,0])),0)
+        self.assertEqual(seat.hear(dict(seat.said,seq=11,events=[dict(name="RunList")])),0)
+        self.assertEqual(seat.given,(11,0))
+        self.assertEqual(seat.news(),[])
+        first.actions[0]["own_deck_candidate"] = False
+        self.assertIsNone(g.first_deck_pick(first.now,first.facts,self.t,0))
+
     def test_selected_material_keeps_its_own_address_across_renumbered_lists(self):
         initial = self.window((8,9,8),order=[3])
         initial.now.data["subtype"] = initial.facts["ask"][2] = 6

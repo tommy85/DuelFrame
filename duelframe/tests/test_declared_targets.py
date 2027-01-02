@@ -121,6 +121,49 @@ class PublicResolution(unittest.TestCase):
             s.seat.stays[p+2] = s.seat.stays[p+4]
             self.assertIsNone(targets.phase_grave(s))
 
+    def test_a_set_card_from_the_grave_remains_hidden_after_the_phase(self):
+        for p in (0,1):
+            s = self.scene(p)
+            s.waiting = s.e.waiting = ("WaitInput",4,0,2,p)
+            self.item[4] |= 1<<16
+            s.items = lambda:[[71,2+p,*self.item[2:]],self.item]
+            def read(fn,*args):
+                if fn=="DuelGetCardNum":
+                    return 2 if args[1]==16 else 0
+                return {"DuelGetCurrentPhase":5,"DuelWhichTurnNow":p,"DuelGetTurnNum":3}[fn]
+            s.e.side_effect = read
+            s.want[1:] = [["ChainSet",257*p,16,1,71],["ChainRun",257*p,16,1,71],
+                          ["ChainStep",257*p,16,0,71],["CardMove",11<<16,16480+p,16+p,71],
+                          ["CardSet",p,8,0,0],["ChainEnd",257*p,16,1,71],
+                          ["TurnChange",1-p,0,0,0],["PhaseChange",1-p,0,0,0]]
+            self.f.update(chain=[],pile_refs=[[0,2],[4,2]],ask=["WaitInput",1,0,-1])
+            self.b.update(turn_player=1-p,phase=0,turn=4,counts=[[0]*18 for _ in range(2)],
+                          cards=[dict(player=p,locate=16,index=0,face_up=True,card_id=71),
+                                 dict(player=p,locate=8,index=0,face_up=False,card_id=0)])
+            self.b["counts"][p][16] = self.b["counts"][p][8] = 1
+            s.asked[0].update(end=len(s.want),ask=self.f["ask"])
+            s.arrivals.by_row[4] = s.arrivals.by_row[0]
+            self.assertEqual(targets.phase_grave(s),1)
+            suffix = s.want[-2:]
+            del s.want[-2:]
+            s.asked[0]["end"] -= 2
+            self.assertIsNone(targets.phase_grave(s))
+            with patch.dict(self.b,turn_player=p,phase=5,turn=3):
+                self.assertIsNone(targets.phase_grave(s))
+                with patch.dict(self.f,ask=["RunDialog",4,1,0]),patch.dict(s.asked[0],ask=["RunDialog",4,1,0]):
+                    self.assertEqual(targets.phase_grave(s),1)
+            s.want.extend(suffix)
+            s.asked[0]["end"] += 2
+            for row,col,bad in ((4,3,18+p),(4,4,72),(5,2,9),(7,1,p),(8,2,1)):
+                old,s.want[row][col] = s.want[row][col],bad
+                self.assertIsNone(targets.phase_grave(s))
+                s.want[row][col] = old
+            for bad in (dict(card_id=71),dict(face_up=True),dict(locate=9)):
+                with patch.dict(self.b["cards"][1],bad):
+                    self.assertIsNone(targets.phase_grave(s))
+            s.arrivals.by_row[4] = s.seat.stays[2+p]
+            self.assertIsNone(targets.phase_grave(s))
+
     def test_end_phase_revival_uses_the_two_receipts_for_one_stay(self):
         for p in (0,1):
             s = self.scene(p)
