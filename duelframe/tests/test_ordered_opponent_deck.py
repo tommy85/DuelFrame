@@ -11,6 +11,21 @@ from duelframe.shadow.shadow import Shadow
 
 
 class OrderedView(unittest.TestCase):
+    def test_higher_link_shuffle_changes_order_but_preserves_every_instance(self):
+        s = self.s
+        self.point.cursor = 0
+        s.want[1] = ["HandShuffle",0,0,0,0]
+        self.deck[:] = [2,8,6,4,12]
+        self.items[1][:2] = [base.MONSTER,8]
+        saved = bytes(self.point.low)
+        self.deck[-1] = 16
+        self.assertFalse(s.ordered_top(self.q,self.items))
+        self.deck[-1] = 12
+        self.assertTrue(s.ordered_top(self.q,self.items))
+        self.assertEqual(bytes(self.point.low),saved)
+        self.assertEqual(s.shown,{2:91,8:92,6:91})
+        self.assertEqual(self.names[4],99)
+
     def setUp(self):
         s = self.s = Shadow.__new__(Shadow)
         s.me,s.him,s.cursor = 1,0,5

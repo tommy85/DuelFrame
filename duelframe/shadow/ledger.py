@@ -418,14 +418,23 @@ class Ledger:
         if candidates:
             return min(candidates, key=len)
         todo = collections.deque([(w, {}, {}, ())])
+        deferred = collections.deque()
         reached = collections.defaultdict(list)
-        while todo:
+        while todo or deferred:
+            if not todo:
+                todo,deferred = deferred,todo
             source, paths, cuts, plan = todo.popleft()
             history = paths.get(source, self.ways[source])
             for i in range(len(history) - 1, 0, -1):
                 m = self.mixed[history[i]]
                 if m is None:
                     continue
+                # Prefer a boundary that separates the two conflicting
+                # observations. Other boundaries can still participate
+                # in a valid multi-shuffle exchange, including a later
+                # shuffle acquired with a new suffix.
+                direct = ((source not in cuts or m <= cuts[source])
+                          and self.sound(history[i:]) and self.sound(history[:i]))
                 for target in dict.fromkeys(self.of[s] for s in self.shuffles[m][1]):
                     if target == source or target in cuts and m >= cuts[target]:
                         continue
@@ -444,7 +453,8 @@ class Ledger:
                     if any(previous <= taken for previous in prior):
                         continue
                     prior.append(taken)
-                    todo.append((owner, {**paths, source: first, target: second}, boundaries, route))
+                    queue = todo if direct else deferred
+                    queue.append((owner, {**paths, source: first, target: second}, boundaries, route))
         return ()
 
     # Rows ----------------------------------------------------------------------------------------------------------------

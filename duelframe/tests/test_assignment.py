@@ -6,6 +6,28 @@ from duelframe.shadow.ledger import Ledger
 
 
 class Assignment(unittest.TestCase):
+    def test_exclusion_between_two_confirmations_may_need_both_shuffles(self):
+        b = Ledger(lambda *_:True)
+        x,y = b.new(0),b.new(1)
+        a,c = b.mix(2,[x,y])
+        d,_ = b.mix(3,[a,c])
+        b.learn(x,71)
+        b.learn(d,71)
+        self.assertTrue(b.refuse(a,71))
+        self.assertEqual(b.forgotten,0)
+        self.assertTrue(all(b.sound(way) for way in b.ways))
+
+    def test_an_acquired_suffix_can_continue_through_its_later_shuffle(self):
+        b = Ledger(lambda *_:True)
+        x,y,z = b.about = [b.new(i) for i in range(3)]
+        a,u = b.mix(3,[x,y])
+        v,c = b.mix(4,[u,z])
+        b.learn(a,73)
+        b.learn(v,72)
+        b.learn(c,71)
+        self.assertEqual(b.confirm_hand_entry(0,71,exact=True),((3,1,2),(4,1,3)))
+        self.assertTrue(all(b.sound(way) for way in b.ways))
+
     def test_conflict_between_adjacent_stays_cannot_be_repaired_by_earlier_shuffles(self):
         b = Ledger(lambda card, kind: kind != "m1")
         earlier = [b.new(0) for _ in range(6)]

@@ -965,7 +965,8 @@ class Whose:
         observed draw removes a known top, never a known bottom."""
         start = next((i for i in range(self.cursor-1,-1,-1)
                       if self.want[i] in (["DeckShuffle",p,0,0,0],["DuelStart",0,0,0,0])),None)
-        if start is None or start >= point.cursor:
+        if start is None or start > point.cursor or (start == point.cursor and
+                self.want[start] != ["DeckShuffle",p,0,0,0]):
             return None
         witnessed = getattr(getattr(self,"seat",None),"deck_orders",{})
         orders = {}
@@ -1166,12 +1167,16 @@ class Whose:
         if retained is None:
             return False
         bottom,pinned = retained
-        # Reapply the last answer with just this prefix ordered. Require
-        # a matching saved deck so no intervening movement is reversed.
+        # A higher link can shuffle immediately before a lower link
+        # exposes the top. In that case the saved order may differ,
+        # but the same instances must survive and none can be swapped
+        # by its pre-shuffle index.
+        shuffled = self.want[point.cursor] == ["DeckShuffle",p,0,0,0]
         start = SLOTS[DECK][p]
         low = point.low
-        if any(not any(low[k:k+2]) or low[k+3]*2+(low[k+2]&1)!=u
-               for i,u in enumerate(deck) for k in (start+4*i,)):
+        saved = [low[k+3]*2+(low[k+2]&1) if any(low[k:k+2]) else 0
+                 for k in range(start,start+4*len(deck),4)]
+        if saved != deck and (not shuffled or set(saved)!=set(deck)):
             return False
         # A public menu exposes the common card number. Resolve only
         # the name, without replacing the physical instance or its art.
@@ -1190,6 +1195,16 @@ class Whose:
             return None
         pool = deck[:len(deck)-bottom]
         free = set(available(self,DECK,MONSTER))-proven-pinned
+        if shuffled:
+            if any(u not in free or u in self.held or self.stay.get(u,-1)>=self.cursor
+                   for u,mid in zip(deck,names) if self.card(u)!=mid):
+                return False
+            for u,mid in zip(deck,names):
+                if self.card(u)!=mid:
+                    self.name(u,mid)
+                self.shown[u] = mid
+            self.stats["ordered prefix after a higher shuffle"] += 1
+            return True
         movable = {u for u in pool if u not in self.held and self.stay.get(u,-1)<self.cursor
                    and (self.cursor,u) not in self.excluded}
         fixed = (movable & proven) - pinned

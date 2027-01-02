@@ -380,7 +380,12 @@ def comparison_over(s, at, end):
         if (view != "CardMove" or zone != DECK or index or player not in shown or not origin >> 14 & 1
                 or s.uids[n] != shown[player][1] or name and name != shown[player][0] or place(dest)[0] != player):
             return False
-        if place(dest)[1] == GRAVE:
+        if place(dest)[1] == GRAVE and not reason:
+            # A revealed card that cannot enter the hand can instead
+            # go to the grave by rule. The other one is still destroyed.
+            if name != shown[player][0] or dest>>14 != 1:
+                return False
+        elif place(dest)[1] == GRAVE:
             if destroyed is not None or name != shown[player][0] or reason >> 16 & 255 != 6:
                 return False
             destroyed = player

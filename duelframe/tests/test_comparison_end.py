@@ -40,6 +40,15 @@ class EndOfInspection(unittest.TestCase):
                     s.e = lambda *args:2
                     self.assertFalse(comparison_over(s,at,end))
 
+    def test_one_card_can_go_to_the_grave_by_rule_before_the_other_is_destroyed(self):
+        s,at,end = self.example()
+        s.want[2] = ["CardMove",0,16414,16416,43]
+        self.assertTrue(comparison_over(s,at,end))
+        for i,j,v in ((2,4,0),(2,3,32),(3,1,0),(4,1,0)):
+            old,s.want[i][j] = s.want[i][j],v
+            self.assertFalse(comparison_over(s,at,end))
+            s.want[i][j] = old
+
     def test_both_reveals_and_distinct_exits_must_survive(self):
         for index,field in ((0,1),(0,4),(1,2),(2,2),(2,3),(3,4),(4,1),(5,3),(6,1),(7,1),(8,4)):
             s,at,end = self.example()
