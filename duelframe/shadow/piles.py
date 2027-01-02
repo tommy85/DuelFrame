@@ -3480,6 +3480,26 @@ def return_before_draw(s, packet, at):
         return [at+1,proof[0]]
 
 
+def pickup_source(s, at, zone, remaining, hand_size):
+    """A self-return identifies the same stay at activation and exit."""
+    p = s.him
+    proof = s.arrivals.by_row.get(at)
+    if (not remaining or hand_size >= 255 or not proof or proof[1:3] != (p,zone)
+            or proof != s.arrivals.by_row.get(at+4) or not (uid := current(s,at))
+            or uid & 1 != p or uid not in remaining):
+        return None
+    name, effect = proof[3],s.want[at][3]>>16
+    top = 1<<14 | (len(remaining)-1)<<6 | zone<<1 | p
+    if not effect or s.want[at:at+8] != [
+            ["CardHappen",top,name,effect<<16,name],["ChainSet",p*257,zone,1,name],
+            ["ChainRun",p*257,zone,1,name],["ChainStep",p*257,zone,0,name],
+            ["CardMove",0,top,p | HAND<<1 | hand_size<<6,name],
+            ["CardLockon",p,hand_size<<8 | HAND,2,name],["ChainEnd",p*257,zone,1,name],
+            ["HandShuffle",p,0,0,0]]:
+        return None
+    return uid,name,zone,effect
+
+
 def resolved_pickup(s):
     """A phase response can finish a link and reveal its own source in
     hand before the next prompt. Bind it by its two matching receipts,
@@ -3493,45 +3513,51 @@ def resolved_pickup(s):
     if (not q.get("said") or not 0 <= at <= q["end"]-8 or q["end"] > len(s.want)
             or s.next and at < s.asked[s.next-1]["end"]):
         return None
-    action,link,run,step,move,show,close,shuffle = s.want[at:at+8]
-    owner,z,top = place(action[1])
-    mid,effect = action[4],action[3]>>16
-    if (owner != p or z not in (GRAVE,OUT) or not mid or not effect
-            or action != ["CardHappen",1<<14 | top<<6 | z<<1 | p,mid,effect<<16,mid]
-            or link != ["ChainSet",p*257,z,1,mid] or run != ["ChainRun",*link[1:]]
-            or step != ["ChainStep",p*257,z,0,mid] or close != ["ChainEnd",*link[1:]]
-            or shuffle != ["HandShuffle",p,0,0,0]):
-        return None
-    proof = s.arrivals.by_row[at]
-    if (proof[1:] != (p,z,mid) or proof != s.arrivals.by_row.get(at+4)
-            or not (uid := current(s,at)) or uid & 1 != p):
+    owner,z,_ = place(s.want[at][1])
+    if owner != p or z not in (GRAVE,OUT) or s.want[at][0] != "CardHappen":
         return None
     pile,hand = s.pile(p,z),s.pile(p,HAND)
     size = len(hand)
-    if (len(pile)!=top+1 or uid not in pile or not all(pile+hand)
-            or len(set(pile+hand)) != len(pile)+size or size >= 255
+    if (not all(pile+hand) or len(set(pile+hand)) != len(pile)+size
             or len(pile) != s.e("DuelGetCardNum",p,z) or size != s.e("DuelGetCardNum",p,HAND)
             or z == OUT and not all(s.up(p,i) for i in range(len(pile)))
-            or move != ["CardMove",0,action[1],p | HAND<<1 | size<<6,mid]
-            or show != ["CardLockon",p,size<<8 | HAND,2,mid]):
+            or not (first := pickup_source(s,at,z,pile,size))):
         return None
+    uid,mid,_,effect = first
+    proof = s.arrivals.by_row[at]
     packet = q["said"][0]
     facts,frame = packet["facts"],packet["frame"]
     board = frame["board"]
     suffix = s.want[at+8:q["end"]]
     before_draw = q.get("ask") == ["WaitInput",1,0,-1]
     refs = [[at,proof[0]],[at+4,proof[0]]]
+    remaining = [u for u in pile if u != uid]
+    # Several independent effects may return their own sources before
+    # our draw prompt. Each one starts from the new top and shows the
+    # newly appended hand slot before shuffling it.
+    while before_draw and z == GRAVE and len(suffix) >= 10 and suffix[0][0] == "CardHappen":
+        start = facts.get("log_at")
+        k = q["end"]-len(suffix)
+        if (type(start) is not int or not 0 <= start <= at or facts.get("log") != s.want[start:q["end"]]
+                or not (following := pickup_source(s,k,z,remaining,size+1))):
+            return None
+        serial = s.arrivals.by_row[k][0]
+        refs.extend([[k,serial],[k+4,serial]])
+        remaining.remove(following[0])
+        size += 1
+        suffix = suffix[8:]
     if before_draw and z==GRAVE and len(suffix)==4:
         start = facts.get("log_at")
         if (type(start) is not int or not 0<=start<=at or facts.get("log")!=s.want[start:q["end"]]
-                or not (returned:=return_before_draw(s,packet,at+8)) or returned[1]==proof[0]):
+                or not (returned:=return_before_draw(s,packet,q["end"]-4))
+                or any(returned[1]==ref[1] for ref in refs)):
             return None
         refs.append(returned)
         suffix = suffix[2:]
     if (facts.get("chain") != [] or facts.get("locked") != []
             or facts.get("activating") is not None or facts.get("resolving") is not None
             or [x for x in facts.get("pile_refs",()) if at <= x[0] < q["end"]] != refs
-            or not visible_order(s,packet,p,z,[u for u in pile if u != uid])):
+            or not visible_order(s,packet,p,z,remaining)):
         return None
     # When the opponent ends their own turn, our draw prompt stops
     # the log before the draw. Only an opponent's completed draw

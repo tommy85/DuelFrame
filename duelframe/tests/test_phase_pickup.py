@@ -80,6 +80,47 @@ class PhasePickup(unittest.TestCase):
             self.assertIsNone(piles.phase_activation(s))
             counts[z] -= 1
 
+    def test_independent_end_phase_links_recover_distinct_copies_before_our_draw(self):
+        s = self.s
+        s.asked[0]["ask"] = self.facts["ask"] = ["WaitInput",1,0,-1]
+        self.frame.update(window="WaitInput",subtype=1)
+        self.board.update(turn_player=0)
+        read = s.e
+        s.e = lambda op,*args:1 if op=="DuelWhichTurnNow" else read(op,*args)
+        counts = self.board["counts"][1]
+        counts[d.DECK] = 11
+        s.want[8:] = [["TurnChange",0,0,0,0],["PhaseChange",0,0,0,0]]
+        self.facts.update(log_at=0,log=s.want)
+        for n,u in enumerate((7,3),1):
+            at = 8*n
+            block = [row[:] for row in s.want[:8]]
+            block[0][1] -= n<<6
+            block[4][2] -= n<<6
+            block[4][3] += n<<6
+            block[5][2] += n<<8
+            s.want[at:at] = block
+            s.asked[0]["end"] = len(s.want)
+            for i in (at,at+4):
+                s.arrivals.by_row[i] = s.seat.stays[u]
+                self.facts["pile_refs"].append([i,s.seat.stays[u][0]])
+            counts[d.HAND],counts[d.GRAVE] = n+2,2-n
+            self.cells.pop()
+            self.assertEqual(piles.phase_activation(s),[("DuelComDoCommand",1,d.NOWHERE,1,3)])
+            with patch.dict(s.arrivals.by_row,{at+4:s.seat.stays[5]}):
+                self.assertIsNone(piles.phase_activation(s))
+            reused = self.facts["pile_refs"][:-2]+[[at,2],[at+4,2]]
+            with patch.dict(s.arrivals.by_row,{at:s.seat.stays[5],at+4:s.seat.stays[5]}), \
+                    patch.dict(self.facts,pile_refs=reused):
+                self.assertIsNone(piles.phase_activation(s))
+            with patch.dict(self.facts,log=s.want[:-1]):
+                self.assertIsNone(piles.phase_activation(s))
+            with patch.dict(self.facts,pile_refs=self.facts["pile_refs"][:-1]):
+                self.assertIsNone(piles.phase_activation(s))
+            for i,j in ((0,1),(1,3),(4,3),(5,2),(6,4),(7,1)):
+                block[i][j] ^= 1
+                self.assertIsNone(piles.phase_activation(s),(n,i,j))
+                block[i][j] ^= 1
+
     def test_temporary_banishment_can_expire_after_the_pickup_before_draw(self):
         s = self.s
         s.want[8:] = [["CardHappen",37,91,0,91],["CardMove",0,16483,16387,91],
