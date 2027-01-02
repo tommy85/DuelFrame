@@ -1747,6 +1747,7 @@ def available(s, zone, default):
     """Free placeholders not already named or restricted by other observations."""
     p, at = s.him, s.cursor
     shown = s.public.shown[zone][p] if zone != HAND else ()
+    named = getattr(getattr(s, "seat", None), "met", ()) if zone == EXTRA else ()
     pile = s.pile(p, zone)
     if len(set(pile)) != len(pile):
         return []
@@ -1754,7 +1755,7 @@ def available(s, zone, default):
         way = s.way(uid)
         return not way or not (s.book.must(way) or any(s.book.never.get(stay) for stay in s.book.ways[way]))
     return [uid for i, uid in enumerate(pile)
-            if uid and uid not in shown and s.loose(uid)
+            if uid and uid not in shown and uid not in named and s.loose(uid)
             and (at, uid) not in s.excluded and unrestricted(uid)
             and (zone != HAND or not s.e("DuelGetHandCardOpen", p, i) & 255)
             and (zone == DECK or not s.e("DuelGetCardFace", p, zone, i) & 255)
@@ -3553,6 +3554,55 @@ def completed_exclusions(s, at, end):
     return roles if roles and excess_exclusion(s.e,p,roles) else {}
 
 
+def previous_fusion_class(s, at, end, zone, source, cost, attribute):
+    """The same visible source sent a Fusion from the Extra Deck in the
+    immediately preceding link. It can witness the source's series for
+    the eligibility check, even if the released monster is unrelated."""
+    start,p = end-3,s.him
+    if (start<4 or not start<=at<=start+1 or not s.asked[s.next].get("said")
+            or s.public.chain or s.public.resolving or s.public.locked
+            or not 7<=zone<12 or not SERIES.get(source)):
+        return {}
+    run,step,send,close,action,paid,link = s.want[start-4:end]
+    mid = send[4]
+    if (not mid or not SERIES[source].intersection(SERIES.get(mid,()))
+            or mid not in EXTRA_MONSTERS or PRINTED[mid][0]&0x41!=0x41
+            or PRINTED[mid][1] in (0,attribute) or paid!=cost or not action[3]>>16
+            or action!=["CardHappen",1<<14|zone<<1|p,source,action[3]>>16<<16,source]
+            or link!=["ChainSet",257*p,zone,1,source] or run!=["ChainRun",*link[1:]]
+            or step!=["ChainStep",257*p,zone,0,source] or close!=["ChainEnd",*link[1:]]
+            or send[:3]!=["CardMove",0,EXTRA<<1|p] or paid[1]!=1<<24|8<<16):
+        return {}
+    uid = s.uid(p,zone,0)
+    pile = s.pile(p,GRAVE)
+    if (not pile or not uid or uid&1!=p or s.uids[start-4:start]!=[uid,0,pile[-1],uid]
+            or s.card(pile[-1])!=mid or send[3]!=1<<14|(len(pile)-1)<<6|GRAVE<<1|p
+            or paid[3]!=send[3]+64 or place(paid[2])[1]>=7
+            or s.public.activating!=(dict(player=p,zone=zone,card=source,effect=action[3]>>16,uid=uid)
+                                     if at>start else None)):
+        return {}
+    q = s.asked[s.next]
+    packet = q["said"][0]
+    facts,board = packet["facts"],packet["frame"]["board"]
+    expected = dict(player=p,zone=zone,number=1,card=source,effect=action[3]>>16,
+                    state=0,now=[p,zone,0],targets=[])
+    extra = s.pile(p,EXTRA)
+    if (q.get("ask")!=["RunDialog",4,1,3] or facts.get("ask")!=q["ask"]
+            or facts.get("log_at")!=start or facts.get("log")!=s.want[start:end]
+            or facts.get("chain")!=[expected] or board.get("my_player")!=s.me
+            or not visible_source(s,board,(p,zone,0),uid,source)
+            or board["counts"][p][place(paid[2])[1]] or board["counts"][p][GRAVE]!=len(pile)+1
+            or [(x["index"],x["card_id"]) for x in board["cards"]
+                if x["player"]==p and x["locate"]==GRAVE and x["index"]>=len(pile)-1 and x["face_up"]]
+                != [(len(pile)-1,mid),(len(pile),paid[4])]
+            or not visible_extra(s,board,facts,extra) or s.e("DuelGetCardNum",p,EXTRA)!=len(extra)
+            or any(s.card(u)==mid for u in extra)):
+        return {}
+    slots = [u for u in available(s,EXTRA,LARGE) if u&1==p and not s.way(u)
+             and u not in s.seat.stays and u not in s.seat.visible and u not in s.told]
+    return {slots[0]:mid} if slots else {}
+
+
 def constraints(s):
     """Return local witness classes only for the current public event."""
     if s.next >= len(s.asked):
@@ -3697,6 +3747,8 @@ def constraints(s):
         else:
             return {}
         if up and active and kind & 0x41 == 0x41 and attribute:
+            if role:=previous_fusion_class(s,at,end,source,active,move,attribute):
+                return role
             groups = SERIES.get(active, frozenset()) & SERIES.get(move[4], frozenset())
             other = {mid for group in groups for mid in FUSION_GROUPS.get(group, ())
                      if PRINTED[mid][1] and PRINTED[mid][1] != attribute}

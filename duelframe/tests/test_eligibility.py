@@ -887,6 +887,56 @@ class Conditions(unittest.TestCase):
             checks.SERIES[451] = {92}
             self.assertEqual(checks.constraints(self.s), {11:FUSION_LEVELS[1]})
 
+    def test_an_unrelated_tribute_can_use_a_class_revealed_by_the_same_field_source(self):
+        s = self.s
+        self.tribute[3] = slot(1,GRAVE,1,True)
+        sent = ["CardMove",0,slot(1,EXTRA),slot(1,GRAVE,0,True),452]
+        self.trace(["ChainRun",257,9,1,451],["ChainStep",257,9,0,451],sent,
+                   ["ChainEnd",257,9,1,451],self.effect,self.tribute,self.link)
+        s.uids = [17,0,21,17,17]
+        s.cursor = 4
+        s.public.locked = []
+        s.first = lambda mid:mid
+        s.told = set()
+        s.seat = SimpleNamespace(stays={},visible={})
+        pile,card = s.pile,s.card
+        s.pile = lambda p,z:[21] if z==GRAVE else pile(p,z)
+        s.card = lambda u:452 if u==21 else card(u)
+        counts = [[0]*18 for _ in range(2)]
+        counts[1][GRAVE],counts[1][EXTRA],counts[1][9] = 2,2,1
+        s.e.side_effect = lambda op,p,z,*a: int(z<7 or z==9) if op=="DuelGetCardFace" else (
+            1 if z==GRAVE else counts[p][z])
+        cells = [dict(player=1,locate=z,index=i,card_id=mid,face_up=True)
+                 for z,i,mid in [(9,0,451),(GRAVE,0,452),(GRAVE,1,450)]]
+        board = dict(my_player=0,counts=counts,cards=cells)
+        ask = ["RunDialog",4,1,3]
+        link = dict(player=1,zone=9,card=451,effect=11,number=1,state=0,now=[1,9,0],targets=[])
+        facts = dict(ask=ask,log_at=4,log=s.want[4:],chain=[link],extra=[])
+        s.asked[0].update(ask=ask,said=[dict(facts=facts,frame=dict(board=board))])
+        with (patch.dict(checks.PRINTED,{450:(0x61,1,4,1),452:(0x61,2,4,5)}),
+              patch.dict(checks.SERIES,{451:{91},450:{92},452:{91}}),
+              patch.object(checks,"EXTRA_MONSTERS",frozenset({450,452}))):
+            def role():
+                return checks.previous_fusion_class(s,s.cursor,7,9,451,self.tribute,1)
+            self.assertEqual(role(),{11:452})
+            self.assertEqual(checks.constraints(s),{11:452})
+            s.seat.met = {11}
+            self.assertFalse(role())
+            self.assertFalse(checks.constraints(s))
+            s.seat.met.clear()
+            for obj,k,bad in ((s.uids,0,19),(s.uids,2,19),(sent,3,slot(1,GRAVE,1,True)),
+                              (cells[1],"card_id",450),(cells[2],"face_up",False),
+                              (facts,"log_at",5),(link,"number",2),(counts[1],EXTRA,3),
+                              (self.effect,1,slot(1,8,face=True))):
+                old,obj[k] = obj[k],bad
+                self.assertFalse(role(),k)
+                obj[k] = old
+            s.cursor = 5
+            s.public.activating = dict(player=1,zone=9,uid=17,card=451,effect=11)
+            self.assertEqual(role(),{11:452})
+            s.public.shown[EXTRA][1][11] = 0
+            self.assertFalse(role())
+
     def test_only_the_matching_public_source_cost_and_link_before_our_input(self):
         for row, key, value in [(self.link, 1, 0), (self.link, 2, 8), (self.link, 3, 2),
                                 (self.link, 4, 999), (self.effect, 1, slot(1, 9)),
