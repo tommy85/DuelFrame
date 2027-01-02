@@ -77,6 +77,7 @@ class Teller:
         self.staying = set()
         self.last_piles = {}
         self.declaring, self.declared = None, {}
+        self.name_links, self.applied_names = {}, {}
         self.chain_cards, self.negated, self.disabled = {}, set(), set()
         self.pending_link = self.running_link = self.applied_link = None
         self.extra_display = None
@@ -1096,6 +1097,13 @@ class Teller:
         location = (a & 1, b, self.code(card))
         effect = self.pending_link[3] if self.pending_link and self.pending_link[:3] == location else None
         self.chain_cards[c] = (*location, effect)
+        if c==1:
+            self.name_links.clear()
+        self.name_links.pop(c,None)
+        if (self.conversion_version>=15 and k and effect and location[0]==self.me
+                and self.rows[k-1][:4]==["RunDialog",self.me,5,0]
+                and (name:=self.code(self.rows[k-1][4]))):
+            self.name_links[c] = (self.chain_cards[c],name)
         self.pending_link = None
         if link := self.made[k]:  # its activation was not told
             self.chaining(link, a & 1, b, 0, self.code(card))
@@ -1167,6 +1175,12 @@ class Teller:
         self.over = c
 
     def ChainEnd(self, k, a, b, c, card):
+        declared = self.name_links.pop(c,None)
+        if (declared and c==self.resolving==self.applied_link and c not in self.disabled|self.negated
+                and self.chain_cards.get(c)==declared[0]
+                and declared[0][:3]==self.running_link==(a&1,b,self.code(card))):
+            (_,_,source,effect),name = declared
+            self.applied_names.setdefault((source,effect),[]).append(name)
         self.fusion_proof = None
         self.flush_decks()
         self.before_search = None

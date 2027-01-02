@@ -175,6 +175,50 @@ class Declare(unittest.TestCase):
             with self.assertRaises(ValueError):
                 q.name()
 
+    def test_a_resolved_active_name_is_excluded_from_the_next_normal_declaration(self):
+        cards = Cards.load()
+        rows, selection = names_menu(kind=147)
+        for p in (0,1):
+            for disabled in (False,True):
+                t = Teller(cards)
+                source = t.code(20535)
+                t.field,t.me,t.out,t.made = Field(0),p,[],[None,None]
+                t.pending_link = p,9,source,11
+                t.rows = [["RunDialog",p,5,0,3801],["ChainSet",257*p,9,1,20535]]
+                t.ChainSet(1,257*p,9,1,20535)
+                t.ChainRun(1,257*p,9,1,20535)
+                t.ChainStep(1,257*p,9,0,20535)
+                if disabled:
+                    t.disabled.add(1)
+                t.ChainEnd(1,257*p,9,1,20535)
+                t.pending_link = p,10,source,11
+                q = Question.__new__(Question)
+                q.tell,q.me,q.actions,q.messages = t,p,rows,[]
+                link = dict(player=p,zone=10,card=20535,effect=11)
+                active = [p,20535,0x4003,3801]
+                q.facts = dict(activating=link,players=[active,active])
+                q.now = SimpleNamespace(data=dict(prompt="RunList",subtype=147,selection=selection),
+                                        semantic=[(142,0,cards.md[x["card_id"]]) for x in rows])
+                accept = q.name()
+                code = cards.name_code(3801)
+                if disabled:
+                    self.assertEqual(q.messages[-1][2],8)
+                    accept(struct.pack("<I",code))
+                    continue
+                self.assertEqual(q.messages[-1][2],12)
+                self.assertEqual(struct.unpack("<4I",q.messages[-1][-16:]),
+                                 (code,0x40000100,0x40000007,0x40000004))
+                with self.assertRaises(ValueError):
+                    accept(struct.pack("<I",code))
+                i,_ = accept(struct.pack("<I",cards.name_code(4370)))
+                self.assertEqual(rows[i]["card_id"],4370)
+                for evidence in ([],[[1-p,20535,0x4003,3801]],[[p,20535,0x4003,4370]],
+                                 [[p,20535,0x400,3801]],[[p,4968,0x4003,3801]]):
+                    with patch.dict(q.facts,players=evidence):
+                        self.assertEqual(q.active_declarations(link),())
+                t.conversion_version = 14
+                self.assertEqual(q.active_declarations(link),())
+
     def test_persistent_card_hint_is_bound_to_the_resolving_source(self):
         for side in (0, 1):
             for disabled in (False, True):

@@ -919,6 +919,20 @@ class Question:
         self.say(wire.ANNOUNCE_NUMBER, wire.pack(f"<2B{len(numbers)}I", self.me, len(numbers), *numbers))
         return lambda r: (among(len(numbers), r), ())
 
+    def active_declarations(self, link):
+        """Intersect previously resolved declarations with live player
+        attachments. A declaration on a negated or expired link is free."""
+        t = self.tell
+        if (getattr(t,"conversion_version",0)<15 or self.now.data["subtype"]!=147
+                or not link or link!=self.facts.get("activating") or link.get("player")!=t.me):
+            return ()
+        source,effect = t.code(link.get("card")),link.get("effect")
+        if not source or not effect or t.pending_link!=(t.me,link.get("zone"),source,effect):
+            return ()
+        active = {t.code(mid) for p,origin,kind,mid in self.facts.get("players",())
+                  if p==t.me and kind==0x4003 and t.code(origin)==source and mid}
+        return tuple(dict.fromkeys(code for code in t.applied_names.get((source,effect),()) if code in active))
+
     def name(self):
         query = self.now.data
         if (query.get("selection") or {}).get("declaration") is not None:
@@ -952,6 +966,13 @@ class Question:
             link = facts.get("activating") or next((x for x in facts.get("chain") or ()
                                                     if x["number"] == facts.get("resolving")), {})
             purpose = 564 if not legacy and self.tell.cards.md.get(link.get("card")) in declarations()[2] else 0
+            for code in self.active_declarations(link):
+                if code in indices:
+                    del indices[code]
+                    # Extend the native RPN predicate with AND NOT ISCODE.
+                    predicate = (*predicate,code,CODE,0x40000007,0x40000004)
+            if not indices or len(predicate)>255:
+                raise ValueError("invalid active declaration filter")
             self.say(wire.ANNOUNCE_CARD, wire.pack(f"<2B{len(predicate)}I", self.me, len(predicate), *predicate), purpose)
 
             def accept(response):
