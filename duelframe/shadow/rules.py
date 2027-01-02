@@ -1388,6 +1388,105 @@ class Rules:
             hand -= 1
         return deck >= 0 and counts[p][HAND] == hand and counts[p][DECK] == deck
 
+    def skip_survives_end(self, card):
+        """Prove that simply ending would keep this skip. Observe an
+        isolated no-action End Phase through the next draw prompt."""
+        e,p = self.e,self.him
+        if (self.waiting != ("WaitInput",2,0,2,p) or e.waiting != self.waiting
+                or not e("DuelComGetMovablePhase") & (1<<5)):
+            return False
+        with d.aside(e):
+            seen = []
+            try:
+                ask = d.after(e,[("DuelComMovePhase",5)],seen)
+                for side in (self.me,p,self.me):
+                    if ask is None or ask[:3]!=("RunDialog",4,1) or e.waiting!=(*ask,side):
+                        return False
+                    ask = d.after(e,[("DuelDlgSetResult",0)],seen)
+            except ValueError:
+                return False
+            events = [r for r in seen if r[0] not in
+                      ("RunDialog","WaitInput","CutinTurnEnd","CardUpdate","WaitFrame")]
+            return (ask==("WaitInput",1,0,-1) and e.waiting==(*ask,self.me)
+                    and events==[("PhaseChange",p,5,0),("TurnChange",self.me,0,0),
+                                 ("PhaseChange",self.me,0,0)]
+                    and [r[1] for r in d.player_effects(e) if r[0]==p and r[2]==0x400]==[card])
+
+    def renewed_battle_skip(self, rows, question, before, after):
+        """An old skip was consumed before a fresh End Phase activation.
+        Require a different, publicly identified source and its full link."""
+        p = self.him
+        if (len(before)!=1 or sum(before.values())!=1 or len(after)!=1 or sum(after.values())!=1
+                or not all(after) or before.keys() & after.keys() or len(rows)<10
+                or rows[0][0]!="CardMove" or rows[0][1]!=4<<16):
+            return False
+        card, = after
+        hand,spot = rows[0][2:4]
+        _,z,_ = place(spot)
+        if (not 7<=z<12 or spot!=1<<14 | z<<1 | p or rows[0][4]!=card
+                or place(hand)[:2]!=(p,HAND) or hand>>14
+                or rows[1]!=["CardHappen",spot,card,rows[1][3],card]
+                or not rows[1][3]>>16 or rows[1][3]&65535):
+            return False
+        start = 2
+        if rows[start]==["RunDialog",p,4,card,0]:
+            start += 1
+        if (rows[start:start+3] != [["ChainSet",257*p,z,1,card],["ChainRun",257*p,z,1,card],
+                                    ["ChainStep",257*p,z,0,card]]
+                or rows[-2:] != [["TurnChange",self.me,0,0,0],["PhaseChange",self.me,0,0,0]]):
+            return False
+        body = rows[start+3:-2]
+        end = ["ChainEnd",257*p,z,1,card]
+        if end not in body:
+            return False
+        close = body.index(end)
+        # Only the activating player's own deck can add to their hand.
+        # A banish must come from its owner's deck and append to that pile.
+        counts = {(side,loc): self.e("DuelGetCardNum",side,loc)
+                  for side in (p,self.me) for loc in (HAND,DECK,OUT,GRAVE)}
+        if place(hand)[2]>=counts[p,HAND]:
+            return False
+        uid = self.uid(*place(hand))
+        if not uid or self.real(uid)!=card:
+            return False
+        counts[p,HAND] -= 1
+        counts[p,GRAVE] += 1
+        for view,flags,old,new,_ in body[:close]:
+            if view=="CardMove":
+                side,loc,i = place(new)
+                if (old!=side | DECK<<1 or loc not in (HAND,OUT) or flags>>24
+                        or loc==HAND and side!=p or i!=counts[side,loc] or not counts[side,DECK]):
+                    return False
+                counts[side,DECK] -= 1
+                counts[side,loc] += 1
+            elif view not in ("CardLockon","DeckShuffle"):
+                return False
+        tail = body[close+1:]
+        if tail[:1]==[["HandShuffle",p,0,0,0]]:
+            tail = tail[1:]
+        if len(tail)!=1:
+            return False
+        packet = question["said"][0]
+        facts,frame = packet["facts"],packet.get("frame",{})
+        board = frame.get("board",{})
+        base = facts.get("log_at")
+        ask = question.get("ask")
+        if ((frame.get("window"),frame.get("subtype")) != ("WaitInput",1)
+                or type(base) is not int or not 0<=base<=self.cursor or facts.get("log")!=self.want[base:question["end"]]
+                or not ask or ask[:2]!=["WaitInput",1] or facts.get("ask")!=ask
+                or facts.get("chain")!=[] or facts.get("resolving") or facts.get("activating")
+                or board.get("my_player")!=self.me or board.get("turn_player")!=self.me
+                or board.get("turn")!=self.e("DuelGetTurnNum")+1 or board.get("phase")!=0
+                or self.e("DuelWhichTurnNow")!=p or self.e("DuelGetCurrentPhase")!=2
+                or self.e("DuelGetCardNum",p,z) or board["counts"][p][z]
+                or any(board["counts"][side][loc]!=n for (side,loc),n in counts.items())):
+            return False
+        top = board["counts"][p][GRAVE]-1
+        return (top>=0 and tail[0]==["CardMove",12<<16,spot,1<<14 | top<<6 | GRAVE<<1 | p,card]
+                and [(c["card_id"],c["face_up"]) for c in board["cards"]
+                     if (c["player"],c["locate"],c["index"])==(p,GRAVE,top)]==[(card,True)]
+                and self.skip_survives_end(next(iter(before))))
+
     def battle_skipped(self):
         """A requested Battle Phase can be consumed without a phase row.
         Only an expired skip recorded on the turn player distinguishes
@@ -1404,11 +1503,6 @@ class Rules:
             return False
         rows = self.want[self.cursor + 1:question["end"]]
         packet = question["said"][0]
-        if ([r[:3] for r in rows] not in ([], [["TurnChange", self.me, 0]],
-                                          [["TurnChange", self.me, 0], ["PhaseChange", self.me, 0]])
-                and not self.end_return_placement(rows, question) and not self.end_discard(rows, question)
-                and not self.end_phase_chain(rows, question)):
-            return False
         after = packet["facts"].get("players")
         if after is None:
             return False
@@ -1419,7 +1513,16 @@ class Rules:
             return collections.Counter(x[1] for x in effects if x[0] == self.him and x[2] == 0x400)
 
         before = skips(d.player_effects(self.e))
-        if not all(before) or not skips(after) < before:
+        remaining = skips(after)
+        if not before or not all(before):
+            return False
+        if not (remaining < before):
+            if not self.renewed_battle_skip(rows,question,before,remaining):
+                return False
+        elif ([r[:3] for r in rows] not in ([], [["TurnChange", self.me, 0]],
+                                          [["TurnChange", self.me, 0], ["PhaseChange", self.me, 0]])
+                and not self.end_return_placement(rows, question) and not self.end_discard(rows, question)
+                and not self.end_phase_chain(rows, question)):
             return False
         # A restored simulation can have a stale attachment. Every
         # observed prompt at this boundary must agree on the source(s).

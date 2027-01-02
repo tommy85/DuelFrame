@@ -240,6 +240,76 @@ class SkippedBattle(unittest.TestCase):
             s.asked = [observation(0, [self.record]), observation(1, [[s.him, source, 1024, 0]])]
             self.assertFalse(s.battle_skipped())
 
+    def test_expiration_during_an_uneventful_end_cannot_prove_battle_entry(self):
+        from contextlib import nullcontext
+        s = self.rules
+        s.waiting = s.e.waiting = ("WaitInput",2,0,2,0)
+        s.e.side_effect = lambda name,*args: 1<<5 if name=="DuelComGetMovablePhase" else 1
+        for remaining in (123,124):
+            s.e.waiting = s.waiting
+            s.e.ints.return_value = [0,remaining,1024,0]
+            path = iter([
+                (("RunDialog",4,1,0,1),[]),
+                (("RunDialog",4,1,1,0),[("PhaseChange",0,5,0)]),
+                (("RunDialog",4,1,0,1),[]),
+                (("WaitInput",1,0,-1,1),[("TurnChange",1,0,0),("PhaseChange",1,0,0)])])
+            def preview(e,calls,seen):
+                e.waiting,rows = next(path)
+                seen.extend(rows)
+                seen.append(e.waiting[:-1])
+                return e.waiting[:-1]
+            with patch.object(engine,"aside",return_value=nullcontext()),patch.object(engine,"after",preview):
+                self.assertEqual(s.skip_survives_end(123),remaining==123)
+
+    def test_a_new_end_phase_skip_after_consumption_needs_its_own_closed_link(self):
+        s = self.rules
+        card,zone = 456,8
+        spot = 1<<14 | zone<<1
+        s.want.extend([
+            ["CardMove",4<<16,26,spot,card],["CardHappen",spot,card,11<<16,card],
+            ["RunDialog",0,4,card,0],["ChainSet",0,zone,1,card],["ChainRun",0,zone,1,card],
+            ["ChainStep",0,zone,0,card],["DeckShuffle",0,0,0,0],
+            ["ChainEnd",0,zone,1,card],["HandShuffle",0,0,0,0],
+            ["CardMove",12<<16,spot,16416,card],["TurnChange",1,0,0,0],["PhaseChange",1,0,0,0],
+        ])
+        ask = ["WaitInput",1,0,-1]
+        counts = [[0]*18 for _ in range(2)]
+        counts[0][16] = 1
+        top = dict(player=0,locate=16,index=0,face_up=True,card_id=card)
+        board = dict(my_player=1,turn=4,turn_player=1,phase=0,cards=[top],counts=counts)
+        facts = dict(log_at=0,log=s.want,ask=ask,chain=[],players=[[0,card,1024,0]])
+        q = dict(end=len(s.want),ask=ask,said=[dict(facts=facts,frame=dict(board=board,window="WaitInput",subtype=1))])
+        s.asked[1] = q
+        def read(api,*args):
+            if api=="DuelGetCardNum":
+                return int(args[1]==13)
+            return {"DuelWhichTurnNow":0,"DuelGetTurnNum":3,"DuelGetCurrentPhase":2}.get(api,1)
+        s.e.side_effect = read
+        counts[1][13] = 1
+        s.uid = lambda *args: 14
+        s.real = lambda uid: card
+        s.skip_survives_end = Mock(return_value=True)
+        self.assertTrue(s.battle_skipped())
+        s.skip_survives_end.assert_called_once_with(123)
+        s.skip_survives_end.return_value = False
+        self.assertFalse(s.battle_skipped())
+        s.skip_survives_end.return_value = True
+        s.real = lambda uid: 457
+        self.assertFalse(s.battle_skipped())
+        s.real = lambda uid: card
+        counts[0][13] = 1
+        self.assertFalse(s.battle_skipped())
+        counts[0][13] = 0
+        for obj,change in ((facts,dict(log_at=1)),(facts,dict(players=[[0,457,1024,0]])),
+                           (facts,dict(players=[self.record,*facts["players"]])),
+                           (facts,dict(chain=[{}])),(top,dict(card_id=457)),(board,dict(turn=5))):
+            with patch.dict(obj,change):
+                self.assertFalse(s.battle_skipped())
+        for row,col in ((1,2),(2,2),(3,3),(4,3),(5,1),(6,4),(8,2),(10,3),(11,1)):
+            s.want[row][col] ^= 1
+            self.assertFalse(s.battle_skipped(),(row,col))
+            s.want[row][col] ^= 1
+
     def test_same_pile_promotion_precedes_the_second_placement(self):
         s = self.rules
         s.want.extend([["CardHappen",36,77,0,77], ["CardMove",0,16546,16416,77]])
