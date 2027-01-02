@@ -526,6 +526,7 @@ class Teller:
         if links and (len(links) != finished-1 or set(links) != set(range(1,finished))):
             return False
         excluded = self.disabled | self.negated
+        cancelled = set()
         resolving = bool(links)
         stage = None
         for k,(kind,a,b,c,mid) in enumerate(rows):
@@ -540,11 +541,14 @@ class Teller:
                         return False
                     if c == 1:
                         excluded = set()
+                        cancelled.clear()
                     links[c] = actor
                     continue
                 link = len(links)
                 if (not link or links.get(link) != actor or link in excluded
                         or c != (0 if kind == "ChainStep" else link)):
+                    return False
+                if link in cancelled and kind == "ChainStep":
                     return False
                 if kind == "ChainRun":
                     if stage is not None:
@@ -558,6 +562,15 @@ class Teller:
                     stage = None
                 else:
                     stage = kind
+                continue
+            if kind == "CardDisable":
+                # A lower link can be disabled while this seat has no
+                # question. It still runs and ends without a ChainStep.
+                if (self.conversion_version < 15 or stage!="ChainStep" or a or b
+                        or not 0<c<len(links) or c in excluded or c in cancelled
+                        or not mid or links[c][2]!=self.code(mid)):
+                    return False
+                cancelled.add(c)
                 continue
             if kind in ("PhaseChange","TurnChange","BattleAttack"):
                 if links or (kind == "BattleAttack" and
@@ -623,8 +636,13 @@ class Teller:
             return False
         p = old & 1
         view, owner, zone, n, source = self.rows[k+1]
-        if (view != "ChainEnd" or n != self.resolving or owner & 1 != p
-                or (p, zone, self.code(source)) != self.running_link):
+        if (view != "ChainEnd" or n != self.resolving
+                or (owner & 1, zone, self.code(source)) != self.running_link):
+            return False
+        # A location prompt can point at an empty cell on the other
+        # side of the field. No card travels from this cell to itself.
+        if owner & 1 != p and (self.conversion_version < 15 or owner not in (0,257) or old != new
+                                or self.chain_cards.get(n,())[:3]!=self.running_link):
             return False
         zones = old >> 1, new >> 1
         if not self.vacant_until_snapshot(self.rows[k+2:],p,zones,n):

@@ -39,6 +39,36 @@ class Relocation(unittest.TestCase):
         t.board["counts"][0][0] = 1
         self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
 
+    def test_legacy_same_side_relocation_accepts_a_single_owner_bit(self):
+        t = self.t
+        t.conversion_version = 14
+        t.running_link = (1,9,17)
+        t.rows = [["CardMove",65536,1,9,0],["ChainEnd",1,9,2,77]]
+        self.assertTrue(t.empty_relocation(0,*t.rows[0][1:]))
+        t.CardMove(0,*t.rows[0][1:])
+        self.assertEqual(t.out,[])
+
+    def test_same_empty_opposing_cell_before_a_lower_link_is_disabled(self):
+        t = self.t
+        t.resolving = t.applied_link = 3
+        t.running_link = (1,9,17)
+        t.chain_cards = {3:(1,9,17,12),2:(0,11,17,11),1:(1,6,17,11)}
+        t.rows = [["CardMove",65536,4,4,0],["ChainEnd",257,9,3,77],
+                  ["ChainRun",0,11,2,77],["ChainStep",0,11,0,77],["CardDisable",0,0,1,77],
+                  ["ChainEnd",0,11,2,77],["ChainRun",257,6,1,77],["ChainEnd",257,6,1,77]]
+        t.CardMove(0,*t.rows[0][1:])
+        self.assertFalse(t.out)
+        self.assertIsNone(t.field.on(0,2))
+        for row,col,bad in ((0,3,2),(1,1,0),(4,3,2),(4,4,99)):
+            old,t.rows[row][col] = t.rows[row][col],bad
+            self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+            t.rows[row][col] = old
+        t.rows.insert(-1,["ChainStep",257,6,0,77])
+        self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+        t.rows.pop(-2)
+        t.conversion_version = 14
+        self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+
     def test_actual_facedown_move_preserves_the_anonymous_instance(self):
         t = self.t
         card = Card()
