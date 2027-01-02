@@ -323,19 +323,36 @@ def moving_instances(shadow):
         return {}
     start, stop = shadow.cursor, shadow.asked[shadow.next]["end"]
     result = {}
+    grave_sizes = {}
     for at in range(start, stop):
         view, _, src, dst, name = shadow.want[at]
         if view != "CardMove":
             break
+        player, zone, slot = place(src)
+        owner, target, index = place(dst)
+        if (player,zone) == (owner,target):
+            continue
+        # A tribute can enter the grave before a previously selected
+        # material leaves it. Only the reported top index changes. The
+        # menu and the numbered stay still refer to the initial pile.
+        if zone == GRAVE:
+            if player not in grave_sizes:
+                grave_sizes[player] = len(shadow.pile(player,GRAVE))
+            size = grave_sizes[player]
+            grave_sizes[player] = size-1 if slot < size else -1
+        if target == GRAVE:
+            if owner not in grave_sizes:
+                grave_sizes[owner] = len(shadow.pile(owner,GRAVE))
+            grave_sizes[owner] = index+1 if index == grave_sizes[owner] and name and dst>>14 == 1 else -1
         proof = history.by_row.get(at)
         if not proof or not name or not exposed(src):
             continue
-        player, zone, slot = place(src)
-        if proof[1:] != (player, zone, name) or place(dst)[:2] == (player, zone):
+        if proof[1:] != (player, zone, name):
             continue
         uid = current(shadow, at)
         pile = shadow.pile(player, zone)
-        if (uid and uid & 1 == player and slot < len(pile) and len(pile) == len(set(pile)) and all(pile)
+        if (uid and uid & 1 == player and slot < (size if zone == GRAVE else len(pile))
+                and len(pile) == len(set(pile)) and all(pile)
                 and len(pile) == shadow.e("DuelGetCardNum", player, zone)
                 and shadow.uid(player, zone, pile.index(uid)) == uid):
             result[at-start] = uid

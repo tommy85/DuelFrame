@@ -5,7 +5,7 @@ from unittest import TestCase
 from unittest.mock import Mock
 
 from duelframe.shadow import piles
-from duelframe.shadow.base import GRAVE, OUT
+from duelframe.shadow.base import GRAVE, HAND, OUT
 from duelframe.shadow.shadow import Shadow
 
 
@@ -67,6 +67,37 @@ class VisibleTransfers(TestCase):
         s.seat.stays[10] = s.seat.stays[9]
         s.card = lambda u:91 if u == 10 else 20
         self.assertEqual(piles.moving_instances(s),{})
+
+    def test_tribute_extends_the_reported_top_but_not_the_grave_menu(self):
+        s = self.s
+        tribute = ["CardMove",8<<16,slot(1,HAND,1,False),slot(1,GRAVE,4),73]
+        payment = ["CardMove",0,slot(1,GRAVE,4),slot(1,OUT),20]
+        s.want = [tribute,payment]
+        uid,card = s.uid,s.card
+        s.uid = lambda p,z,i:11 if (p,z,i)==(1,HAND,1) else uid(p,z,i)
+        s.card = lambda u:73 if u==11 else card(u)
+        s.arrivals.by_row = {1:s.seat.stays[5]}
+        self.assertEqual(piles.moving_instances(s),{1:5})
+        s.was = lambda at,n:at
+        for menu in (self.menu[:3],self.menu[:3][::-1]):
+            picks = s.chosen(menu,s.want,[11,3],through=2)
+            self.assertEqual([menu[i][1] for i in s.copies(menu,picks)],[5])
+        for i in (1,4):
+            menu = [(*self.menu[1],(1,GRAVE,i))]
+            self.assertEqual(s.chosen(menu,s.want,[11,3],through=2),[0] if i==1 else [])
+        for i,j,bad in ((0,3,slot(1,GRAVE,5)),(0,3,slot(0,GRAVE,4)),
+                        (0,3,slot(1,GRAVE,4,False)),(0,4,0),
+                        (1,2,slot(1,GRAVE,5)),(1,4,91)):
+            old,s.want[i][j] = s.want[i][j],bad
+            self.assertEqual(piles.moving_instances(s),{},(i,j))
+            s.want[i][j] = old
+        s.asked[0]["end"] = 1
+        self.assertEqual(piles.moving_instances(s),{})
+
+    def test_prior_departure_lowers_the_reported_top(self):
+        s = self.s
+        s.want[1][2] = slot(1,GRAVE,3)
+        self.assertEqual(piles.moving_instances(s),{0:9})
 
     def test_only_bind_within_this_prompt_and_this_pile(self):
         s = self.s
