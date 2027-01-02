@@ -69,6 +69,33 @@ class Relocation(unittest.TestCase):
         t.conversion_version = 14
         self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
 
+    def test_empty_opposing_back_row_does_not_create_a_face_down_monster(self):
+        for p in (0,1):
+            t = self.t
+            owner = 1-p
+            t.running_link = (owner,9,17)
+            t.chain_cards = {2:(owner,9,17,12),1:(owner,2,17,11)}
+            t.rows = [["CardMove",0,16+p,4+p,0],["ChainEnd",257*owner,9,2,77],
+                      ["ChainRun",257*owner,2,1,77],["ChainStep",257*owner,2,0,77]]
+            t.CardMove(0,*t.rows[0][1:])
+            self.assertFalse(t.out)
+            self.assertIsNone(t.field.on(p,2))
+            for key in ((p,wire.SZONE,1),(p,wire.MZONE,2)):
+                t.field.zones[key] = Card()
+                self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+                t.field.zones.clear()
+            for pos in (2,8):
+                t.board["counts"][p][pos] = 1
+                self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+                t.board["counts"][p][pos] = 0
+            for col,bad in ((1,3<<16),(2,16+owner),(2,26+p),(3,12+p),(4,77)):
+                old,t.rows[0][col] = t.rows[0][col],bad
+                self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+                t.rows[0][col] = old
+            t.conversion_version = 14
+            self.assertFalse(t.empty_relocation(0,*t.rows[0][1:]))
+            t.conversion_version = wire.CONVERSION_VERSION
+
     def test_actual_facedown_move_preserves_the_anonymous_instance(self):
         t = self.t
         card = Card()

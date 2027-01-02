@@ -630,7 +630,10 @@ class Teller:
     def empty_relocation(self, k, reason, old, new, card):
         """A declined optional relocation can report two empty zones.
         An SDK move would create an unobserved face-down monster there."""
-        if (reason != ZONE << 16 or card or not 0 <= old < 10 or not 0 <= new < 10
+        # A zero-reason address pair can point from an empty spell/trap
+        # slot to an empty monster slot after an optional placement.
+        across = self.conversion_version>=15 and reason==0 and 14<=old<24
+        if (not across and (reason != ZONE << 16 or not 0<=old<10) or card or not 0<=new<10
                 or old & 1 != new & 1 or not self.resolving or self.resolving != self.applied_link
                 or self.resolving in self.disabled or self.resolving in self.negated
                 or not self.running_link or not self.running_link[2] or k+1 >= len(self.rows)):
@@ -642,7 +645,10 @@ class Teller:
             return False
         # A location prompt can point at an empty cell on the other
         # side of the field. No card travels from this cell to itself.
-        if owner & 1 != p and (self.conversion_version < 15 or owner not in (0,257) or old != new
+        if across and (owner & 1 == p or self.board["counts"][p][old>>1]):
+            return False
+        if owner & 1 != p and (self.conversion_version < 15 or owner not in (0,257)
+                                or not across and old != new
                                 or self.chain_cards.get(n,())[:3]!=self.running_link):
             return False
         zones = old >> 1, new >> 1
