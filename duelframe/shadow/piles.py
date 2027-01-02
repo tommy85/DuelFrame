@@ -1147,6 +1147,60 @@ def selection(shadow, cards, low, high, multi, taken):
         return result
 
 
+def after_return_draw(s, packet, end, stop, hand, deck, survivors):
+    """Follow later public transfers up to the snapshot. Reject a second
+    grave rearrangement that would make survivor order uncertain."""
+    p = s.him
+    sizes = {HAND:hand,DECK:deck,GRAVE:len(survivors)}
+    remaining = [(s.card(u),s.seat.pile_entry.get(u),u) for u in survivors]
+    entries = {n-1:s.arrivals.movement.get(serial) for serial,n in s.arrivals.entered.items()
+               if end < n <= stop}
+    for at in range(end,stop):
+        view,a,b,c,mid = s.want[at]
+        if view == "CardMove":
+            src,dst = place(b),place(c)
+            if src[0] == p and src[1] in sizes:
+                sizes[src[1]] -= 1
+                if sizes[src[1]] < 0:
+                    return False
+                if src[1] == GRAVE:
+                    uid = current(s,at)
+                    if not uid or not exposed(b) or src[2] >= len(remaining):
+                        return False
+                    # A departure can promote its exact stay to the top
+                    # first. All other indices remain literal.
+                    item = (mid,s.seat.pile_entry.get(uid),uid)
+                    if item not in remaining or src[2] not in (remaining.index(item),len(remaining)-1):
+                        return False
+                    remaining.remove(item)
+            if dst[0] == p and dst[1] in sizes:
+                if dst[1] == GRAVE:
+                    if not mid or not entries.get(at) or not exposed(c) or dst[2] != len(remaining):
+                        return False
+                    remaining.append((mid,entries[at],None))
+                sizes[dst[1]] += 1
+        elif (view == "CardLockon" and a&1 == p and b&255 == GRAVE
+              or view in ("CardHappen","CardFlipTurn") and place(a)[:2] == (p,GRAVE)):
+            return False
+    board = packet["frame"]["board"]
+    if (any(board["counts"][p][z] != size for z,size in sizes.items())
+            or any(x.get("face_up") is not True for x in board["cards"]
+                   if (x["player"],x["locate"]) == (p,GRAVE))):
+        return False
+    shown = s.arrival_board(packet,p,GRAVE,len(remaining),require_marks=False)
+    if not shown or shown[0] != {i:item[0] for i,item in enumerate(remaining)}:
+        return False
+    for i,mark in shown[1].items():
+        mid,entry,uid = remaining[i]
+        if mark != entry:
+            return False
+        if uid:
+            stay = s.seat.stays.get(uid)
+            if not stay or stay[1:] != (p,GRAVE,mid) or s.arrivals.movement.get(stay[0]) != mark:
+                return False
+    return True
+
+
 def returns_before_draw(s, cards, start, stop, taken):
     """The engine requests one card per list, then highlights and
     returns each chosen instance in sequence before shuffling to draw."""
@@ -1157,20 +1211,22 @@ def returns_before_draw(s, cards, start, stop, taken):
             or s.want[start-2:start] != [["ChainRun",*link],["ChainStep",link[0],link[1],0,link[3]]]
             or not s.asked[s.next].get("said")):
         return None
-    at = stop-3
+    # More actions can resolve before this seat receives another prompt.
+    # Bound this group by its own shuffle, draw, and end of link.
+    at = start
+    while at < stop and s.want[at][0] == "CardLockon":
+        at += 2
+    end = at+3
     count = (at-start)//2
     hand, deck = (s.e("DuelGetCardNum",p,z) for z in (HAND,DECK))
-    if (at-start != count*2 or len(taken) >= count
-            or s.want[at:stop] != [["DeckShuffle",p,0,0,0],
+    if (count < 2 or end > stop or len(taken) >= count
+            or s.want[at:end] != [["DeckShuffle",p,0,0,0],
                ["CardMove",9<<16,p | DECK<<1,p | HAND<<1 | hand<<6,0],["ChainEnd",*link]]):
         return None
     grave = s.pile(p,GRAVE)
     packet = s.asked[s.next]["said"][0]
     board,facts = packet["frame"]["board"],packet["facts"]
-    if (len(grave) < count or not all(grave) or len(set(grave)) != len(grave)
-            or board["counts"][p][HAND] != hand+1 or board["counts"][p][DECK] != deck+count-1
-            or facts.get("chain") != [] or facts.get("resolving") is not None
-            or facts.get("locked") != [] or facts.get("activating") is not None):
+    if len(grave) < count or not all(grave) or len(set(grave)) != len(grave):
         return None
     members, refs = [], []
     for k in range(start,at,2):
@@ -1181,8 +1237,24 @@ def returns_before_draw(s, cards, start, stop, taken):
         members.append(u)
         refs.append([k+1,s.arrivals.by_row[k+1][0]])
     if (list(taken) != members[:len(taken)] or any(item[1] in taken for item in cards)
-            or [r for r in facts.get("pile_refs",()) if start <= r[0] < stop] != refs
-            or not visible_order(s,packet,p,GRAVE,[u for u in grave if u not in members])):
+            or [r for r in facts.get("pile_refs",()) if start <= r[0] < end] != refs):
+        return None
+    if end < stop:
+        # A later board no longer establishes this link's pile counts.
+        # Require independent public promotion and exit for every copy.
+        offset = facts.get("log_at")
+        if (board.get("my_player") != s.me or type(offset) is not int or not 0 <= offset <= start-2
+                or facts.get("log",[])[start-2-offset:stop-offset] != s.want[start-2:stop]
+                or [r for r in facts.get("grave_marks",()) if start <= r[0] < end]
+                   != [[k-1,serial] for k,serial in refs]
+                or any(s.arrivals.raised.get(k-1) != s.arrivals.by_row[k] for k,_ in refs)
+                or not after_return_draw(s,packet,end,stop,hand+1,deck+count-1,
+                                         [u for u in grave if u not in members])):
+            return None
+    elif (board["counts"][p][HAND] != hand+1 or board["counts"][p][DECK] != deck+count-1
+          or facts.get("chain") != [] or facts.get("resolving") is not None
+          or facts.get("locked") != [] or facts.get("activating") is not None
+          or not visible_order(s,packet,p,GRAVE,[u for u in grave if u not in members])):
         return None
     # Reuse the grouped check for names, source slots, destinations and
     # the exact menu indices. Earlier choices are absent from this list.

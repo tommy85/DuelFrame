@@ -535,6 +535,40 @@ class PublicPiles(unittest.TestCase):
             facts["pile_names"][0][-1] = 18
             s.asked[0]["end"] = 8
             self.assertIsNone(selection(s,menu,1,1,False,[]))
+            rows.append(["PhaseChange",0,5,0,0])
+            s.asked[0]["end"] = len(rows)
+            s.arrivals.raised = {2:stays[6],4:stays[4]}
+            s.arrivals.entered = {}
+            facts.update(log_at=0,log=rows[:],grave_marks=[[2,6],[4,4]])
+            self.assertEqual(selection(s,menu,1,1,False,[]),[2])
+            with patch.dict(facts,pile_names=[[0,GRAVE,0,101,102,16]]):
+                self.assertIsNone(selection(s,menu,1,1,False,[]))
+            rows.pop()
+            # A later effect changed the pile before our next prompt.
+            # Both the highlight and the exit must identify each copy.
+            rows.extend([["CardHappen",slot(3),150,11<<16,150],
+                         ["CardMove",1<<24,slot(GRAVE),slot(DECK,False),101]])
+            s.asked[0]["end"] = len(rows)
+            counts[0][GRAVE] = 0
+            counts[0][DECK] = 22
+            frame["board"]["cards"] = []
+            facts.update(log_at=0,log=rows[:],grave_marks=[[2,6],[4,4]],pile_names=[])
+            facts["pile_refs"].append([10,8])
+            s.arrivals.by_row[10] = stays[8]
+            self.assertEqual(selection(s,menu,1,1,False,[]),[2])
+            self.assertEqual(selection(s,menu[:2],1,1,False,[6]),[1])
+            with patch.dict(s.arrivals.by_row,{10:stays[4]}):
+                self.assertIsNone(selection(s,menu,1,1,False,[]))
+            for z in (HAND,DECK,GRAVE):
+                counts[0][z] -= 1
+                self.assertIsNone(selection(s,menu,1,1,False,[]))
+                counts[0][z] += 1
+            with patch.dict(s.arrivals.raised,{2:stays[8]}):
+                self.assertIsNone(selection(s,menu,1,1,False,[]))
+            for key,value in (("grave_marks",[[2,4],[4,6]]),("grave_marks",[[2,6]]),
+                              ("pile_refs",[[3,4],[5,6]]),("log_at",1),("log",rows[:8]),("log",rows[:-1])):
+                with patch.dict(facts,{key:value}):
+                    self.assertIsNone(selection(s,menu,1,1,False,[]))
 
     def test_banished_tribute_preserves_the_highlighted_grave_instance(self):
         stays = {i:(i,0,GRAVE,100) for i in (10,12)}
