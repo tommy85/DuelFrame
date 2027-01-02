@@ -417,12 +417,16 @@ class Ledger:
                 candidates.append(cycle)
         if candidates:
             return min(candidates, key=len)
+        # First find a complete path through the conflicting boundaries.
+        # Equivalent unresolved suffixes can share a representative here.
+        # If none proves the assignment, retain the full original graph,
+        # including paths that cross a newly acquired shuffle.
+        return self.exchange_path(w,conflicts=True) or self.exchange_path(w,conflicts=False)
+
+    def exchange_path(self, w, *, conflicts):
         todo = collections.deque([(w, {}, {}, ())])
-        deferred = collections.deque()
         reached = collections.defaultdict(list)
-        while todo or deferred:
-            if not todo:
-                todo,deferred = deferred,todo
+        while todo:
             source, paths, cuts, plan = todo.popleft()
             history = paths.get(source, self.ways[source])
             for i in range(len(history) - 1, 0, -1):
@@ -433,8 +437,9 @@ class Ledger:
                 # observations. Other boundaries can still participate
                 # in a valid multi-shuffle exchange, including a later
                 # shuffle acquired with a new suffix.
-                direct = ((source not in cuts or m <= cuts[source])
-                          and self.sound(history[i:]) and self.sound(history[:i]))
+                if conflicts and (source in cuts and m>cuts[source]
+                                  or not self.sound(history[i:]) or not self.sound(history[:i])):
+                    continue
                 for target in dict.fromkeys(self.of[s] for s in self.shuffles[m][1]):
                     if target == source or target in cuts and m >= cuts[target]:
                         continue
@@ -449,12 +454,18 @@ class Ledger:
                     owner, rest = (target, second) if left else (source, first)
                     boundaries = {**cuts, source: min(m, cuts.get(source, m)), target: m}
                     taken = frozenset(boundaries.items())
-                    prior = reached[owner, tuple(rest)]
-                    if any(previous <= taken for previous in prior):
-                        continue
+                    if conflicts:
+                        obligations = tuple(t for t in rest if self.name[t] or self.kind[t] or t in self.never
+                                            or t in self.confirmed_names or t in self.excluded)
+                        prior = reached[owner,m,obligations]
+                        if prior:
+                            continue
+                    else:
+                        prior = reached[owner,tuple(rest)]
+                        if any(previous <= taken for previous in prior):
+                            continue
                     prior.append(taken)
-                    queue = todo if direct else deferred
-                    queue.append((owner, {**paths, source: first, target: second}, boundaries, route))
+                    todo.append((owner, {**paths, source: first, target: second}, boundaries, route))
         return ()
 
     # Rows ----------------------------------------------------------------------------------------------------------------

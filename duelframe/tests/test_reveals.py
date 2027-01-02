@@ -1,6 +1,7 @@
 """Ordered public group reveals followed by a blind choice."""
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from duelframe.shadow.ledger import DECK, HAND, Ledger, returned_top
 from duelframe.shadow.shadow import Shadow
@@ -115,6 +116,21 @@ class Reveals(unittest.TestCase):
         details = [[*r,0,2052,0] for r in remaining]
         self.assertEqual(s.split_deck_group(remaining,[14],details),2)
         self.assertEqual(s.split_deck_group(remaining[::-1],[14],details[::-1]),0)
+        # UID 16, rather than the other copy with the same printed name,
+        # is reserved both for the display and the grave departure.
+        s.held = {10,14,16}
+        s.held_by_row = {2:10,3:16,4:14,5:14,7:10,8:16}
+        self.assertEqual(s.split_deck_group(remaining,[14],details),1)
+        with patch.dict(s.shown,{16:77}):
+            self.assertIsNone(s.split_deck_group(remaining,[14],details))
+        with patch.object(s,"real",lambda u:77 if u==16 else 0):
+            self.assertIsNone(s.split_deck_group(remaining,[14],details))
+        with patch.dict(s.shown,{16:33}):
+            self.assertEqual(s.split_deck_group(remaining,[14],details),1)
+        for offset,wrong in ((2,12),(3,12),(4,10),(5,10),(7,16),(8,12)):
+            with patch.dict(s.held_by_row,{offset:wrong}):
+                self.assertIsNone(s.split_deck_group(remaining,[14],details))
+        s.held,s.held_by_row = {12,16},{}
         self.assertIsNone(s.split_deck_group(remaining,[14]))
         for column in (1,3,4,5):
             changed = [r[:] for r in details]

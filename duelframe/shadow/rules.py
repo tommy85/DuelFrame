@@ -4415,6 +4415,31 @@ class Rules:
                     or facts["log"][-len(rows)-2:] != self.want[self.cursor-2:self.cursor+len(rows)]):
                 return None
         uids = {cards[i][1] for i in matches}
+        if split and self.cursor+2*len(rows)+3<=self.asked[self.next]["end"]<=len(self.want):
+            # The group is displayed in reverse selection order. Each
+            # different printing then has exactly one public destination.
+            # A reserved departure can therefore identify a specific
+            # copy even when the menu also contains a free namesake.
+            at = self.cursor+len(rows)-1-len(taken)
+            reserved = getattr(self,"held_by_row",{})
+            uid = reserved.get(at)
+            first = self.cursor+len(rows)
+            exits = [first, *range(first+2,first+len(rows)+1)]
+            destinations = [(self.want[first+1][4] if k==first else self.want[k][4],reserved.get(k))
+                            for k in exits]
+            if any(u in pile and (self.shown.get(u,code)!=code or self.real(u) not in (0,None,code))
+                   for code,u in destinations):
+                return None
+            if (uid in uids and uid in self.held and uid&1==self.him
+                    and uid not in self.seat.stays and self.stay.get(uid,-1)<self.cursor
+                    and (self.card(uid),uid) in destinations
+                    and len({u for _,u in destinations if u})==len(rows)
+                    and all(reserved.get(self.cursor+i) in pile and reserved[self.cursor+i] in self.held
+                            and (r[4],reserved[self.cursor+i]) in destinations
+                            and self.card(reserved[self.cursor+i])==r[4] for i,r in enumerate(rows))
+                    and list(taken)==[reserved[k] for k in range(first-1,at,-1)]
+                    and not any(k>=self.cursor and u==uid for k,u in self.excluded)):
+                return next(i for i in matches if cards[i][1]==uid)
         if (len({u in self.held for u in uids}) != 1
                 or any(u & 1 != self.him or not self.free(u) or self.binds.get(u)
                        or self.stay.get(u,-1) >= self.cursor or u in self.seat.stays for u in uids)
