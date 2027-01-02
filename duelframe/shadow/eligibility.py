@@ -3608,11 +3608,198 @@ def previous_fusion_class(s, at, end, zone, source, cost, attribute):
     return {slots[0]:mid} if slots else {}
 
 
+def trigger_products(s, at):
+    """Trigger menus are built as the first link opens. Delayed replay can
+    already have the public receipt for the next trigger in the group.
+    Never use a reply from an outstanding or later decision."""
+    p = s.him
+    if (s.public.resolving or getattr(s.public,"locked",None)!=[] or not s.next<len(s.asked)
+            or not 0<=at<s.asked[-1]["end"]<=len(s.want) or s.want[at][0] not in ("CardHappen","ChainSet")
+            or at in getattr(s,"battle_steps",{})):
+        return {}
+    n = at
+    if s.want[n][0]=="ChainSet":
+        if n==0:
+            return {}
+        n -= 1
+    # Only adjacent declarations, with no cost, target or resolution.
+    while n+1<s.asked[-1]["end"]:
+        action,link = s.want[n:n+2]
+        side,z,i = place(action[1])
+        mid,effect = action[4],action[3]>>16
+        if (not mid or not effect or action!=["CardHappen",action[1],mid,effect<<16,mid]
+                or action[1]>>14 not in (1,3) or link!=["ChainSet",side*257,z,link[3],mid]
+                or link[3]<1):
+            return {}
+        if side==p:
+            break
+        n += 2
+    else:
+        return {}
+    if link[3]<2 or z not in (*range(7),GRAVE) or not SERIES.get(mid):
+        return {}
+    first = n-2*(link[3]-1)
+    if first<0 or at<first:
+        return {}
+    # Each observed link must also be present in the seat's snapshot.
+    cursor = s.asked[s.next-1]["end"] if s.next else 0
+    for q in s.asked[s.next:]:
+        if not q.get("said") or not cursor<=q["end"]<=len(s.want):
+            return {}
+        packet = q["said"][0]
+        f = packet["facts"]
+        if (f.get("log_at")!=cursor or f.get("log")!=s.want[cursor:q["end"]]
+                or f.get("ask")!=q.get("ask") or packet["frame"]["board"].get("my_player")!=s.me):
+            return {}
+        if q["end"]>=n+2:
+            break
+        cursor = q["end"]
+    else:
+        return {}
+    facts,board = packet["facts"],packet["frame"]["board"]
+    offset = facts.get("log_at")
+    chain = facts.get("chain",())
+    if (type(offset) is not int or not 0<=offset<=n or facts.get("log")!=s.want[offset:q["end"]]
+            or facts.get("ask")!=q.get("ask") or board.get("my_player")!=s.me or len(chain)!=link[3]
+            or q["end"] not in (n+2,n+3) or q["end"]==n+3 and s.want[n+2]!=["ChainRun",*link[1:]]
+            or not visible_extra(s,board,facts,s.pile(p,EXTRA))
+            or len(s.public.chain)!=(at-first)//2):
+        return {}
+    keys = ("player","zone","number","card","effect","state")
+    if any(any(a.get(k)!=b.get(k) for k in keys) for a,b in zip(s.public.chain,chain)):
+        return {}
+    pending = s.public.activating
+    if at==first+2*len(s.public.chain):
+        if pending:
+            return {}
+    elif not pending or any(pending.get(k)!=chain[len(s.public.chain)].get(k)
+                            for k in ("player","zone","card","effect")):
+        return {}
+    for j,x in enumerate(chain,1):
+        addr = x.get("now")
+        if (not addr or len(addr)!=3 or addr[:2]!=[x["player"],x["zone"]]
+                or x["number"]!=j or x["targets"] or x["state"]!=int(j==len(chain) and q["end"]==n+3)):
+            return {}
+        call,begin = s.want[first+2*j-2:first+2*j]
+        if (call[0]!="CardHappen" or place(call[1])!=tuple(addr)
+                or call[2:]!=[x["card"],x["effect"]<<16,x["card"]]
+                or begin!=["ChainSet",257*x["player"],x["zone"],j,x["card"]]):
+            return {}
+    if z==GRAVE:
+        uid = piles.current(s,n)
+        if (not uid or uid&1!=p or i+1!=len(s.pile(p,z)) or mid not in XYZ_RANKS
+                or not piles.top_arrival(s,packet,n,p,z,i,uid,mid)):
+            return {}
+    else:
+        uid = s.uid(p,z,0)
+        if (i or not uid or uid&1!=p or s.card(uid)!=mid or not s.e("DuelGetCardFace",p,z,0)&255
+                or not PRINTED.get(mid,(0,))[0]&0x4000000 or not targets.open_copy(board,(p,z,0),mid)):
+            return {}
+    choices = trigger_classes(mid)
+    return anonymous_products(s,choices)
+
+
+@lru_cache(maxsize=None)
+def trigger_classes(mid):
+    groups = SERIES.get(mid,())
+    if not groups or mid not in PRINTED:
+        return ()
+    return tuple(sorted(x for x in EXTRA_MONSTERS if x!=mid and x in PRINTED
+                        and groups.intersection(SERIES.get(x,()))
+                        and PRINTED[x][1:3]==PRINTED[mid][1:3]
+                        and (mid not in XYZ_RANKS or XYZ_RANKS.get(x)==XYZ_RANKS[mid])))
+
+
+def anonymous_products(s, choices):
+    if not choices:
+        return {}
+    existing = {s.first(s.card(u)) for u in s.pile(s.him,EXTRA)}
+    missing = sorted({s.first(mid) for mid in choices}-existing)
+    slots = [u for u in available(s,EXTRA,LARGE) if not s.way(u) and u&1==s.him
+             and u not in s.seat.stays and u not in s.seat.visible and u not in s.told]
+    return dict(zip(slots,missing)) if len(slots)>=len(missing) else {}
+
+
+def negated_rank_target(s, at, end):
+    """An addressed pile target can require a next-Rank class even
+    when a higher link negates and destroys the activating spell."""
+    p = s.him
+    if (at<2 or at+3>end or not getattr(s,"arrivals",None)
+            or not (active:=s.public.activating) or s.public.resolving or s.public.chain
+            or getattr(s.public,"locked",None)!=[] or not (proof:=targets.current_interval(s))):
+        return {}
+    flip,action,mark,link = s.want[at-2:at+2]
+    mid,z = action[4],link[2]
+    if (not 7<=z<12 or not mid or not action[3]>>16 or action[3]&65535
+            or flip!=["CardFlipTurn",1<<14|z<<1|p,1,0,mid]
+            or action!=["CardHappen",flip[1],mid,action[3],mid]
+            or link!=["ChainSet",257*p,z,1,mid] or proof[0]["log_at"]>at-2):
+        return {}
+    # A higher link can belong to either player. Its own source and
+    # timing are checked by the chain parser, not inferred from a name.
+    close = next((j for j in range(at+2,end) if s.want[j]==["ChainEnd",*link[1:]]),None)
+    if not close or s.want[close-1]!=["ChainRun",*link[1:]]:
+        return {}
+    rows = s.want[at+1:close+1]
+    disabled = ["CardDisable",0,0,1,mid]
+    if (rows.count(disabled)!=1 or not later_links(rows,[]) or rows.index(disabled)<2
+            or rows[rows.index(disabled)-1][0]!="ChainStep"
+            or not any(r[0]=="ChainSet" and r[3]==2 for r in rows[:rows.index(disabled)])):
+        return {}
+    destroy = rows[rows.index(disabled)+1]
+    if (destroy[:3]!=["CardMove",6<<16,flip[1]] or destroy[4]!=mid or place(destroy[3])[:2]!=(p,GRAVE)
+            or destroy[3]>>14!=1):
+        return {}
+    zone = mark[2]&255
+    if zone not in (GRAVE,OUT) or mark!=["CardLockon",p,(len(s.pile(p,zone))-1)<<8|zone,0,0]:
+        return {}
+    target = piles.current(s,at)
+    uid = s.uid(p,z,0)
+    packet = s.asked[s.next]["said"][0]
+    board = packet["frame"]["board"]
+    grave = [(s.seat.stays.get(u),s.card(u)) for u in s.pile(p,GRAVE)]
+    entries = {j-1:serial for serial,j in getattr(s.arrivals,"entered",{}).items() if at<j<=end}
+    for j,(event,addr,old,new,name) in enumerate(s.want[at:end],at):
+        if (event=="CardHappen" and place(addr)[:2]==(p,GRAVE)
+                or event=="CardLockon" and (addr&1,old&255)==(p,GRAVE)):
+            pos = place(addr)[2] if event=="CardHappen" else old>>8
+            key = s.arrivals.by_row.get(j)
+            if not key or pos!=len(grave)-1 or (key,key[3]) not in grave:
+                return {}
+            grave.remove((key,key[3]))
+            grave.append((key,key[3]))
+        if event!="CardMove":
+            continue
+        if place(old)[:2]==(p,GRAVE):
+            key = s.arrivals.by_row.get(j)
+            if (not key or (key,name) not in grave or place(old)[2] not in
+                    (grave.index((key,name)),len(grave)-1)):
+                return {}
+            grave.remove((key,name))
+        if place(new)[:2]==(p,GRAVE):
+            if not name or new>>14!=1 or place(new)[2]!=len(grave):
+                return {}
+            grave.append(((entries.get(j),p,GRAVE,name),name))
+    if (not visible_extra(s,board,proof[0],s.pile(p,EXTRA)) or board["counts"][p][GRAVE]!=len(grave)
+            or sorted((x["index"],x["card_id"],x["face_up"]) for x in board["cards"] if x["player"]==p
+                      and x["locate"]==GRAVE)!=[(i,name,True) for i,(_,name) in enumerate(grave)]):
+        return {}
+    if (not target or target&1!=p or not uid or s.card(uid)!=mid or s.uids[at-1]!=uid
+            or active!=dict(player=p,zone=z,card=mid,uid=uid,effect=action[3]>>16)
+            or proof[1]!=end
+            or [r for r in proof[0].get("pile_refs",()) if r[0]==at]!=[[at,s.arrivals.by_row[at][0]]]):
+        return {}
+    return anonymous_products(s,xyz_options(s,mid,s.card(target),z))
+
+
 def constraints(s):
     """Return local witness classes only for the current public event."""
     if s.next >= len(s.asked):
         return {}
     at, end = s.cursor, s.asked[s.next]["end"]
+    if 0<=at<s.asked[-1]["end"]<=len(s.want) and s.want[at][0] in ("CardHappen","ChainSet") and getattr(s,"arrivals",None):
+        if role:=trigger_products(s,at):
+            return role
     if at == end:
         return empty_phase_transfer(s,at)
     if not 0 <= at < end <= len(s.want):
@@ -3623,6 +3810,8 @@ def constraints(s):
         return available(s, zone, default)
 
     if role := other_hand_roles(s,at,end):
+        return role
+    if s.want[at][0]=="CardLockon" and (role:=negated_rank_target(s,at,end)):
         return role
     if role := final_replacement(s,at,end):
         return role

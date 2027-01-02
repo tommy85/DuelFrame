@@ -49,6 +49,71 @@ class TargetGate(unittest.TestCase):
         s.cursor = 2
         self.assertFalse(checks.constraints(s))
 
+    def test_a_higher_negation_preserves_the_exact_earlier_grave_target(self):
+        s = self.s
+        s.public.locked = []
+        s.public.activating = dict(player=1,zone=9,uid=3,card=41,effect=14)
+        s.uid = lambda p,z,i:3 if (p,z,i)==(1,9,0) else 0
+        s.uids,s.told = [3,3],set()
+        s.seat = SimpleNamespace(stays={5:(6,1,GRAVE,55)},visible={},met=set())
+        s.arrivals = SimpleNamespace(by_row={2:s.seat.stays[5]})
+        s.want = [["CardFlipTurn",16403,1,0,41],["CardHappen",16403,41,14<<16,41],
+                  ["CardLockon",1,272,0,0],["ChainSet",257,9,1,41],
+                  ["CardFlipTurn",16405,1,0,45],["CardHappen",16405,45,11<<16,45],
+                  ["ChainSet",257,10,2,45],["ChainRun",257,10,2,45],["ChainStep",257,10,0,45],
+                  ["CardDisable",0,0,1,41],["CardMove",6<<16,16403,16545,41],
+                  ["ChainEnd",257,10,2,45],["ChainRun",257,9,1,41],["ChainEnd",257,9,1,41]]
+        ask = ["WaitInput",1,0,-1]
+        s.cursor = 2
+        s.asked[0].update(end=len(s.want),ask=ask)
+        self.packet["facts"].update(ask=ask,log_at=0,log=s.want,chain=[],pile_refs=[[2,6]],extra=[])
+        counts = self.packet["frame"]["board"]["counts"] = [[0]*18 for _ in range(2)]
+        counts[1][EXTRA],counts[1][GRAVE] = 1,3
+        self.visible.append(dict(player=1,locate=GRAVE,index=2,face_up=True,card_id=41))
+        checks.XYZ_RANKS[55] = 4
+        checks.CARD_TYPES.update({41:2,55:1})
+        checks.XYZ_PRODUCTS[91,5] = {888}
+        role = lambda:checks.negated_rank_target(s,2,len(s.want))
+        self.assertEqual(role(),{7:888})
+        with patch.dict(self.visible[-1],index=0):
+            self.assertFalse(role())
+        with patch.dict(self.visible[0],index=1),patch.dict(self.visible[1],index=0):
+            self.assertFalse(role())
+        for i,j in ((2,1),(3,4),(7,2),(9,3),(10,2),(10,3),(12,4)):
+            s.want[i][j] ^= 1
+            self.assertFalse(role(),(i,j))
+            s.want[i][j] ^= 1
+        s.seat.met.add(7)
+        self.assertFalse(role())
+
+    def test_trigger_requires_an_actual_next_link_receipt(self):
+        s = self.s
+        s.public.locked = []
+        s.want = [["CardHappen",16390,80,11<<16,80],["ChainSet",0,3,1,80],
+                  ["CardHappen",16391,41,14<<16,41],["ChainSet",257,3,2,41]]
+        s.told = set()
+        s.seat = SimpleNamespace(stays={},visible={},met=set())
+        ask = ["RunDialog",4,1,3]
+        self.chain.update(number=2,targets=[])
+        first = dict(number=1,state=0,player=0,zone=3,effect=11,card=80,now=[0,3,0],targets=[])
+        self.packet["facts"].update(ask=ask,log_at=2,log=s.want[2:],chain=[first,self.chain],extra=[])
+        self.packet["frame"]["board"]["counts"] = [[1]*18 for _ in range(2)]
+        prior = dict(frame=self.packet["frame"],facts=dict(ask=ask,log_at=0,log=s.want[:2],chain=[first]))
+        s.asked = [dict(end=2,ask=ask,said=[prior]),dict(end=4,ask=ask,said=[self.packet])]
+        with patch.dict(checks.PRINTED,{41:(0x4000021,1,1,2)}),patch.object(checks,"trigger_classes",return_value=(888,)):
+            self.assertEqual(checks.trigger_products(s,0),{7:888})
+            with patch.dict(self.packet["facts"],extra=[[1,0,888]]):
+                self.assertFalse(checks.trigger_products(s,0))
+            with patch.dict(s.asked[-1],end=5):
+                self.assertFalse(checks.trigger_products(s,0))
+            with patch.dict(s.asked[0],said=[]):
+                self.assertFalse(checks.trigger_products(s,0))
+            self.chain["effect"] = 11
+            self.assertFalse(checks.trigger_products(s,0))
+            self.chain["effect"] = 14
+            s.asked.pop()
+            self.assertFalse(checks.trigger_products(s,0))
+
     def test_hidden_slot_must_be_available_for_this_check(self):
         s = self.s
         s.public.shown[EXTRA][1][7] = 0
