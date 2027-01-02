@@ -49,6 +49,35 @@ class TargetGate(unittest.TestCase):
         s.cursor = 2
         self.assertFalse(checks.constraints(s))
 
+    def test_consecutive_recruits_require_the_reserved_instances_and_final_positions(self):
+        s = self.s
+        s.cursor = 2
+        s.public.chain = [dict(player=1,zone=3,number=1,card=41,state=1)]
+        s.public.resolving = 1
+        s.want = [["ChainRun",257,3,1,41],["ChainStep",257,3,0,41]]
+        s.held_by_row = {2:5,5:9}
+        s.pile = lambda p,z:[5,9,11]
+        s.e = Mock(return_value=0)
+        cells = []
+        for i,name in enumerate((55,56)):
+            dest = 49153+2*i
+            s.want.extend([["CardMove",3<<16,31,dest,name],["RunSpSummon",dest,0,0,name],
+                           ["CutinSuccess",1,0,132,name]])
+            cells.append(dict(player=1,locate=i,index=0,card_id=name,face_up=True))
+        s.want.extend([["DeckShuffle",1,0,0,0],["ChainEnd",257,3,1,41]])
+        counts = [[1]*18 for _ in range(2)]
+        self.packet["frame"]["board"].update(counts=counts,cards=cells)
+        self.packet["facts"].update(log_at=0,log=s.want)
+        s.asked[0].update(end=len(s.want),ask=None)
+        with patch.dict(checks.PRINTED,{55:(1,1,1,2),56:(1,1,1,3)}),patch.object(checks,"TUNERS",{55,56}):
+            self.assertTrue(checks.complete_recruits(s,2))
+            with patch.dict(s.held_by_row,{5:5}):
+                self.assertFalse(checks.complete_recruits(s,2))
+            with patch.dict(cells[0],card_id=56):
+                self.assertFalse(checks.complete_recruits(s,2))
+            counts[1][DECK] = 3
+            self.assertFalse(checks.complete_recruits(s,2))
+
     def test_a_higher_negation_preserves_the_exact_earlier_grave_target(self):
         s = self.s
         s.public.locked = []

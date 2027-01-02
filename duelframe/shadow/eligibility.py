@@ -2094,6 +2094,58 @@ def destroyed_target(s, at, end):
     return {}
 
 
+def complete_recruits(s, at):
+    """Several distinct levels are summoned straight from the deck.
+    The complete public group is already available in the shadow. Extra
+    anonymous candidates must not create another forced placement."""
+    p = s.him
+    if (at<2 or at>=len(s.want) or s.want[at][:3]!=["CardMove",3<<16,p | DECK<<1]
+            or not (link:=piles.resolving_link(s.public,p))
+            or s.want[at-2:at]!=[["ChainRun",*link],["ChainStep",257*p,link[1],0,link[3]]]
+            or not (received:=targets.current_interval(s))):
+        return False
+    facts,end = received
+    if facts["log_at"]>at-2:
+        return False
+    positions,levels,used = {},set(),set()
+    deck = s.pile(p,DECK)
+    k = at
+    while k+3<=end and s.want[k][:3]==["CardMove",3<<16,p | DECK<<1]:
+        move,call,success = s.want[k:k+3]
+        dst,name = move[3:]
+        owner,z,i = place(dst)
+        level = PRINTED.get(name,(0,0,0,0))[3]&255
+        uid = s.held_by_row.get(k)
+        if (not level or level in levels or name not in TUNERS or z>=7 or i or owner!=p or z in positions
+                or dst>>14 not in (1,3) or s.e("DuelGetCardNum",p,z)
+                or call!=["RunSpSummon",dst,0,0,name] or success!=["CutinSuccess",p,0,132,name]
+                or not uid or uid not in deck or uid in used or uid&1!=p or s.card(uid)!=name):
+            return False
+        positions[z] = name
+        used.add(uid)
+        levels.add(level)
+        k += 3
+    if (len(levels)<2 or k+2>end
+            or s.want[k:k+2]!=[["DeckShuffle",p,0,0,0],["ChainEnd",*link]]):
+        return False
+    board = s.asked[s.next]["said"][0]["frame"]["board"]
+    delta,_ = pile_delta(s.want[at:end],p,DECK)
+    if board["counts"][p][DECK]!=len(deck)+delta:
+        return False
+    for event,a,b,c,name in s.want[k+2:end]:
+        if event=="CardMove":
+            owner,z,i = place(b)
+            if owner==p and z in positions and not i:
+                if positions.pop(z)!=name or not b>>14&1:
+                    return False
+            owner,z,i = place(c)
+            if owner==p and z in positions and not i:
+                return False
+        elif event in ("CardSwap","MonstShuffle"):
+            return False
+    return all(targets.open_copy(board,(p,z,0),name) for z,name in positions.items())
+
+
 def summon_classes(source, names):
     """Shared printed series can offer both Synchro and Xyz summons.
     Keep only products of the public Levels. Treat each alternative as

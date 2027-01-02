@@ -1988,7 +1988,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
                     or not (self.loose(uid) or piles.drawn_material(self,proof,uid,index))):
                 continue
             way = self.way(uid)
-            if way and (self.book.must(way) or any(self.book.never.get(s) for s in self.book.ways[way])):
+            if way and (any(self.book.never.get(s) for s in self.book.ways[way])
+                        or self.book.must(way) and not (self.book.must(way)=="b"
+                        and piles.anonymous_hand_return(self,proof,uid))):
                 continue
             allowed.append(uid)
         return tuple(allowed)
@@ -2324,6 +2326,9 @@ class Shadow(Course, Rules, Whose, Mend, Land):
             self.force.unknown = frozenset((paid,)) if paid else frozenset()
             self.force.wild.value = bool(paid)
         elif near:
+            if public.resolving and eligibility.complete_recruits(self,at):
+                self.force.unknown = frozenset()
+                return
             self.force.wild.value = 1
             taken = {self.whose(n) for n in range(at, min(len(self.want), at + 24)) if self.want[n][0] in ("CardLockon", "CardMove")}
             self.force.unknown = frozenset(

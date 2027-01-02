@@ -2933,6 +2933,47 @@ def drawn_material(s, proof, uid, index):
     return False
 
 
+def anonymous_hand_return(s,proof,u):
+    """A concealed hand payment can have been set in the back row.
+    That history alone cannot overrule the actual payment. The numbered
+    grave departures, caller, and compacted hand slot must all agree."""
+    group,slots = proof
+    p,at = s.him,s.cursor
+    n = len(group)
+    if (len(slots)!=1 or u not in slots or n<3 or group[-1]!=u
+            or not (pair:=getattr(s,"arrivals",None)) or s.next>=len(s.asked)
+            or s.asked[s.next]["end"]!=at+2*n+4 or not s.asked[s.next].get("said")
+            or s.want[at+n-1]!=["CardLockon",p,slots[u]<<8 | HAND,1,0]
+            or s.want[at+2*n-1]!=["CardMove",0,1<<14 | slots[u]<<6 | HAND<<1 | p,p | DECK<<1,0]):
+        return False
+    call = at+2*n+1
+    source = current(s,call)
+    if not source or source in group or place(s.want[call][2])[:2]!=(p,GRAVE):
+        return False
+    packet = s.asked[s.next]["said"][0]
+    board,f = packet["frame"]["board"],packet["facts"]
+    dst,mid = s.want[call][3:]
+    _,z,_ = place(dst)
+    extra = sum(place(r[3])[1]==EXTRA for r in s.want[at+n:at+2*n])
+    counts = board["counts"][p]
+    survivors = [v for v in s.pile(p,GRAVE) if v!=source and v not in group]
+    if (board["my_player"]!=s.me or f.get("log_at")!=at or f.get("log")!=s.want[at:call+3]
+            or s.want[call+2]!=["CutinSuccess",p,0,5,mid]
+            or s.e("DuelGetCardNum",p,z) or counts[z]!=1
+            or [(x["index"],x["card_id"],x["face_up"]) for x in board["cards"]
+                if (x["player"],x["locate"])==(p,z)]!=[(0,mid,True)]
+            or counts[EXTRA]!=s.e("DuelGetCardNum",p,EXTRA)+extra
+            or counts[DECK]!=s.e("DuelGetCardNum",p,DECK)+n-extra
+            or not visible_order(s,packet,p,GRAVE,survivors)
+            or f.get("hand")!=[] or board["counts"][p][HAND]!=len(s.pile(p,HAND))-1):
+        return False
+    for i,member in enumerate(group[:-1]):
+        stamp = pair.by_row.get(at+n+i)
+        if not stamp or stamp!=s.seat.stays.get(member) or stamp!=pair.raised.get(at+i):
+            return False
+    return True
+
+
 def material_classes(shadow, at):
     """Do not collapse different hidden payments into a single filler
     name. The normal representatives are temporary in the private check."""

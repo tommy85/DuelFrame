@@ -1993,8 +1993,18 @@ class Rules:
             return False
         events = []
         menu = ("RunList",p,6,0)
-        if (d.after(e,[("DuelDlgSetResult",1)],events) != menu or e.waiting != (*menu,p)
-                or events != [("CardUpdate",0,0,0),("RunDialog",0,94,1-owner),menu]):
+        ask = d.after(e,[("DuelDlgSetResult",1)],events)
+        via_header = ask == ("WaitInput",8,mid,0)
+        if via_header:
+            if (owner!=p or e.waiting!=(*ask,p)
+                    or events!=[("CardUpdate",0,0,0),("RunDialog",0,274,2),ask]
+                    or not e("DuelComGetCommandMask",p,GRAVE,0)&d.TARGET):
+                return False
+            menu = ("RunList",p,39,0)
+            events = []
+            ask = d.after(e,[("DuelComDoCommand",p,GRAVE,0,12)],events)
+        expected = [menu] if via_header else [("CardUpdate",0,0,0),("RunDialog",0,94,1-owner),menu]
+        if ask != menu or e.waiting != (*menu,p) or events!=expected:
             return False
         group=e.list()
         rows=[j for j,x in enumerate(group["items"]) if x[1]==target]
@@ -2004,8 +2014,11 @@ class Rules:
         empty = ("RunDialog",4,1,0)
         events=[]
         selected=[("DuelListSetCardExData",rows[0],1),("DuelListSetIndex",rows[0])]
+        if via_header:
+            selected.insert(0,("DuelDlgSetResult",1))
+        prefix = [("RunDialog",19,0,0)] if via_header else []
         if (d.after(e,selected,events)!=empty or e.waiting!=(*empty,self.me)
-                or events!=[("GraveTop",owner,GRAVE,target),tuple(lock[:4]),
+                or events!=[*prefix,("GraveTop",owner,GRAVE,target),tuple(lock[:4]),
                              ("ChainSet",257*p,z,uid<<16 | 1),empty]):
             return False
         # Neither empty window permits a response. If the link starts

@@ -69,6 +69,32 @@ class MaterialStays(unittest.TestCase):
         s.excluded[0,50] = 1
         self.assertEqual(s.anonymous_materials(0),())
 
+    def test_a_previous_back_row_class_cannot_override_the_confirmed_payment(self):
+        s = self.s
+        s.want[1],s.want[2] = s.want[2],s.want[1]
+        s.want[4],s.want[5] = s.want[5],s.want[4]
+        s.arrivals.by_row[4] = s.arrivals.by_row.pop(5)
+        s.arrivals.raised = {0:s.arrivals.by_row[3],1:s.arrivals.by_row[4]}
+        s.way = lambda u:1
+        s.book = SimpleNamespace(must=lambda w:"b",never={},ways={1:[1]})
+        s.me = 1
+        s.e = lambda op,p,z,*args:0 if op=="DuelGetHandCardOpen" else len(self.zones.get(z,()))
+        counts = [[0]*18 for _ in range(2)]
+        counts[0][2],counts[0][DECK],counts[0][EXTRA],counts[0][GRAVE] = 1,2,1,1
+        board = dict(counts=counts,my_player=1,cards=[
+            dict(player=0,locate=z,index=0,face_up=True,card_id=c) for z,c in ((2,103),(GRAVE,101))])
+        facts = dict(log_at=0,log=s.want,hand=[])
+        s.asked[0]["said"] = [dict(frame=dict(board=board),facts=facts)]
+        self.assertEqual(s.anonymous_materials(0),(50,))
+        for z in (2,DECK,EXTRA,GRAVE):
+            counts[0][z] += 1
+            self.assertEqual(s.anonymous_materials(0),())
+            counts[0][z] -= 1
+        with patch.dict(board["cards"][1],card_id=103):
+            self.assertEqual(s.anonymous_materials(0),())
+        s.want[-1][3] = 4
+        self.assertEqual(s.anonymous_materials(0),())
+
     def test_hidden_hand_moves_use_compacted_indices_and_unique_anonymous_classes(self):
         s = self.s
         self.zones[HAND] = [50,52,54]

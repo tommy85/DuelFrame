@@ -87,6 +87,27 @@ class MainWindow(unittest.TestCase):
             self.assertEqual(self.run_window(),[self.no])
             self.assertEqual(s.waiting,("RunDialog",4,1,3,p))
 
+    def test_the_same_target_can_require_opening_the_grave_menu_first(self):
+        p = 1
+        s = self.scene(p)
+        s.waiting = s.e.waiting = ("RunDialog",4,1,1,p)
+        s.want[3][1] = self.link["targets"][0][0] = p
+        proof = (17,p,16,66)
+        s.pile = lambda *_:[31,41]
+        s.seat.stays = {31:proof}
+        s.arrivals.by_row[3] = proof
+        s.card = {31:66,41:66,11:55}.get
+        s.e.list.return_value["items"] = [[66,41,16],[66,31,16]]
+        command = s.e.side_effect
+        s.e.side_effect = lambda op,*args:1<<12 if op=="DuelComGetCommandMask" else command(op,*args)
+        self.path[2][2][1:] = [("RunDialog",0,274,2),("WaitInput",8,55,0)]
+        self.path[3][0].insert(0,("DuelDlgSetResult",1))
+        self.path[3][2][:2] = [("RunDialog",19,0,0),("GraveTop",p,16,31),("CardLockon",p,272,0)]
+        self.path.insert(3,([("DuelComDoCommand",p,16,0,12)],p,[("RunList",p,39,0)]))
+        self.assertEqual(self.run_window(),[self.no])
+        self.path[4][2][1] = ("GraveTop",p,16,41)
+        self.assertIn(self.yes,self.run_window())
+
     def test_preview_failure_restores_the_pending_window_and_retains_both_answers(self):
         for index in range(1,7):
             with self.subTest(step=index):
