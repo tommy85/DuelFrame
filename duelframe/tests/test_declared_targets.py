@@ -68,6 +68,48 @@ class PublicResolution(unittest.TestCase):
             s.want[-1][-1] += 1
             self.assertFalse(targets.grave_activation(s,self.item))
 
+    def test_resolved_phase_trigger_uses_the_arrival_before_promotion(self):
+        for p in (0,1):
+            s = self.scene(p)
+            s.waiting = s.e.waiting = ("WaitInput",4,0,2,p)
+            s.want[1:] = [[view,257*p,16,1,71] for view in ("ChainSet","ChainRun","ChainEnd")]
+            s.asked[0]["end"] = len(s.want)
+            self.f["chain"] = []
+            self.b.update(counts=[[0]*18 for _ in range(2)],
+                          cards=[dict(player=p,locate=16,index=1,face_up=True,card_id=71)])
+            self.b["counts"][p][16] = 2
+            self.item[4] |= 1<<16
+            other = [71,p+2,*self.item[2:]]
+            menu = [other,self.item]
+            s.items = lambda:menu
+            self.assertEqual(targets.phase_grave(s),1)
+            menu.reverse()
+            self.assertEqual(targets.phase_grave(s),0)
+            for row in (["CardMove",0,16480+p,26+p,71],["CardLockon",p,272,1,0],
+                        ["CardHappen",16480+p,71,12<<16,71]):
+                s.want.insert(-1,row)
+                s.asked[0]["end"] += 1
+                self.assertIsNone(targets.phase_grave(s))
+                s.want.pop(-2)
+                s.asked[0]["end"] -= 1
+            self.b["counts"][p][16] = 3
+            self.assertIsNone(targets.phase_grave(s))
+            self.b["counts"][p][16] = 2
+            s.battle_steps = {0:(3,1)}
+            self.assertIsNone(targets.phase_grave(s))
+            s.battle_steps.clear()
+            menu.append(self.item[:])
+            self.assertIsNone(targets.phase_grave(s))
+            menu.pop()
+            for obj,k,bad in ((self.f,"pile_refs",[]),(self.f,"log_at",1),
+                              (s.want[-1],4,72),(self.item,3,71 | 12<<16),
+                              (self.item,4,2<<16),(self.item,5,3),(self.item,1,p+2)):
+                old,obj[k] = obj[k],bad
+                self.assertIsNone(targets.phase_grave(s),k)
+                obj[k] = old
+            s.seat.stays[p+2] = s.seat.stays[p+4]
+            self.assertIsNone(targets.phase_grave(s))
+
     def test_unrelated_or_partial_trigger_retains_pass(self):
         s = self.scene()
         for obj,k,bad in ((self.f,"pile_refs",[]),(self.b,"my_player",0),(s.want[0],3,0),

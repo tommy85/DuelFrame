@@ -1216,6 +1216,32 @@ class Numeric(unittest.TestCase):
         self.zones[1][0] = 12
         self.assertIsNone(pending.observed_count(s))
 
+    def test_grave_payment_on_a_response_requires_the_same_open_chain(self):
+        for depth in (1,2,3):
+            s = self.prepare(False)
+            q = s.asked[0]
+            q["ask"] = ["RunDialog",4,1,3]
+            prior = [dict(number=i+1,player=i%2,zone=i,card=110+i,effect=11,state=0)
+                     for i in range(depth)]
+            s.public.chain = [dict(link,uid=30+i) for i,link in enumerate(prior)]
+            self.link["number"] = s.want[-1][3] = depth+1
+            facts = q["said"][0]["facts"]
+            facts.update(log_at=0,log=[r[:] for r in s.want],ask=q["ask"],chain=prior+[self.link])
+            self.assertEqual(pending.observed_count(s),2)
+            for field in ("number","player","zone","card","effect","state"):
+                prior[0][field] ^= 1
+                self.assertFalse(pending.observed_payment(s,[("DuelDlgSetResult",2)]))
+                prior[0][field] ^= 1
+            facts["log"].pop()
+            self.assertIsNone(pending.observed_count(s))
+            facts["log"].append(s.want[-1][:])
+            facts["log"][-1][3] = s.want[-1][3] = 1
+            self.assertIsNone(pending.observed_count(s))
+            facts["log"][-1][3] = s.want[-1][3] = depth+1
+            self.assertEqual(pending.word(s.e.work,pending.COST_MASK),0)
+            self.assertTrue(pending.observed_payment(s,[("DuelDlgSetResult",2)]))
+            self.assertEqual(pending.word(s.e.work,pending.COST_MASK),4)
+
     def grave_selector(self):
         s = self.prepare(False)
         s.public.activating = dict(uid=14,player=0,zone=GRAVE,effect=12,card=102)

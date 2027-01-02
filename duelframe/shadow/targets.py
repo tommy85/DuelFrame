@@ -10,7 +10,7 @@ from .base import (DECK, EXTRA, GRAVE, HAND, LARGE, OUT, PRINTED, SERIES, SYNCHR
                    XYZ_LISTED, XYZ_PRODUCTS, XYZ_RANKS)
 from .engine import INS_CARD
 from .ledger import place
-from .piles import current, resolving_link, visible_order
+from .piles import current, resolving_link, top_arrival, visible_order
 
 
 @dataclass(frozen=True)
@@ -154,11 +154,14 @@ def current_interval(s):
 
 
 def grave_activation(s, item):
-    """The only offered trigger matches the published effect, grave arrival
-    and next link. Declining it would lose that trigger window."""
+    """The offered trigger matches the published effect, arrival and link."""
     at,p = s.cursor,s.him
-    if (s.waiting != ("RunList",p,39,0,p) or s.e.waiting != s.waiting
-            or s.public.said != dict(text=403,mix=[]) or s.public.chain or s.public.resolving
+    if s.waiting == ("RunList",p,39,0,p):
+        if s.public.said != dict(text=403,mix=[]):
+            return False
+    elif s.waiting not in (("WaitInput",4,0,2,p),("WaitInput",5,0,2,p)):
+        return False
+    if (s.e.waiting != s.waiting or s.public.chain or s.public.resolving
             or s.public.activating or s.public.locked or item[2]!=GRAVE
             or not (proof := current_interval(s))):
         return False
@@ -190,6 +193,40 @@ def grave_activation(s, item):
     if any(r[0]=="ChainEnd" and r[3]==1 for r in s.want[close+1:end]):
         return True
     return end==close+1 and facts["chain"][0].get("now")==list(slot)
+
+
+def phase_grave(s):
+    """A phase action can resolve before our next prompt. Two copies
+    can offer the same effect, but only one owns the recorded stay."""
+    at = s.cursor
+    if (not getattr(s,"arrivals",None) or at not in s.arrivals.by_row
+            or at >= len(s.want) or s.want[at][0] != "CardHappen"
+            or place(s.want[at][1])[1] != GRAVE or not (uid := current(s,at))):
+        return None
+    # Open links and pickups have separate receipts. This case requires
+    # a closed link and a graveyard unchanged except for the promotion.
+    p = s.him
+    if (not (proof := current_interval(s)) or at in getattr(s,"battle_steps",{})):
+        return None
+    facts,end = proof
+    _,z,i = place(s.want[at][1])
+    mid = s.want[at][4]
+    if (end <= at+3 or facts.get("chain") != [] or i+1 != len(s.pile(p,z))
+            or s.want[at+1:at+3] != [["ChainSet",257*p,z,1,mid],["ChainRun",257*p,z,1,mid]]
+            or ["ChainEnd",257*p,z,1,mid] not in s.want[at+3:end]
+            or not top_arrival(s,s.asked[s.next]["said"][0],at,p,z,i,uid,mid)):
+        return None
+    for view,owner,src,dst,_ in s.want[at+3:end]:
+        if (view in ("ChainSet","ChainRun","CardHappen")
+                or view=="CardLockon" and owner==p and src&255==z
+                or view=="CardMove" and (p,z) in (place(src)[:2],place(dst)[:2])):
+            return None
+    hits = [(i,x) for i,x in enumerate(s.items()) if x[1]==uid]
+    if len(hits)!=1:
+        return None
+    i,item = hits[0]
+    if item[4]>>16 & 7 == 1 and not item[5] and grave_activation(s,item):
+        return i
 
 
 def highlighted_exit(s, offered):

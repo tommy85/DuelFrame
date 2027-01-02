@@ -5,6 +5,7 @@ from .eligibility import later_links, visible_source
 from .engine import COUNTERS, NOWHERE
 from .ledger import place
 from .piles import current, promoted_transfers, resolving_link, revival_evidence
+from .targets import current_interval
 
 
 def lp_units(s):
@@ -1733,7 +1734,7 @@ def amount(s):
             or s.waiting[4] != p or s.waiting[3]&0xffff != 331 or s.e.waiting != s.waiting
             or s.waiting[2] == 97 and s.waiting[3] != 1<<20 | 331
             or not at or s.next >= len(s.asked) or s.public.locked or s.public.resolving
-            or s.public.chain or not (active := s.public.activating)):
+            or (s.public.chain and s.waiting[2] == 330) or not (active := s.public.activating)):
         return None
     q = s.asked[s.next]
     stop = q["end"]
@@ -1758,7 +1759,20 @@ def amount(s):
                 and board["counts"][p][zone] == s.e("DuelGetCardNum",p,zone)
                 == 1 + (entries[0].get("overlay",0) if zone < 7 else 0))
     equip = s.waiting[2] == 330
-    resolved = s.want[stop-1] != ["ChainSet",p*257,z,1,mid]
+    # A quick effect can pay its grave cost in response to earlier links.
+    # Only accept the next link of this same, still open chain.
+    depth = len(s.public.chain)
+    if depth:
+        chain = packet["facts"].get("chain") or []
+        if (len(chain) != depth+1 or not q.get("ask") or not current_interval(s)
+                or packet["facts"]["log_at"] > start):
+            return None
+        for number,(old,new) in enumerate(zip(s.public.chain,chain),1):
+            if (old.get("number") != number or old.get("state") != 0
+                    or any(k not in old or new.get(k) != old[k]
+                           for k in ("number","player","zone","card","effect","state"))):
+                return None
+    resolved = s.want[stop-1] != ["ChainSet",p*257,z,depth+1,mid]
     # On a live packet, require the exact local receipt, even if the
     # final board happens to match. Older imports lack the interval log
     # and must still substantiate the payment against the final board.
