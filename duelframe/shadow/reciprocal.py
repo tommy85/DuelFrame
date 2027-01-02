@@ -184,3 +184,76 @@ def settle(s, exits):
     struct.pack_into("<H",work,start+2,chosen<<6|DECK<<1|s.me)
     struct.pack_into("<H",work,start+10,chosen)
     return True
+
+
+def displayed_copy(s, items):
+    """Both decks reveal a nominated card at each round of one link.
+    A repeated ordinal means the same display. A new ordinal excludes
+    previously shown copies, even if the names are identical."""
+    from .piles import resolving_link
+    p,at = s.him,s.cursor
+    if (not at or not getattr(s,"waiting",None) or s.waiting!=("RunList",p,6,0,p)
+            or s.e.waiting!=s.waiting or s.public.said!=dict(text=59,mix=[])
+            or s.public.locked or s.public.activating or not resolving_link(s.public,p)
+            or not s.public.shown[DECK][p]):
+        return None
+    # In this operation the turn of the other player comes first.
+    # Only use the actual packet following the accepted local choice.
+    k = s.next
+    if not 0<=k<len(s.asked)-1:
+        return None
+    request,receipt = s.asked[k:k+2]
+    if (request.get("ask")!=["RunList",s.me,6,0] or request["end"]!=at
+            or not request.get("said") or not receipt.get("said")
+            or not at+2<=receipt["end"]<=len(s.want)):
+        return None
+    facts = receipt["said"][0]["facts"]
+    packet = request["said"][0]
+    if (facts.get("log_at")!=at or facts.get("log")!=s.want[at:receipt["end"]]
+            or packet["facts"].get("said")!=s.public.said
+            or packet["facts"].get("resolving")!=s.public.resolving
+            or packet["frame"]["board"].get("my_player")!=s.me
+            or facts.get("ask")!=receipt["ask"]):
+        return None
+    frame = packet["frame"]
+    choices = frame.get("choices",())
+    pick = packet.get("row")
+    if (len(request["said"])!=1 or packet["facts"].get("ask")!=request["ask"]
+            or receipt["said"][0]["frame"]["board"].get("my_player")!=s.me
+            or (frame.get("window"),frame.get("subtype"))!=("RunList",6)
+            or frame.get("selection")!=dict(min=1,max=1,count=len(choices),multi=False,picked=[])
+            or type(pick) is not int or not 0<=pick<len(choices)
+            or any(a.get("api")!="list" or a.get("args")!=[i] or not a.get("card_id")
+                   or a.get("own_deck_candidate") is not True or a.get("candidate_slot") is not None
+                   or a.get("candidate_pile") not in (None,[s.me,DECK]) or a.get("text_id")
+                   for i,a in enumerate(choices))):
+        return None
+    chain = packet["facts"].get("chain",())
+    link = s.public.resolving
+    if (not 1<=link<=len(chain) or len(chain)!=len(s.public.chain)
+            or any(a.get(key)!=b.get(key) for a,b in zip(chain,s.public.chain)
+                   for key in ("number","player","zone","effect","card","state"))):
+        return None
+    for side,r in zip((p,s.me),s.want[at:at+2]):
+        if (r[0]!="CardLockon" or r[1]!=side or r[2]&255!=DECK or r[3]!=2 or not r[4]):
+            return None
+    own = s.public.shown[DECK][s.me]
+    index,name = s.want[at+1][2]>>8,s.want[at+1][4]
+    if (s.first(choices[pick]["card_id"])!=s.first(name)
+            or set(own.values())!=set(range(len(own))) or not 0<=index<=len(own)
+            or not any(s.card(u)==name and own.get(u,len(own))==index
+                       for u in s.pile(s.me,DECK) if u and u&1==s.me)):
+        return None
+    _,_,slot,_,mid = s.want[at]
+    shown = s.public.shown[DECK][p]
+    deck = set(s.pile(p,DECK))
+    ordinal = slot>>8
+    if (not shown.keys()<=deck or set(shown.values())!=set(range(len(shown)))
+            or not 0<=ordinal<=len(shown) or len(set(x[1] for x in items))!=len(items)
+            or any(not uid or uid&1!=p or uid not in deck or loc!=DECK
+                   or s.card(uid)!=name for name,uid,loc,*_ in items)):
+        return None
+    hits = [i for i,(name,uid,*_) in enumerate(items)
+            if name==mid and shown.get(uid,len(shown))==ordinal]
+    if len(hits)==1:
+        return hits[0]

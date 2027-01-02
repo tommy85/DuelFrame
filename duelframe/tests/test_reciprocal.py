@@ -199,3 +199,68 @@ class PairedBlind(TestCase):
             self.assertFalse(reciprocal.settle(s,exits))
             s.uids = [19,0,bound]
             self.assertTrue(reciprocal.settle(s,exits))
+
+
+class ShownCopies(TestCase):
+    def sample(self,p=1):
+        me = 1-p
+        menu = ("RunList",p,6,0,p)
+        c = dict(player=p,number=1,zone=9,card=17,effect=11,state=1)
+        link = dict(resolving=1,chain=[c],locked=[],activating=None,said=dict(text=59,mix=[]))
+        shown = ({},{})
+        shown[p][2+p] = 0
+        rows = [["CardLockon",p,15,2,71],["CardLockon",me,15,2,92],
+                ["CardLockon",p,271,2,71],["CardLockon",me,271,2,92]]
+        ask = ["RunList",me,6,0]
+        shown[me][2+me] = 0
+        frame = dict(board=dict(my_player=me),window="RunList",subtype=6,
+                     choices=[dict(api="list",args=[0],card_id=92,own_deck_candidate=True)],
+                     selection=dict(min=1,max=1,count=1,multi=False,picked=[]))
+        request = dict(ask=ask,end=2,said=[dict(frame=frame,row=0,facts=dict(deepcopy(link),ask=ask))])
+        receipt = dict(ask=ask,end=4,said=[dict(frame=frame,facts=dict(log_at=2,log=rows[2:],ask=ask))])
+        self.items = [[71,2+p,15],[71,4+p,15]]
+        return Obj(me=me,him=p,cursor=2,waiting=menu,e=Obj(waiting=menu),next=0,
+                   public=Obj(**link,shown={15:shown}),want=rows,asked=[request,receipt],
+                   first=lambda x:x,card=lambda uid:71 if uid&1==p else 92,pile=lambda a,z:[2+a,4+a,6+a])
+
+    def test_ordinal_not_the_menu_index_determines_repeated_copy(self):
+        for p in (0,1):
+            s = self.sample(p)
+            self.assertEqual(reciprocal.displayed_copy(s,self.items),1)
+            self.items.reverse()
+            self.assertEqual(reciprocal.displayed_copy(s,self.items),0)
+            s.want[2][2] = 15
+            self.assertEqual(reciprocal.displayed_copy(s,self.items),1)
+
+    def test_unanswered_or_conflicting_own_choice_is_not_evidence(self):
+        s = self.sample()
+        question,receipt = (q["said"][0] for q in s.asked)
+        for obj,change in ((question,dict(row=None)),(question,dict(row=3)),
+                           (receipt,dict(frame=dict(board=dict(my_player=1))))):
+            with patch.dict(obj,change):
+                self.assertIsNone(reciprocal.displayed_copy(s,self.items))
+        for col,value in ((2,99<<8 | DECK),(4,85)):
+            old,s.want[3][col] = s.want[3][col],value
+            self.assertIsNone(reciprocal.displayed_copy(s,self.items))
+            s.want[3][col] = old
+
+    def test_no_choice_without_complete_unambiguous_evidence(self):
+        for bad in ("second","gap","duplicate","unknown","unseen","chain","scope","name"):
+            s = self.sample()
+            if bad=="second":
+                s.want[3][1] = 1
+            elif bad=="gap":
+                s.want[2][2] = 527
+            elif bad=="duplicate":
+                self.items.append(self.items[1])
+            elif bad=="unknown":
+                self.items.append([71,7,15])
+            elif bad=="unseen":
+                s.public.shown[15][1].clear()
+            elif bad=="chain":
+                s.public.chain[0]["card"] += 1
+            elif bad=="scope":
+                s.asked[1]["end"] -= 1
+            else:
+                s.want[2][4] += 1
+            self.assertIsNone(reciprocal.displayed_copy(s,self.items),bad)

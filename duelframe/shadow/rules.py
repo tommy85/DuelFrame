@@ -6250,6 +6250,12 @@ class Rules:
                 and (indices := payments.menu(self,cards,taken,low,high,multi)) is not None):
             self.stats["pile materials bound by public transfer"] += 1
             return [d.submit(e,view,b,dict(api="multi" if multi else "list",args=indices))]
+        if (b==6 and not multi and low==high==1 and not taken and len(rows)>=2
+                and rows[0][:2]==["CardLockon",him] and rows[0][3]==2):
+            from .reciprocal import displayed_copy
+            if (index:=displayed_copy(self,cards)) is not None:
+                self.stats["nomination bound to deck display"] += 1
+                return [d.submit(e,view,b,dict(api="list",args=[index]))]
         if (b == 6 and not multi and low == high == 1 and not taken
                 and (index := eligibility.disclosed_index(self,cards)) is not None):
             self.stats["comparison disclosure bound to deck list"] += 1
