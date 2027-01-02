@@ -121,6 +121,56 @@ class PublicResolution(unittest.TestCase):
             s.seat.stays[p+2] = s.seat.stays[p+4]
             self.assertIsNone(targets.phase_grave(s))
 
+    def test_end_phase_revival_uses_the_two_receipts_for_one_stay(self):
+        for p in (0,1):
+            s = self.scene(p)
+            s.waiting = s.e.waiting = ("WaitInput",4,0,2,p)
+            self.item[4] |= 1<<16
+            s.items = lambda:[[71,2+p,*self.item[2:]],self.item]
+            s.e.side_effect = lambda name,*a: (5 if name=="DuelGetCurrentPhase"
+                else 2 if name=="DuelGetCardNum" and a[1]==16 else 0)
+            spot = 16390+p
+            s.want[1:] = [["ChainSet",257*p,16,1,71],["ChainRun",257*p,16,1,71],
+                          ["ChainStep",257*p,16,0,71],["CardMove",3<<16,16480+p,spot,71],
+                          ["RunSpSummon",spot,0,0,71],["CutinSuccess",p,0,4,71],
+                          ["ChainEnd",257*p,16,1,71]]
+            self.f.update(chain=[],pile_refs=[[0,2],[4,2]])
+            self.b.update(cards=[dict(player=p,locate=z,index=0,face_up=True,card_id=71)
+                                 for z in (16,3)],counts=[[0]*18 for _ in range(2)])
+            self.b["counts"][p][16] = self.b["counts"][p][3] = 1
+            s.asked[0]["end"] = len(s.want)
+            s.arrivals.by_row[4] = s.arrivals.by_row[0]
+            self.assertEqual(targets.phase_grave(s),1)
+            for row,col,bad in ((3,1,257*(1-p)),(4,1,0),(4,2,16416+p),(5,1,spot+2),
+                                (6,3,0),(6,4,72),(7,2,3)):
+                old,s.want[row][col] = s.want[row][col],bad
+                self.assertIsNone(targets.phase_grave(s))
+                s.want[row][col] = old
+            with patch.dict(self.b["cards"][1],card_id=72):
+                self.assertIsNone(targets.phase_grave(s))
+            self.b["counts"][p][16] = 2
+            self.assertIsNone(targets.phase_grave(s))
+            self.b["counts"][p][3] = 0
+            self.b["cards"][1].update(locate=16,index=1)
+            s.want.extend([["CardHappen",16392+p,90,11<<16,90],["ChainSet",257*p,4,1,90],
+                           ["ChainRun",257*p,4,1,90],["ChainStep",257*p,4,0,90],
+                           ["CardMove",8<<16,spot,16480+p,71],["ChainEnd",257*p,4,1,90]])
+            s.asked[0]["end"] = len(s.want)
+            self.assertEqual(targets.phase_grave(s),1)
+            s.seat.pile_entry = {2+p:14}
+            s.arrivals.movement = {1:14}
+            with patch.dict(self.f,pile_names=[[p,16,0,71,84,14]]):
+                self.assertEqual(targets.phase_grave(s),1)
+                self.f["pile_names"][0][5] = 13
+                self.assertIsNone(targets.phase_grave(s))
+            with patch.dict(self.b["cards"][1],card_id=72):
+                self.assertIsNone(targets.phase_grave(s))
+            self.f["pile_refs"][1][1] = 1
+            self.assertIsNone(targets.phase_grave(s))
+            self.f["pile_refs"][1][1] = 2
+            s.arrivals.by_row[4] = s.seat.stays[2+p]
+            self.assertIsNone(targets.phase_grave(s))
+
     def test_unrelated_or_partial_trigger_retains_pass(self):
         s = self.scene()
         for obj,k,bad in ((self.f,"pile_refs",[]),(self.b,"my_player",0),(s.want[0],3,0),

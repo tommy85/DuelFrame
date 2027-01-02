@@ -944,6 +944,21 @@ class Whose:
         pending = self.pending_order()
         return set(active).union(u for u,_ in pending) if pending else active
 
+    def display_only(self, request):
+        """A read-only panel may inherit the preceding sort's wording.
+        No ordering is submitted when the panel is acknowledged."""
+        view = ["RunList",self.me,5,0]
+        if request.get("ask")!=view or len(request.get("said",()))!=1:
+            return False
+        packet, = request["said"]
+        frame,calls = packet["frame"],packet.get("calls")
+        return (packet["facts"].get("ask")==view and packet.get("unoffered")==view
+                and frame.get("window")=="RunList" and frame.get("subtype")==5
+                and frame.get("selection") is None and frame.get("choices")==[]
+                and "row" not in packet and "copies" not in packet
+                and (calls==[] or getattr(self,"room",False) and calls==[["DuelDlgSetResult",0]]
+                     and type(calls[0][1]) is int))
+
     def retained_deck_order(self,p,deck,names,point):
         """Separate the pinned ends of a deck from its unknown middle.
         The initial deal is a boundary just like a later shuffle. An
@@ -958,7 +973,7 @@ class Whose:
             k = r["end"]
             if (start < k < self.cursor and r["ask"][0]=="RunList"
                     and (r["said"][0]["facts"].get("said") or {}).get("text")==ORDER):
-                if p == self.him and self.ordered_own_deck(r):
+                if p == self.him and (self.display_only(r) or self.ordered_own_deck(r)):
                     continue
                 if p != self.him or k not in witnessed or witnessed[k][0] != j or k >= point.cursor:
                     return None
@@ -1108,23 +1123,12 @@ class Whose:
         witness = p["facts"]
         if witness.get("log_at") == at-1 and witness.get("log") == [] and self.next >= 3:
             earlier = self.asked[self.next-3]
-            view = ["RunList",self.me,5,0]
-            if earlier["end"] != at-1 or earlier["ask"] != view or len(earlier["said"]) != 1:
+            if earlier["end"] != at-1 or not self.display_only(earlier):
                 return None
             display = earlier["said"][0]
             witness = display["facts"]
-            # Closing the room's read-only panel produces the zero
-            # dialog acknowledgement. The offline driver emits no
-            # call. Neither receipt selects a row in the next menu.
-            calls = display.get("calls")
-            acknowledged = (getattr(self,"room",False) and calls == [["DuelDlgSetResult",0]]
-                            and type(calls[0][1]) is int)
-            if (witness["ask"] != view or witness["chain"] != facts["chain"] or witness.get("resolving") != link[2]
-                    or display["frame"].get("window") != "RunList" or display["frame"].get("subtype") != 5
-                    or display["frame"].get("selection") is not None
-                    or display["frame"]["board"] != q["frame"]["board"] or display["frame"]["choices"]
-                    or "row" in display or "copies" in display
-                    or display.get("unoffered") != view or calls != [] and not acknowledged):
+            if (witness["chain"] != facts["chain"] or witness.get("resolving") != link[2]
+                    or display["frame"]["board"] != q["frame"]["board"]):
                 return None
         start = witness.get("log_at")
         if (type(start) is int and 0 <= start <= before-2 and witness.get("log") == self.want[start:at-1]

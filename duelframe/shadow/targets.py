@@ -195,6 +195,59 @@ def grave_activation(s, item):
     return end==close+1 and facts["chain"][0].get("now")==list(slot)
 
 
+def phase_revival(s, at, end, facts, uid):
+    """The same visible grave stay activated, then left for the field.
+    Later actions can move that monster again before the next prompt."""
+    if at+8>end or s.e("DuelGetCurrentPhase")!=5:
+        return False
+    p = s.him
+    action,_,_,step,move,summon,success,close = s.want[at:at+8]
+    mid = action[4]
+    spot = move[3]
+    owner,z,i = place(spot)
+    proof = s.arrivals.by_row[at]
+    if (step!=["ChainStep",257*p,GRAVE,0,mid] or owner!=p or not 0<=z<7 or i
+            or spot>>14 not in (1,3) or s.e("DuelGetCardNum",p,z)
+            or move!=["CardMove",3<<16,action[1],spot,mid]
+            or summon!=["RunSpSummon",spot,0,0,mid]
+            or success[:3]!=["CutinSuccess",p,0] or success[3]&~0x4880 not in (4,5)
+            or success[4]!=mid or close!=["ChainEnd",257*p,GRAVE,1,mid]
+            or s.arrivals.by_row.get(at+4)!=proof or current(s,at+4)!=uid):
+        return False
+    refs = [r for r in facts.get("pile_refs",()) if at<=r[0]<at+8]
+    if refs!=[[at,proof[0]],[at+4,proof[0]]]:
+        return False
+    packet = s.asked[s.next]["said"][0]
+    board = packet["frame"]["board"]
+    pile = [u for u in s.pile(p,GRAVE) if u!=uid]
+    # A later effect can pay with the revived monster. That creates a
+    # new stay, never a second use of the activation's arrival number.
+    returned = None
+    for n in range(at+8,end):
+        view,a,b,c,name = s.want[n]
+        if view=="CardMove":
+            if (p,z) in (place(b)[:2],place(c)[:2]) or (p,GRAVE) in (place(b)[:2],place(c)[:2]):
+                if (returned is not None or b!=spot or name!=mid
+                        or c!=1<<14 | len(pile)<<6 | GRAVE<<1 | p):
+                    return False
+                returned = n
+        elif (view in ("CardSwap","MonstShuffle") or view=="CardFlipTurn" and place(a)[:2]==(p,z)
+              or view=="CardHappen" and place(a)[:2]==(p,GRAVE)
+              or view=="CardLockon" and a==p and b&255==GRAVE):
+            return False
+    cells = [(x["index"],x["card_id"],x["face_up"]) for x in board["cards"]
+             if (x["player"],x["locate"])==(p,z)]
+    if returned is None:
+        return (board["counts"][p][z]==1 and cells==[(0,mid,True)]
+                and visible_order(s,packet,p,GRAVE,pile))
+    # The new arrival cannot borrow a label from the original stay.
+    # Continue validating independent labels of every surviving copy.
+    if (cells or board["counts"][p][z] or any(len(r)==6 and tuple(r[:3])==(p,GRAVE,len(pile))
+                                              for r in facts.get("pile_names",()))):
+        return False
+    return visible_order(s,packet,p,GRAVE,[*pile,uid])
+
+
 def phase_grave(s):
     """A phase action can resolve before our next prompt. Two copies
     can offer the same effect, but only one owns the recorded stay."""
@@ -203,8 +256,8 @@ def phase_grave(s):
             or at >= len(s.want) or s.want[at][0] != "CardHappen"
             or place(s.want[at][1])[1] != GRAVE or not (uid := current(s,at))):
         return None
-    # Open links and pickups have separate receipts. This case requires
-    # a closed link and a graveyard unchanged except for the promotion.
+    # Open links and pickups have separate receipts. Require a closed
+    # link and proof of either the source's revival or its continued stay.
     p = s.him
     if (not (proof := current_interval(s)) or at in getattr(s,"battle_steps",{})):
         return None
@@ -213,26 +266,28 @@ def phase_grave(s):
     mid = s.want[at][4]
     if (end <= at+3 or facts.get("chain") != [] or i+1 != len(s.pile(p,z))
             or s.want[at+1:at+3] != [["ChainSet",257*p,z,1,mid],["ChainRun",257*p,z,1,mid]]
-            or ["ChainEnd",257*p,z,1,mid] not in s.want[at+3:end]
-            or not top_arrival(s,s.asked[s.next]["said"][0],at,p,z,i,uid,mid)):
+            or ["ChainEnd",257*p,z,1,mid] not in s.want[at+3:end]):
         return None
-    for n in range(at+3,end):
-        view,owner,src,dst,name = s.want[n]
-        if view=="CardHappen":
-            # A draw modifier can appear between the turn boundary
-            # and the first draws. No card instance activated here.
-            board = s.asked[s.next]["said"][0]["frame"]["board"]
-            if (owner != NOWHERE<<1 | p or not src or dst or name or n+1>=end
-                    or s.want[n-3:n] != [["ChainEnd",257*p,z,1,mid],["TurnChange",p,0,0,0],
-                                         ["PhaseChange",p,0,0,0]]
-                    or board.get("turn_player")!=p or board.get("phase")!=0
-                    or any(r[:3]!=["CardMove",9<<16,DECK<<1 | p] or place(r[3])[:2]!=(p,HAND)
-                           for r in s.want[n+1:end])):
-                return None
-        if (view in ("ChainSet","ChainRun")
-                or view=="CardLockon" and owner==p and src&255==z
-                or view=="CardMove" and (p,z) in (place(src)[:2],place(dst)[:2])):
+    if not phase_revival(s,at,end,facts,uid):
+        if not top_arrival(s,s.asked[s.next]["said"][0],at,p,z,i,uid,mid):
             return None
+        for n in range(at+3,end):
+            view,owner,src,dst,name = s.want[n]
+            if view=="CardHappen":
+                # A draw modifier can appear between the turn boundary
+                # and the first draws. No card instance activated here.
+                board = s.asked[s.next]["said"][0]["frame"]["board"]
+                if (owner != NOWHERE<<1 | p or not src or dst or name or n+1>=end
+                        or s.want[n-3:n] != [["ChainEnd",257*p,z,1,mid],["TurnChange",p,0,0,0],
+                                             ["PhaseChange",p,0,0,0]]
+                        or board.get("turn_player")!=p or board.get("phase")!=0
+                        or any(r[:3]!=["CardMove",9<<16,DECK<<1 | p] or place(r[3])[:2]!=(p,HAND)
+                               for r in s.want[n+1:end])):
+                    return None
+            if (view in ("ChainSet","ChainRun")
+                    or view=="CardLockon" and owner==p and src&255==z
+                    or view=="CardMove" and (p,z) in (place(src)[:2],place(dst)[:2])):
+                return None
     hits = [(i,x) for i,x in enumerate(s.items()) if x[1]==uid]
     if len(hits)!=1:
         return None

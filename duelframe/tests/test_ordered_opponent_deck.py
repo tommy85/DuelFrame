@@ -153,6 +153,15 @@ class OrderedView(unittest.TestCase):
         self.s.asked.insert(0,dict(ask=ask,end=7,said=[display]))
         return display
 
+    def test_an_inherited_sort_hint_does_not_make_a_display_a_second_order(self):
+        display = self.after_display()
+        display["facts"]["said"] = dict(text=245,mix=[])
+        self.assertTrue(self.s.ordered_top(self.q,self.items))
+        self.assertTrue(self.s.display_only(self.s.asked[0]))
+        for change in (dict(row=0),dict(calls=[["DuelListSetIndex",0]])):
+            with patch.dict(display,change):
+                self.assertFalse(self.s.display_only(self.s.asked[0]))
+
     def test_the_room_acknowledgement_also_binds_the_complete_order(self):
         display = self.after_display()
         self.s.room = True
